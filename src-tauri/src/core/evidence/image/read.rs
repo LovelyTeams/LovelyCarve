@@ -23,7 +23,9 @@ impl DiskImage {
                 | ImageSource::VhdFamily { .. }
                 | ImageSource::Pmfx { .. }
         );
-        if !serialized {
+        // A nested image has no host path to reopen; its reads already queue
+        // behind the parent's filesystem reader.
+        if !serialized || self.nested.is_some() {
             return Arc::clone(self);
         }
         match DiskImage::open(&self.path) {

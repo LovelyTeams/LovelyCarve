@@ -25,6 +25,9 @@ pub struct EvidenceRef {
     pub manual_platform: Option<String>,
     #[serde(default)]
     pub evidence_type: Option<String>,
+    /// 检材内直接打开的镜像(`nested://` 路径)所在的父检材;由路径推出,不入台账。
+    #[serde(default)]
+    pub parent_image_id: Option<String>,
 }
 
 /// 一个卷的发布状态(前端线上形态)。`indexed` 表示有可服务的文件系统索引。
@@ -148,6 +151,10 @@ pub(super) fn evidence_ref_from_record(record: &EvidenceRecord) -> Option<Eviden
             .or_else(|| record.platform.clone()),
         manual_platform: record.manual_platform.clone(),
         evidence_type: record.kind.clone(),
+        parent_image_id: crate::core::evidence::nested::NestedOrigin::is_locator(&record.path)
+            .then(|| crate::core::evidence::nested::NestedOrigin::parse(&record.path).ok())
+            .flatten()
+            .map(|origin| origin.parent_image_id.to_string()),
     })
 }
 

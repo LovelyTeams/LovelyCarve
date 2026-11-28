@@ -4,10 +4,12 @@
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{ensure, Context};
 
 use crate::core::common::error::Failure;
+use crate::core::evidence::nested::{NestedContainer, NestedCursor, NestedFile};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmdkFileSnapshot {
@@ -76,58 +78,25 @@ impl VmdkHandle {
             }
             let reader = vmdk::VmdkFileReader::open_path(&canonical)
                 .with_context(|| format!("open VMDK layer {}", canonical.display()))?;
-            ensure!(
-                reader.virtual_disk_size() > 0,
-                "VMDK has no addressable media"
-            );
-            if let Some(child) = layers.last() {
-                ensure!(
-                    child.parent_cid() == reader.cid(),
-                    "VMDK parent CID mismatch"
-                );
-                ensure!(
-                    child.virtual_disk_size() == reader.virtual_disk_size(),
-                    "VMDK parent capacity mismatch"
-                );
-            }
-            let parent_cid = reader.parent_cid();
-            let parent = if parent_cid == u32::MAX {
-                None
-            } else {
-                // The upstream multi-sparse path erases allocation provenance.
-                // Refuse such delta layers instead of hiding parent data with zeroes.
-                let info = reader.info();
-                ensure!(
-                    !matches!(
-                        info.disk_type.as_str(),
-                        "twoGbMaxExtentSparse" | "vmfsSparse" | "vmfsThin" | "custom"
-                    ),
-                    Failure::unsupported("VMDK multi-extent delta layers are not supported; use a consolidated image")
-                );
-                let hint = reader
-                    .descriptor_text()
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once('=')?;
-                        (name.trim() == "parentFileNameHint")
-                            .then(|| value.trim().trim_matches('"'))
-                    })
-                    .filter(|hint| !hint.is_empty())
-                    .context("VMDK parentCID requires parentFileNameHint")?;
-                let relative = Path::new(hint);
-                ensure!(
-                    !relative.components().any(|component| matches!(
-                        component,
-                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                    )),
-                    "VMDK parent must be inside the image directory: {hint}"
-                );
-                Some(
-                    canonical
-                        .parent()
-                        .context("VMDK layer has no directory")?
-                        .join(relative),
-                )
+            check_layer_link(&layers, &reader)?;
+            let parent = match parent_hint(&reader)? {
+                None => None,
+                Some(hint) => {
+                    let relative = Path::new(&hint);
+                    ensure!(
+                        !relative.components().any(|component| matches!(
+                            component,
+                            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                        )),
+                        "VMDK parent must be inside the image directory: {hint}"
+                    );
+                    Some(
+                        canonical
+                            .parent()
+                            .context("VMDK layer has no directory")?
+                            .join(relative),
+                    )
+                }
             };
             layers.push(reader);
             match parent {
@@ -135,6 +104,40 @@ impl VmdkHandle {
                 None => break,
             }
         }
+        Self::from_layers(layers, file_snapshots)
+    }
+
+    /// Open a VMDK whose descriptor, extents and parent layers are files of
+    /// another loaded evidence item, found by name beside `container.file`.
+    pub fn open_nested(container: &NestedContainer) -> anyhow::Result<Self> {
+        let mut layers: Vec<vmdk::VmdkFileReader> = Vec::new();
+        let mut visited_layers = HashSet::new();
+        let mut current = Arc::clone(&container.file);
+        loop {
+            ensure!(layers.len() < 64, "VMDK parent chain exceeds 64 layers");
+            ensure!(
+                visited_layers.insert(current.name().to_ascii_lowercase()),
+                "VMDK parent chain contains a cycle"
+            );
+            let reader = open_nested_layer(container, &current)
+                .with_context(|| format!("open VMDK layer {}", current.name()))?;
+            check_layer_link(&layers, &reader)?;
+            let parent = parent_hint(&reader)?
+                .map(|hint| container.companion(&hint))
+                .transpose()?;
+            layers.push(reader);
+            match parent {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+        Self::from_layers(layers, Vec::new())
+    }
+
+    fn from_layers(
+        layers: Vec<vmdk::VmdkFileReader>,
+        file_snapshots: Vec<VmdkFileSnapshot>,
+    ) -> anyhow::Result<Self> {
         let media_size = layers
             .first()
             .context("VMDK has no layers")?
@@ -197,6 +200,82 @@ impl VmdkHandle {
         }
         Ok(filled)
     }
+}
+
+/// Check a newly opened layer against the child layer it is the parent of.
+fn check_layer_link(
+    layers: &[vmdk::VmdkFileReader],
+    reader: &vmdk::VmdkFileReader,
+) -> anyhow::Result<()> {
+    ensure!(
+        reader.virtual_disk_size() > 0,
+        "VMDK has no addressable media"
+    );
+    if let Some(child) = layers.last() {
+        ensure!(
+            child.parent_cid() == reader.cid(),
+            "VMDK parent CID mismatch"
+        );
+        ensure!(
+            child.virtual_disk_size() == reader.virtual_disk_size(),
+            "VMDK parent capacity mismatch"
+        );
+    }
+    Ok(())
+}
+
+/// The descriptor's `parentFileNameHint` of a delta layer, or `None` for a
+/// base disk.
+fn parent_hint(reader: &vmdk::VmdkFileReader) -> anyhow::Result<Option<String>> {
+    if reader.parent_cid() == u32::MAX {
+        return Ok(None);
+    }
+    // The upstream multi-sparse path erases allocation provenance. Refuse such
+    // delta layers instead of hiding parent data with zeroes.
+    let info = reader.info();
+    ensure!(
+        !matches!(
+            info.disk_type.as_str(),
+            "twoGbMaxExtentSparse" | "vmfsSparse" | "vmfsThin" | "custom"
+        ),
+        Failure::unsupported(
+            "VMDK multi-extent delta layers are not supported; use a consolidated image"
+        )
+    );
+    let hint = reader
+        .descriptor_text()
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == "parentFileNameHint").then(|| value.trim().trim_matches('"'))
+        })
+        .filter(|hint| !hint.is_empty())
+        .context("VMDK parentCID requires parentFileNameHint")?;
+    Ok(Some(hint.to_owned()))
+}
+
+/// One VMDK layer read through the parent evidence: a binary sparse /
+/// stream-optimized file, or a text descriptor whose extents lie beside it.
+fn open_nested_layer(
+    container: &NestedContainer,
+    file: &Arc<dyn NestedFile>,
+) -> anyhow::Result<vmdk::VmdkFileReader> {
+    let descriptor =
+        vmdk::VmdkFileReader::read_descriptor_text(NestedCursor::new(Arc::clone(file)))?;
+    let Some(text) = descriptor else {
+        let cursor: Box<dyn vmdk::ReadSeek + Send> = Box::new(NestedCursor::new(Arc::clone(file)));
+        return Ok(vmdk::VmdkReader::open(cursor)?);
+    };
+    let mut open_extent = |name: &str| -> std::io::Result<Box<dyn vmdk::ReadSeek + Send>> {
+        let extent = container.companion(name).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, format!("{error:#}"))
+        })?;
+        Ok(Box::new(NestedCursor::new(extent)))
+    };
+    Ok(vmdk::VmdkFileReader::open_descriptor(
+        &text,
+        &mut open_extent,
+    )?)
 }
 
 fn unix_ms(time: std::time::SystemTime) -> Option<i64> {

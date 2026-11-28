@@ -49,6 +49,8 @@ export interface EvidenceRef {
   manual_platform?: EvidencePlatform | null;
   /** 自动识别回写的检材类型(`disk` / `compressfile` / 备份枚举词)。 */
   evidence_type?: string | null;
+  /** 检材内直接打开的镜像所在的父检材;其他检材为 null 或缺省。 */
+  parent_image_id?: ImageId | null;
 }
 
 /** One published volume of an evidence: its directory snapshot and whether a

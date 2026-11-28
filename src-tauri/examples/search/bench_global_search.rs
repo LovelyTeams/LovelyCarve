@@ -165,6 +165,7 @@ fn open_bench_case(case_dir: &Path, image: &EvidenceSession) -> anyhow::Result<C
         platform: None,
         manual_platform: None,
         evidence_type: None,
+        parent_image_id: None,
     })?;
     Ok(case)
 }

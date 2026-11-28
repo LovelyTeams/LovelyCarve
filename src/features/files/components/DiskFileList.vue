@@ -130,6 +130,7 @@
       @tag-pick="onTagPick"
       @open-node="onMenuOpenNode"
       @show-detail="onShowDetail"
+      @open-as-evidence="onOpenAsEvidence"
       @preview-checked="onPreviewChecked"
       @return-to-original-dir="onReturnToOriginalDir"
       @toggle-mount="onToggleRowMount"
@@ -231,6 +232,7 @@ import FileListFooter from './FileListFooter.vue';
 import FileListToolbar from './FileListToolbar.vue';
 import FileColumnSettings from './FileColumnSettings.vue';
 import DiskRowContextMenu from './DiskRowContextMenu.vue';
+import { openNestedEvidence } from '../composables/nestedEvidence';
 import FileListBackgroundMenu from './FileListBackgroundMenu.vue';
 import FileColumnMenu from './FileColumnMenu.vue';
 import PluginTaskDialog from '../../tasks/components/PluginTaskDialog.vue';
@@ -1129,6 +1131,14 @@ const rowMount = computed(() => ({
   mounted: !!rowMountView.value,
   label: rowMountLabel.value,
 }));
+
+/** Open the image file under the menu as evidence of its own, read in place. */
+function onOpenAsEvidence() {
+  const node = rowMenu.target?.node;
+  hideMenus();
+  if (!node || node.kind !== 'file') return;
+  void openNestedEvidence(props.imageId, node);
+}
 
 function onShowDetail() {
   const node = rowMenu.target?.node;

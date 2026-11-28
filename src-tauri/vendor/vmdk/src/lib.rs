@@ -51,6 +51,23 @@ impl<T: Read + Seek> ReadSeek for T {}
 /// multi-file flat extents that cannot be opened from a single stream.
 pub type VmdkFileReader = VmdkReader<Box<dyn ReadSeek + Send>>;
 
+/// Opens a file a text descriptor references, given the descriptor's
+/// filename for it. [`VmdkReader::open_descriptor`] uses one for every extent.
+pub type ExtentOpener<'a> = dyn FnMut(&str) -> io::Result<Box<dyn ReadSeek + Send>> + 'a;
+
+/// The path-based [`ExtentOpener`]: extent filenames resolve inside
+/// `base_dir` and may not escape it.
+fn path_extent_opener(
+    base_dir: &Path,
+) -> impl FnMut(&str) -> io::Result<Box<dyn ReadSeek + Send>> + '_ {
+    move |filename| {
+        let path = descriptor::resolve_extent_path(base_dir, filename)?;
+        let file = File::open(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        Ok(Box::new(BufReader::new(file)) as Box<dyn ReadSeek + Send>)
+    }
+}
+
 /// SHA-256 and MD5 hash of the full virtual disk contents.
 ///
 /// Produced by [`VmdkReader::hash`]. Both digests are computed in a single
@@ -816,26 +833,116 @@ impl VmdkFileReader {
     /// VMDKs (`twoGbMaxExtentFlat`) that reference external extent files, as
     /// well as binary VMDKs that can be opened from a single stream.
     pub fn open_path(path: &Path) -> Result<Self, VmdkError> {
-        if let Some(text) = descriptor_file::read_text(path)? {
-            let desc = parse_text_descriptor(&text)?;
-            let dir = path.parent().unwrap_or(Path::new("."));
+        let Some(text) = descriptor_file::read_text(path)? else {
+            // Binary VMDK — parse normally then erase the reader type.
+            let file = BufReader::new(File::open(path)?);
+            return Ok(VmdkReader::open(file)?.into_file_reader());
+        };
+        let dir = path.parent().unwrap_or(Path::new("."));
+        Self::open_descriptor(&text, &mut path_extent_opener(dir))
+    }
 
-            match desc.create_type.as_ref() {
-                // Flat / device-passthrough formats — FLAT/VMFS/VMFSRAW/ZERO extents read
-                // as raw bytes. Device maps (fullDevice/partitionedDevice/vmfsRaw/RDM)
-                // reference a device path; present paths read, absent ones yield NotFound.
-                "vmfs"
-                | "vmfsPreallocated"
-                | "vmfsEagerZeroedThick"
-                | "vmfsRDM"
-                | "vmfsRaw"
-                | "vmfsRawDeviceMap"
-                | "vmfsPassthroughRawDeviceMap"
-                | "fullDevice"
-                | "partitionedDevice"
-                | "twoGbMaxExtentFlat"
-                | "monolithicFlat" => {
-                    let multi = MultiExtentReader::open(dir, &desc.extents)?;
+    /// Open a text-descriptor VMDK whose extent files `open` supplies by their
+    /// descriptor filenames, so neither the descriptor nor its extents need to
+    /// be host files.
+    pub fn open_descriptor(text: &str, open: &mut ExtentOpener<'_>) -> Result<Self, VmdkError> {
+        let desc = parse_text_descriptor(text)?;
+        match desc.create_type.as_ref() {
+            // Flat / device-passthrough formats — FLAT/VMFS/VMFSRAW/ZERO extents read
+            // as raw bytes. Device maps (fullDevice/partitionedDevice/vmfsRaw/RDM)
+            // reference a device path; present paths read, absent ones yield NotFound.
+            "vmfs"
+            | "vmfsPreallocated"
+            | "vmfsEagerZeroedThick"
+            | "vmfsRDM"
+            | "vmfsRaw"
+            | "vmfsRawDeviceMap"
+            | "vmfsPassthroughRawDeviceMap"
+            | "fullDevice"
+            | "partitionedDevice"
+            | "twoGbMaxExtentFlat"
+            | "monolithicFlat" => {
+                let multi = MultiExtentReader::open_with(&desc.extents, open)?;
+                let virtual_disk_size = desc
+                    .capacity_sectors
+                    .checked_mul(SECTOR_SIZE)
+                    .ok_or(VmdkError::GeometryOverflow { field: "capacity" })?;
+                Ok(VmdkReader {
+                    inner: Box::new(multi) as Box<dyn ReadSeek + Send>,
+                    fmt: FormatState::Flat,
+                    virtual_disk_size,
+                    disk_type: desc.create_type,
+                    pos: 0,
+                    version: 0,
+                    cid: desc.cid,
+                    parent_cid: desc.parent_cid,
+                    descriptor_text: desc.raw_text,
+                    rgd_offset: 0,
+                    gd_entry_count: 0,
+                    gt_cache: HashMap::new(),
+                    rgd_fallback: false,
+                    rgd_recovery_count: 0,
+                })
+            }
+            // ESXi sparse formats: SPARSE/VMFSSPARSE extent type — binary VMDK4 or COWD.
+            "vmfsSparse" | "vmfsThin" | "twoGbMaxExtentSparse" => {
+                let multi = MultiSparseReader::open_with(&desc.sparse_extents, open)?;
+                let virtual_disk_size = desc
+                    .sparse_capacity_sectors
+                    .checked_mul(SECTOR_SIZE)
+                    .ok_or(VmdkError::GeometryOverflow { field: "capacity" })?;
+                Ok(VmdkReader {
+                    inner: Box::new(multi) as Box<dyn ReadSeek + Send>,
+                    fmt: FormatState::Flat,
+                    virtual_disk_size,
+                    disk_type: desc.create_type,
+                    pos: 0,
+                    version: 0,
+                    cid: desc.cid,
+                    parent_cid: desc.parent_cid,
+                    descriptor_text: desc.raw_text,
+                    rgd_offset: 0,
+                    gd_entry_count: 0,
+                    gt_cache: HashMap::new(),
+                    rgd_fallback: false,
+                    rgd_recovery_count: 0,
+                })
+            }
+            // seSparse: a single binary extent whose CAFEBABE magic selects the reader.
+            "seSparse" => {
+                let entry = desc
+                    .sparse_extents
+                    .first()
+                    .ok_or(VmdkError::MalformedDescriptor(
+                        "seSparse createType without a SESPARSE extent",
+                    ))?;
+                if desc.sparse_extents.len() != 1 {
+                    return Err(VmdkError::MalformedDescriptor(
+                        "seSparse requires exactly one extent",
+                    ));
+                }
+                let mut reader = VmdkReader::open(open(entry.filename.as_ref())?)?;
+                if entry.size_sectors.checked_mul(SECTOR_SIZE) != Some(reader.virtual_disk_size()) {
+                    return Err(VmdkError::MalformedDescriptor(
+                        "seSparse descriptor capacity mismatch",
+                    ));
+                }
+                reader.cid = desc.cid;
+                reader.parent_cid = desc.parent_cid;
+                reader.descriptor_text = desc.raw_text;
+                reader.disk_type = desc.create_type;
+                Ok(reader)
+            }
+            // custom: an arbitrary extent mix — route by which extents are present.
+            "custom" => {
+                if !desc.extents.is_empty() && !desc.sparse_extents.is_empty() {
+                    // Mixed flat+sparse under one custom createType is not composed;
+                    // fail loud rather than silently dropping the sparse extents.
+                    Err(VmdkError::MalformedDescriptor(
+                        "custom createType mixes flat and sparse extents, which is not supported",
+                    ))
+                } else if !desc.extents.is_empty() {
+                    let multi = MultiExtentReader::open_with(&desc.extents, open)?;
                     let virtual_disk_size = desc
                         .capacity_sectors
                         .checked_mul(SECTOR_SIZE)
@@ -856,10 +963,8 @@ impl VmdkFileReader {
                         rgd_fallback: false,
                         rgd_recovery_count: 0,
                     })
-                }
-                // ESXi sparse formats: SPARSE/VMFSSPARSE extent type — binary VMDK4 or COWD.
-                "vmfsSparse" | "vmfsThin" | "twoGbMaxExtentSparse" => {
-                    let multi = MultiSparseReader::open(dir, &desc.sparse_extents)?;
+                } else if !desc.sparse_extents.is_empty() {
+                    let multi = MultiSparseReader::open_with(&desc.sparse_extents, open)?;
                     let virtual_disk_size =
                         desc.sparse_capacity_sectors
                             .checked_mul(SECTOR_SIZE)
@@ -880,104 +985,22 @@ impl VmdkFileReader {
                         rgd_fallback: false,
                         rgd_recovery_count: 0,
                     })
+                } else {
+                    Err(VmdkError::MalformedDescriptor(
+                        "custom createType without recognised extents",
+                    ))
                 }
-                // seSparse: a single binary extent whose CAFEBABE magic selects the reader.
-                "seSparse" => {
-                    let entry =
-                        desc.sparse_extents
-                            .first()
-                            .ok_or(VmdkError::MalformedDescriptor(
-                                "seSparse createType without a SESPARSE extent",
-                            ))?;
-                    if desc.sparse_extents.len() != 1 {
-                        return Err(VmdkError::MalformedDescriptor(
-                            "seSparse requires exactly one extent",
-                        ));
-                    }
-                    let extent_path =
-                        descriptor::resolve_extent_path(dir, entry.filename.as_ref())?;
-                    let file = BufReader::new(File::open(&extent_path)?);
-                    let mut reader = VmdkReader::open(file)?.into_file_reader();
-                    if entry.size_sectors.checked_mul(SECTOR_SIZE)
-                        != Some(reader.virtual_disk_size())
-                    {
-                        return Err(VmdkError::MalformedDescriptor(
-                            "seSparse descriptor capacity mismatch",
-                        ));
-                    }
-                    reader.cid = desc.cid;
-                    reader.parent_cid = desc.parent_cid;
-                    reader.descriptor_text = desc.raw_text;
-                    reader.disk_type = desc.create_type;
-                    Ok(reader)
-                }
-                // custom: an arbitrary extent mix — route by which extents are present.
-                "custom" => {
-                    if !desc.extents.is_empty() && !desc.sparse_extents.is_empty() {
-                        // Mixed flat+sparse under one custom createType is not composed;
-                        // fail loud rather than silently dropping the sparse extents.
-                        Err(VmdkError::MalformedDescriptor(
-                            "custom createType mixes flat and sparse extents, which is not supported",
-                        ))
-                    } else if !desc.extents.is_empty() {
-                        let multi = MultiExtentReader::open(dir, &desc.extents)?;
-                        let virtual_disk_size = desc
-                            .capacity_sectors
-                            .checked_mul(SECTOR_SIZE)
-                            .ok_or(VmdkError::GeometryOverflow { field: "capacity" })?;
-                        Ok(VmdkReader {
-                            inner: Box::new(multi) as Box<dyn ReadSeek + Send>,
-                            fmt: FormatState::Flat,
-                            virtual_disk_size,
-                            disk_type: desc.create_type,
-                            pos: 0,
-                            version: 0,
-                            cid: desc.cid,
-                            parent_cid: desc.parent_cid,
-                            descriptor_text: desc.raw_text,
-                            rgd_offset: 0,
-                            gd_entry_count: 0,
-                            gt_cache: HashMap::new(),
-                            rgd_fallback: false,
-                            rgd_recovery_count: 0,
-                        })
-                    } else if !desc.sparse_extents.is_empty() {
-                        let multi = MultiSparseReader::open(dir, &desc.sparse_extents)?;
-                        let virtual_disk_size = desc
-                            .sparse_capacity_sectors
-                            .checked_mul(SECTOR_SIZE)
-                            .ok_or(VmdkError::GeometryOverflow { field: "capacity" })?;
-                        Ok(VmdkReader {
-                            inner: Box::new(multi) as Box<dyn ReadSeek + Send>,
-                            fmt: FormatState::Flat,
-                            virtual_disk_size,
-                            disk_type: desc.create_type,
-                            pos: 0,
-                            version: 0,
-                            cid: desc.cid,
-                            parent_cid: desc.parent_cid,
-                            descriptor_text: desc.raw_text,
-                            rgd_offset: 0,
-                            gd_entry_count: 0,
-                            gt_cache: HashMap::new(),
-                            rgd_fallback: false,
-                            rgd_recovery_count: 0,
-                        })
-                    } else {
-                        Err(VmdkError::MalformedDescriptor(
-                            "custom createType without recognised extents",
-                        ))
-                    }
-                }
-                _ => Err(VmdkError::UnsupportedDiskType(
-                    desc.create_type.into_string(),
-                )),
             }
-        } else {
-            // Binary VMDK — parse normally then erase the reader type.
-            let file = BufReader::new(File::open(path)?);
-            Ok(VmdkReader::open(file)?.into_file_reader())
+            _ => Err(VmdkError::UnsupportedDiskType(
+                desc.create_type.into_string(),
+            )),
         }
+    }
+
+    /// The text descriptor of a VMDK read through `reader`, or `None` for a
+    /// binary VMDK (sparse, COWD or seSparse header).
+    pub fn read_descriptor_text<R: Read + Seek>(reader: R) -> Result<Option<String>, VmdkError> {
+        descriptor_file::read_text_from(reader)
     }
 }
 

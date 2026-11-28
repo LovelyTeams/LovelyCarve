@@ -3582,6 +3582,8 @@ dependencies = [
  "percent-encoding",
  "phdi",
  "plist",
+ "positioned-io",
+ "positioned-io2",
  "qcow2",
  "qnx-reader",
  "quick-xml 0.42.0",

@@ -61,6 +61,7 @@ import {
   Info,
   Link,
   ListChecks,
+  PackageOpen,
   Puzzle,
   ScanSearch,
   Tag as TagIcon,
@@ -93,6 +94,7 @@ const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{
   'open-node': [];
   'show-detail': [];
+  'open-as-evidence': [];
   'preview-checked': [];
   'return-to-original-dir': [];
   'toggle-mount': [];
@@ -154,6 +156,12 @@ const entries = computed<UiContextMenuEntry[]>(() => {
     });
   } else {
     list.push({ id: 'preview', label: tr('预览'), icon: Eye, hint: 'Enter', title: tr('在预览中保持打开，单击其他文件不会替换它'), action: () => emit('show-detail') });
+  }
+  if (node.kind === 'file' && !many) {
+    list.push({
+      id: 'open-as-evidence', label: tr('作为检材打开'), icon: PackageOpen, disabled: offline,
+      title: offlineTitle, action: () => emit('open-as-evidence'),
+    });
   }
   if (props.canReturnToOriginalDir) {
     list.push({

@@ -307,6 +307,7 @@ pub(super) fn admit(case: &mut CaseState, image: &EvidenceSession) -> Admission 
         platform: None,
         manual_platform: None,
         evidence_type: None,
+        parent_image_id: None,
     }) {
         Ok(EvidenceRegistration::Added) => Admission::Admitted { first_online: true },
         Ok(EvidenceRegistration::Known) => Admission::Admitted {

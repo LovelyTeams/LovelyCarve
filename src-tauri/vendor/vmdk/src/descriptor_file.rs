@@ -7,16 +7,20 @@ use std::{
 };
 
 pub(crate) fn read_text(path: &Path) -> Result<Option<String>, VmdkError> {
-    let mut file = File::open(path)?;
+    read_text_from(File::open(path)?)
+}
+
+/// The descriptor text read through `reader`, or `None` for a binary VMDK.
+pub(crate) fn read_text_from<R: Read + Seek>(mut reader: R) -> Result<Option<String>, VmdkError> {
     let mut magic = [0; 4];
-    file.read_exact(&mut magic)?;
+    reader.read_exact(&mut magic)?;
     if matches!(&magic, b"KDMV" | b"COWD" | b"\xbe\xba\xfe\xca") {
         return Ok(None);
     }
     const LIMIT: u64 = 1024 * 1024;
-    file.seek(SeekFrom::Start(0))?;
+    reader.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
         return Err(VmdkError::MalformedDescriptor("descriptor exceeds 1 MiB"));
     }

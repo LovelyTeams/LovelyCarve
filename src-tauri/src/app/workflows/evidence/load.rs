@@ -3,11 +3,26 @@ use super::*;
 use crate::core::common::ids::ImageId;
 use crate::core::evidence::image::EvidenceCache;
 use crate::core::evidence::image::RawReadMode;
+use crate::core::evidence::nested::NestedOrigin;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 
 struct ImageOpenOptions {
     qcow_key: Option<qcow2::EncryptionKey>,
     raw_read_mode: RawReadMode,
+    /// Path keys of the nested evidence whose parents this load opens, so a
+    /// case whose nested evidence names itself as an ancestor fails instead
+    /// of waiting on its own load lock.
+    nested_chain: Vec<String>,
+}
+
+/// The parent a `nested://` load reads through.
+enum NestedParent {
+    Online {
+        origin: NestedOrigin,
+        parent: Arc<EvidenceSession>,
+    },
+    /// The parent is open from its offline indexes only; so is the child.
+    Offline,
 }
 
 /// Map an [`OpenProgress`] to a localized `image-load-progress` event, throttling
@@ -101,6 +116,58 @@ pub async fn image_load(
     case_dir: Option<String>,
     raw_read_mode: RawReadMode,
 ) -> Result<ImageInfo, AppError> {
+    load(
+        app,
+        state,
+        path,
+        task_id,
+        case_dir,
+        ImageOpenOptions {
+            qcow_key,
+            raw_read_mode,
+            nested_chain: Vec::new(),
+        },
+    )
+    .await
+}
+
+/// The `nested://` path under which the image in `file_node` (a regular file
+/// of the loaded evidence `image_id`, listed in `directory`) opens as
+/// evidence of its own through `image_load`, read in place through its parent.
+pub async fn image_nested_path(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    file_node: crate::core::common::ids::NodeId,
+    directory: Option<crate::core::common::ids::NodeId>,
+    name: String,
+) -> Result<String, AppError> {
+    let parent = loaded_image_app_error(&state, &image_id).await?;
+    parent.require_source().map_err(AppError::from)?;
+    if parent.derived.is_some() {
+        return Err(session_only_parent());
+    }
+    Ok(NestedOrigin {
+        parent_image_id: image_id,
+        node_id: file_node,
+        directory_id: directory,
+        name,
+    }
+    .locator())
+}
+
+async fn load(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    task_id: Option<String>,
+    case_dir: Option<String>,
+    options: ImageOpenOptions,
+) -> Result<ImageInfo, AppError> {
+    let ImageOpenOptions {
+        ref qcow_key,
+        raw_read_mode,
+        ..
+    } = options;
     let reference_id = uuid::Uuid::parse_str(&path).ok().map(|id| id.to_string());
     let assembled_reference = path
         .split_once(':')
@@ -209,21 +276,90 @@ pub async fn image_load(
             }
         }
     };
-    let loaded = load_image_runtime(
-        &state,
-        &app,
-        image_id,
-        path,
-        ImageOpenOptions {
-            qcow_key,
-            raw_read_mode,
-        },
-        &task,
-        generation,
-    )
-    .await;
+    let loaded = load_image_runtime(&state, &app, image_id, path, options, &task, generation).await;
     task.finish_with(&loaded);
     loaded
+}
+
+/// Resolve the parent of the nested evidence at `path`: already loaded, or
+/// loaded now from its case evidence record.
+async fn nested_parent(
+    state: &State<'_, AppState>,
+    app: &AppHandle,
+    path: &str,
+    chain: &[String],
+) -> Result<NestedParent, AppError> {
+    let origin = NestedOrigin::parse(path).map_err(AppError::from)?;
+    let key = image_load_key(path);
+    if chain.contains(&key) {
+        return Err(AppError::invalid_input("嵌套检材的父检材链出现循环"));
+    }
+    let loaded = state
+        .images
+        .lock()
+        .await
+        .get(&origin.parent_image_id)
+        .cloned();
+    let parent = match loaded {
+        Some(parent) => parent,
+        None => {
+            let parent_path = {
+                let case = state.active_case.lock().await;
+                case.as_ref()
+                    .and_then(|case| case.evidence_ref(&origin.parent_image_id))
+                    .map(|evidence| evidence.path)
+            };
+            let Some(parent_path) = parent_path else {
+                return Err(AppError::not_found(format!(
+                    "嵌套检材的父检材未加载：{}",
+                    origin.parent_image_id
+                )));
+            };
+            let mut nested_chain = chain.to_vec();
+            nested_chain.push(key);
+            Box::pin(load(
+                app.clone(),
+                *state,
+                parent_path,
+                None,
+                None,
+                ImageOpenOptions {
+                    qcow_key: None,
+                    raw_read_mode: RawReadMode::Strict,
+                    nested_chain,
+                },
+            ))
+            .await?;
+            state
+                .images
+                .lock()
+                .await
+                .get(&origin.parent_image_id)
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::not_found(format!(
+                        "嵌套检材的父检材未加载：{}",
+                        origin.parent_image_id
+                    ))
+                })?
+        }
+    };
+    if parent.is_index_only() {
+        return Ok(NestedParent::Offline);
+    }
+    if parent.derived.is_some() {
+        return Err(session_only_parent());
+    }
+    Ok(NestedParent::Online { origin, parent })
+}
+
+/// A shadow copy or decrypted session lives only for this session, so an
+/// image inside it could not be reopened from the case.
+fn session_only_parent() -> AppError {
+    AppError::new(
+        ErrorCode::UnsupportedFormat,
+        "卷影副本和解密会话中的镜像暂不支持直接打开",
+    )
 }
 
 async fn image_load_lock(state: &AppState, path: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -254,6 +390,7 @@ async fn load_image_runtime(
     let ImageOpenOptions {
         qcow_key,
         raw_read_mode,
+        nested_chain,
     } = options;
     let token = task.token();
     let context = state.image_load_context.lock().await;
@@ -291,6 +428,28 @@ async fn load_image_runtime(
     }
 
     drop(context);
+    // A nested image reads through its parent, which may have to load first:
+    // resolve it before this load takes its resource permit.
+    let nested = if NestedOrigin::is_locator(&path) {
+        if raw_read_mode == RawReadMode::Force || qcow_key.is_some() {
+            return Err(AppError::invalid_input(
+                "RAW mode and QCOW credentials require a regular source path, not nested evidence",
+            ));
+        }
+        match nested_parent(state, app, &path, &nested_chain).await? {
+            NestedParent::Online { origin, parent } => Some((origin, parent)),
+            NestedParent::Offline => {
+                return match super::indexed::open_indexed_evidence(state, &image_id, &path).await? {
+                    Some(indexed) => Ok(indexed.info()),
+                    None => Err(AppError::not_found(
+                        crate::core::evidence::image::INDEX_ONLY_READ_ERROR,
+                    )),
+                };
+            }
+        }
+    } else {
+        None
+    };
     // Listings derived from the source (such as the backup projection of a
     // ZIP) persist in the evidence's case cache, so reopening skips them.
     let evidence_cache = {
@@ -328,6 +487,15 @@ async fn load_image_runtime(
             Some(directory) => EvidenceCache::Directory(directory),
             None => EvidenceCache::Disabled,
         };
+        if let Some((origin, parent)) = nested {
+            return crate::core::filesystem::nested_file::open_image(
+                open_id,
+                &parent,
+                origin,
+                &observer,
+                &worker_token,
+            );
+        }
         if raw_read_mode == RawReadMode::Force {
             return crate::core::evidence::image::DiskImage::open_forced_raw_cancellable(
                 open_id,
@@ -356,12 +524,15 @@ async fn load_image_runtime(
     let image = match image {
         Ok(image) => image,
         Err(error) => {
-            let missing = error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            }) || std::fs::metadata(&path)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+            // A nested image whose parent is offline fell back above; any
+            // other failure of one is its own.
+            let missing = !NestedOrigin::is_locator(&path)
+                && (error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                }) || std::fs::metadata(&path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound));
             if missing || path.starts_with("assembled://") {
                 if let Some(indexed) =
                     super::indexed::open_indexed_evidence(state, &image_id, &path).await?

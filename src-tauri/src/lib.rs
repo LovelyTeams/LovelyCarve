@@ -59,6 +59,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::analysis::bcp::bcp_rows,
             commands::analysis::bcp::bcp_import,
             commands::evidence::image::image_load,
+            commands::evidence::image::image_nested_path,
             commands::evidence::image::image_info,
             commands::evidence::image::image_bad_regions,
             commands::evidence::image::image_unload,

@@ -61,7 +61,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   (asks first; `-y` in scripts)
 - `evidence ls`
   列出检材与别名（默认）
-- `evidence add <检材路径>… [--as <别名>] [--raw-read-mode <strict|force>] [--qcow-password[=<@文件>]] [--qcow-key[=<@文件>]] [--wait]`
+- `evidence add [检材路径…] [--nested <地址>…] [--as <别名>] [--raw-read-mode <strict|force>] [--qcow-password[=<@文件>]] [--qcow-key[=<@文件>]] [--wait]`
   打开检材；有案件时登记进案件并在后台建立卷索引
 - `evidence show [别名]`
   检材的格式、大小、分区与采集元数据

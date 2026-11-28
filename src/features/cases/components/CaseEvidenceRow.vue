@@ -1,12 +1,13 @@
 <template>
   <article class="evidence-row" :class="{ current }">
     <div class="evidence-main">
-      <div class="evidence-icon"><Server v-if="raidLevel !== undefined" :size="20" /><HardDrive v-else :size="20" /></div>
-      <button class="evidence-name" :disabled="busy" :title="tr('打开 {0}', { 0: evidence.path })" @click="emit('open', evidence)">
+      <div class="evidence-icon"><Server v-if="raidLevel !== undefined" :size="20" /><PackageOpen v-else-if="evidence.parent_image_id" :size="20" /><HardDrive v-else :size="20" /></div>
+      <button class="evidence-name" :disabled="busy" :title="tr('打开 {0}', { 0: parentName ? fileName : evidence.path })" @click="emit('open', evidence)">
         <span class="file-name">{{ fileName }}</span>
         <span class="file-meta">
           <span v-if="current" class="ui-badge sm info">{{ tr("当前检材") }}</span>
           <span v-if="raidLevel !== undefined">RAID {{ raidLevel }}</span>
+          <span v-if="parentName">{{ tr("位于 {0}", { 0: parentName }) }}</span>
           <span>{{ evidence.source_format.toUpperCase() }}</span>
           <span v-if="evidence.platform">{{ evidence.platform.toUpperCase() }}</span>
           <span v-if="evidence.manual_platform" class="ui-badge sm">{{ tr("手动指定") }}</span>
@@ -20,7 +21,8 @@
     </div>
     <UiTransition><div v-if="expanded" :id="detailsId" class="evidence-details">
       <dl>
-        <dt>{{ tr("位置") }}</dt><dd class="file-path">{{ evidence.path }}</dd>
+        <template v-if="parentName"><dt>{{ tr("所在检材") }}</dt><dd class="file-path">{{ parentName }}</dd></template>
+        <template v-else><dt>{{ tr("位置") }}</dt><dd class="file-path">{{ evidence.path }}</dd></template>
         <dt>{{ tr("添加时间") }}</dt><dd>{{ addedAt }}</dd>
       </dl>
       <button class="ui-btn sm danger-soft" :disabled="busy || locked" @click="emit('remove', evidence)"><Trash2 :size="13" /> {{ tr("从案件移除") }}</button>
@@ -33,7 +35,7 @@ import { tr } from '../../../composables/useLocale';
 
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import { computed, ref, useId } from 'vue';
-import { ChevronDown, HardDrive, Server, Trash2 } from 'lucide-vue-next';
+import { ChevronDown, HardDrive, PackageOpen, Server, Trash2 } from 'lucide-vue-next';
 import type { EvidenceRef } from '../../../lib/ipc/cases';
 import { formatBytes, formatEpochSeconds } from '../../../utils/format';
 
@@ -43,6 +45,8 @@ const props = defineProps<{
   busy: boolean;
   locked: boolean;
   raidLevel?: number;
+  /** File name of the evidence an image read inside other evidence sits in. */
+  parentName?: string;
 }>();
 const emit = defineEmits<{
   open: [evidence: EvidenceRef];

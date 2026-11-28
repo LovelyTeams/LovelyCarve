@@ -194,7 +194,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 
 `src-tauri/src/lib.rs` 是后端命令注册的唯一入口。当前已注册的主要命令域包括：
 
-- 镜像：`image_load`、`image_info`、`image_bad_regions`、`image_unload`、`image_list`、`image_export_raw`、`image_hash_compute`
+- 镜像：`image_load`、`image_nested_path`、`image_info`、`image_bad_regions`、`image_unload`、`image_list`、`image_export_raw`、`image_hash_compute`
 - RAID/物理磁盘：`raid_auto_detect`、`raid_manual_assemble`、`physical_disks_list`
 - 文件恢复（文件系统记录与签名雕刻）：`carve_formats`、`carve_start`、`carve_scan_status`、`carve_scan_pause`、`carve_scan_resume`、`carve_scan_list`、`carve_scan_remove`、`carve_results_page`、`carve_filesystem_results`、`carve_preview`、`carve_recover`
 - 文件系统：`fs_children`、`fs_flat_page`、`fs_flat_ext_counts`、`fs_size_tree`、`fs_read`、`fs_read_large`、`fs_media_temp`、`fs_preview*`、`fs_export*`、`fs_digest`、`fs_identify_type`
@@ -387,6 +387,33 @@ CLI 的 `vss ls` / `vss open` 在同一进程（案件后台进程、shell 或 b
 读取器公开 `store_blocks` / `store_ranges` 原始枚举和 `Snapshot: Read + Seek`；完整 API 对照与
 验证边界见 [VSS](formats/VSS.md)。catalog 损坏或循环时报错而不是返回部分列表，存储头整块读取并校验。
 原始 catalog 尺寸保留用于调查，布局尺寸独立求值；异常时要求主备 NTFS 几何一致。
+
+### 检材内的镜像（嵌套检材）
+
+检材中的镜像文件可不经导出打开为检材。`core/evidence/nested.rs` 定义 `NestedFile`（按偏移读取一个文件的逻辑字节）
+与 `NestedDirectory`（按文件名找同目录的伴随文件），以及路径 `nested://<父检材 ID>/<目录节点>/<文件节点>/<文件名>`：
+节点 ID 十六进制编码，经 `evidence_path_key` 大小写折叠后仍可解析，文件名只用于显示。`core/filesystem/nested_file.rs`
+为每个嵌套容器起一个工作线程，持有父检材会话与一个 `FsSession`：卷句柄在整个容器读取期间复用，会话不缓存的文件系统
+（FAT、HFS+、ZFS 等）按文件缓存 `fs_dispatch` 打开的卷；读取走 `read_range_direct` / `Volume::read_range`，
+不支持随机读取的文件系统明确拒绝。每次读取在父检材的读故障收集范围内执行，父检材合成了补零字节时读取失败，
+内层读取器因此只把受影响的范围记为内层镜像自己的 `BadRegion`（RAW 以扇区为单位，EWF 以 chunk 为单位），不解码伪造的字节。
+工作线程持有父会话的强引用，最后一个文件句柄释放时退出；`remove_image_runtime` 先卸载 `nested_origin()` 指向它的子镜像。
+
+`core/evidence/image/nested_open.rs` 按本机打开器的顺序识别格式：EWF 经 `SegmentSource::Backing` 交给
+`ewf::EwfReader::open_sources_lazy`（v1 按需页表、v2 全表），分段名按 `discover_segments` 的规则在同目录中查找；
+分段 RAW 沿用 `smraw` 的命名族规则并要求从第一段打开；VMDK 二进制文件直接解析，文本描述符的区段经
+`VmdkFileReader::open_descriptor` 的打开回调读取，快照父链按 `parentFileNameHint` 在同目录查找；VHD 经 `open_reader`，
+VHDX 的差分父盘、QCOW 的 backing 文件同样在同目录解析；VDI 走 `positioned-io2`。DMG 与本机一致解压主分区到关闭即删的临时文件。
+需要整文件映射或自行打开主机文件的逻辑容器（ZIP、7z、TAR、AD1、Android 备份、CUE、Parallels、PMFX）与加密 QCOW
+以 `unsupportedFormat` 拒绝。嵌套镜像的 `ImageInfo.nested` 记录来源，`on_disk_bytes` 为打开的容器文件之和，
+`source_file_stability_snapshots_at_open` 返回父检材的源文件快照，所以哈希与导出期间父检材源文件变化同样以 `sourceChanged` 失败，
+检材指纹也随之变化。
+
+`image_nested_path` 校验父检材已加载、有源字节且不是会话镜像（解密视图、卷影副本中的镜像无法从案件重新打开，暂不支持），
+返回路径；打开仍走 `image_load`，因此任务、进度事件、标签页与案件登记都与普通检材相同。`image_load` 遇到 `nested://`
+路径时先解析父检材：已加载即复用，否则按案件检材记录先加载父检材，同一条加载链中出现回环则拒绝；父检材只剩离线索引时，
+嵌套检材按自己的已发布索引离线浏览。案件 `EvidenceRef.parent_image_id` 由路径推出，`case_evidence_remove` 先移除
+在其中打开的检材（递归），再移除父检材。CLI `evidence add --nested <地址>` 把地址解析为文件与所在目录后走同一路径。
 
 ### AD1 逻辑镜像
 
@@ -1384,7 +1411,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 
 | 功能 | 前端入口 | 主要命令 / 事件 |
 | --- | --- | --- |
-| 案件与证据 | 主壳、案件管理、文件会话 | `case_*`、`image_load`、`image_unload`、`physical_disks_list`、`image-load-progress` |
+| 案件与证据 | 主壳、案件管理、文件会话、文件列表「作为检材打开」 | `case_*`、`image_load`、`image_nested_path`、`image_unload`、`physical_disks_list`、`image-load-progress` |
 | 镜像信息 | 分区、校验、识别与 RAID | `image_info`、`autodetect_evidence`、`case_evidence_platform_set`（手动指定平台）、`raid_*`、`image_list`（手动重组选择成员）、`autodetect-finished` / `autodetect-failed`、`raid-detect-progress` |
 | 文件浏览与预览 | 文件列表、详情、独立预览窗 | `fs_children*`、`fs_flat_*`、`fs_subtree_empty_dirs`、`fs_docker_prepare`、`win_drive_letters`、`fs_read*`、`fs_media_*`、`fs_preview*`、原类型预览命令 |
 | 索引与快照 | 卷快照、全显、树图和文件查询 | `snapshot_*`、`fs_child_counts`、`snapshot-build-progress`；目录与全显经 `fs_children_page` / `fs_flat_page` 读取卷索引，树图经 `fs_size_tree` 读取卷索引汇总的空间占用树 |

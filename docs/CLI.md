@@ -99,6 +99,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `case link [路径] [--offset <字节>] [--length <字节>]` | 案件或其中文件、目录的 `lovelycarve://` 链接；在桌面端打开链接即定位到该处，`--offset` / `--length` 给出要高亮的字节（长度默认 1） |
 | `case rm <目录>` | 删除案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区；先确认，后台进程运行时拒绝 |
 | `evidence add <检材路径>… [--as 别名] [--wait]` | 打开检材；有案件时登记进案件并在后台建立卷索引 |
+| `evidence add --nested <地址>… [--as 别名] [--wait]` | 不导出，直接把检材内的镜像文件（E01、VMDK、VHD、RAW 等）打开为检材 |
 | `evidence ls` / `evidence show [别名]` | 检材与别名 / 一份检材的格式、大小、分区与采集元数据 |
 | `evidence close <别名>` | 在当前进程中关闭检材（不改动案件），同时关闭由它派生的检材 |
 | `evidence rm <别名>` | 从案件中移除检材及其卷索引、搜索与分析结果；先确认 |
@@ -118,6 +119,8 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 **检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`building` 尚未完成，`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
 
 **链接。** `case link` 输出的链接按案件 uid、检材 ID 与节点 ID 指向位置，不含主机路径，例如 `lovelycarve://open?case=<案件 uid>&evidence=<检材 ID>&node=ntfs:part:0:42&offset=256&length=12`；格式与桌面端行为见使用指南的[链接](USAGE.md#链接)。`--json` 结果另给出 `path`、`nodeId`、`offset` 与 `length`。桌面端打开链接时要打开该案件，案件后台进程运行时先 `case close`。
+
+**检材内的镜像。** `evidence add --nested /<别名>/<卷>/<路径>` 通过父检材的文件系统按需读取其中的镜像文件，不复制到本机；有案件时以 `nested://<父检材 ID>/…` 路径登记，重新打开案件时先打开父检材。E01 等分段、VMDK 区段与差分父盘在同一目录中按文件名查找；直接读取的格式、暂不支持的容器和读取完整性见使用指南的[检材内的镜像](USAGE.md#检材内的镜像)。`evidence rm` 移除父检材时一并移除在其中打开的检材。
 
 案件中原始检材缺失时（`indexOnly: true`），仍可按索引浏览已索引的目录，读取字节的命令明确报错，不会自动启动快照、哈希或平台识别。锁定的案件以 `caseLocked` 拒绝改名、添加或移除检材、手动指定平台以及构建或删除卷索引。案件检材上任务的开始与结局写入案件审计（`task.started` / `task.settled`）。
 

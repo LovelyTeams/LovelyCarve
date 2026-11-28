@@ -78,6 +78,23 @@ pub async fn image_load(
     .await
 }
 
+/// The `nested://` path of a disk image stored as a file inside loaded
+/// evidence. Passed to `image_load`, it opens the image as evidence of its
+/// own, read in place without exporting it; a case records and reopens it
+/// through the parent. `directory_id` names the folder holding the file, where
+/// further segments, extents and parent disks are looked up.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn image_nested_path(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    node_id: crate::core::common::ids::NodeId,
+    directory_id: Option<crate::core::common::ids::NodeId>,
+    name: String,
+) -> Result<String, AppError> {
+    crate::app::workflows::evidence::image_nested_path(state, image_id, node_id, directory_id, name)
+        .await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn image_info(
     state: State<'_, AppState>,

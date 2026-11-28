@@ -72,6 +72,7 @@ pub(crate) async fn remove_image_runtime(
     let (removed_image, children) = {
         let mut images = images.lock().await;
         let removed = images.remove(image_id);
+        // Derived images and images read inside this one depend on its bytes.
         let children = images
             .values()
             .filter(|image| {
@@ -79,6 +80,9 @@ pub(crate) async fn remove_image_runtime(
                     .derived
                     .as_ref()
                     .is_some_and(|derived| derived.parent() == image_id)
+                    || image
+                        .nested_origin()
+                        .is_some_and(|origin| origin.parent_image_id == image_id)
             })
             .map(|image| image.id.clone())
             .collect::<Vec<_>>();

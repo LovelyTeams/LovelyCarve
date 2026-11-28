@@ -9,6 +9,7 @@ pub mod fs_dispatch;
 #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
 pub mod fs_source_location;
 pub mod meta_addr;
+pub mod nested_file;
 pub mod recovery;
 pub mod tree;
 pub mod unalloc;

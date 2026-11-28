@@ -17,6 +17,12 @@ Local modifications:
 - Companion paths use the reader's existing directory confinement policy.
 - seSparse descriptors retain CID/parent metadata and validate extent count
   and capacity against the binary extent.
+- `VmdkFileReader::open_descriptor` opens a text descriptor's flat, sparse and
+  seSparse extents through a caller-supplied `ExtentOpener` (the descriptor
+  filename in, a `Read + Seek` out); `open_path` is that function with the
+  directory-confined path opener. `read_descriptor_text` reads a descriptor
+  from any reader. LovelyCarve uses both to open a VMDK stored inside other
+  evidence, resolving its extents beside it there.
 - `has_layer_data` distinguishes inherited holes from explicit zero grains.
   The application adapter checks parent identity, capacity and cycles, records
   every source file, and propagates short reads as read faults. It rejects

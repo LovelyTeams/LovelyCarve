@@ -6,7 +6,11 @@
       <h2 class="evidence-name" :title="info.path">{{ fileName }}</h2>
       <span class="ui-badge sm mono">{{ formatLabel }}</span>
     </div>
-    <p v-if="info.source_format !== 'assembled'" class="evidence-path">
+    <p v-if="info.nested" class="evidence-path">
+      <span>{{ tr("位于 {0}", { 0: parentName ?? info.nested.parent_image_id }) }}</span>
+      <button class="ui-icon-btn sm" :title="tr('复制路径')" :aria-label="tr('复制路径')" @click="emit('copy', tr('路径'), info.path)"><Copy :size="12" /></button>
+    </p>
+    <p v-else-if="info.source_format !== 'assembled'" class="evidence-path">
       <span class="mono">{{ info.path }}</span>
       <button class="ui-icon-btn sm" :title="tr('复制路径')" :aria-label="tr('复制路径')" @click="emit('copy', tr('路径'), info.path)"><Copy :size="12" /></button>
     </p>
@@ -31,9 +35,9 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
-import { computed } from 'vue';
-import { Archive, Container, Copy, FolderOpen, HardDrive, HardDriveDownload, History, Loader2, LockOpen, Server } from 'lucide-vue-next';
-import type { ImageInfo } from '../../../lib/ipc/image';
+import { computed, ref, watch } from 'vue';
+import { Archive, Container, Copy, FolderOpen, HardDrive, HardDriveDownload, History, Loader2, LockOpen, PackageOpen, Server } from 'lucide-vue-next';
+import { imageInfoById, type ImageInfo } from '../../../lib/ipc/image';
 import { evidenceDisplayName, formatBytes } from '../model/evidenceOverview';
 import AutoDetectBadge from './AutoDetectBadge.vue';
 import { useImageExport } from '../composables/useImageExport';
@@ -43,6 +47,22 @@ const emit = defineEmits<{ copy: [label: string, value: string] }>();
 
 // ── 检材头部 ─────────────────────────────────────────────────────────────
 const fileName = computed(() => evidenceDisplayName(props.info, tr));
+
+/** Display name of the evidence an image read inside other evidence sits in;
+ *  its id stands in while the parent is not loaded. */
+const parentName = ref<string | null>(null);
+watch(() => props.info.nested?.parent_image_id ?? null, async (parent, _previous, onCleanup) => {
+  parentName.value = null;
+  if (!parent) return;
+  let current = true;
+  onCleanup(() => { current = false; });
+  try {
+    const summary = await imageInfoById({ imageId: parent });
+    if (current) parentName.value = evidenceDisplayName(summary, tr);
+  } catch (error) {
+    console.warn('nested evidence parent unavailable', error);
+  }
+}, { immediate: true });
 const LOGICAL_FORMATS = new Set(['folder', 'tar', 'zip', 'sevenz', 'ad1', 'docker', 'android_backup']);
 const canExport = computed(() => !props.info.index_only && !props.info.ios_backup && !LOGICAL_FORMATS.has(props.info.source_format));
 const { startImageExport, jobFor } = useImageExport();
@@ -86,6 +106,7 @@ const formatLabel = computed(() => {
 });
 
 const evidenceIcon = computed(() => {
+  if (props.info?.nested) return PackageOpen;
   switch (props.info?.source_format) {
     case 'folder':
       return FolderOpen;

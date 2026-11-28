@@ -7,7 +7,7 @@ import { registerEncryptedUnlockNavigator, type OpenFileOutcome } from '../../fe
 import type { useFileSession } from '../../features/evidence/api';
 import { registerRaidImageOpener, useRaidOverview, disposeRaidStack } from '../../features/raid/api';
 
-import { flushFileTagWrites } from '../../features/files/api';
+import { flushFileTagWrites, registerNestedEvidenceOpener } from '../../features/files/api';
 import { flushFileDerivedWrites } from '../../features/files/api';
 import { useAutoMount } from '../../features/evidence/api';
 import { useReadonlyMountSupport } from '../../composables/useReadonlyMountSupport';
@@ -63,6 +63,7 @@ export function bindWorkspaceServices(options: {
   const stopRaid = registerRaidImageOpener(path => void onOpenImageFromInfo(path));
   const stopEncryptedUnlock = registerEncryptedVolumeImageUpdater(options.updateImageInfo);
   const stopEncryptedOpener = registerEncryptedVolumeImageOpener(onOpenImageFromInfo);
+  const stopNestedOpener = registerNestedEvidenceOpener(onOpenImageFromInfo);
   const stopUnlock = registerEncryptedUnlockNavigator(() => handleSidebarSelect('dashboard'));
   /** Bundle every per-composable snapshot into one opaque object. The
    *  tab manager treats this as a black box; only this file knows how
@@ -126,7 +127,7 @@ export function bindWorkspaceServices(options: {
   });
   onScopeDispose(() => {
     stopEncryptedUnlock(); stopEncryptedOpener(); disposeEncryptedVolumeUnlockJobs();
-    stopEvidenceContext(); disposeBitlockerMemoryScans(); disposeImageHashJobs(); disposeImageExportJobs(); stopTaskContext(); stopAnalysisContext(); stopCase(); stopOpened(); stopReport(); stopRaid(); stopUnlock(); stopTabs();
+    stopEvidenceContext(); disposeBitlockerMemoryScans(); disposeImageHashJobs(); disposeImageExportJobs(); stopTaskContext(); stopAnalysisContext(); stopCase(); stopOpened(); stopReport(); stopRaid(); stopUnlock(); stopNestedOpener(); stopTabs();
     disposeAnalysisResults(); disposeTaskCenter(); disposeAutoDetect(); disposeCaseSession();
     disposeRaidStack();
     void flushFileTagWrites();

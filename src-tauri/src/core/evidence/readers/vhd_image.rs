@@ -3,11 +3,13 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use anyhow::{ensure, Context};
 
 use crate::core::common::{error::Failure, evidence_path::evidence_path_key};
 use crate::core::evidence::image::SourceFileSnapshot;
+use crate::core::evidence::nested::{NestedContainer, NestedCursor, NestedFile};
 
 const MAX_VHDX_LAYERS: usize = 32;
 
@@ -64,6 +66,33 @@ impl VhdHandle {
             bytes_per_sector: reader.logical_sector_size() as usize,
             reader: Reader::Vhdx(reader),
             file_snapshots,
+        })
+    }
+
+    /// Open a fixed or dynamic VHD stored inside another loaded evidence item.
+    pub fn open_vhd_nested(file: Arc<dyn NestedFile>) -> anyhow::Result<Self> {
+        let name = file.name().to_owned();
+        let reader = vhd::VhdReader::open_reader(Box::new(NestedCursor::new(file)))
+            .with_context(|| format!("failed to open VHD image: {name}"))?;
+        Ok(Self {
+            media_size: reader.virtual_disk_size(),
+            bytes_per_sector: 512,
+            reader: Reader::Vhd(reader),
+            file_snapshots: Vec::new(),
+        })
+    }
+
+    /// Open a VHDX stored inside another loaded evidence item; differencing
+    /// parents are resolved beside it.
+    pub fn open_vhdx_nested(container: &NestedContainer) -> anyhow::Result<Self> {
+        let reader =
+            open_nested_vhdx_layer(container, Arc::clone(&container.file), &mut HashSet::new())
+                .with_context(|| format!("failed to open VHDX image: {}", container.file.name()))?;
+        Ok(Self {
+            media_size: reader.virtual_disk_size(),
+            bytes_per_sector: reader.logical_sector_size() as usize,
+            reader: Reader::Vhdx(reader),
+            file_snapshots: Vec::new(),
         })
     }
 
@@ -144,6 +173,46 @@ fn open_vhdx_layer(
         error => error.into(),
     })
     .with_context(|| format!("open VHDX layer {}", path.display()))
+}
+
+fn open_nested_vhdx_layer(
+    container: &NestedContainer,
+    file: Arc<dyn NestedFile>,
+    visited: &mut HashSet<String>,
+) -> anyhow::Result<vhdx::VhdxReader> {
+    ensure!(
+        visited.len() < MAX_VHDX_LAYERS,
+        Failure::resource_limit(format!(
+            "VHDX parent chain exceeds {MAX_VHDX_LAYERS} layers"
+        ))
+    );
+    ensure!(
+        visited.insert(file.name().to_ascii_lowercase()),
+        Failure::corrupt("VHDX parent chain contains a cycle")
+    );
+    let name = file.name().to_owned();
+    let backing = vhdx::Backing::Reader {
+        len: file.len(),
+        inner: std::sync::Mutex::new(Box::new(NestedCursor::new(file))),
+    };
+    vhdx::VhdxReader::from_backing_resolving_parent(backing, |relative| {
+        let relative = relative
+            .context(Failure::unsupported(
+                "VHDX parent requires a relative_path locator",
+            ))
+            .and_then(|relative| container.companion(relative))
+            .and_then(|parent| open_nested_vhdx_layer(container, parent, visited));
+        relative.map_err(|error| vhdx::VhdxError::ParentResolution(error.into_boxed_dyn_error()))
+    })
+    .map_err(|error| match error {
+        vhdx::VhdxError::ParentResolution(source) => anyhow::Error::from_boxed(source),
+        vhdx::VhdxError::ParentIdMismatch | vhdx::VhdxError::ParentGeometryMismatch => {
+            anyhow::Error::new(error)
+                .context(Failure::corrupt("VHDX parent does not match the child"))
+        }
+        error => error.into(),
+    })
+    .with_context(|| format!("open VHDX layer {name}"))
 }
 
 fn resolve_vhdx_parent(

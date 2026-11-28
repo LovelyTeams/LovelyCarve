@@ -44,15 +44,15 @@
               </div>
               <div v-if="evidence.length" class="ev-list">
                 <div v-for="group in evidenceModel.groups" :key="group.parent.image_id" class="ev-group">
-                  <CaseEvidenceRow :evidence="group.parent" :current="group.parent.image_id === imageId" :raid-level="group.level" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
+                  <CaseEvidenceRow :evidence="group.parent" :current="group.parent.image_id === imageId" :raid-level="group.level" :parent-name="parentNameOf(group.parent)" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
                   <details v-disclosure-motion v-if="group.members.length" class="member-fold">
                     <summary><ChevronRight :size="13" /> {{ tr("成员镜像 ·") }} {{ group.members.length }}</summary>
                     <div class="member-list">
-                      <CaseEvidenceRow v-for="member in group.members" :key="member.image_id" :evidence="member" :current="member.image_id === imageId" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
+                      <CaseEvidenceRow v-for="member in group.members" :key="member.image_id" :evidence="member" :current="member.image_id === imageId" :parent-name="parentNameOf(member)" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
                     </div>
                   </details>
                 </div>
-                <CaseEvidenceRow v-for="item in evidenceModel.standalone" :key="item.image_id" :evidence="item" :current="item.image_id === imageId" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
+                <CaseEvidenceRow v-for="item in evidenceModel.standalone" :key="item.image_id" :evidence="item" :current="item.image_id === imageId" :parent-name="parentNameOf(item)" :busy="actionBusy" :locked="activeCase.locked" @open="onOpenEvidence" @remove="onRemoveEvidence" />
               </div>
               <div v-else class="ui-empty evidence-empty">
                 <span class="ui-empty-icon"><HardDrive :size="24" /></span>
@@ -200,6 +200,29 @@ function baseName(path: string): string {
 
 /** Evidence images recorded in the active case. */
 const evidence = computed<EvidenceRef[]>(() => activeCase.value?.evidence ?? []);
+
+/** File name of the evidence an image read inside other evidence sits in. */
+function parentNameOf(ev: EvidenceRef): string | undefined {
+  if (!ev.parent_image_id) return undefined;
+  const parent = evidence.value.find(item => item.image_id === ev.parent_image_id);
+  return parent ? baseName(parent.path) : ev.parent_image_id;
+}
+
+/** Evidence opened inside `ev`, and inside those, which leave the case with it. */
+function nestedDescendants(ev: EvidenceRef): EvidenceRef[] {
+  const found: EvidenceRef[] = [];
+  const parents = [ev.image_id];
+  while (parents.length > 0) {
+    const parent = parents.pop();
+    for (const item of evidence.value) {
+      if (item.parent_image_id === parent && !found.includes(item)) {
+        found.push(item);
+        parents.push(item.image_id);
+      }
+    }
+  }
+  return found;
+}
 
 // Shared session RAID detection — used only to group the evidence list (an
 // assembled array's member disks nest under the assembled image). No detection
@@ -463,10 +486,14 @@ function onOpenEvidence(ev: EvidenceRef) {
 async function onRemoveEvidence(ev: EvidenceRef) {
   if (actionBusy.value || activeCase.value?.locked) return;
   const caseDirectory = activeCase.value?.dir;
-  if (!skipCaseEvidenceRemoveConfirm.value) {
+  // Images opened inside this evidence leave the case with it; always say so.
+  const nested = nestedDescendants(ev);
+  if (!skipCaseEvidenceRemoveConfirm.value || nested.length > 0) {
     const result = await confirmWithResult({
       title: tr("从案件移除检材"),
-      message: tr("确定从案件移除「{0}」吗？该检材在案件内的快照会一并删除，已打开的检材标签页也会关闭。原始检材不受影响。", { 0: baseName(ev.path) }),
+      message: nested.length > 0
+        ? tr("确定从案件移除「{0}」及在其中打开的 {1} 个检材吗？这些检材在案件内的快照会一并删除，已打开的检材标签页也会关闭。原始检材不受影响。", { 0: baseName(ev.path), 1: nested.length })
+        : tr("确定从案件移除「{0}」吗？该检材在案件内的快照会一并删除，已打开的检材标签页也会关闭。原始检材不受影响。", { 0: baseName(ev.path) }),
       confirmText: tr("移除"),
       danger: true,
       checkbox: {
@@ -481,8 +508,8 @@ async function onRemoveEvidence(ev: EvidenceRef) {
   operationError.value = '';
   try {
     await removeEvidence(ev.image_id);
-    // Close the image's tab (if open) now that it's no longer case evidence.
-    emit('evidence-removed', ev.path);
+    // Close the tabs (if open) of everything that is no longer case evidence.
+    for (const removed of [...nested, ev]) emit('evidence-removed', removed.path);
   } catch (err) {
     operationError.value = tr("移除检材失败：{0}。请重试。", { 0: err });
   } finally {

@@ -119,7 +119,7 @@ pub async fn physical_disks_list() -> Result<Vec<PhysicalDisk>, AppError> {
 
 mod indexed;
 mod load;
-pub(crate) use load::image_load;
+pub(crate) use load::{image_load, image_nested_path};
 
 mod unload;
 pub(crate) use unload::{image_unload, remove_image_runtime};

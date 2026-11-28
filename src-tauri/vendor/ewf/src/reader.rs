@@ -220,8 +220,8 @@ pub(crate) fn validate_and_reorder_segments<T>(
 /// section (Done/Next) sits at the very end of the file with `data_size = 0`.
 /// Each descriptor's `previous_offset` is the absolute file offset of the
 /// preceding descriptor; the first section has `previous_offset = 0`.
-fn collect_ewf2_descriptors(
-    file: &mut File,
+fn collect_ewf2_descriptors<R: Read + Seek>(
+    file: &mut R,
     file_len: u64,
 ) -> Result<Vec<ewf2::Ewf2SectionDescriptor>> {
     const DS: u64 = ewf2::SECTION_DESCRIPTOR_SIZE as u64;
@@ -374,12 +374,13 @@ impl EwfReader {
         Self::open_v1(sources, cache_size, None)
     }
 
-    /// Open an EWF v1 image from explicit [`SegmentSource`]s with an EAGER chunk
+    /// Open an EWF image from explicit [`SegmentSource`]s with an EAGER chunk
     /// table. Each source may be a loose file, an in-archive sub-range, or an
     /// in-RAM buffer — sources are ordered by their parsed EWF segment number.
     ///
-    /// EWF v2 (Ex01/Lx01) sources are not supported here (the v2 path is
-    /// File/path-only for now); a v2 signature is rejected with a clear error.
+    /// EWF v1 sources are rejected with a clear error when the first source
+    /// carries a v2 signature; use [`open_sources_lazy`](Self::open_sources_lazy)
+    /// to open either version.
     pub fn open_from_sources(sources: Vec<SegmentSource>) -> Result<Self> {
         Self::open_v1(sources, DEFAULT_LRU_SIZE, None)
     }
@@ -388,6 +389,26 @@ impl EwfReader {
     /// chunk table. The source-backed counterpart to [`open_lazy`](Self::open_lazy).
     pub fn open_lazy_from_sources(sources: Vec<SegmentSource>) -> Result<Self> {
         Self::open_v1(sources, DEFAULT_LRU_SIZE, Some(DEFAULT_SECTION_CACHE))
+    }
+
+    /// Open EWF v1 or v2 from explicit [`SegmentSource`]s, the source-backed
+    /// counterpart to [`open_segments_lazy`](Self::open_segments_lazy): v1 uses
+    /// the lazy chunk table, v2 its eager table.
+    pub fn open_sources_lazy(
+        sources: Vec<SegmentSource>,
+        cache_size: usize,
+        section_cache: usize,
+    ) -> Result<Self> {
+        let first = sources
+            .first()
+            .ok_or_else(|| EwfError::NoSegments("empty source list".into()))?;
+        let mut sig = [0u8; 8];
+        if first.read_at(&mut sig, 0)? == sig.len()
+            && (sig == ewf2::EVF2_SIGNATURE || sig == ewf2::LEF2_SIGNATURE)
+        {
+            return Self::open_v2(sources, cache_size);
+        }
+        Self::open_v1(sources, cache_size, Some(section_cache))
     }
 
     /// Unified EWF v1 open over [`SegmentSource`] backings.
@@ -406,13 +427,13 @@ impl EwfReader {
             return Err(EwfError::NoSegments("empty source list".into()));
         }
 
-        // Reject an EWF2 source: the v2 path is path/File-only for now.
+        // Reject an EWF2 source: the v1 parser cannot walk its section list.
         {
             let mut sig = [0u8; 8];
             sources[0].read_at(&mut sig, 0)?;
             if sig == ewf2::EVF2_SIGNATURE || sig == ewf2::LEF2_SIGNATURE {
                 return Err(EwfError::Parse(
-                    "EWF2 (Ex01/Lx01) is not supported via SegmentSource; use open(path)".into(),
+                    "EWF2 (Ex01/Lx01) sources open through open_sources_lazy".into(),
                 ));
             }
         }
@@ -738,18 +759,29 @@ impl EwfReader {
         Self::open_v1(sources, cache_size, Some(section_cache))
     }
 
-    /// Open EWF2 (Ex01/Lx01) segments.
+    /// Open EWF2 (Ex01/Lx01) segment files.
     fn open_segments_v2(paths: &[PathBuf], cache_size: usize) -> Result<Self> {
-        // Open all segment files and parse v2 headers
-        let mut segments = Vec::with_capacity(paths.len());
-        let mut v2_headers = Vec::with_capacity(paths.len());
-        for path in paths {
-            let mut f = File::open(path)?;
+        let sources = paths
+            .iter()
+            .map(|path| {
+                File::open(path)
+                    .map(SegmentSource::File)
+                    .map_err(EwfError::from)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Self::open_v2(sources, cache_size)
+    }
+
+    /// Open EWF2 (Ex01/Lx01) segments from any [`SegmentSource`] backing.
+    fn open_v2(sources: Vec<SegmentSource>, cache_size: usize) -> Result<Self> {
+        // Parse each source's v2 file header.
+        let mut v2_headers = Vec::with_capacity(sources.len());
+        for source in &sources {
             let mut hdr_buf = [0u8; ewf2::FILE_HEADER_SIZE];
-            f.read_exact(&mut hdr_buf)?;
+            SegmentCursor::new(source).read_exact(&mut hdr_buf)?;
             v2_headers.push(ewf2::Ewf2FileHeader::parse(&hdr_buf)?);
-            segments.push(f);
         }
+        let segments = sources;
 
         let compression_method = v2_headers
             .first()
@@ -764,7 +796,7 @@ impl EwfReader {
                 "inconsistent EWF2 segment set or compression methods".into(),
             ));
         }
-        let mut ordered_segments = validate_and_reorder_segments(
+        let ordered_segments = validate_and_reorder_segments(
             segments,
             v2_headers.iter().map(|h| h.segment_number).collect(),
         )?;
@@ -778,7 +810,9 @@ impl EwfReader {
         let acquisition_errors: Vec<AcquisitionError> = Vec::new();
         metadata.compression = Some(format!("{compression_method:?}"));
 
-        for (seg_idx, file) in ordered_segments.iter_mut().enumerate() {
+        for (seg_idx, source) in ordered_segments.iter().enumerate() {
+            let mut cursor = SegmentCursor::new(source);
+            let file = &mut cursor;
             let file_len = file.seek(SeekFrom::End(0))?;
 
             // EWF2 uses a backward-linked list: each section is [data][descriptor].
@@ -965,17 +999,10 @@ impl EwfReader {
             std::num::NonZeroUsize::new(cache_size).unwrap_or(std::num::NonZeroUsize::MIN),
         ));
 
-        // The v2 reader walks raw `File`s; wrap them as `SegmentSource::File` for
-        // the unified data path. (v2 is File-only for now.)
-        let segments = ordered_segments
-            .into_iter()
-            .map(SegmentSource::File)
-            .collect();
-
         Ok(Self {
             compression_method,
             is_v2: true,
-            segments,
+            segments: ordered_segments,
             chunks: ChunkTable::Eager(chunks),
             chunk_size,
             total_size,

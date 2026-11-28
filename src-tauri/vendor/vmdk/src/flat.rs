@@ -1,11 +1,12 @@
 //! Multi-extent flat VMDK reader: concatenates one or more raw extent files
 //! into a single `Read + Seek` virtual sector stream.
 
-use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::Path;
 
 use crate::descriptor::ExtentEntry;
+use crate::{ExtentOpener, ReadSeek};
 
 pub(crate) struct MultiExtentReader {
     extents: Vec<FlatExtent>,
@@ -21,11 +22,21 @@ struct FlatExtent {
     /// Byte offset in the extent file where this extent's data begins.
     file_offset: u64,
     /// `None` for a ZERO extent (no backing file — reads as zeros).
-    file: Option<BufReader<File>>,
+    file: Option<Box<dyn ReadSeek + Send>>,
 }
 
 impl MultiExtentReader {
+    #[cfg(test)]
     pub(crate) fn open(base_dir: &Path, extents: &[ExtentEntry]) -> io::Result<Self> {
+        Self::open_with(extents, &mut crate::path_extent_opener(base_dir))
+    }
+
+    /// Open every backing extent through `open`, which receives the
+    /// descriptor's filename.
+    pub(crate) fn open_with(
+        extents: &[ExtentEntry],
+        open: &mut ExtentOpener<'_>,
+    ) -> io::Result<Self> {
         let mut flat = Vec::with_capacity(extents.len());
         let mut virt = 0u64;
         for ext in extents {
@@ -44,10 +55,7 @@ impl MultiExtentReader {
             let file = if ext.is_zero {
                 None
             } else {
-                let path = crate::descriptor::resolve_extent_path(base_dir, ext.filename.as_ref())?;
-                Some(BufReader::new(File::open(&path).map_err(|e| {
-                    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-                })?))
+                Some(open(ext.filename.as_ref())?)
             };
             flat.push(FlatExtent {
                 byte_start: virt,
@@ -171,6 +179,23 @@ mod tests {
             is_zero: false,
         };
         assert!(MultiExtentReader::open(dir.path(), &[ext]).is_err());
+    }
+
+    #[test]
+    fn descriptor_extents_open_through_the_caller_opener() {
+        let text = "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\nRW 2 FLAT \"disk-flat.vmdk\" 1\n";
+        let extent = [vec![1u8; 512], vec![3u8; 512], vec![9u8; 512]].concat();
+        let mut requested = Vec::new();
+        let mut reader = crate::VmdkFileReader::open_descriptor(text, &mut |name: &str| {
+            requested.push(name.to_owned());
+            Ok(Box::new(std::io::Cursor::new(extent.clone())) as Box<dyn ReadSeek + Send>)
+        })
+        .unwrap();
+        assert_eq!(requested, ["disk-flat.vmdk"]);
+        assert_eq!(reader.virtual_disk_size(), 1024);
+        let mut bytes = vec![0u8; 1024];
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, extent[512..]);
     }
 
     #[test]

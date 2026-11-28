@@ -11,6 +11,11 @@ Local changes:
 - Read EWF2 case_data `at` (acquiry_date) and `tt` (system_date), matching
   libewf_case_data.c; keep the upstream synthetic `ad` / `sd` aliases.
 - Export segment discovery and explicit-path lazy opening for source snapshots.
+- Open EWF2 segment sets from any `SegmentSource` (not only files) and add
+  `open_sources_lazy`, which picks the v1 lazy table or the v2 parser by the
+  first segment's signature, so a segment set stored inside other evidence
+  reads in place. `tests/segment_source_identity.rs` compares both versions
+  against opening the same files by path.
 - Escape parent paths, support uppercase Ex01 extensions and signature-only names.
 - Preserve sector geometry, media type, compression, model/serial, and UTF-16 header2.
 - Decode EWF2 bzip2 and pattern-fill chunks; retain its per-chunk checksum flags

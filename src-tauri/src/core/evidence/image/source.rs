@@ -144,6 +144,18 @@ pub(super) enum ImageSource {
         source: Arc<dyn SectorSource + Send + Sync>,
         size_bytes: u64,
     },
+    /// RAW bytes of a file inside another loaded evidence item, read in place;
+    /// a split RAW family reads its members back to back. A read that the
+    /// parent can only answer with synthesized bytes fails, and the tolerant
+    /// fill records the span in this image's address space.
+    NestedRaw {
+        file: Arc<dyn crate::core::evidence::nested::NestedFile>,
+    },
+    /// QCOW image read in place from a file inside another loaded evidence item.
+    NestedQcow2 {
+        reader: qcow2::Qcow2<crate::core::evidence::nested::NestedReadAt>,
+        size_bytes: u64,
+    },
 }
 
 impl std::fmt::Debug for ImageSource {
@@ -275,6 +287,15 @@ impl std::fmt::Debug for ImageSource {
                 .debug_struct("Ldplayer")
                 .field("size_bytes", size_bytes)
                 .finish(),
+            Self::NestedRaw { file } => f
+                .debug_struct("NestedRaw")
+                .field("name", &file.name())
+                .field("size_bytes", &file.len())
+                .finish(),
+            Self::NestedQcow2 { size_bytes, .. } => f
+                .debug_struct("NestedQcow2")
+                .field("size_bytes", size_bytes)
+                .finish(),
         }
     }
 }
@@ -302,6 +323,8 @@ impl ImageSource {
             Self::Block { .. } => ImageFormat::PhysicalDisk,
             Self::Folder { .. } => ImageFormat::Folder,
             Self::Ldplayer { .. } => ImageFormat::Ldplayer,
+            Self::NestedRaw { .. } => ImageFormat::Raw,
+            Self::NestedQcow2 { .. } => ImageFormat::Qcow2,
         }
     }
 
@@ -328,6 +351,8 @@ impl ImageSource {
             Self::Block { size_bytes, .. } => *size_bytes,
             Self::Folder { size_bytes, .. } => *size_bytes,
             Self::Ldplayer { size_bytes, .. } => *size_bytes,
+            Self::NestedRaw { file } => file.len(),
+            Self::NestedQcow2 { size_bytes, .. } => *size_bytes,
         }
     }
 
@@ -342,7 +367,10 @@ impl ImageSource {
             | Self::Phdi { .. }
             | Self::Vdi { .. }
             | Self::VhdFamily { .. }
-            | Self::Pmfx { .. } => true,
+            | Self::Pmfx { .. }
+            // Every miss is a filesystem read inside the parent evidence.
+            | Self::NestedRaw { .. }
+            | Self::NestedQcow2 { .. } => true,
             Self::Indexed { .. }
             | Self::Raw { .. }
             | Self::SplitRaw { .. }
@@ -508,6 +536,15 @@ impl ImageSource {
                 Ok((available, Vec::new()))
             }
             Self::Ad1 { image } => Ok((image.read_outer(start, dst), Vec::new())),
+            Self::NestedRaw { file } => {
+                Ok(tolerant_fill(start, dst, |off, dst| file.read_at(off, dst)))
+            }
+            Self::NestedQcow2 { reader, .. } => {
+                let filled = reader
+                    .read_at(start, dst)
+                    .with_context(|| format!("failed to read QCOW2 at offset {start}"))?;
+                Ok((filled, Vec::new()))
+            }
             Self::Assembled { .. }
             | Self::Ldplayer { .. }
             | Self::Block { .. }
@@ -673,6 +710,21 @@ impl ImageSource {
                 buf.truncate(copied);
                 Ok((buf, Vec::new()))
             }
+            Self::NestedRaw { file } => {
+                let mut buf = vec![0u8; available];
+                let (filled, faults) =
+                    tolerant_fill(start, &mut buf, |off, dst| file.read_at(off, dst));
+                buf.truncate(filled);
+                Ok((buf, faults))
+            }
+            Self::NestedQcow2 { reader, .. } => {
+                let mut buf = vec![0u8; available];
+                let filled = reader
+                    .read_at(start, &mut buf)
+                    .with_context(|| format!("failed to read QCOW2 at offset {start}"))?;
+                buf.truncate(filled);
+                Ok((buf, Vec::new()))
+            }
             Self::Block {
                 reader,
                 size_bytes,
@@ -726,7 +778,13 @@ pub(super) fn source_file_meta(
     source: &ImageSource,
 ) -> (Option<u64>, Option<i64>, Option<i64>) {
     match source {
-        ImageSource::Indexed { .. } | ImageSource::Block { .. } | ImageSource::Assembled { .. } => {
+        ImageSource::Indexed { .. }
+        | ImageSource::Block { .. }
+        | ImageSource::Assembled { .. }
+        | ImageSource::NestedRaw { .. }
+        | ImageSource::NestedQcow2 { .. } => (None, None, None),
+        // Nested containers name a `nested://` locator, not a host file.
+        _ if crate::core::evidence::nested::NestedOrigin::is_locator(&path.to_string_lossy()) => {
             (None, None, None)
         }
         _ => {

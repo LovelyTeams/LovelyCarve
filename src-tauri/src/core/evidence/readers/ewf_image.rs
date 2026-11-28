@@ -91,6 +91,34 @@ impl EwfHandle {
         // uses the upstream eager table, with the same positioned-read API.
         let reader = ewf::EwfReader::open_segments_lazy(&paths, 128, 8)
             .context("open EWF with ewf-forensic reader")?;
+        Self::from_reader(
+            reader,
+            paths.len(),
+            segments_on_disk_bytes,
+            segment_file_snapshots,
+        )
+    }
+
+    /// Open segments that are not host files — the segment set of an image
+    /// stored inside other evidence — with the same chunk-table bounds.
+    pub fn open_sources(segments: Vec<ewf::SegmentSource>) -> anyhow::Result<Self> {
+        let segment_count = segments.len();
+        let segments_on_disk_bytes = segments.iter().try_fold(0u64, |total, segment| {
+            total
+                .checked_add(segment.len())
+                .context(Failure::corrupt("EWF segment sizes overflow"))
+        })?;
+        let reader = ewf::EwfReader::open_sources_lazy(segments, 128, 8)
+            .context("open EWF with ewf-forensic reader")?;
+        Self::from_reader(reader, segment_count, segments_on_disk_bytes, Vec::new())
+    }
+
+    fn from_reader(
+        reader: ewf::EwfReader,
+        segment_count: usize,
+        segments_on_disk_bytes: u64,
+        segment_file_snapshots: Vec<EwfSegmentFileSnapshot>,
+    ) -> anyhow::Result<Self> {
         let sector_size = reader.bytes_per_sector();
         anyhow::ensure!(
             (128..=65536).contains(&sector_size) && sector_size.is_power_of_two(),
@@ -141,7 +169,7 @@ impl EwfHandle {
             }),
             compression: metadata.compression.clone(),
             segment_count: Some(
-                u32::try_from(paths.len())
+                u32::try_from(segment_count)
                     .context(Failure::resource_limit("too many EWF segments"))?,
             ),
         };

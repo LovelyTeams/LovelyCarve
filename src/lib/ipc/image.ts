@@ -1,7 +1,7 @@
 import { invokeCmd } from './client';
 import type { EncryptionScheme } from './encrypted';
 import { type HashAlgo } from './fs/derived';
-import type { ImageId } from './ids';
+import type { ImageId, NodeId } from './ids';
 // Wire types for a loaded evidence image, shared by the image-load, RAID and
 // encrypted-volume commands. They live in the IPC layer so domain modules do
 // not import from composables; consumers use this transport model directly.
@@ -65,6 +65,14 @@ export interface ShadowCopyOrigin {
   created_unix_ms: number | null;
 }
 
+/** 检材内直接打开的镜像的来源（`ImageInfo.nested`）：父检材、文件节点与所在目录。 */
+export interface NestedOrigin {
+  parent_image_id: ImageId;
+  node_id: NodeId;
+  directory_id: NodeId | null;
+  name: string;
+}
+
 /** A source partition the session reads through its unlocked plaintext view. */
 export interface UnlockedPartition {
   id: number;
@@ -96,6 +104,8 @@ export interface ImageInfo {
   shadow_copy?: ShadowCopyOrigin | null;
   ios_backup?: IosBackupInfo | null;
   optical_disc?: CueInfo | null;
+  /** 检材内直接打开的镜像的来源；其他镜像为 null 或缺省。 */
+  nested?: NestedOrigin | null;
 }
 
 /** CUE file positions are physical bytes; indexes are relative to each FILE. */
@@ -194,6 +204,18 @@ export function imageLoad(args: ImageLoadArgs): Promise<LoadedImageSummary> {
 
 export function imageUnload(args: { imageId: ImageId }): Promise<void> {
   return invokeCmd<void>('image_unload', args);
+}
+
+/** The `nested://` path that opens a disk image stored as a file of loaded
+ *  evidence, read in place without exporting it. Load it like any evidence
+ *  path; `directoryId` is the folder where further segments and extents are found. */
+export function imageNestedPath(args: {
+  imageId: ImageId;
+  nodeId: NodeId;
+  directoryId: NodeId | null;
+  name: string;
+}): Promise<string> {
+  return invokeCmd<string>('image_nested_path', args);
 }
 
 /** One attached physical disk, mirroring the Rust `core::physical_disk::PhysicalDisk`

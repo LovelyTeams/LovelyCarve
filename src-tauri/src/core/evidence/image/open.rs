@@ -337,6 +337,8 @@ impl DiskImage {
                         | ImageSource::Qcow2 { .. }
                         | ImageSource::Assembled { .. }
                         | ImageSource::Ldplayer { .. }
+                        | ImageSource::NestedRaw { .. }
+                        | ImageSource::NestedQcow2 { .. }
                 );
                 if sector_size == 512
                     && can_infer_geometry
@@ -501,6 +503,7 @@ impl DiskImage {
             ewf_acquiry,
             physical_drive_serial,
             derived: None,
+            nested: None,
         })
     }
 
@@ -552,6 +555,7 @@ impl DiskImage {
             ewf_acquiry: None,
             physical_drive_serial: None,
             derived: None,
+            nested: None,
         })
     }
 
@@ -622,6 +626,7 @@ impl DiskImage {
             ewf_acquiry: None,
             physical_drive_serial: None,
             derived: None,
+            nested: None,
         }
     }
 }

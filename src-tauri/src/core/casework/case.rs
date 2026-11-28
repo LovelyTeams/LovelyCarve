@@ -452,6 +452,7 @@ pub(crate) mod test_support {
             platform: None,
             manual_platform: None,
             evidence_type: None,
+            parent_image_id: None,
         })
         .expect("register evidence");
         case

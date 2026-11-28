@@ -454,6 +454,21 @@ pub async fn case_evidence_remove(
     state: State<'_, AppState>,
     image_id: ImageId,
 ) -> Result<CaseInfo, AppError> {
+    // Images read inside this evidence cannot open without it: they leave the
+    // case first (and their own nested images before them).
+    let nested_children: Vec<ImageId> = {
+        let guard = state.active_case.lock().await;
+        guard.as_ref().map_or_else(Vec::new, |case| {
+            case.evidence_refs()
+                .into_iter()
+                .filter(|evidence| evidence.parent_image_id.as_deref() == Some(image_id.as_str()))
+                .map(|evidence| ImageId::new(evidence.image_id))
+                .collect()
+        })
+    };
+    for child in nested_children {
+        Box::pin(case_evidence_remove(state, child)).await?;
+    }
     {
         let mut removed = state.removed_case_evidence.lock().await;
         removed.insert(image_id.clone());

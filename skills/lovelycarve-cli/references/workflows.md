@@ -57,6 +57,12 @@ lovelycarve-cli -C "<case-dir>" index ls
 
 Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable.
 
+A disk image stored inside evidence (an E01 on another image's NTFS volume, a VM's VMDK) opens as evidence of its own without exporting it: give its address to `--nested`. Its other segments, extents and parent disks must sit in the same directory; ZIP, 7z, TAR and AD1 files inside evidence are refused and need `export` first:
+
+```text
+lovelycarve-cli -C "<case-dir>" evidence add --nested /nas/part:2/Cases/inner.E01 --as inner --wait
+```
+
 To reuse the user's existing case, open it instead of creating another:
 
 ```text

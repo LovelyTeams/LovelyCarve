@@ -3,13 +3,14 @@
 //! Each SPARSE extent is an independent binary VMDK file with its own
 //! `SparseExtentHeader`, grain directory, and grain tables.
 
-use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::Path;
 
 use crate::cowd::{self, COWD_GTES_PER_GT};
 use crate::descriptor::SparseEntry;
 use crate::header::{SparseExtentHeader, SECTOR_SIZE};
+use crate::{ExtentOpener, ReadSeek};
 
 struct SparseChunk {
     byte_start: u64,
@@ -17,7 +18,7 @@ struct SparseChunk {
     grain_dir: Vec<u32>,
     grain_size_bytes: u64,
     num_gtes_per_gt: u64,
-    file: BufReader<File>,
+    file: Box<dyn ReadSeek + Send>,
 }
 
 pub(crate) struct MultiSparseReader {
@@ -27,13 +28,22 @@ pub(crate) struct MultiSparseReader {
 }
 
 impl MultiSparseReader {
+    #[cfg(test)]
     pub(crate) fn open(dir: &Path, entries: &[SparseEntry]) -> io::Result<Self> {
+        Self::open_with(entries, &mut crate::path_extent_opener(dir))
+    }
+
+    /// Open every sparse extent through `open`, which receives the
+    /// descriptor's filename.
+    pub(crate) fn open_with(
+        entries: &[SparseEntry],
+        open: &mut ExtentOpener<'_>,
+    ) -> io::Result<Self> {
         let mut chunks = Vec::with_capacity(entries.len());
         let mut byte_offset = 0u64;
 
         for entry in entries {
-            let path = crate::descriptor::resolve_extent_path(dir, entry.filename.as_ref())?;
-            let mut file = BufReader::new(File::open(&path)?);
+            let mut file = open(entry.filename.as_ref())?;
 
             let mut hdr_bytes = [0u8; 512];
             file.read_exact(&mut hdr_bytes)?;

@@ -373,6 +373,7 @@ fn forward(
             command: Some(cmd::evidence::EvidenceCommand::Add(
                 cmd::evidence::AddArgs {
                     paths: globals.images.clone(),
+                    nested: Vec::new(),
                     alias: None,
                     raw_read_mode: None,
                     qcow_password: None,

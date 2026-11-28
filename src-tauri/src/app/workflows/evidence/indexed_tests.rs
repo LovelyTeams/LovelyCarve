@@ -148,6 +148,7 @@ fn fixture(directory: &std::path::Path) -> anyhow::Result<(EvidenceRef, VolumeRe
         platform: None,
         manual_platform: None,
         evidence_type: None,
+        parent_image_id: None,
     };
     Ok((evidence, record, path))
 }

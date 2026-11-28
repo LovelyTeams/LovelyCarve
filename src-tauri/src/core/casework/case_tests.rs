@@ -22,6 +22,7 @@ fn evidence(image_id: &str, path: &str) -> EvidenceRef {
         platform: None,
         manual_platform: None,
         evidence_type: None,
+        parent_image_id: None,
     }
 }
 

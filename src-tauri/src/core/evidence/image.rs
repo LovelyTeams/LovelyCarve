@@ -23,6 +23,7 @@ use sha2::{Digest as _, Sha256};
 use crate::core::common::ids::ImageId;
 use crate::core::evidence::crypto::bde_image::VolumeByteReader;
 use crate::core::evidence::crypto::credential::EncryptionScheme;
+use crate::core::evidence::nested::NestedOrigin;
 use crate::core::evidence::partitions::{self, SectorSource, TableScheme};
 use crate::core::evidence::physical_disk;
 use crate::core::evidence::readers::ad1_image::{self, Ad1Image};
@@ -63,10 +64,24 @@ impl DerivedImage {
     }
 }
 
+/// Provenance of an image read in place from a file inside another loaded
+/// evidence item (see [`crate::core::evidence::nested`]). Unlike a
+/// [`DerivedImage`] it is case evidence of its own, but it is still unloaded
+/// together with its parent.
+#[derive(Debug, Clone)]
+pub(crate) struct NestedImage {
+    pub(crate) origin: NestedOrigin,
+    /// Source files of the parent observed when this image opened: its bytes
+    /// are read from them, so their stability covers this image too.
+    pub(super) parent_sources: Vec<SourceFileSnapshot>,
+}
+
 #[derive(Debug)]
 pub struct DiskImage {
     /// Set for a session-only image derived from another loaded image.
     pub derived: Option<DerivedImage>,
+    /// Set for an image read in place from a file of another loaded image.
+    pub(crate) nested: Option<NestedImage>,
     pub id: ImageId,
     pub path: PathBuf,
     source: ImageSource,
@@ -199,6 +214,9 @@ pub struct ImageInfo {
     /// iTunes/Finder backup metadata, including whether its logical view is locked.
     #[serde(default)]
     pub ios_backup: Option<crate::core::evidence::readers::folder_image::IosBackupInfo>,
+    /// The parent evidence and file an image read inside other evidence comes from.
+    #[serde(default)]
+    pub nested: Option<NestedOrigin>,
 }
 
 /// A source partition the session reads through an unlocked plaintext view.
@@ -360,6 +378,8 @@ mod detect;
 use detect::*;
 
 mod open;
+
+mod nested_open;
 
 mod forced_raw;
 mod read;

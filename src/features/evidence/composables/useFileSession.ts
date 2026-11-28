@@ -234,7 +234,8 @@ export function useFileSession() {
       // evidence-controlled mdadm set_name, which may end in `.pcap` etc.
       const isAssembled = filePath.startsWith('assembled://')
         || filePath.startsWith('decrypted://')
-        || filePath.startsWith('vss://');
+        || filePath.startsWith('vss://')
+        || filePath.startsWith('nested://');
 
       isEvidenceMode.value = false;
 

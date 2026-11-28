@@ -201,8 +201,8 @@ fn sources_are_reordered_by_segment_number() {
 
 #[test]
 fn ewf2_source_is_rejected_cleanly() {
-    // An Ex01 (EWF2) image fed as a SegmentSource must fail loud, not silently
-    // misparse — the v2 path is path/File-only for now.
+    // An Ex01 (EWF2) image fed to the v1-only constructor must fail loud, not
+    // silently misparse.
     let path = format!("{DATA_DIR}/zeros_128s.Ex01");
     if !Path::new(&path).exists() {
         eprintln!("skip: zeros_128s.Ex01 absent");
@@ -211,4 +211,38 @@ fn ewf2_source_is_rejected_cleanly() {
     let bytes = std::fs::read(&path).unwrap();
     let err = EwfReader::open_from_sources(vec![SegmentSource::from_bytes(bytes)]);
     assert!(err.is_err(), "EWF2 source must be rejected, not misparsed");
+}
+
+#[test]
+fn version_detecting_source_open_matches_open_from_path() {
+    // `open_sources_lazy` routes v1 to the lazy table and v2 to its eager parser;
+    // both must read the same bytes as opening the files by path.
+    for name in [
+        "zeros_128s.Ex01",
+        "zeros_128s_compressed.Ex01",
+        "nps-2010-emails.E01",
+        "multiseg_v1.E01",
+    ] {
+        let path = format!("{DATA_DIR}/{name}");
+        if !Path::new(&path).exists() {
+            eprintln!("skip {name}: corpus image absent");
+            continue;
+        }
+        let reference = EwfReader::open(&path).expect("open(path) oracle");
+        let paths = if name.ends_with(".Ex01") {
+            vec![std::path::PathBuf::from(&path)]
+        } else {
+            segment_paths(&path)
+        };
+        let (_keepalive, sources) = sub_sources(&paths);
+        let reader = EwfReader::open_sources_lazy(sources, 128, 8).expect("open_sources_lazy");
+        assert_eq!(reader.is_v2(), name.ends_with(".Ex01"), "{name}");
+        assert_eq!(reader.is_lazy(), !reader.is_v2(), "{name}");
+        assert_eq!(
+            reader.stored_hashes().md5,
+            reference.stored_hashes().md5,
+            "{name}"
+        );
+        assert_identical(&reference, &reader, name);
+    }
 }

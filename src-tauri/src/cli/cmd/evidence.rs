@@ -5,13 +5,17 @@ use serde_json::{json, Value};
 
 use crate::{
     cli::{
+        browsing::LastLink,
         exec::Exec,
         json_output, render,
         types::{parse_address, parse_host_path, parse_secret, Address, HostPath, Parts, Secret},
-        workspace::{evidence_rows, LoadOptions},
+        workspace::{evidence_rows, Evidence, LoadOptions},
         CliError, Output,
     },
-    core::{common::hash::HashAlgo, evidence::image::RawReadMode},
+    core::{
+        common::{hash::HashAlgo, ids::NodeId},
+        evidence::image::{ImageInfo, RawReadMode},
+    },
 };
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -75,8 +79,17 @@ impl From<Algo> for HashAlgo {
 #[serde(rename_all = "camelCase")]
 pub struct AddArgs {
     /// 检材路径：磁盘镜像、目录、归档、iOS 备份、AD1、物理盘（可列出多个）
-    #[arg(value_parser = parse_host_path, value_name = "检材路径", required = true)]
+    #[arg(
+        value_parser = parse_host_path,
+        value_name = "检材路径",
+        required_unless_present = "nested"
+    )]
+    #[serde(default)]
     pub paths: Vec<HostPath>,
+    /// 检材内的镜像文件（/<别名>/<卷>/<路径>），不导出直接打开为检材（可重复）
+    #[arg(long, value_parser = parse_address, value_name = "地址")]
+    #[serde(default)]
+    pub nested: Vec<Address>,
     /// 别名（只打开一份检材时可用）；默认取文件名
     #[arg(long = "as", value_name = "别名")]
     pub alias: Option<String>,
@@ -288,11 +301,50 @@ fn flattened(value: &impl Serialize) -> Result<Value, CliError> {
     }
 }
 
+/// One `evidence add` result row.
+fn added_row(evidence: &Evidence, info: ImageInfo) -> Result<Value, CliError> {
+    let partitions = info.partitions.len();
+    let mut value = serde_json::to_value(crate::cli::wire::Camel(info))?;
+    value["alias"] = json!(evidence.alias);
+    value["address"] = json!(format!("/{}", evidence.alias));
+    value["inCase"] = json!(evidence.in_case);
+    value["partitionCount"] = json!(partitions);
+    Ok(value)
+}
+
+/// The `nested://` locator of the image file at `address`, read in place
+/// from the evidence holding it.
+async fn nested_locator(exec: &Exec, address: &Address) -> Result<String, CliError> {
+    let target = exec.target(address, LastLink::Follow).await?;
+    let [.., (_, directory), (name, node)] = target.location.as_slice() else {
+        return Err(CliError::new(
+            "usage",
+            "--nested 需要检材内的镜像文件，例如 /<别名>/part:0/<路径>/<文件>",
+        ));
+    };
+    crate::commands::evidence::image::image_nested_path(
+        exec.state(),
+        target.image_id().clone(),
+        NodeId::new(node.clone()),
+        Some(NodeId::new(directory.clone())),
+        name.clone(),
+    )
+    .await
+    .map_err(operation("image_nested_path"))
+}
+
 async fn add_evidence(exec: &Exec, add: AddArgs) -> Result<Output, CliError> {
-    if add.alias.is_some() && add.paths.len() > 1 {
+    if add.alias.is_some() && add.paths.len() + add.nested.len() > 1 {
         return Err(CliError::new("usage", "--as 只能用于打开一份检材"));
     }
     let mut added = Vec::new();
+    for address in &add.nested {
+        let locator = nested_locator(exec, address).await?;
+        let (evidence, info) = exec
+            .add(&locator, add.alias.as_deref(), LoadOptions::default())
+            .await?;
+        added.push(added_row(&evidence, info)?);
+    }
     for path in &add.paths {
         let options = LoadOptions {
             qcow_password: add
@@ -315,13 +367,7 @@ async fn add_evidence(exec: &Exec, add: AddArgs) -> Result<Output, CliError> {
         let (evidence, info) = exec
             .add(&path.text(), add.alias.as_deref(), options)
             .await?;
-        let partitions = info.partitions.len();
-        let mut value = serde_json::to_value(crate::cli::wire::Camel(info))?;
-        value["alias"] = json!(evidence.alias);
-        value["address"] = json!(format!("/{}", evidence.alias));
-        value["inCase"] = json!(evidence.in_case);
-        value["partitionCount"] = json!(partitions);
-        added.push(value);
+        added.push(added_row(&evidence, info)?);
     }
     let mut result = json!({ "items": added });
     if add.wait {

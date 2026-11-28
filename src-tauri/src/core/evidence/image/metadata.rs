@@ -55,7 +55,13 @@ impl DiskImage {
                 Some(DerivedImage::ShadowCopy { origin, .. }) => Some(origin.clone()),
                 Some(DerivedImage::Decrypted { .. }) | None => None,
             },
+            nested: self.nested_origin().cloned(),
         }
+    }
+
+    /// The parent evidence and file of an image read inside other evidence.
+    pub fn nested_origin(&self) -> Option<&NestedOrigin> {
+        self.nested.as_ref().map(|nested| &nested.origin)
     }
 
     pub fn validate_source_file_stable(&self) -> anyhow::Result<()> {
@@ -140,6 +146,11 @@ impl DiskImage {
     }
 
     pub(super) fn source_file_stability_snapshots_at_open(&self) -> Vec<SourceFileSnapshot> {
+        // A nested image's container files live inside its parent; the host
+        // files they are read from are the parent's.
+        if let Some(nested) = &self.nested {
+            return nested.parent_sources.clone();
+        }
         match &self.source {
             ImageSource::VhdFamily {
                 reader,
@@ -230,7 +241,9 @@ impl DiskImage {
             ImageSource::Indexed { .. }
             | ImageSource::Assembled { .. }
             | ImageSource::Block { .. }
-            | ImageSource::Folder { .. } => Vec::new(),
+            | ImageSource::Folder { .. }
+            | ImageSource::NestedRaw { .. }
+            | ImageSource::NestedQcow2 { .. } => Vec::new(),
         }
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod crypto;
 pub mod image;
+pub mod nested;
 pub mod partitions;
 pub mod physical_disk;
 pub mod raid;
