@@ -23,7 +23,9 @@ use crate::core::{
     analysis::identify::{
         fstab::{self, DeviceSpec},
         os_detect::{self, DetectedOs, OsFamily},
-        os_detect_adapters::{apfs_roots, supports_os_detect, Fingerprint},
+        os_detect_adapters::{
+            apfs_roots, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
+        },
         win_drive_letters,
     },
     common::ids::ImageId,
@@ -39,8 +41,6 @@ use crate::core::{
 
 /// Largest `/etc/fstab` read.
 const FSTAB_CAP: usize = 1024 * 1024;
-/// Most child directories probed below a volume root.
-const NESTED_PROBES: usize = 32;
 
 /// One detected system.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -48,7 +48,7 @@ const NESTED_PROBES: usize = 32;
 pub struct DetectedSystem {
     /// Stable within the evidence: `linux@part:2`, `linux@part:3/@`.
     pub id: String,
-    /// `linux`, `windows`, `macos`, `esxi`, `mikrotik`, `openwrt`, `dingtalk`, `dji`.
+    /// `linux`, `windows`, `macos`, `ios`, `esxi`, `mikrotik`, `openwrt`, `dingtalk`, `dji`.
     pub family: String,
     pub product: String,
     pub version: Option<String>,
@@ -137,6 +137,7 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
                 OsFamily::Linux => context.linux_mounts(&entry, &node, &mut mounts),
                 OsFamily::Windows => context.windows_mounts(&entry, &mut mounts),
                 OsFamily::MacOs
+                | OsFamily::Ios
                 | OsFamily::Esxi
                 | OsFamily::MikroTik
                 | OsFamily::OpenWrt
@@ -173,6 +174,7 @@ fn family_name(family: OsFamily) -> &'static str {
         OsFamily::Windows => "windows",
         OsFamily::Linux => "linux",
         OsFamily::MacOs => "macos",
+        OsFamily::Ios => "ios",
         OsFamily::Esxi => "esxi",
         OsFamily::MikroTik => "mikrotik",
         OsFamily::OpenWrt => "openwrt",
@@ -227,7 +229,7 @@ fn detect_volume(
     let limit = if apfs_container {
         children.len()
     } else {
-        NESTED_PROBES
+        MAX_NESTED_SYSTEM_ROOTS
     };
     children
         .into_iter()

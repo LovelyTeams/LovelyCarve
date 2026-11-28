@@ -24,8 +24,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::core::analysis::identify::os_detect::{self, OsFamily, SYSTEM_VERSION_PLIST};
 use crate::core::analysis::identify::os_detect_adapters::{
-    apfs_roots, kind_str, supports_os_detect, Fingerprint,
+    apfs_roots, kind_str, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
 };
 use crate::core::evidence::image::{ImageFormat, Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -538,10 +539,37 @@ fn detect_archive(
     let mut entries = Vec::new();
     for (index, root) in roots.iter().enumerate() {
         ensure_active(cancel)?;
+        let partition_id = u8::try_from(index).unwrap_or(u8::MAX);
+        if let Some(path) = archive_ios_marker(image, &root.id, cancel)? {
+            ensure_active(cancel)?;
+            return Ok(finish(
+                image,
+                DetectRoute::Archive,
+                vec![PartitionPlatform {
+                    partition_id,
+                    label: root.name.clone(),
+                    kind,
+                    ftype: None,
+                    native_platform: None,
+                    native_markers: Vec::new(),
+                    platform: Some(EvidencePlatform::Ios),
+                    go_markers: vec![MarkerCheck {
+                        path,
+                        present: true,
+                    }],
+                    filesystem_opened: true,
+                    bitlocker_locked: false,
+                    error: None,
+                }],
+                None,
+                Some("apple".into()),
+                warnings,
+            ));
+        }
         partitions.push(probe_root(
             image,
             root.id.clone(),
-            u8::try_from(index).unwrap_or(u8::MAX),
+            partition_id,
             root.name.clone(),
             kind.clone(),
             None,
@@ -559,6 +587,42 @@ fn detect_archive(
         None,
         warnings,
     ))
+}
+
+/// Extractors may place the filesystem below one directory alongside their own metadata.
+fn archive_ios_marker(
+    image: &Arc<EvidenceSession>,
+    root_id: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, DetectCancelled> {
+    let is_ios_root = |node_id: &str| {
+        let fs = Fingerprint::new(Arc::clone(image), node_id.to_owned());
+        match os_detect::detect_apple_system(&fs) {
+            Ok(detected) => detected.is_some_and(|os| os.family == OsFamily::Ios),
+            Err(error) => {
+                tracing::debug!(node_id, "iOS filesystem probe: {error:#}");
+                false
+            }
+        }
+    };
+    if is_ios_root(root_id) {
+        return Ok(Some(SYSTEM_VERSION_PLIST.to_owned()));
+    }
+    let children = match fs_tree::children_for_image(image, root_id) {
+        Ok(children) => children,
+        Err(_) => return Ok(None), // The ordinary root probe reports listing errors.
+    };
+    for child in children
+        .into_iter()
+        .filter(|child| child.kind == NodeKind::Dir && !child.deleted)
+        .take(MAX_NESTED_SYSTEM_ROOTS)
+    {
+        ensure_active(cancel)?;
+        if is_ios_root(&child.id) {
+            return Ok(Some(format!("/{}{SYSTEM_VERSION_PLIST}", child.name)));
+        }
+    }
+    Ok(None)
 }
 
 /// 广度优先走查归档条目(带根 id,便于回读特征文件)。
@@ -951,6 +1015,83 @@ mod tests {
                 backup::BACKUP_TYPE_GENERIC,
             )
         );
+    }
+
+    #[test]
+    fn ios_filesystem_zip_outranks_backup_keywords() {
+        use std::{fs::File, io::Write};
+
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        for (name, root, product, expected) in [
+            (
+                "wrapped",
+                "filesystem1/",
+                "iPhone OS",
+                EvidencePlatform::Ios,
+            ),
+            ("direct", "", "iPadOS", EvidencePlatform::Ios),
+            ("macos", "filesystem1/", "macOS", EvidencePlatform::Android),
+        ] {
+            let path = temp.path().join(format!("{name}.zip"));
+            let mut zip = ZipWriter::new(File::create(&path).expect("create ZIP"));
+            let options = SimpleFileOptions::default();
+            zip.start_file(
+                format!("{root}System/Library/CoreServices/SystemVersion.plist"),
+                options,
+            )
+            .expect("version member");
+            let mut version = plist::Dictionary::new();
+            version.insert("ProductName".into(), product.into());
+            version.insert("ProductVersion".into(), "26.0".into());
+            version.insert("ProductBuildVersion".into(), "23A100".into());
+            plist::Value::Dictionary(version)
+                .to_writer_binary(&mut zip)
+                .expect("write binary plist");
+            zip.start_file("metadata1/metadata.msgpack", options)
+                .expect("companion member");
+            zip.start_file(
+                format!("{root}Applications/ios-android-backup.txt"),
+                options,
+            )
+            .expect("conflicting member");
+            zip.write_all(b"fixture").expect("write conflicting member");
+            zip.finish().expect("finish ZIP");
+
+            let image = Arc::new(EvidenceSession::open(path).expect("open ZIP evidence"));
+            let report = detect_image(&image, &CancellationToken::new()).expect("detect ZIP");
+            assert_eq!(report.platform, Some(expected), "{name}");
+            if expected == EvidencePlatform::Ios {
+                assert_eq!(
+                    (
+                        report.route,
+                        report.manufactor.as_deref(),
+                        report.evidence_type.as_str(),
+                        report.is_backup
+                    ),
+                    (
+                        DetectRoute::Archive,
+                        Some("apple"),
+                        EVIDENCE_TYPE_ARCHIVE,
+                        false
+                    ),
+                    "{name}"
+                );
+
+                let systems = super::super::systems::discover(&image);
+                assert_eq!(systems.len(), 1, "{name}");
+                assert_eq!(
+                    (
+                        systems[0].family.as_str(),
+                        systems[0].product.as_str(),
+                        systems[0].version.as_deref()
+                    ),
+                    ("ios", product, Some("26.0")),
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]

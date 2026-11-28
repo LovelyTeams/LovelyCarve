@@ -1,6 +1,6 @@
 //! Operating-system identification over a read-only filesystem view.
 //!
-//! Provides detectors for Windows, Linux, macOS, VMware ESXi, MikroTik
+//! Provides detectors for Windows, Linux, macOS, iOS, VMware ESXi, MikroTik
 //! RouterOS, OpenWrt, DingTalk smart devices and DJI aircraft. Each probes a
 //! filesystem through a thin [`OsFingerprint`] adapter that exposes
 //! `read` / `exists` / `is_dir` over a path. The volume layer in
@@ -32,6 +32,7 @@ pub enum OsFamily {
     Windows,
     Linux,
     MacOs,
+    Ios,
     Esxi,
     MikroTik,
     OpenWrt,
@@ -129,7 +130,7 @@ fn run_chain(fs: &dyn OsFingerprint, short_circuit: bool) -> Vec<DetectedOs> {
         ("esxi", detect_esxi),
         ("mikrotik", detect_mikrotik),
         ("dingtalk", detect_dingtalk),
-        ("macos", detect_macos),
+        ("apple", detect_apple_system),
         ("openwrt", detect_openwrt),
     ];
     let mut hits = Vec::new();
@@ -272,10 +273,11 @@ fn decode_utf8_trim(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-const MAC_PLIST_PATH: &str = "/System/Library/CoreServices/SystemVersion.plist";
+pub(super) const SYSTEM_VERSION_PLIST: &str = "/System/Library/CoreServices/SystemVersion.plist";
+const SYSTEM_VERSION_LIMIT: usize = 64 * 1024;
 
-fn detect_macos(fs: &dyn OsFingerprint) -> anyhow::Result<Option<DetectedOs>> {
-    let Some(bytes) = fs.read(MAC_PLIST_PATH)? else {
+pub(super) fn detect_apple_system(fs: &dyn OsFingerprint) -> anyhow::Result<Option<DetectedOs>> {
+    let Some(bytes) = fs.read_small(SYSTEM_VERSION_PLIST, SYSTEM_VERSION_LIMIT)? else {
         return Ok(None);
     };
     let value = Value::from_reader(Cursor::new(bytes))
@@ -283,20 +285,17 @@ fn detect_macos(fs: &dyn OsFingerprint) -> anyhow::Result<Option<DetectedOs>> {
     let Some(dict) = value.as_dictionary() else {
         return Ok(None);
     };
-    let product = dict
-        .get("ProductName")
-        .and_then(Value::as_string)
-        .map(str::to_owned);
-    let version = dict
-        .get("ProductVersion")
-        .and_then(Value::as_string)
-        .map(str::to_owned);
-    let Some(product) = product else {
+    let Some(product) = dict.get("ProductName").and_then(Value::as_string) else {
         return Ok(None);
     };
-    let mut os = DetectedOs::new(OsFamily::MacOs, product);
-    if let Some(v) = version {
-        os = os.with_version(v);
+    let family = match product.trim() {
+        "iPhone OS" | "iOS" | "iPadOS" => OsFamily::Ios,
+        "macOS" | "OS X" | "Mac OS" | "Mac OS X" => OsFamily::MacOs,
+        _ => return Ok(None),
+    };
+    let mut os = DetectedOs::new(family, product);
+    if let Some(version) = dict.get("ProductVersion").and_then(Value::as_string) {
+        os = os.with_version(version);
     }
     Ok(Some(os))
 }
@@ -512,7 +511,7 @@ mod tests {
 </dict>
 </plist>
 "#;
-        let fs = MockFingerprint::new().with_file(MAC_PLIST_PATH, plist_xml.to_vec());
+        let fs = MockFingerprint::new().with_file(SYSTEM_VERSION_PLIST, plist_xml.to_vec());
         let hits = detect(&fs);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].family, OsFamily::MacOs);

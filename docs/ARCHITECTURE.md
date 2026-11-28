@@ -711,6 +711,10 @@ iTunes 清单）与关键词匹配；合成根已判出非手机平台（Linux�
 AOSP 的 `SharedStorageBackup` 这类备份线索不再改判，只记入告警；`.ab`/小米 `.bak` 由保留的原始文件头魔数直接判备份，
 独立打开时先建立逻辑文件树，加密备份明确拒绝。手机镜像路（小米固件容器、雷电备份）分区扫描后兜底 Android。
 
+归档/目录检材先在合成根和最多 32 个一级子目录检查 `System/Library/CoreServices/SystemVersion.plist`。
+与系统发现共用读取规则，将系统版本文件限制在 64 KiB 以内，解析 XML 或二进制 plist，再按 `ProductName` 区分 Mac 与 iPhone 或 iPad。
+命中 `iPhone OS`、`iOS` 或 `iPadOS` 时，自动识别将平台记为 `ios`、厂商记为 `apple`，检材类型为归档，跳过备份关键词匹配。
+
 DJI 无人机由共享的 `identify/dji.rs` 在通用 Linux / Android 标志检查前识别；`os_detect` 与自动识别使用同一规则。每个可读根只检查 `/build.prop` 或 `/system/build.prop`（完整文件至多 64 KiB），要求 `ro.product.manufacturer=DJI`、非空 `dji.build.version`，并且同一根的 `bin/dji_flight` 与 `bin/dji_navigation` 都是文件；冲突属性、目录冒充服务或不完整特征不命中。结论为 `evidence.platform=drone`、厂商 `dji`，OS / 系统发现的 family 为 `dji`；固件版本、设备代号、原始 model、ABI 与 Android 基础版本按属性原值返回，不映射猜测商品型号。私有检材仅通过 `DJI_ORACLE_IMAGE` 和 `just test dji_external_image_detection --lib -- --ignored` 验证，不加入仓库。
 
 回写：有活动案件且检材已登记时，`evidence.platform` ← 平台词（未命中时保持原值）、`evidence.kind` ← `disk` /

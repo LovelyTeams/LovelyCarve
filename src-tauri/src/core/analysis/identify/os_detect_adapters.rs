@@ -33,6 +33,8 @@ use crate::core::filesystem::volumes::lvm::LvmVolume;
 /// breaks Windows detection on long-used systems — the parser sees
 /// truncated bytes, fails to follow the offset, and returns no match.
 const READ_CAP_BYTES: usize = 256 * 1024 * 1024;
+/// Most child directories probed below a volume root.
+pub(super) const MAX_NESTED_SYSTEM_ROOTS: usize = 32;
 
 /// Result of detecting an OS on one filesystem-bearing slice (a partition
 /// or a single LVM logical volume). `bitlocker_locked == true` is the
