@@ -265,11 +265,19 @@ mod tests {
     }
 
     unsafe extern "C" fn installed_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
-        unsafe { runtime::entry(host, plugin, || Plugin::new("org.test.installed")) }
+        unsafe {
+            runtime::entry(host, plugin, || {
+                Plugin::new("org.test.installed").icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+            })
+        }
     }
 
     unsafe extern "C" fn impostor_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
-        unsafe { runtime::entry(host, plugin, || Plugin::new("org.test.impostor")) }
+        unsafe {
+            runtime::entry(host, plugin, || {
+                Plugin::new("org.test.impostor").icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+            })
+        }
     }
 
     fn sha256(path: &Path) -> String {

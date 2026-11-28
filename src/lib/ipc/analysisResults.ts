@@ -66,11 +66,47 @@ export interface AnalysisResultNode {
   /** 运行留下的告警数(功能节点)。 */
   warningCount: number;
   legacy: boolean;
+  /** 记录类型的图标(插件库内的 SVG 文档,结果节点)。 */
+  icon?: string;
+  /** 标为已删除的记录数(声明了删除标记的记录类型)。 */
+  deletedCount?: number;
+  /** 按分组字段取值拆出的子项(结果节点)。 */
+  groups?: ResultGroups;
   bcpGroups?: BcpRowGroup[];
   /** Selection scope and breadcrumb attached to BCP directory leaves in the workspace. */
   bcpScope?: BcpRecordScope;
   bcpPath?: string[];
+  /** The sub-item a workspace directory row selects within its record type. */
+  group?: AnalysisGroupScope;
   children: AnalysisResultNode[];
+}
+
+/** 记录类型按分组字段拆出的子项。镜像 Rust `ResultGroups`。 */
+export interface ResultGroups {
+  column: RecordColumn;
+  /** 记录多的在前。 */
+  values: ResultGroup[];
+  /** 取值多于列出的数目;记录类型本身仍含全部记录。 */
+  truncated: boolean;
+}
+
+export interface ResultGroup {
+  /** 表格单元格同口径的值;null 为没有值的记录。 */
+  value: unknown;
+  /** 记录查询的 `group` 参数('' 为没有值的记录)。 */
+  filter: string;
+  count: number;
+  deleted: number;
+}
+
+/** A directory row's sub-item of a record type (frontend only). */
+export interface AnalysisGroupScope {
+  /** The record type's own node. */
+  resultNodeId: NodeId;
+  /** `ResultGroup.filter`. */
+  filter: string;
+  value: unknown;
+  column: RecordColumn;
 }
 
 export interface BcpRowGroup {
@@ -122,10 +158,27 @@ export interface RecordPropertyLayout {
   secondary?: string | null;
 }
 
+/** Plugin-declared roles of a conversation: one message bubble per record. Rust `MessageLayout`. */
+export interface RecordMessageLayout {
+  /** 消息正文(text 字段)。 */
+  body: string;
+  /** 收发时间(timestamp 字段)。 */
+  time?: string | null;
+  /** 发送方(text / enum 字段)。 */
+  sender?: string | null;
+  /** 为 true 的是本机发出的消息(bool 字段)。 */
+  outgoing?: string | null;
+}
+
 export interface AnalysisRecordsPage {
   total: number;
   columns: RecordColumn[];
   properties?: RecordPropertyLayout | null;
+  messages?: RecordMessageLayout | null;
+  /** 拆分子项的分组字段。 */
+  group?: string | null;
+  /** 标记已删除记录的 bool 字段。 */
+  deleted?: string | null;
   items: AnalysisRecord[];
 }
 
@@ -217,6 +270,8 @@ export function analysisRecordsPage(args: {
   /** 列值筛选:同列内或,跨列且。 */
   filters?: AnalysisColumnFilter[];
   bcpScope?: BcpRecordScope;
+  /** 只取分组字段的这个子项(`ResultGroup.filter`)。 */
+  group?: string;
   /** 列 id,或 `title`。 */
   sort?: string;
   descending?: boolean;
@@ -231,6 +286,7 @@ export function analysisRecordsPage(args: {
     keyword: args.keyword ?? null,
     filters: args.filters ?? null,
     ...(args.bcpScope ? { bcpScope: args.bcpScope } : {}),
+    group: args.group ?? null,
     sort: args.sort ?? null,
     descending: args.descending ?? false,
     skip: args.skip,
@@ -261,6 +317,8 @@ export function analysisRecordValues(args: {
   legacy: boolean;
   keyword?: string;
   bcpScope?: BcpRecordScope;
+  /** 只统计分组字段的这个子项。 */
+  group?: string;
   column: string;
   /** 已生效的列值筛选(同 recordsPage 口径);本列自己的筛选不参与统计。 */
   filters?: AnalysisColumnFilter[];
@@ -273,6 +331,7 @@ export function analysisRecordValues(args: {
     legacy: args.legacy,
     keyword: args.keyword ?? null,
     ...(args.bcpScope ? { bcpScope: args.bcpScope } : {}),
+    group: args.group ?? null,
     column: args.column,
     filters: args.filters ?? null,
     limit: args.limit ?? null,

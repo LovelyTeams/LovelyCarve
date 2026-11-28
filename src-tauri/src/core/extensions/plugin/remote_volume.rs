@@ -402,7 +402,8 @@ mod tests {
         lovelycarve_plugin::protocol::to_value(&lovelycarve_plugin::protocol::Hello {
             protocol: lovelycarve_plugin::wire::PROTOCOL_VERSION,
             plugin: plugin.to_owned(),
-            sdk: "0.2.0".to_owned(),
+            sdk: "0.3.0".to_owned(),
+            icon: lovelycarve_plugin::icon::EXAMPLE_ICON.to_owned(),
             analyzers: Vec::new(),
             filesystems: vec!["test".to_owned()],
             records: Vec::new(),

@@ -95,6 +95,9 @@ pub fn function_nodes(
                 child_count: children.len() as u64,
                 warning_count: 0,
                 legacy: true,
+                icon: None,
+                deleted_count: None,
+                groups: None,
                 bcp_groups: None,
                 children,
             },
@@ -137,6 +140,9 @@ fn result_nodes(
         child_count: count,
         warning_count: 0,
         legacy: true,
+        icon: None,
+        deleted_count: None,
+        groups: None,
         bcp_groups: None,
         children: Vec::new(),
     };
@@ -176,12 +182,7 @@ pub fn records_page(
     case_dir: &std::path::Path,
     query: &LegacyRecordsQuery<'_>,
 ) -> anyhow::Result<AnalysisRecordsPage> {
-    let empty = AnalysisRecordsPage {
-        total: 0,
-        columns: Vec::new(),
-        properties: None,
-        items: Vec::new(),
-    };
+    let empty = AnalysisRecordsPage::empty();
     let Some(connection) = open(case_dir, query.image_id)? else {
         return Ok(empty);
     };
@@ -241,6 +242,9 @@ pub fn records_page(
         total: u64::try_from(total).unwrap_or_default(),
         columns,
         properties: None,
+        messages: None,
+        group: None,
+        deleted: None,
         items,
     })
 }

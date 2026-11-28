@@ -3,8 +3,9 @@
     <p class="sr-only" role="status">{{ statusText }}</p>
     <!-- 搜索、阅读方式与导出共用一条工具栏，完整路径与完成时间留在页脚。 -->
     <div v-if="selectedNode" class="ui-toolbar results-toolbar" :class="{ records: selectedNode.kind === 'result' }">
-      <span v-if="selectedNode.kind === 'result'" class="result-scope" :title="selectedNode.bcpPath ? crumbLabel : [nodeLabel(selectedNode), selectedNode.targetLabel].filter(Boolean).join(' · ')">
-        <span>{{ selectedNode.bcpPath ? [...selectedNode.bcpPath.slice(1), nodeLabel(selectedNode)].join(' › ') : nodeLabel(selectedNode) }}</span>
+      <span v-if="selectedNode.kind === 'result'" class="result-scope" :title="selectedNode.bcpPath ? crumbLabel : [scopeLabel(selectedNode), selectedNode.targetLabel].filter(Boolean).join(' · ')">
+        <PluginIcon v-if="!selectedNode.bcpPath" :svg="recordIcon(selectedNode)" :size="18" :fallback="Table2" />
+        <span>{{ selectedNode.bcpPath ? [...selectedNode.bcpPath.slice(1), nodeLabel(selectedNode)].join(' › ') : scopeLabel(selectedNode) }}</span>
         <small class="ui-count">{{ recordsTotal.toLocaleString() }}</small>
       </span>
       <form v-if="selectedNode.kind === 'result'" class="ui-search record-search" :class="{ applied: keyword }" @submit.prevent="applyKeyword(keywordInput)">
@@ -15,6 +16,7 @@
       <button v-if="selectedNode.kind === 'result' && filtersActive" class="ui-btn ghost sm filter-chip" type="button" :title="filtersChipTitle" @click="clearFilters"><Funnel :size="12" /><span>{{ tr("筛选 {0} 列", { 0: filtersCount }) }}</span><X :size="12" /></button>
       <span v-else-if="selectedNode.kind !== 'result'" class="toolbar-title"><ClipboardList :size="14" />{{ tr("运行信息") }}</span>
       <div v-if="selectedNode.kind === 'result'" class="ui-seg reading-mode" role="group" :aria-label="tr('结果展示方式')">
+        <button v-if="messageLayout" class="ui-seg-item" type="button" :aria-pressed="presentation === 'messages'" :title="tr('按对话阅读消息')" @click="setPresentation('messages')"><MessagesSquare :size="13" aria-hidden="true" />{{ tr("对话视图") }}</button>
         <button class="ui-seg-item" type="button" :aria-pressed="presentation === 'properties'" :title="tr('纵向阅读属性和值')" @click="setPresentation('properties')"><List :size="13" aria-hidden="true" />{{ tr("属性视图") }}</button>
         <button class="ui-seg-item" type="button" :aria-pressed="presentation === 'table'" :title="tr('横向对比多条记录')" @click="setPresentation('table')"><Table2 :size="13" aria-hidden="true" />{{ tr("表格视图") }}</button>
       </div>
@@ -38,10 +40,11 @@
     </div>
     <div v-else class="results-body">
       <div class="result-table">
-        <div class="table-scroll" :class="{ sheet: presentation === 'properties' && records.length > 0 && !recordsLoading && !recordsError }" :aria-busy="recordsLoading">
+        <div class="table-scroll" :class="{ sheet: presentation !== 'table' && records.length > 0 && !recordsLoading && !recordsError }" :aria-busy="recordsLoading">
           <div v-if="recordsLoading" class="ui-empty state-box" role="status"><span class="ui-empty-icon accent"><Loader2 :size="22" class="spin" /></span><p class="ui-empty-desc">{{ tr("正在读取记录…") }}</p></div>
           <div v-else-if="recordsError" class="ui-empty state-box error" role="alert"><span class="ui-empty-icon"><CircleAlert :size="22" /></span><p class="ui-empty-desc">{{ tr("记录读取失败：{0}", { 0: recordsError }) }}</p><div class="ui-empty-actions"><button class="ui-btn" @click="retryRecords">{{ tr("重试") }}</button></div></div>
           <div v-else-if="records.length === 0" class="ui-empty state-box" role="status"><span class="ui-empty-icon"><Inbox :size="24" /></span><p class="ui-empty-title">{{ keyword || filtersActive ? tr("没有匹配的记录") : tr("此结果项暂无记录") }}</p><div class="ui-empty-actions"><button v-if="keyword" class="ui-btn" @click="keywordInput = ''; applyKeyword('')">{{ tr("清除搜索") }}</button><button v-if="filtersActive" class="ui-btn" @click="clearFilters">{{ tr("清除筛选") }}</button><button v-if="!keyword && !filtersActive && runNode" class="ui-btn" @click="selectNode(runNode)"><ClipboardList :size="14" />{{ tr("查看运行信息") }}</button></div></div>
+          <AnalysisMessageList v-else-if="presentation === 'messages' && messageLayout" :node="selectedNode" :records="records" :layout="messageLayout" :deleted-field="deletedField" :selected-record-id="selectedRecordId" :locating="locating" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
           <AnalysisPropertyList v-else-if="presentation === 'properties'" :node="selectedNode" :records="records" :columns="columns" :properties="propertyLayout" :selected-record-id="selectedRecordId" :locating="locating" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
           <table v-else class="data-table records-table" :style="{ minWidth: `${tableWidth}px` }" :aria-label="nodeLabel(selectedNode)">
             <colgroup>
@@ -61,10 +64,10 @@
               </th>
               <th>{{ tr("源文件") }}</th>
             </tr></thead>
-            <tbody><tr v-for="(record, index) in records" :key="record.recordId" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId }" :aria-selected="selectedRecordId === record.recordId" tabindex="0" @click="openRecord(record.recordId)" @keydown.enter.prevent="openRecord(record.recordId)" @keydown.down.prevent="moveRow($event, index + 1)" @keydown.up.prevent="moveRow($event, index - 1)" @contextmenu="onRecordContextMenu($event, record)">
+            <tbody><tr v-for="(record, index) in records" :key="record.recordId" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId, deleted: isDeleted(record) }" :aria-selected="selectedRecordId === record.recordId" tabindex="0" @click="openRecord(record.recordId)" @keydown.enter.prevent="openRecord(record.recordId)" @keydown.down.prevent="moveRow($event, index + 1)" @keydown.up.prevent="moveRow($event, index - 1)" @contextmenu="onRecordContextMenu($event, record)">
               <td class="row-number mono">{{ pageIndex * ANALYSIS_PAGE_SIZE + index + 1 }}</td>
-              <td v-if="showTitleColumn" :title="record.title"><span class="title-cell"><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ record.title }}</span></span></td>
-              <td v-for="(column, columnIndex) in tableColumns" :key="column.id" :data-column="column.id" :class="{ mono: MONO_KINDS.has(column.kind), numeric: NUMERIC_KINDS.has(column.kind), empty: isEmptyValue(record.values[column.id]) }" :title="cellText(record, column, Infinity)"><span v-if="columnIndex === 0 && record.severity" class="title-cell"><span class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ cellText(record, column) }}</span></span><template v-else>{{ cellText(record, column) }}</template></td>
+              <td v-if="showTitleColumn" :title="record.title"><span class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ record.title }}</span></span></td>
+              <td v-for="(column, columnIndex) in tableColumns" :key="column.id" :data-column="column.id" :class="{ mono: MONO_KINDS.has(column.kind), numeric: NUMERIC_KINDS.has(column.kind), empty: isEmptyValue(record.values[column.id]) }" :title="cellText(record, column, Infinity)"><span v-if="columnIndex === 0 && (record.severity || isDeleted(record))" class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ cellText(record, column) }}</span></span><template v-else>{{ cellText(record, column) }}</template></td>
               <td><span class="table-sources"><button class="ui-btn link sm table-source" :aria-label="tr('定位源文件')" :disabled="locating || !sources(record).length" :title="sources(record)[0] ? `${tr('定位源文件')} · ${sources(record)[0]?.label}` : tr('此记录未提供源文件位置')" @click.stop="locateRecord(record)" @keydown.enter.stop><LocateFixed :size="13" aria-hidden="true" /><span class="mono">{{ sources(record)[0]?.label || tr('无来源') }}</span></button><button v-if="sources(record).length > 1" class="ui-btn ghost sm source-more mono" type="button" :title="tr('查看全部来源（{0}）', { 0: sources(record).length })" :aria-label="tr('查看全部来源（{0}）', { 0: sources(record).length })" @click.stop="openRecord(record.recordId)" @keydown.enter.stop>+{{ (sources(record).length - 1).toLocaleString() }}</button></span></td>
             </tr></tbody>
           </table>
@@ -92,8 +95,8 @@
           <div v-if="detailLoading" class="ui-empty state-box" role="status"><span class="ui-empty-icon accent"><Loader2 :size="20" class="spin" /></span><p class="ui-empty-desc">{{ tr("加载中…") }}</p></div>
           <div v-else-if="detailError" class="ui-empty state-box error" role="alert"><p class="ui-empty-desc">{{ tr("详情读取失败：{0}", { 0: detailError }) }}</p><div class="ui-empty-actions"><button class="ui-btn" @click="openRecord(selectedRecordId)">{{ tr("重试") }}</button></div></div>
           <FileDetailLayout v-else-if="detail" :title="detail.title">
-            <template #icon><Table2 :size="20" /></template>
-            <template #badges><span class="ui-badge">{{ nodeLabel(selectedNode) }}</span><span v-if="detail.severity" class="ui-badge" :class="severityTone(detail.severity)">{{ severityLabel(detail.severity, tr) }}</span><span v-if="detail.legacy" class="ui-badge">{{ tr("旧版") }}</span></template>
+            <template #icon><PluginIcon :svg="recordIcon(selectedNode)" :size="24" :fallback="Table2" /></template>
+            <template #badges><span class="ui-badge">{{ scopeLabel(selectedNode) }}</span><span v-if="isDeleted(detail)" class="ui-badge danger">{{ tr("已删除") }}</span><span v-if="detail.severity" class="ui-badge" :class="severityTone(detail.severity)">{{ severityLabel(detail.severity, tr) }}</span><span v-if="detail.legacy" class="ui-badge">{{ tr("旧版") }}</span></template>
             <FileDetailSection :title="tr('记录内容')" wide>
               <FileDetailFields :fields="detailFields" />
             </FileDetailSection>
@@ -160,9 +163,11 @@ import FileDetailSection from '../../../components/layout/FileDetailSection.vue'
 import FileDetailFields, { type FileDetailField } from '../../../components/layout/FileDetailFields.vue';
 import AnalysisRunOverview from './AnalysisRunOverview.vue';
 import AnalysisPropertyList from './AnalysisPropertyList.vue';
+import AnalysisMessageList from './AnalysisMessageList.vue';
 import AnalysisColumnFilterPopover from './AnalysisColumnFilterPopover.vue';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Copy, Download, Funnel, Inbox, Link, List, Loader2, LocateFixed, PanelRightOpen, RefreshCw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Copy, Download, Funnel, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
@@ -187,13 +192,17 @@ function locateRecord(record: AnalysisRecord) {
   const source = sources(record)[0];
   if (source && !props.locating) emit('openFile', source.target);
 }
-const { tree, treeLoading, treeError, dirty, selectedNode, records, columns, properties, recordsTotal,
+const { tree, treeLoading, treeError, dirty, selectedNode, records, columns, properties, messages, deletedField, recordsTotal,
   pageIndex, pageCount, keyword, filters, sort, recordsLoading, recordsError, detail, detailColumns, detailLoading,
   detailError, selectedRecordId, audit, auditLoading, auditError, closeDetail: clearDetail, retryRecords, retryAudit,
   setImageId, ensureFresh, selectNode, goToPage, applyKeyword, applyColumnFilter, clearColumnFilter, clearFilters,
   loadColumnValues, columnValues, columnValuesLoading, columnValuesError, toggleSort, openRecord: loadRecord, exportRecords, reload } = useAnalysisResults();
-const { nodeLabel, columnLabel, choiceLabel } = useAnalysisLabels();
-const { propertyLayout, presentation, setPresentation } = useAnalysisPresentation(selectedNode, columns, properties);
+const { nodeLabel, nodeLabels, columnLabel, choiceLabel, groupLabel, scopeLabel, recordIcon } = useAnalysisLabels();
+const { propertyLayout, messageLayout, presentation, setPresentation } = useAnalysisPresentation(selectedNode, columns, properties, messages);
+/** Records the record type's deletion flag marks. */
+function isDeleted(record: AnalysisRecord): boolean {
+  return !!deletedField.value && record.values[deletedField.value] === true;
+}
 const panel = ref<HTMLElement | null>(null);
 let detailReturnFocus: HTMLElement | null = null;
 function openRecord(recordId: string) {
@@ -290,7 +299,7 @@ const statusText = computed(() => {
   if (treeError.value || recordsError.value || !node) return '';
   if (node.kind === 'function') return auditLoading.value ? tr("正在读取运行信息…") : nodeLabel(node);
   if (recordsLoading.value) return tr("正在读取记录…");
-  return tr("{0}，共 {1} 条{2}，第 {3} 页", { 0: nodeLabel(node), 1: recordsTotal.value.toLocaleString(), 2: keyword.value || filtersActive.value ? tr("匹配记录") : tr("记录"), 3: pageIndex.value + 1 });
+  return tr("{0}，共 {1} 条{2}，第 {3} 页", { 0: scopeLabel(node), 1: recordsTotal.value.toLocaleString(), 2: keyword.value || filtersActive.value ? tr("匹配记录") : tr("记录"), 3: pageIndex.value + 1 });
 });
 
 function ariaSort(column: string): 'ascending' | 'descending' | 'none' {
@@ -409,19 +418,26 @@ const recordMenuEntries = computed<UiContextMenuEntry[]>(() => {
 });
 
 const selectedCrumb = computed<string[]>(() => {
+  const node = selectedNode.value;
+  if (!node) return [];
+  if (node.bcpPath) return [...node.bcpPath, nodeLabel(node)];
+  // A sub-item hangs below its record type; categories are named through the selected node's plugin.
+  const target = node.group?.resultNodeId ?? node.nodeId;
+  const label = (item: AnalysisResultNode) => {
+    if (item.kind === 'class') return nodeLabels.category({ ...item, pluginId: node.pluginId });
+    return item.kind === 'function' && item.targetLabel ? `${nodeLabel(item)} (${item.targetLabel})` : nodeLabel(item);
+  };
   const crumb: string[] = [];
   const walk = (nodes: AnalysisResultNode[]): boolean => {
-    for (const node of nodes) {
-      crumb.push(node.kind === 'function' && node.targetLabel ? `${nodeLabel(node)} (${node.targetLabel})` : nodeLabel(node));
-      if (node.nodeId === selectedNode.value?.nodeId) return true;
-      if (walk(node.children)) return true;
+    for (const item of nodes) {
+      crumb.push(label(item));
+      if (item.nodeId === target) return true;
+      if (walk(item.children)) return true;
       crumb.pop();
     }
     return false;
   };
-  if (!selectedNode.value) return [];
-  if (selectedNode.value.bcpPath) return [...selectedNode.value.bcpPath, nodeLabel(selectedNode.value)];
-  walk(tree.value);
+  if (walk(tree.value) && node.group) crumb.push(groupLabel(node));
   return crumb;
 });
 
@@ -457,7 +473,7 @@ const detailFields = computed<FileDetailField[]>(() => {
 async function exportCsv(): Promise<void> {
   const node = selectedNode.value;
   if (!node || node.kind !== 'result' || exporting.value) return;
-  const label = nodeLabel(node);
+  const label = scopeLabel(node);
   const controller = new AbortController();
   exportController = controller;
   exporting.value = true;
@@ -530,9 +546,10 @@ async function exportCsv(): Promise<void> {
 
 <style scoped>
 .analysis-results { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--surface-secondary); color: var(--text-primary); container: analysis-results / inline-size; }
-.result-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 200px; font-size: 13px; font-weight: 600; }
+.result-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 240px; font-size: 13px; font-weight: 600; }
 .result-scope > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result-scope > small { flex-shrink: 0; }
+.result-scope > :first-child { flex-shrink: 0; color: var(--text-secondary); }
 .reading-mode { flex-shrink: 0; }
 .reading-mode button { gap: 6px; }
 .record-search { flex: 0 1 320px; min-width: 180px; padding-right: 4px; }
@@ -555,6 +572,9 @@ async function exportCsv(): Promise<void> {
 /* 悬停行的吸附列跟着换底，避免行中间出现一块白。 */
 .records-table tbody tr:hover:not(.active) td:last-child { background: linear-gradient(var(--surface-tertiary), var(--surface-tertiary)), var(--surface-secondary); }
 .records-table td.empty { color: var(--text-secondary); }
+/* 已删除的记录：底色、悬停与选中照常，文字转红，首列名称加删除线并带删除徽章。 */
+.records-table tr.deleted td { color: var(--sev-critical-fg); }
+.records-table tr.deleted .title-text { text-decoration: line-through; }
 .sort-header { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .head-inner { display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; }
 .head-inner .sort-header { width: auto; flex: 1; min-width: 0; }

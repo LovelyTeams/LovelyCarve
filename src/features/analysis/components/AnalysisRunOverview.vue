@@ -3,7 +3,7 @@
     <div class="overview ui-stagger">
       <!-- 运行头部：分析器、目标与插件版本；与镜像信息页的检材头部同一结构，不做卡片。 -->
       <header class="run-head">
-        <span class="run-icon" aria-hidden="true"><ClipboardList :size="20" /></span>
+        <span class="run-icon" :class="{ plugin: !!pluginIcon(node.pluginId) }" aria-hidden="true"><PluginIcon :svg="pluginIcon(node.pluginId)" :size="pluginIcon(node.pluginId) ? 40 : 20" :fallback="ClipboardList" /></span>
         <div class="run-heading">
           <div class="run-title">
             <h2>{{ nodeLabel(node) }}</h2>
@@ -38,6 +38,7 @@
             <ul v-if="outputs.length" class="output-list">
               <li v-for="item in outputs" :key="item.node.nodeId">
                 <button class="output-row" :class="{ empty: item.count === 0 }" type="button" :title="tr('查看{0}', { 0: item.label })" @click="emit('openResult', item.node)">
+                  <PluginIcon class="output-icon" :svg="recordIcon(item.node)" :size="16" :fallback="Table2" />
                   <span class="output-name">{{ item.label }}</span>
                   <span class="output-bar" aria-hidden="true"><span v-if="item.count" :style="{ width: `${item.share}%` }"></span></span>
                   <span class="output-count mono">{{ item.count.toLocaleString() }}</span>
@@ -134,6 +135,7 @@ import { tr, useLocale } from '../../../composables/useLocale';
 import { computed, ref, watch } from 'vue';
 import { ChevronRight, CircleAlert, ClipboardList, FileInput, Fingerprint, Info, Loader2, LocateFixed, ShieldAlert, SlidersHorizontal, Table2, TriangleAlert } from 'lucide-vue-next';
 import FileDetailFields, { type FileDetailField } from '../../../components/layout/FileDetailFields.vue';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import type { AnalysisResultNode, AnalysisRunAudit, AnalysisRunInput, AnalysisRunWarning } from '../../../lib/ipc/analysisResults';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import { pluginTextKey } from '../../../lib/models/pluginText';
@@ -145,7 +147,7 @@ import { durationText, timestampText } from '../model/analysisValue';
 const props = defineProps<{ node: AnalysisResultNode; audit: AnalysisRunAudit | null; loading?: boolean; error?: string | null; locating?: boolean }>();
 const emit = defineEmits<{ openFile: [target: FileLocationTarget]; openResult: [node: AnalysisResultNode]; retry: [] }>();
 const catalog = usePluginCatalog();
-const { nodeLabel } = useAnalysisLabels();
+const { nodeLabel, recordIcon, pluginIcon } = useAnalysisLabels();
 const { locale } = useLocale();
 
 /** Long warning and input lists open on their first rows. */
@@ -221,6 +223,8 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 
 .run-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 14px; padding: 4px 4px 0; }
 .run-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
+/* 插件自带图标时直接显示图标本身，不再垫底色块。 */
+.run-icon.plugin { background: transparent; }
 .run-heading { min-width: 0; }
 .run-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .run-title h2 { min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
@@ -249,7 +253,7 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 
 /* 产出：每种记录类型一行，条形按最多的一种折算，点击打开该记录类型。 */
 .output-list, .detail-list { margin: 0; padding: 0 0 8px; list-style: none; }
-.output-row { display: grid; grid-template-columns: minmax(96px, 2fr) minmax(48px, 3fr) auto 14px; align-items: center; gap: 12px; width: 100%; height: 32px; padding: 0 16px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background var(--transition-fast); }
+.output-row { display: grid; grid-template-columns: 16px minmax(96px, 2fr) minmax(48px, 3fr) auto 14px; align-items: center; gap: 12px; width: 100%; height: 32px; padding: 0 16px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background var(--transition-fast); }
 .output-row:hover { background: var(--hover-bg); }
 .output-row:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .output-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -276,7 +280,7 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 }
 @container run-overview (max-width: 560px) {
   .run-overview { padding: 16px 12px 24px; }
-  .output-row { grid-template-columns: minmax(0, 1fr) auto 14px; }
+  .output-row { grid-template-columns: 16px minmax(0, 1fr) auto 14px; }
   .output-bar { display: none; }
 }
 </style>

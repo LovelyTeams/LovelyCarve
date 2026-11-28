@@ -48,6 +48,7 @@
               :title="fn.function"
               @click="choose(fn)"
             >
+              <PluginIcon class="option-icon" :svg="catalog.iconOf(fn.pluginId)" :size="28" />
               <span class="ui-choice-text">
                 <span class="ui-choice-title">{{ functionName(fn) }}</span>
                 <span class="option-desc mono">{{ fn.function }} · v{{ fn.pluginVersion }}</span>
@@ -86,6 +87,7 @@ import { useDialogFocus } from '../../../composables/useDialogFocus';
 import { useTaskCenter } from '../composables/useTaskCenter';
 import { usePluginCatalog } from '../composables/usePluginCatalog';
 import AnalyzerOptionsForm from './AnalyzerOptionsForm.vue';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { analyzerOptionFields } from '../model/analyzerOptions';
 import type { ImageId, NodeId } from '../../../lib/ipc/ids';
 
@@ -227,6 +229,11 @@ async function submit(fn: SchedFunction) {
 
 .option {
   padding: 12px 14px;
+}
+
+.option-icon {
+  align-self: flex-start;
+  color: var(--text-secondary);
 }
 
 .option-desc {

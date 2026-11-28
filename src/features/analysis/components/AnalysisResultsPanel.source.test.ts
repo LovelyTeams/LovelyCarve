@@ -20,9 +20,13 @@ vi.mock('../../tasks/api', () => ({ usePluginCatalog: () => ({ packages: ref([])
 vi.mock('../composables/useAnalysisLabels', () => ({
   useAnalysisLabels: () => ({
     nodeLabel: (node: { label: string }) => node.label,
+    scopeLabel: (node: { label: string }) => node.label,
+    groupLabel: () => '',
+    recordIcon: () => null,
+    pluginIcon: () => null,
     columnLabel: (_node: unknown, column: RecordColumn) => column.label,
     choiceLabel: (_node: unknown, column: RecordColumn, id: string) => column.choices.find(choice => choice.id === id)?.label ?? id,
-    nodeLabels: { node: (node: { label: string }) => node.label, category: (node: { typeName: string }) => node.typeName },
+    nodeLabels: { node: (node: { label: string }) => node.label, category: (node: { typeName: string }) => node.typeName, group: () => '' },
   }),
 }));
 vi.mock('../../../lib/ipc/client', () => ({ invokeCmd: vi.fn() }));
@@ -56,7 +60,7 @@ beforeEach(() => {
     selectedNode: ref({ kind: 'result', label: '用户', imageId: 'source-disk', pluginId: 'p', artifactType: 'linux.user', legacy: false, children: [] }),
     records: ref([record, { ...record, recordId: 'no-source', sources: [] }]), recordsTotal: ref(2),
     columns: ref([column('username', '用户名'), column('size', '大小', { kind: 'size' }), column('shell', 'Shell', { hidden: true })]),
-    properties: ref(null),
+    properties: ref(null), messages: ref(null), deletedField: ref(null),
     pageIndex: ref(0), pageCount: ref(1), keyword: ref(''), filters: ref({}), sort: ref(null), recordsLoading: ref(false), recordsError: ref(null),
     columnValues: ref(null), columnValuesLoading: ref(false), columnValuesError: ref(null),
     detail: ref(record), detailColumns: ref([column('username', '用户名'), column('shell', 'Shell', { hidden: true })]),
@@ -162,6 +166,43 @@ describe('analysis UI feedback', () => {
     await nextTick();
     expect(host.querySelector('table')).not.toBeNull();
     expect(JSON.parse(localStorage.getItem('lovelycarve-analysis-presentation')!)).toEqual({ 'p::linux.user': 'table' });
+  });
+
+  it('marks deleted records and reads a declared conversation as message bubbles', async () => {
+    (state.results.columns as ReturnType<typeof ref>).value = [
+      column('number', '号码'), column('content', '内容'), column('time', '时间', { kind: 'timestamp' }),
+      column('sent', '发出', { kind: 'bool', hidden: true }), column('folder', '文件夹'), column('removed', '已删除', { kind: 'bool', hidden: true }),
+    ];
+    (state.results.deletedField as ReturnType<typeof ref>).value = 'removed';
+    const message = (recordId: string, sent: boolean, removed: boolean, time: string) => ({
+      ...record, recordId, title: '短信', values: { number: '10086', content: `验证码 ${recordId}`, time, sent, folder: '收件箱', removed },
+    });
+    (state.results.records as ReturnType<typeof ref>).value = [
+      message('1', false, true, '2025-08-22T17:36:28+08:00'),
+      message('2', true, false, '2025-08-22T18:02:54+08:00'),
+      message('3', false, false, '2025-08-23T09:00:00+08:00'),
+    ];
+    await nextTick();
+    const rows = [...host.querySelectorAll('tbody tr')];
+    expect(rows.map(row => row.classList.contains('deleted'))).toEqual([true, false, false]);
+    expect(rows[0].querySelector('.ui-badge.danger')?.textContent).toBe('已删除');
+    expect(host.querySelector('.reading-mode')?.textContent).not.toContain('对话视图');
+
+    (state.results.messages as ReturnType<typeof ref>).value = { body: 'content', time: 'time', sender: 'number', outgoing: 'sent' };
+    await nextTick();
+    expect(host.querySelector('table')).toBeNull();
+    const modes = [...host.querySelectorAll<HTMLButtonElement>('.reading-mode button')];
+    expect(modes.map(mode => [mode.textContent, mode.getAttribute('aria-pressed')])).toEqual([['对话视图', 'true'], ['属性视图', 'false'], ['表格视图', 'false']]);
+    const messages = [...host.querySelectorAll('.message')];
+    expect(messages.map(item => [item.classList.contains('outgoing'), item.classList.contains('deleted')])).toEqual([[false, true], [true, false], [false, false]]);
+    expect([...host.querySelectorAll('.message-bubble')].map(bubble => bubble.textContent)).toEqual(['验证码 1', '验证码 2', '验证码 3']);
+    expect([...host.querySelectorAll('.message-day')].map(day => day.textContent)).toEqual(['2025-08-22', '2025-08-23']);
+    expect(messages[0].querySelector('.message-meta')?.textContent).toContain('收件箱');
+    host.querySelector<HTMLButtonElement>('.message-bubble')!.click();
+    expect(openRecord).toHaveBeenCalledWith('1');
+    modes[2].click();
+    await nextTick();
+    expect(host.querySelector('table')).not.toBeNull();
   });
 
   it('announces record loading and errors in their original location', async () => {

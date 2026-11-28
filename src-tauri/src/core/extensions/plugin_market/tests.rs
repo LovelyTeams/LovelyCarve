@@ -16,7 +16,11 @@ use crate::core::extensions::plugin::{digest_file, PackageChange};
 const PLUGIN_ID: &str = "org.test.market";
 
 unsafe extern "C" fn market_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
-    unsafe { runtime::entry(host, plugin, || Plugin::new(PLUGIN_ID)) }
+    unsafe {
+        runtime::entry(host, plugin, || {
+            Plugin::new(PLUGIN_ID).icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+        })
+    }
 }
 
 /// A library header of this build's platform, so the package offers it.

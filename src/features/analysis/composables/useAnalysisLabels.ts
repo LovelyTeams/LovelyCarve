@@ -6,6 +6,7 @@ import type { AnalysisResultNode, RecordColumn } from '../../../lib/ipc/analysis
 import { categoryLabel, pluginTextKey } from '../../../lib/models/pluginText';
 import { usePluginCatalog } from '../../tasks/api';
 import type { AnalysisNodeLabels } from '../model/analysisResultView';
+import { isEmptyValue, recordValueText } from '../model/analysisValue';
 
 export function useAnalysisLabels() {
   const catalog = usePluginCatalog();
@@ -22,11 +23,6 @@ export function useAnalysisLabels() {
     }
   }
 
-  const nodeLabels: AnalysisNodeLabels = {
-    node: nodeLabel,
-    category: node => categoryLabel(node.typeName, node.pluginId, catalog.text, tr),
-  };
-
   /** A column of a record type of `node`'s plugin. */
   function columnLabel(node: AnalysisResultNode | null, column: RecordColumn): string {
     if (!node) return column.label;
@@ -40,5 +36,30 @@ export function useAnalysisLabels() {
     return catalog.text(node.pluginId, pluginTextKey.fieldChoice(node.artifactType, column.id, choice), declared);
   }
 
-  return { nodeLabels, nodeLabel, columnLabel, choiceLabel };
+  /** The value a record type's sub-item stands for, as its column shows it;
+   *  records without a value form their own sub-item. */
+  function groupLabel(node: AnalysisResultNode): string {
+    const group = node.group;
+    if (!group) return '';
+    if (isEmptyValue(group.value)) return tr("(空)");
+    return recordValueText(group.value, group.column.kind, { choice: id => choiceLabel(node, group.column, id), tr });
+  }
+
+  /** The record type's name, followed by the sub-item a group node keeps to. */
+  function scopeLabel(node: AnalysisResultNode): string {
+    return node.group ? `${nodeLabel(node)} › ${groupLabel(node)}` : nodeLabel(node);
+  }
+
+  /** The record type's icon: the stored schema's, else the installed plugin's. */
+  function recordIcon(node: AnalysisResultNode): string | null {
+    return node.icon ?? catalog.recordIconOf(node.pluginId, node.artifactType);
+  }
+
+  const nodeLabels: AnalysisNodeLabels = {
+    node: nodeLabel,
+    category: node => categoryLabel(node.typeName, node.pluginId, catalog.text, tr),
+    group: groupLabel,
+  };
+
+  return { nodeLabels, nodeLabel, columnLabel, choiceLabel, groupLabel, scopeLabel, recordIcon, pluginIcon: catalog.iconOf };
 }

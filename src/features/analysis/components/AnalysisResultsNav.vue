@@ -8,7 +8,8 @@
       <template v-else>
       <BcpResultDirectory v-for="directory in visibleBcp" :key="directory.run.nodeId" :directory="directory"
         :selected-id="selectedNode?.nodeId" :searching="!!search.trim()" :node-label="nodeLabel" @select="openResult" />
-      <!-- 分类做小节标题；每次运行一组：折叠按钮与运行标题（名称 + 目标，点开运行信息），下面是记录类型及条数。 -->
+      <!-- 分类做小节标题；每次运行一组：插件图标与运行标题（名称 + 目标，点开运行信息），下面是带图标的记录类型、
+           条数（有删除标记时红色已删除数 / 总数），声明了分组字段的记录类型还能展开出各取值的子项。 -->
       <section v-for="section in sections" :key="section.category" class="result-section">
         <h3 class="section-label">{{ section.category }}</h3>
         <div v-for="group in section.groups" :key="group.id" class="result-group">
@@ -18,6 +19,7 @@
               <ChevronRight :size="14" class="chevron" :class="{ open: isExpanded(group) }" aria-hidden="true" />
             </button>
             <button class="run-open" type="button" :aria-current="isCurrent(group.run) ? 'true' : undefined" :title="runTitle(group)" @click="group.run ? openResult(group.run) : toggleGroup(group.id)">
+              <PluginIcon class="run-icon" :svg="runIcon(group)" :size="22" />
               <span class="run-text"><span class="run-name">{{ group.label }}</span><span class="run-target">{{ group.target || tr("整个检材") }}</span></span>
               <span v-if="group.legacy" class="ui-badge sm">{{ tr("旧版") }}</span>
               <span v-if="group.warningCount" class="ui-badge sm warn run-warnings" :title="tr('{0} 条告警', { 0: group.warningCount.toLocaleString() })"><TriangleAlert :size="11" aria-hidden="true" />{{ group.warningCount.toLocaleString() }}</span>
@@ -26,7 +28,30 @@
           <UiTransition>
             <ul v-if="isExpanded(group)" class="result-list">
               <li v-for="node in group.results" :key="node.nodeId">
-                <button class="result-item" :class="{ selected: isCurrent(node), empty: node.childCount === 0 }" :aria-current="isCurrent(node) ? 'true' : undefined" :title="nodeLabel(node)" @click="openResult(node)"><span class="result-name">{{ nodeLabel(node) }}</span><span class="result-count">{{ node.childCount.toLocaleString() }}</span></button>
+                <div class="result-row">
+                  <button v-if="subItems(node).length" class="item-toggle" type="button" :aria-expanded="isResultOpen(node)"
+                    :aria-label="isResultOpen(node) ? tr('收起 {0}', { 0: nodeLabel(node) }) : tr('展开 {0}', { 0: nodeLabel(node) })" @click="toggleResult(node)">
+                    <ChevronRight :size="12" class="chevron" :class="{ open: isResultOpen(node) }" aria-hidden="true" />
+                  </button>
+                  <span v-else class="item-toggle" aria-hidden="true"></span>
+                  <button class="result-item" :class="{ selected: isCurrent(node), empty: node.childCount === 0 }" :aria-current="isCurrent(node) ? 'true' : undefined" :title="nodeLabel(node)" @click="openResult(node)">
+                    <PluginIcon class="result-icon" :svg="recordIcon(node)" :size="18" :fallback="Table2" />
+                    <span class="result-name">{{ nodeLabel(node) }}</span>
+                    <span class="result-count" :title="countTitle(node)"><template v-if="node.deletedCount"><span class="count-deleted">{{ node.deletedCount.toLocaleString() }}</span><span class="count-separator" aria-hidden="true">/</span></template>{{ node.childCount.toLocaleString() }}</span>
+                  </button>
+                </div>
+                <UiTransition>
+                  <ul v-if="subItems(node).length && isResultOpen(node)" class="sub-list">
+                    <li v-for="item in subItems(node)" :key="item.nodeId">
+                      <button class="result-item sub-item" :class="{ selected: isCurrent(item), empty: item.childCount === 0 }" :aria-current="isCurrent(item) ? 'true' : undefined" :title="scopeLabel(item)" @click="openResult(item)">
+                        <PluginIcon class="result-icon" :svg="recordIcon(node)" :size="16" :fallback="Table2" />
+                        <span class="result-name">{{ groupLabel(item) }}</span>
+                        <span class="result-count" :title="countTitle(item)"><template v-if="item.deletedCount"><span class="count-deleted">{{ item.deletedCount.toLocaleString() }}</span><span class="count-separator" aria-hidden="true">/</span></template>{{ item.childCount.toLocaleString() }}</span>
+                      </button>
+                    </li>
+                    <li v-if="node.groups?.truncated" class="group-empty">{{ tr("只列出前 {0} 项", { 0: node.groups.values.length.toLocaleString() }) }}</li>
+                  </ul>
+                </UiTransition>
               </li>
               <li v-if="!group.results.length" class="group-empty">{{ tr("没有记录") }}</li>
             </ul>
@@ -41,25 +66,28 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import BcpResultDirectory from './BcpResultDirectory.vue';
 import { computed, nextTick, ref, watch } from 'vue';
-import { ChevronRight, Loader2, Search, TriangleAlert, X } from 'lucide-vue-next';
+import { ChevronRight, Loader2, Search, Table2, TriangleAlert, X } from 'lucide-vue-next';
 import { useAnalysisResults } from '../composables/useAnalysisResults';
 import { useAnalysisLabels } from '../composables/useAnalysisLabels';
-import { buildAnalysisGroups, groupOfNode, sectionAnalysisGroups, type AnalysisResultGroup } from '../model/analysisResultView';
+import { analysisGroupNodes, buildAnalysisGroups, groupOfNode, sectionAnalysisGroups, type AnalysisResultGroup } from '../model/analysisResultView';
 import { buildBcpDirectories, searchBcpDirectory } from '../model/bcpDirectory';
 import type { AnalysisResultNode } from '../../../lib/ipc/analysisResults';
 import type { ImageId } from '../../../lib/ipc/ids';
 const props = defineProps<{ imageId: ImageId }>();
 const emit = defineEmits<{ select: [] }>();
 const { tree, treeLoading, treeError, selectedNode, selectNode, reload, setImageId, ensureFresh } = useAnalysisResults();
-const { nodeLabels, nodeLabel } = useAnalysisLabels();
+const { nodeLabels, nodeLabel, groupLabel, scopeLabel, recordIcon, pluginIcon } = useAnalysisLabels();
 function openResult(node: AnalysisResultNode) { selectNode(node); emit('select'); }
 const search = ref('');
 const searchInput = ref<HTMLInputElement | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 const collapsedGroups = ref(new Set<string>());
+/** Record types whose sub-items are open. */
+const openResults = ref(new Set<string>());
 const bcp = computed(() => buildBcpDirectories(tree.value, props.imageId, tr));
 const visibleBcp = computed(() => bcp.value.flatMap(directory => searchBcpDirectory(directory, search.value, nodeLabel) ?? []));
 const groups = computed(() => {
@@ -69,14 +97,34 @@ const groups = computed(() => {
 });
 const hasResults = computed(() => groups.value.length > 0 || visibleBcp.value.length > 0);
 const sections = computed(() => sectionAnalysisGroups(groups.value));
+const query = computed(() => search.value.trim().toLocaleLowerCase());
+/** A record type's sub-items; while searching, the ones that match unless the record type itself does. */
+function subItems(node: AnalysisResultNode): AnalysisResultNode[] {
+  const items = analysisGroupNodes(node);
+  const text = query.value;
+  if (!text || nodeLabel(node).toLocaleLowerCase().includes(text)) return items;
+  const matching = items.filter(item => groupLabel(item).toLocaleLowerCase().includes(text));
+  return matching.length ? matching : items;
+}
 const isCurrent = (node: AnalysisResultNode | null) => !!node && selectedNode.value?.nodeId === node.nodeId;
 const isExpanded = (group: AnalysisResultGroup) => !!search.value || !collapsedGroups.value.has(group.id);
+const isResultOpen = (node: AnalysisResultNode) => !!query.value || openResults.value.has(node.nodeId);
 const runName = (group: AnalysisResultGroup) => [group.label, group.target].filter(Boolean).join(' · ');
 const runTitle = (group: AnalysisResultGroup) => [group.category, group.label, group.target || tr("整个检材")].join(' · ');
+const runIcon = (group: AnalysisResultGroup) => pluginIcon(group.run?.pluginId ?? group.results[0]?.pluginId ?? '');
+function countTitle(node: AnalysisResultNode): string {
+  return node.deletedCount === undefined
+    ? tr("{0} 条记录", { 0: node.childCount.toLocaleString() })
+    : tr("已删除 {0} 条，共 {1} 条", { 0: node.deletedCount.toLocaleString(), 1: node.childCount.toLocaleString() });
+}
 function clearSearch() { search.value = ''; searchInput.value?.focus(); }
 function toggleGroup(id: string) {
   if (collapsedGroups.value.has(id)) collapsedGroups.value.delete(id);
   else collapsedGroups.value.add(id);
+}
+function toggleResult(node: AnalysisResultNode) {
+  if (openResults.value.has(node.nodeId)) openResults.value.delete(node.nodeId);
+  else openResults.value.add(node.nodeId);
 }
 /** Selections made elsewhere (the run overview, the task center) open their
  *  group and scroll it into this column without moving the page. */
@@ -92,12 +140,15 @@ function revealSelection() {
 watch(() => selectedNode.value?.nodeId, async () => {
   const group = groupOfNode(groups.value, selectedNode.value);
   if (group) collapsedGroups.value.delete(group.id);
+  const owner = selectedNode.value?.group?.resultNodeId;
+  if (owner) openResults.value.add(owner);
   await nextTick();
   revealSelection();
 });
 watch(() => props.imageId, imageId => {
   search.value = '';
   collapsedGroups.value.clear();
+  openResults.value.clear();
   setImageId(imageId);
   ensureFresh();
 }, { immediate: true });
@@ -110,7 +161,7 @@ watch(() => props.imageId, imageId => {
 .result-section + .result-section { margin-top: 8px; }
 .section-label { margin: 0; padding: 12px 8px 4px; color: var(--text-secondary); font-size: 11px; font-weight: 600; line-height: 16px; }
 
-/* 运行标题：左侧是折叠按钮，右侧整块打开运行信息；两行分别是分析器名称与运行目标。 */
+/* 运行标题：左侧是折叠按钮，右侧整块打开运行信息；插件图标后是分析器名称与运行目标两行。 */
 .run-row { display: flex; align-items: stretch; min-width: 0; border-radius: var(--radius-md); transition: background var(--transition-fast); }
 .run-row:hover { background: var(--sidebar-hover-bg); }
 .run-row.selected { background: var(--sidebar-active-bg); }
@@ -118,7 +169,8 @@ watch(() => props.imageId, imageId => {
 .run-toggle:hover { color: var(--text-primary); }
 .chevron { transition: transform var(--motion-normal) var(--ease-out); }
 .chevron.open { transform: rotate(90deg); }
-.run-open { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 8px 6px 2px; border: 0; border-radius: 0 var(--radius-md) var(--radius-md) 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.run-open { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 6px 8px 6px 2px; border: 0; border-radius: 0 var(--radius-md) var(--radius-md) 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.run-icon { color: var(--text-secondary); }
 .run-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .run-name, .run-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-name { color: var(--text-primary); font-size: 12px; font-weight: 600; line-height: 16px; }
@@ -127,16 +179,27 @@ watch(() => props.imageId, imageId => {
 .run-open .ui-badge { flex-shrink: 0; }
 .run-warnings { gap: 3px; font-family: var(--font-mono); }
 
-/* 记录类型挂在一条中性树形缩进线上；条数是右对齐的等宽数字，0 条的类型整行退为次要色。 */
-.result-list { margin: 2px 0 6px 12px; padding: 0 0 0 6px; border-left: 1px solid var(--border-color); list-style: none; }
-.result-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background var(--transition-fast), color var(--transition-fast); }
+/* 记录类型挂在一条中性树形缩进线上：展开按钮、图标、名称与右对齐的等宽条数；
+   已删除数是红色，0 条的类型整行退为次要色。子项再缩进一级。 */
+.result-list { margin: 2px 0 6px 12px; padding: 0 0 0 4px; border-left: 1px solid var(--border-color); list-style: none; }
+.sub-list { margin: 0 0 2px 22px; padding: 0 0 0 4px; border-left: 1px solid var(--border-color); list-style: none; }
+.result-row { display: flex; align-items: center; min-width: 0; }
+.item-toggle { display: grid; place-items: center; flex: none; width: 18px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); cursor: pointer; }
+.item-toggle:hover { color: var(--text-primary); }
+span.item-toggle { cursor: default; }
+.result-item { display: flex; align-items: center; gap: 8px; flex: 1; width: 100%; min-width: 0; height: 30px; padding: 0 8px 0 4px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background var(--transition-fast), color var(--transition-fast); }
+.result-item.sub-item { height: 28px; }
+.result-icon { color: var(--text-secondary); }
 .result-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result-count { flex-shrink: 0; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.count-deleted { color: var(--sev-critical-fg); }
+.count-separator { margin: 0 1px; }
 .result-item.empty { color: var(--text-secondary); }
 .result-item:hover { background: var(--sidebar-hover-bg); }
 .result-item.selected { background: var(--sidebar-active-bg); color: var(--primary-color); font-weight: 500; }
 .result-item.selected .result-count { color: var(--primary-color); }
-.run-toggle:focus-visible, .run-open:focus-visible, .result-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.result-item.selected .count-deleted { color: var(--sev-critical-fg); }
+.run-toggle:focus-visible, .run-open:focus-visible, .item-toggle:focus-visible, .result-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .group-empty { padding: 4px 8px 6px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
 .directory-state { padding: 20px 10px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 </style>

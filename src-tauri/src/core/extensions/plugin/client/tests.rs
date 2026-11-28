@@ -36,7 +36,8 @@ pub(in crate::core::extensions::plugin) fn hello(plugin: &str) -> Value {
     protocol::to_value(&Hello {
         protocol: PROTOCOL_VERSION,
         plugin: plugin.to_owned(),
-        sdk: "0.2.0".to_owned(),
+        sdk: "0.3.0".to_owned(),
+        icon: lovelycarve_plugin::icon::EXAMPLE_ICON.to_owned(),
         analyzers: Vec::new(),
         filesystems: Vec::new(),
         records: Vec::new(),

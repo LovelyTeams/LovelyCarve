@@ -343,6 +343,7 @@ mod tests {
                 keyword: Some("second"),
                 filters: &[],
                 bcp_scope: None,
+                group: None,
                 sort: None,
                 descending: false,
                 skip: 0,

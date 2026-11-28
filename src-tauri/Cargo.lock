@@ -3664,10 +3664,11 @@ dependencies = [
 
 [[package]]
 name = "lovelycarve-plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libloading 0.9.0",
  "lovelycarve-plugin-derive",
+ "quick-xml 0.42.0",
  "rmp",
  "rmp-serde",
  "rmpv",
@@ -3677,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "lovelycarve-plugin-derive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",

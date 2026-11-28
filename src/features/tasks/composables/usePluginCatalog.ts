@@ -53,6 +53,16 @@ export function usePluginCatalog() {
   const text: PluginTextLookup = (pluginId, key, fallback) =>
     pluginText(byId.value.get(pluginId)?.locales, locale.value, key, fallback);
 
+  /** The installed plugin's icon (an SVG document compiled into its library). */
+  function iconOf(pluginId: string): string | null {
+    return byId.value.get(pluginId)?.icon ?? null;
+  }
+
+  /** A record type's icon as the installed plugin declares it. */
+  function recordIconOf(pluginId: string, recordType: string): string | null {
+    return byId.value.get(pluginId)?.records.find(record => record.recordType === recordType)?.icon ?? null;
+  }
+
   /** Package and scheduler function lists change together. */
   async function reloadAll(): Promise<void> {
     await Promise.all([refresh(), taskCenter.refresh()]);
@@ -84,7 +94,7 @@ export function usePluginCatalog() {
     await refresh();
   }
 
-  return { packages, rejected, installDirectory, loading, error, refresh, text, inspect, install, readme, uninstall, restart, reloadAll };
+  return { packages, rejected, installDirectory, loading, error, refresh, text, iconOf, recordIconOf, inspect, install, readme, uninstall, restart, reloadAll };
 }
 
 /** Forget the catalog (tests; the workspace keeps it for the session). */

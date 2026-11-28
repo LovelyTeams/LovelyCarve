@@ -1,6 +1,6 @@
 # Linux 基本信息插件
 
-`plugins/linuxinfo` 是随安装包附带的 Linux 分析插件，插件 ID 为 `org.lovelycarve.linuxinfo`，系统级分析器为 `linuxbaseinfo`，版本以 `plugin.toml` 为准（当前 `2.0.0`，LPP v2）。`plugins/sdk` 是 C ABI / LPP SDK，`plugins/host` 是进程隔离加载器，随 [LovelyCarve-Plugins](https://github.com/LovelyTeams/LovelyCarve-Plugins) 子模块提供。
+`plugins/linuxinfo` 是随安装包附带的 Linux 分析插件，插件 ID 为 `org.lovelycarve.linuxinfo`，系统级分析器为 `linuxbaseinfo`，版本以 `plugin.toml` 为准（当前 `2.1.0`，LPP v2）。`plugins/sdk` 是 C ABI / LPP SDK，`plugins/host` 是进程隔离加载器，随 [LovelyCarve-Plugins](https://github.com/LovelyTeams/LovelyCarve-Plugins) 子模块提供。
 
 ## 构建与部署
 
@@ -32,7 +32,7 @@ just pack-plugins
 | 软件 | DPKG status、RPM rpmdb.sqlite |
 | 定时任务 | crontab 与用户 cron 文件 |
 
-每种结果是一种带类型的记录（`linux.user`、`linux.login`、`linux.service` 等）：列的类型、标签与时间线角色在 `records.rs` 中声明，英文标签在 `locales/en.toml`。采集到但没有对应列的属性保存在隐藏的 `extra` 字段中，记录详情可见。
+每种结果是一种带类型的记录（`linux.user`、`linux.login`、`linux.service` 等）：列的类型、标签与时间线角色在 `records.rs` 中声明，英文标签在 `locales/en.toml`。插件图标与每种记录类型的图标是 `icons/` 下的 SVG，编译进库。结果目录中，用户列表按用户类型、网络信息按来源、软件信息按包管理器、登录信息、登录失败、命令历史、定时任务与应用程序最近访问按用户展开子项。采集到但没有对应列的属性保存在隐藏的 `extra` 字段中，记录详情可见。
 
 记录的来源是系统视图中的文件，宿主换算成卷键与卷内路径，可直接定位原文件；utmp 记录另带字节偏移。登录记录按 PID / 终端配对登出；同名服务的不同来源分别保留。GTK 最近访问保留应用、命令、次数与时间；网络租约保留地址、DNS、网关和租期。配置登记、计划时间与实际运行事件分别解释；无时区的日志时间作为本地时间保存，不伪装为 UTC，也不进入全局时间线。
 

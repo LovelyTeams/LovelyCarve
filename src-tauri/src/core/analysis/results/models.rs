@@ -2,7 +2,7 @@
 //! record schemas stay in the plugin SDK; these models are what the result
 //! tree, the record table and the record detail show.
 
-pub use lovelycarve_plugin::schema::PropertyLayout;
+pub use lovelycarve_plugin::schema::{MessageLayout, PropertyLayout};
 use serde::{Deserialize, Serialize};
 
 /// A node of the result tree: evidence → category → analyzer run → record
@@ -40,10 +40,49 @@ pub struct AnalysisTreeNode {
     /// A result of an earlier LovelyCarve version (`analysis.db`), shown
     /// read-only without schema or provenance.
     pub legacy: bool,
+    /// The record type's icon (an SVG document) from its stored schema
+    /// (result nodes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Records marked deleted, for record types that declare a deletion
+    /// flag (result nodes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_count: Option<u64>,
+    /// Sub-items by the values of the record type's group field (result
+    /// nodes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<ResultGroups>,
     /// A BCP record type's application/account partitions in the published run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bcp_groups: Option<Vec<BcpRowGroup>>,
     pub children: Vec<AnalysisTreeNode>,
+}
+
+/// The sub-items of a record type: the values of its group field.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultGroups {
+    /// The group field.
+    pub column: RecordColumn,
+    /// Most records first.
+    pub values: Vec<ResultGroup>,
+    /// More values exist than are listed; the record type itself still
+    /// holds every record.
+    pub truncated: bool,
+}
+
+/// One value of a group field.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultGroup {
+    /// The value as the table shows it; `null` for records without one.
+    pub value: serde_json::Value,
+    /// The value as a records query takes it (`group`): `""` for records
+    /// without one.
+    pub filter: String,
+    pub count: u64,
+    /// Of `count`, the records marked deleted.
+    pub deleted: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -132,7 +171,28 @@ pub struct AnalysisRecordsPage {
     pub total: u64,
     pub columns: Vec<RecordColumn>,
     pub properties: Option<PropertyLayout>,
+    /// The conversation layout the record type declares.
+    pub messages: Option<MessageLayout>,
+    /// The field that splits the record type into sub-items.
+    pub group: Option<String>,
+    /// The `bool` field marking deleted records.
+    pub deleted: Option<String>,
     pub items: Vec<AnalysisRecord>,
+}
+
+impl AnalysisRecordsPage {
+    /// A page without records or columns.
+    pub fn empty() -> Self {
+        Self {
+            total: 0,
+            columns: Vec::new(),
+            properties: None,
+            messages: None,
+            group: None,
+            deleted: None,
+            items: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

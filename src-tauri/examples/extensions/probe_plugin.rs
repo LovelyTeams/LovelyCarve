@@ -125,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
                     run_id: &run_id,
                     record_type: &record_type.schema.record_type,
                     bcp_scope: None,
+                    group: None,
                     keyword: None,
                     filters: &[],
                     sort: None,

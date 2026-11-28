@@ -41,7 +41,7 @@
       <div v-else class="market-list">
         <article v-for="entry in visible" :key="entry.id" class="ui-card market-card">
           <div class="market-card-heading">
-            <span class="market-icon"><Puzzle :size="18" aria-hidden="true" /></span>
+            <span class="market-icon" :class="{ own: !!plugins.iconOf(entry.id) }"><PluginIcon :svg="plugins.iconOf(entry.id)" :size="plugins.iconOf(entry.id) ? 32 : 18" /></span>
             <div class="market-title">
               <strong :title="entryName(entry)">{{ entryName(entry) }}</strong>
               <span>{{ entry.id }}<template v-if="entry.latest"> v{{ entry.latest }}</template></span>
@@ -98,6 +98,7 @@ import { pluginMarketDownload, pluginMarketRelease, type MarketDownload, type Ma
 import type { PluginInstallLink } from '../../../lib/ipc/evidenceLinks';
 import { pluginText, pluginTextKey } from '../../../lib/models/pluginText';
 import { formatBytes } from '../../../utils/format';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { usePluginCatalog } from '../../tasks/api';
 import { usePluginMarket } from '../composables/usePluginMarket';
 import { marketStatusLabel, permissionLabel, pluginFailure, type PluginFailure } from '../model/pluginPackages';
@@ -241,6 +242,8 @@ async function cancelInstall() {
 .market-card { padding: 12px 16px; }
 .market-card-heading { display: flex; align-items: center; gap: 8px; }
 .market-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; margin-right: 4px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
+/* 已安装的插件显示它自带的图标。 */
+.market-icon.own { background: transparent; }
 .market-title { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .market-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .market-title span { overflow: hidden; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }

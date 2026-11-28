@@ -37,7 +37,7 @@
     <div v-else class="plugin-list">
       <article v-for="item in packages" :key="item.id" class="ui-card plugin-card">
         <div class="plugin-card-heading">
-          <span class="plugin-icon"><Puzzle :size="18" aria-hidden="true" /></span>
+          <span class="plugin-icon" :class="{ own: !!item.icon }"><PluginIcon :svg="item.icon" :size="item.icon ? 32 : 18" /></span>
           <div class="plugin-title"><strong :title="packageName(item)">{{ packageName(item) }}</strong><span>v{{ item.version }}</span></div>
           <span class="ui-badge">{{ item.removable ? tr("已安装") : tr("内置") }}</span>
           <span v-if="!item.libraryPresent" class="ui-badge danger">{{ tr("缺少库文件") }}</span>
@@ -69,7 +69,9 @@
               <dt>{{ tr("标识") }}</dt><dd>{{ item.id }}</dd>
               <template v-if="item.publisher"><dt>{{ tr("发布者") }}</dt><dd>{{ item.publisher }}</dd></template>
               <template v-if="item.license"><dt>{{ tr("许可证") }}</dt><dd>{{ item.license }}</dd></template>
-              <dt>{{ tr("记录类型") }}</dt><dd>{{ recordTypeLabels(item) }}</dd>
+              <dt>{{ tr("记录类型") }}</dt>
+              <dd v-if="item.records.length" class="record-types"><span v-for="record in item.records" :key="record.recordType" class="record-type"><PluginIcon :svg="record.icon" :size="14" :fallback="Table2" />{{ catalog.text(item.id, pluginTextKey.record(record.recordType), record.label) }}</span></dd>
+              <dd v-else>{{ tr("暂无") }}</dd>
               <dt>{{ tr("权限") }}</dt><dd>{{ item.permissions.length ? joinList(item.permissions.map(permission => permissionLabel(permission, tr)), tr) : tr("无需额外权限") }}</dd>
               <dt>{{ tr("内存上限") }}</dt><dd>{{ formatBytes(item.memoryLimit) }}</dd>
               <dt>{{ tr("语言包") }}</dt><dd>{{ Object.keys(item.locales).length ? Object.keys(item.locales).join(' ') : tr("暂无") }}</dd>
@@ -105,8 +107,9 @@ import { onBeforeUnmount, reactive, ref, shallowRef } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { vDisclosureMotion } from '../../../composables/uiMotionDirectives';
 import {
-  ChevronRight, CircleAlert, Loader2, PackagePlus, Puzzle, RefreshCw, RotateCw, Trash2, TriangleAlert,
+  ChevronRight, CircleAlert, Loader2, PackagePlus, Puzzle, RefreshCw, RotateCw, Table2, Trash2, TriangleAlert,
 } from 'lucide-vue-next';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { confirm } from '../../../composables/useConfirm';
 import { usePluginCatalog } from '../../tasks/api';
 import { renderMarkdownPreview } from '../../preview/api';
@@ -132,12 +135,6 @@ onBeforeUnmount(() => { disposed = true; });
 
 function packageName(item: PluginPackageInfo): string {
   return catalog.text(item.id, pluginTextKey.plugin(), item.name);
-}
-
-function recordTypeLabels(item: PluginPackageInfo): string {
-  return item.records.length
-    ? joinList(item.records.map(record => catalog.text(item.id, pluginTextKey.record(record.recordType), record.label)), tr)
-    : tr("暂无");
 }
 
 async function run(id: string, action: () => Promise<string | null>, failure: string) {
@@ -273,6 +270,10 @@ function stateClass(item: PluginPackageInfo) {
 .plugin-card { padding: 12px 16px; }
 .plugin-card-heading { display: flex; align-items: center; gap: 8px; }
 .plugin-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; margin-right: 4px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
+/* 插件自带图标时直接显示图标本身。 */
+.plugin-icon.own { background: transparent; }
+.plugin-details dd.record-types { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--font-ui); }
+.record-type { display: inline-flex; align-items: center; gap: 4px; color: var(--text-primary); }
 .plugin-title { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .plugin-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .plugin-title span { color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; }

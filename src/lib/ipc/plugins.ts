@@ -27,6 +27,8 @@ export interface PluginAnalyzerInfo {
 export interface PluginRecordTypeInfo {
   recordType: string;
   label: string;
+  /** 记录类型的图标(插件库内的 SVG 文档)。 */
+  icon: string | null;
   fields: RecordColumn[];
   properties?: RecordPropertyLayout | null;
 }
@@ -37,6 +39,8 @@ export type PluginLocales = Record<string, Record<string, string>>;
 export interface PluginPackageInfo {
   id: string;
   name: string;
+  /** 插件图标:编译进插件库的 SVG 文档(来自 schema.json);插件包没有时为 null。 */
+  icon: string | null;
   version: string;
   description: string | null;
   publisher: string | null;
@@ -117,6 +121,8 @@ export interface PackageInspection {
   size: number;
   pluginId: string;
   name: string;
+  /** 插件包 schema.json 里的插件图标(SVG 文档)。 */
+  icon: string | null;
   version: string;
   description: string | null;
   publisher: string | null;

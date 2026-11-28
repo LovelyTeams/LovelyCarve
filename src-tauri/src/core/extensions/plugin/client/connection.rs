@@ -105,7 +105,7 @@ pub(super) fn parse_hello(message: LppMessage) -> Result<(u64, Hello)> {
     if v != PROTOCOL_VERSION {
         return Err(PluginError::Handshake(format!(
             "the plugin speaks LPP {v}; LovelyCarve speaks LPP {PROTOCOL_VERSION} \
-             (rebuild the plugin with SDK 0.2)"
+             (rebuild the plugin with SDK 0.3)"
         )));
     }
     let hello: Hello = protocol::from_value(params)

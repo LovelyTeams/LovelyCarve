@@ -26,7 +26,7 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 3. 环境变量 `LOVELYCARVE_PLUGIN_DIR` 指定的目录；
 4. 开发构建另外扫描当前目录的 `plugins` 与仓库的 `plugins/`。
 
-同一插件 ID 以先扫描到的为准。清单、`schema.json` 或语言包无效的插件包不会加载，原因列在「设置 → 插件」；LPP v1 清单得到明确的“请用 SDK 0.2 重新构建”提示。
+同一插件 ID 以先扫描到的为准。清单、`schema.json` 或语言包无效的插件包不会加载，原因列在「设置 → 插件」；`schema.json` 缺少插件图标或记录类型图标（见[图标](#图标)）同样不加载；LPP v1 清单得到明确的“请用 SDK 0.3 重新构建”提示。
 
 发现即信任：没有审批或停用开关。插件目录的 SHA-256 指纹只用于展示，首次列出插件时计算（上限 10,000 个文件、512 MiB），不参与执行判断。已加载的库不会卸载，替换库文件需要重启应用或重新安装插件包。
 
@@ -120,6 +120,8 @@ priority = 100
   "type": "linux.login",
   "label": "登录记录",
   "title": "{user} @ {terminal}",
+  "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">…</svg>",
+  "group": "user",
   "fields": [
     { "id": "user", "label": "用户", "kind": "text", "key": true },
     { "id": "terminal", "label": "终端", "kind": "text" },
@@ -132,7 +134,7 @@ priority = 100
 
 - `type` 是带命名空间的小写标识（`linux.login`）；一个插件最多 256 种记录类型，每种最多 128 个字段。
 - 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。
-- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段只在详情中显示；`category` 覆盖结果项的分类。
+- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段只在详情中显示；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
 - `timestamp` 值为 RFC 3339。带时区偏移的时间可设 `timeline` 角色（`login`、`modified` 等），并投影到案件时间线；没有偏移的本地时间（时区未知）照常存储、显示与排序，但不进入全局时间线，避免被当作 UTC。
 
 宿主为每种记录类型建一张类型化的表（时间戳另有排序列），按字段类型排序与检索；结构随结果一起保存，插件卸载后结果仍可读。
@@ -145,10 +147,41 @@ priority = 100
 Rust SDK 使用 `schema.properties(PropertyLayout::new("value").label("name").secondary("key"))`；
 单字段时区可以写成 `schema.properties(PropertyLayout::new("timezone"))`。
 
+记录结构还可以声明三种展示角色，省略时序列化与哈希不变：
+
+| 角色 | 字段要求 | 效果 |
+| --- | --- | --- |
+| `messages` | `body`（text，可见）必填；`time`（timestamp，可见）、`sender`（text / enum，可见）、`outgoing`（bool，可隐藏）可选，每个字段只担任一个角色 | 「对话视图」：每条记录一个消息气泡，头部是发送方与时间，`outgoing` 为真的消息（本机发出）在右侧，日期变化处插入日期分隔；其余可见字段列在气泡下方。声明后结果项默认以对话视图打开 |
+| `group` | text、enum、bool、int、path、ip 或 hash 字段 | 结果树在该记录类型下按字段取值列出子项（如短信的文件夹、日历的日历名、命令历史的用户），各带条数，记录多的在前，最多 200 项；没有值的记录归为一项。选中子项时表格、筛选、导出都只取该值的记录 |
+| `deleted` | bool 字段 | 字段为真的记录视为已删除：结果树以“红色已删除数 / 总数”计数，表格与对话视图把它们标红并加删除徽章 |
+
+Rust SDK 写作 `schema.messages(MessageLayout::new("content").time("time").sender("number").outgoing("sent"))`、`schema.group("folder")`、`schema.deleted("deleted")`，或在 `#[record(...)]` 中写 `messages(body = "content", time = "time", sender = "number", outgoing = "sent")`、`group = "folder"`、`deleted = "deleted"`。
+
 展示声明随结构保存到结果库，插件卸载后仍可用。已安装插件的新展示声明只在旧结果的可见字段 id 与类型
 完全兼容时用于阅读，不重写已有记录。用户可以切换阅读方式；切换不会改变排序、检索、分页或导出内容。
 
-库在 `plugin.hello` 中报告自己实现的分析器、文件系统和记录结构，以及结构哈希 `schema_hash`（`fnv1a64:` 前缀）。插件构建（`just build-plugins`）运行 `lc-plugin-host --describe --library <库>`，把这份信息写成包内的 `schema.json`：界面在首次运行前就能显示记录类型与列，每次握手也用它核对库——库的分析器与清单不符、结构与 `schema.json` 不一致或哈希不匹配时，启动失败并提示重新构建插件包。
+库在 `plugin.hello` 中报告自己实现的分析器、文件系统和记录结构，以及结构哈希 `schema_hash`（`fnv1a64:` 前缀）和插件图标 `icon`。插件构建（`just build-plugins`）运行 `lc-plugin-host --describe --library <库>`，把这份信息写成包内的 `schema.json`：界面在首次运行前就能显示记录类型、列与图标，每次握手也用它核对库——库的分析器与清单不符、结构或图标与 `schema.json` 不一致、哈希不匹配时，启动失败并提示重新构建插件包。
+
+## 图标
+
+每个插件都必须有图标：插件自己一个，注册的每种记录类型各一个（SDK 内置的画像事实类型除外，它不在结果树中出现）。图标是 SVG 文档，编译进插件库，不作为插件包里的单独文件：
+
+```rust
+Plugin::new("org.example.demo")
+    .icon(include_str!("../icons/plugin.svg"))
+    .schema(RecordSchema::new("demo.user", "用户").icon(include_str!("../icons/user.svg")) /* … */)
+```
+
+`#[derive(Record)]` 写作 `#[record(id = "demo.user", label = "用户", icon = "icons/user.svg")]`，路径相对 crate 的 `Cargo.toml`，宏用 `include_str!` 把文件编进库。库在 `plugin.hello` 中报告插件图标（`icon`）与每个记录结构的图标，构建把它们写进 `schema.json`；记录类型的图标随结构保存到结果库，插件卸载后结果仍带图标。缺少插件图标或任一记录类型图标时，SDK 拒绝报告插件（`--describe` 与握手都失败），宿主也拒绝加载这样的 `schema.json`。
+
+LovelyCarve 把图标当作图片显示（`data:` URL 的 `<img>`），从不把 SVG 插入页面：其中的脚本不会运行，外部引用不会加载。SDK 与宿主用同一组规则校验：
+
+- 一个 `<svg>` 根元素，带 `xmlns="http://www.w3.org/2000/svg"` 与宽高为正的 `viewBox`；文档最多 32 KiB、512 个元素、嵌套 32 层，必须是格式正确的 XML；
+- 不含 `script`、`style`、`foreignObject`、`image`、`a`、`iframe`、`audio`、`video` 与动画元素，不含 `on*` 事件属性、文档类型声明或自定义实体；
+- `href` 与 `url(...)` 只能引用图标自身的元素（`#id`）；
+- 不使用 `currentColor`：图片里没有可继承的文字颜色，颜色要写在 SVG 里。
+
+图标在结果树（16–22 px）、运行信息、插件列表、安装确认与快速分析中显示，要在亮色与暗色界面上都清楚可辨；带底色块的彩色图标最稳妥。同一插件的记录类型图标应彼此区分。
 
 ## 语言包
 
@@ -301,7 +334,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 use lovelycarve_plugin::{export_plugin, Plugin, Record, Result, Run, Timestamp};
 
 #[derive(Record)]
-#[record(id = "demo.user", label = "用户", title = "{name}")]
+#[record(id = "demo.user", label = "用户", title = "{name}", icon = "icons/user.svg")]
 struct User {
     #[field(label = "用户名", key)]
     name: String,
@@ -333,13 +366,16 @@ fn base(run: &Run) -> Result<()> {
 }
 
 fn plugin() -> Plugin {
-    Plugin::new("org.example.demo").record::<User>().analyzer("base", base)
+    Plugin::new("org.example.demo")
+        .icon(include_str!("../icons/plugin.svg"))
+        .record::<User>()
+        .analyzer("base", base)
 }
 
 export_plugin!(plugin);
 ```
 
-- `#[record(id, label, title?, category?)]`；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。只在运行时才知道列的解析器使用 `DynamicRecord` 与 `Plugin::schema`。
+- `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`Plugin::icon` 设置插件图标（必填）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。只在运行时才知道列的解析器使用 `DynamicRecord` 与 `Plugin::schema`。
 - `Run`：`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
 - `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。
@@ -417,7 +453,7 @@ export_plugin!(plugin);
 
 ## 旧版本数据
 
-- LPP v1 插件包（`protocol_min` / `[[capabilities]]` / `[task]` / `[library]` 表）不再加载，需用 SDK 0.2 重新构建。
+- LPP v1 插件包（`protocol_min` / `[[capabilities]]` / `[task]` / `[library]` 表）不再加载，需用 SDK 0.3 重新构建。
 - 旧案件中 v1 插件写进检材 `analysis.db` 的结果在结果树中以“旧版”标记只读展示：没有字段类型、排序只按文本、来源取自旧的 `source.*` 属性，也没有运行审计。新运行一律写入 `records.db`，旧结果不迁移、不改写。
 - 旧任务行中的平台与子项参数在读取时忽略；旧结果的 `artifactCount` 读作记录数。
 

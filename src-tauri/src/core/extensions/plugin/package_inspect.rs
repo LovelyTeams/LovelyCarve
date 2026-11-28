@@ -74,6 +74,8 @@ pub struct PackageInspection {
     pub size: u64,
     pub plugin_id: String,
     pub name: String,
+    /// The plugin's icon from the package's `schema.json` (an SVG document).
+    pub icon: Option<String>,
     pub version: String,
     pub description: Option<String>,
     pub publisher: Option<String>,
@@ -221,6 +223,7 @@ impl PluginManager {
             size: facts.digest.size,
             plugin_id: manifest.id.clone(),
             name: manifest.name.clone(),
+            icon: definition.icon().map(str::to_owned),
             version: manifest.version.clone(),
             description: manifest.description.clone(),
             publisher: manifest.publisher.clone(),

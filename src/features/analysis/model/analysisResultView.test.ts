@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalysisResultNode } from '../../../lib/ipc/analysisResults';
-import { buildAnalysisGroups, groupOfNode, sectionAnalysisGroups } from './analysisResultView';
+import { allGroupNodes, analysisGroupNodes, buildAnalysisGroups, groupNodeId, groupOfNode, sectionAnalysisGroups } from './analysisResultView';
 
 function node(nodeId: string, kind: AnalysisResultNode['kind'], label: string, children: AnalysisResultNode[] = [], extra: Partial<AnalysisResultNode> = {}): AnalysisResultNode {
   return {
@@ -47,7 +47,33 @@ describe('analysis result directory', () => {
     const [group] = buildAnalysisGroups(fixture, 'one', 'Users', {
       node: item => item.kind === 'result' ? `${item.nodeId}!` : item.label.toUpperCase(),
       category: item => `${item.typeName}?`,
+      group: () => '',
     });
     expect([group.label, group.category, group.results]).toEqual(['LINUX 基本信息', 'baseinfo?', [users]]);
+  });
+  it('splits a record type into its group values, finds them again and matches their values', () => {
+    const column = { id: 'user', label: '用户', kind: 'text' as const, key: false, hidden: false, timeline: null, choices: [] };
+    const history = node('history', 'result', '命令历史', [], {
+      childCount: 5, deletedCount: 1, runId: 'run-1',
+      groups: { column, truncated: false, values: [
+        { value: 'root', filter: 'root', count: 3, deleted: 1 },
+        { value: null, filter: '', count: 2, deleted: 0 },
+      ] },
+    });
+    const run = node('linux', 'function', 'Linux 基本信息', [history], { runId: 'run-1' });
+    const tree = [node('disk', 'evidence', 'disk.vmdk', [node('base', 'class', 'baseinfo', [run])])];
+    const items = analysisGroupNodes(history);
+    expect(items.map(item => [item.nodeId, item.childCount, item.deletedCount, item.group, item.groups, item.runId])).toEqual([
+      [groupNodeId(history, 'root'), 3, 1, { resultNodeId: 'history', filter: 'root', value: 'root', column }, undefined, 'run-1'],
+      [groupNodeId(history, ''), 2, 0, { resultNodeId: 'history', filter: '', value: null, column }, undefined, 'run-1'],
+    ]);
+    expect(analysisGroupNodes(users)).toEqual([]);
+    expect(analysisGroupNodes({ ...history, deletedCount: undefined }).map(item => item.deletedCount)).toEqual([undefined, undefined]);
+    expect(allGroupNodes(tree).map(item => item.nodeId)).toEqual(items.map(item => item.nodeId));
+    const groups = buildAnalysisGroups(tree, 'one');
+    expect(groupOfNode(groups, items[1])?.id).toBe('linux');
+    const labels = { node: (item: AnalysisResultNode) => item.label, category: (item: AnalysisResultNode) => item.typeName, group: (item: AnalysisResultNode) => String(item.group?.value ?? '') };
+    expect(buildAnalysisGroups(tree, 'one', 'root', labels).map(group => group.results)).toEqual([[history]]);
+    expect(buildAnalysisGroups(tree, 'one', 'alice', labels)).toEqual([]);
   });
 });

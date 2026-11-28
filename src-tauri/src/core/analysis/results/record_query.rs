@@ -203,6 +203,9 @@ pub struct RecordsQuery<'a> {
     /// Per-column checked values; a record must match all of them.
     pub filters: &'a [ColumnFilter],
     pub bcp_scope: Option<&'a BcpRecordScope>,
+    /// The sub-item of the record type's group field to keep to
+    /// ([`ResultGroup::filter`](super::models::ResultGroup::filter)).
+    pub group: Option<&'a str>,
     /// A field id, or `title`; emission order when absent.
     pub sort: Option<&'a str>,
     pub descending: bool,
@@ -216,6 +219,9 @@ pub struct RecordsPage {
     pub total: u64,
     pub columns: Vec<RecordColumn>,
     pub properties: Option<lovelycarve_plugin::schema::PropertyLayout>,
+    pub messages: Option<lovelycarve_plugin::schema::MessageLayout>,
+    pub group: Option<String>,
+    pub deleted: Option<String>,
     pub items: Vec<StoredRecord>,
 }
 
@@ -230,6 +236,9 @@ pub fn records_page(
             total: 0,
             columns: Vec::new(),
             properties: None,
+            messages: None,
+            group: None,
+            deleted: None,
             items: Vec::new(),
         });
     };
@@ -238,10 +247,13 @@ pub fn records_page(
         vec![Box::new(query.run_id.to_owned()), Box::new(type_id)];
     let filter = record_filter(
         &schema,
-        query.keyword,
-        query.bcp_scope,
-        query.filters,
-        None,
+        &Scope {
+            keyword: query.keyword,
+            bcp_scope: query.bcp_scope,
+            group: query.group,
+            filters: query.filters,
+            except: None,
+        },
         &mut parameters,
     )?;
     let order = match query.sort {
@@ -286,6 +298,9 @@ pub fn records_page(
         total: count(total),
         columns: columns(&schema),
         properties: schema.properties.clone(),
+        messages: schema.messages.clone(),
+        group: schema.group.clone(),
+        deleted: schema.deleted.clone(),
         items,
     })
 }
@@ -312,18 +327,34 @@ fn registered_type(
         .ok_or_else(|| anyhow::anyhow!("record type {type_id} is not registered"))
 }
 
+/// What narrows the records of a page or a facet.
+struct Scope<'a> {
+    keyword: Option<&'a str>,
+    bcp_scope: Option<&'a BcpRecordScope>,
+    /// The selected sub-item of the group field.
+    group: Option<&'a str>,
+    filters: &'a [ColumnFilter],
+    /// The column a facet lists, whose own filter does not apply.
+    except: Option<&'a str>,
+}
+
 /// The `AND`-chained predicates after `r.type_id = ?2`: the keyword across
-/// the title and text-like columns, any active BCP scope, then every column
-/// filter except `except` (the facet query excludes its own column). Appends
-/// bound parameters in the exact SQLite placeholder order (`?3+`).
+/// the title and text-like columns, any active BCP scope, the selected
+/// sub-item of the group field, then every column filter except
+/// `scope.except` (the facet query excludes its own column). Appends bound
+/// parameters in the exact SQLite placeholder order (`?3+`).
 fn record_filter(
     schema: &RecordSchema,
-    keyword: Option<&str>,
-    bcp_scope: Option<&BcpRecordScope>,
-    filters: &[ColumnFilter],
-    except: Option<&str>,
+    scope: &Scope<'_>,
     parameters: &mut Vec<Box<dyn ToSql>>,
 ) -> anyhow::Result<String> {
+    let Scope {
+        keyword,
+        bcp_scope,
+        group,
+        filters,
+        except,
+    } = *scope;
     let mut filter = String::new();
     if let Some(keyword) = keyword.map(str::trim).filter(|keyword| !keyword.is_empty()) {
         let mut alternatives = vec![format!(
@@ -344,6 +375,15 @@ fn record_filter(
     }
     if let Some(scope) = bcp_scope {
         bcp_groups::append_scope(schema, scope, &mut filter, parameters)?;
+    }
+    if let (Some(value), Some(column)) = (group, schema.group.as_deref()) {
+        let sub_item = ColumnFilter {
+            column: column.to_owned(),
+            values: vec![value.to_owned()],
+        };
+        if let Some(predicate) = column_predicate(schema, &sub_item, parameters) {
+            filter.push_str(&format!(" AND ({predicate})"));
+        }
     }
     for item in filters {
         if except.is_some_and(|column| item.column == column) {
@@ -447,6 +487,8 @@ pub struct ColumnValuesQuery<'a> {
     pub record_type: &'a str,
     pub keyword: Option<&'a str>,
     pub bcp_scope: Option<&'a BcpRecordScope>,
+    /// The selected sub-item of the group field (see [`RecordsQuery::group`]).
+    pub group: Option<&'a str>,
     pub column: &'a str,
     pub filters: &'a [ColumnFilter],
     /// Most distinct values one facet lists.
@@ -496,10 +538,13 @@ pub fn column_values(
         vec![Box::new(query.run_id.to_owned()), Box::new(type_id)];
     let filter = record_filter(
         &schema,
-        query.keyword,
-        query.bcp_scope,
-        query.filters,
-        Some(query.column),
+        &Scope {
+            keyword: query.keyword,
+            bcp_scope: query.bcp_scope,
+            group: query.group,
+            filters: query.filters,
+            except: Some(query.column),
+        },
         &mut parameters,
     )?;
     let source = format!(

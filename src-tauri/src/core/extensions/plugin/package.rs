@@ -6,7 +6,9 @@
 //! pins what the library may report: every handshake compares the
 //! library's `plugin.hello` with it ([`PluginDefinition::verify_hello`]),
 //! so a package whose library and schema drifted apart is refused instead
-//! of writing records under a schema nobody reviewed.
+//! of writing records under a schema nobody reviewed. It also carries the
+//! icons compiled into the library — the plugin's and one per record type —
+//! which every package must have.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -16,6 +18,7 @@ use std::{
 };
 
 use lovelycarve_plugin::{
+    icon,
     protocol::Hello,
     schema::{schema_hash, RecordSchema},
     wire::PROTOCOL_VERSION,
@@ -96,6 +99,15 @@ impl PluginDefinition {
             .map_or(&[], |described| described.records.as_slice())
     }
 
+    /// The plugin's icon (an SVG document) from `schema.json`; `None` until
+    /// the package carries one.
+    pub fn icon(&self) -> Option<&str> {
+        self.described
+            .as_deref()
+            .map(|described| described.icon.as_str())
+            .filter(|icon| !icon.is_empty())
+    }
+
     /// Directory content fingerprint for display. Blocking (walks and hashes
     /// the package directory on first call). A directory that cannot be
     /// fingerprinted reports `unavailable: <reason>` rather than hiding the
@@ -147,6 +159,12 @@ impl PluginDefinition {
                     "the library's record schemas ({}) differ from the package's {SCHEMA_FILE} \
                      ({}); rebuild the package",
                     hello.schema_hash, described.schema_hash
+                )));
+            }
+            if described.icon != hello.icon {
+                return Err(PluginError::Handshake(format!(
+                    "the library's icon differs from the package's {SCHEMA_FILE}; \
+                     rebuild the package"
                 )));
             }
         }
@@ -206,7 +224,12 @@ impl PluginDefinition {
         if schema_hash(&hello.records) != hello.schema_hash {
             return mismatch("the schema hash does not match the record schemas".to_owned());
         }
-        Ok(())
+        icon::validate_plugin_icons(&hello.icon, &hello.records).map_err(|message| {
+            PluginError::Handshake(format!(
+                "{message}; rebuild the plugin with SDK {}",
+                lovelycarve_plugin::SDK_VERSION
+            ))
+        })
     }
 }
 
@@ -336,7 +359,8 @@ scope = "evidence"
         Hello {
             protocol: PROTOCOL_VERSION,
             plugin: "org.test.package".to_owned(),
-            sdk: "0.2.0".to_owned(),
+            sdk: "0.3.0".to_owned(),
+            icon: icon::EXAMPLE_ICON.to_owned(),
             analyzers: vec!["scan".to_owned()],
             filesystems: Vec::new(),
             schema_hash: schema_hash(&records),
@@ -345,11 +369,48 @@ scope = "evidence"
     }
 
     fn user_schema(label: &str) -> RecordSchema {
-        RecordSchema::new("test.user", label).field(lovelycarve_plugin::FieldSchema::new(
-            "name",
-            "用户名",
-            lovelycarve_plugin::FieldKind::Text,
-        ))
+        RecordSchema::new("test.user", label)
+            .icon(icon::EXAMPLE_ICON)
+            .field(lovelycarve_plugin::FieldSchema::new(
+                "name",
+                "用户名",
+                lovelycarve_plugin::FieldKind::Text,
+            ))
+    }
+
+    #[test]
+    fn packages_and_libraries_without_icons_are_refused() {
+        let unmarked = hello(vec![user_schema("用户")]);
+        let directory = tempfile::tempdir().expect("package");
+        write_package(directory.path(), Some(&unmarked));
+        let definition = PluginDefinition::load(directory.path(), true).expect("package");
+        assert_eq!(definition.icon(), Some(icon::EXAMPLE_ICON));
+
+        let mut no_icon = unmarked.clone();
+        no_icon.icon.clear();
+        let bare = tempfile::tempdir().expect("package");
+        write_package(bare.path(), Some(&no_icon));
+        assert!(matches!(
+            PluginDefinition::load(bare.path(), true),
+            Err(PluginError::Handshake(message)) if message.contains("no icon")
+        ));
+        assert!(definition.verify_hello(&no_icon).is_err());
+
+        let mut repainted = unmarked.clone();
+        repainted.icon = icon::EXAMPLE_ICON.replace("#4f6bed", "#22aa66");
+        assert!(matches!(
+            definition.verify_hello(&repainted),
+            Err(PluginError::Handshake(message)) if message.contains("icon")
+        ));
+
+        let mut plain_type = user_schema("用户");
+        plain_type.icon = None;
+        let without_type_icon = hello(vec![plain_type]);
+        let schemaless = tempfile::tempdir().expect("package");
+        write_package(schemaless.path(), None);
+        let definition = PluginDefinition::load(schemaless.path(), true).expect("package");
+        assert_eq!(definition.icon(), None);
+        assert!(definition.verify_hello(&without_type_icon).is_err());
     }
 
     #[test]

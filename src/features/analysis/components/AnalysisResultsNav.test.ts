@@ -3,6 +3,7 @@ import { createApp, h, nextTick, ref, type App } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AnalysisResultsNav from './AnalysisResultsNav.vue';
 import type { AnalysisResultNode } from '../../../lib/ipc/analysisResults';
+import { svgImageSource } from '../../../utils/svgImage';
 
 const state = vi.hoisted(() => ({ selectNode: vi.fn(), reload: vi.fn(), setImageId: vi.fn(), ensureFresh: vi.fn(), openPage: vi.fn() }));
 const tree = ref<AnalysisResultNode[]>([]);
@@ -12,10 +13,20 @@ const treeError = ref<string | null>(null);
 vi.mock('../composables/useAnalysisResults', () => ({
   useAnalysisResults: () => ({ tree, selectedNode, treeLoading, treeError, ...state }),
 }));
+const PLUGIN_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#facc15"/></svg>';
+const RECORD_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#334155"/></svg>';
 vi.mock('../composables/useAnalysisLabels', () => ({
   useAnalysisLabels: () => {
     const nodeLabel = (node: AnalysisResultNode) => node.label;
-    return { nodeLabel, nodeLabels: { node: nodeLabel, category: (node: AnalysisResultNode) => node.typeName } };
+    const groupLabel = (node: AnalysisResultNode) => (node.group?.value === null || node.group?.value === undefined ? '(空)' : String(node.group.value));
+    return {
+      nodeLabel,
+      groupLabel,
+      scopeLabel: (node: AnalysisResultNode) => node.group ? `${node.label} › ${groupLabel(node)}` : node.label,
+      recordIcon: (node: AnalysisResultNode) => node.icon ?? null,
+      pluginIcon: (pluginId: string) => pluginId === 'p' ? PLUGIN_ICON : null,
+      nodeLabels: { node: nodeLabel, category: (node: AnalysisResultNode) => node.typeName, group: groupLabel },
+    };
   },
 }));
 let app: App | null = null;
@@ -98,6 +109,46 @@ describe('AnalysisResultsNav', () => {
     await nextTick();
     expect(button('脉脉')).toBeDefined();
     expect(button('其他即时通讯')).toBeDefined();
+  });
+
+  it('draws plugin and record icons, counts deleted records and opens the sub-items of a group field', async () => {
+    const user = { id: 'user', label: '用户', kind: 'text' as const, key: false, hidden: false, timeline: null, choices: [] };
+    const history: AnalysisResultNode = {
+      ...result('history', 'one', '命令历史'), icon: RECORD_ICON, childCount: 5, deletedCount: 2,
+      groups: { column: user, truncated: false, values: [
+        { value: 'root', filter: 'root', count: 3, deleted: 2 },
+        { value: null, filter: '', count: 2, deleted: 0 },
+      ] },
+    };
+    tree.value = [{ ...run, children: [history, logins] }];
+    selectedNode.value = null;
+    await nextTick();
+    expect(host.querySelector('.run-open img')?.getAttribute('src')).toBe(svgImageSource(PLUGIN_ICON));
+    const [row, plain] = [...host.querySelectorAll<HTMLButtonElement>('.result-list > li > .result-row .result-item')];
+    expect(row.querySelector('img')?.getAttribute('src')).toBe(svgImageSource(RECORD_ICON));
+    expect(row.querySelector('.result-count')?.textContent).toBe('2/5');
+    expect(row.querySelector('.count-deleted')?.textContent).toBe('2');
+    expect(plain.querySelector('img')).toBeNull();
+    expect(plain.querySelector('.result-count')?.textContent).toBe('3');
+    const toggle = host.querySelector<HTMLButtonElement>('button.item-toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelectorAll('.sub-item')).toHaveLength(0);
+    toggle.click();
+    await nextTick();
+    await nextTick();
+    const items = [...host.querySelectorAll<HTMLButtonElement>('.sub-item')];
+    expect(items.map(item => item.querySelector('.result-name')?.textContent)).toEqual(['root', '(空)']);
+    expect(items.map(item => item.querySelector('.result-count')?.textContent)).toEqual(['2/3', '2']);
+    items[0].click();
+    expect(state.selectNode).toHaveBeenCalledWith(expect.objectContaining({
+      childCount: 3, deletedCount: 2, group: expect.objectContaining({ filter: 'root', resultNodeId: 'history' }),
+    }));
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    input.value = 'root';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    expect([...host.querySelectorAll('.result-list > li > .result-row .result-name')].map(item => item.textContent)).toEqual(['命令历史']);
+    expect([...host.querySelectorAll('.sub-item .result-name')].map(item => item.textContent)).toEqual(['root']);
   });
 
   it('shows the current evidence plugin results directly and selects the clicked result', () => {

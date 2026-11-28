@@ -13,9 +13,10 @@ use crate::core::analysis::results::{
     models::{
         AnalysisRecord, AnalysisRecordDetail, AnalysisRecordsPage, AnalysisTreeNode, BcpRecordScope,
     },
+    record_groups,
     record_query::{
         self, ColumnFilter, ColumnValues, ColumnValuesQuery, PublishedRun, RecordsQuery, RunAudit,
-        StoredRecord,
+        RunRecordType, StoredRecord,
     },
 };
 
@@ -43,13 +44,11 @@ pub fn analysis_tree(
                 let mut children = types
                     .iter()
                     .map(|record_type| -> anyhow::Result<_> {
-                        let mut result = result_node(
-                            &item.image_id,
-                            &run,
-                            &record_type.schema.record_type,
-                            &record_type.schema.label,
-                            record_type.record_count,
-                        );
+                        let mut result = result_node(&item.image_id, &run, record_type);
+                        result.deleted_count =
+                            record_groups::deleted_count(&connection, &run.run_id, record_type)?;
+                        result.groups =
+                            record_groups::groups(&connection, &run.run_id, record_type)?;
                         if is_bcp {
                             result.bcp_groups =
                                 bcp_groups::groups(&connection, &run.run_id, record_type)?;
@@ -101,6 +100,9 @@ pub fn analysis_tree(
             child_count: classes.len() as u64,
             warning_count: 0,
             legacy: false,
+            icon: None,
+            deleted_count: None,
+            groups: None,
             bcp_groups: None,
             children: classes,
         });
@@ -126,6 +128,9 @@ fn class_node(image_id: &str, category: &str) -> AnalysisTreeNode {
         child_count: 0,
         warning_count: 0,
         legacy: false,
+        icon: None,
+        deleted_count: None,
+        groups: None,
         bcp_groups: None,
         children: Vec::new(),
     }
@@ -154,22 +159,20 @@ fn function_node(
         child_count: children.len() as u64,
         warning_count: run.warning_count,
         legacy: false,
+        icon: None,
+        deleted_count: None,
+        groups: None,
         bcp_groups: None,
         children,
     }
 }
 
-fn result_node(
-    image_id: &str,
-    run: &PublishedRun,
-    record_type: &str,
-    label: &str,
-    count: u64,
-) -> AnalysisTreeNode {
+fn result_node(image_id: &str, run: &PublishedRun, stored: &RunRecordType) -> AnalysisTreeNode {
+    let record_type = &stored.schema.record_type;
     AnalysisTreeNode {
         node_id: format!("{image_id}::{}::{record_type}", run.job_key),
         kind: "result",
-        label: label.to_owned(),
+        label: stored.schema.label.clone(),
         image_id: image_id.to_owned(),
         type_name: run.category.clone(),
         plugin_id: run.plugin_id.clone(),
@@ -178,12 +181,15 @@ fn result_node(
         source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
             .then(|| run.target.id.clone()),
         target_label: run.target.label.clone(),
-        artifact_type: record_type.to_owned(),
+        artifact_type: record_type.clone(),
         run_id: run.run_id.clone(),
         completed_at: String::new(),
-        child_count: count,
+        child_count: stored.record_count,
         warning_count: 0,
         legacy: false,
+        icon: stored.schema.icon.clone(),
+        deleted_count: None,
+        groups: None,
         bcp_groups: None,
         children: Vec::new(),
     }
@@ -200,6 +206,8 @@ pub struct AnalysisRecordsQuery<'a> {
     /// Per-column checked values (旧版结果不支持，忽略)。
     pub filters: Vec<ColumnFilter>,
     pub bcp_scope: Option<&'a BcpRecordScope>,
+    /// The selected sub-item of the record type's group field.
+    pub group: Option<&'a str>,
     /// A column id, or `title`.
     pub sort: Option<&'a str>,
     pub descending: bool,
@@ -213,6 +221,7 @@ pub fn records_page(
 ) -> anyhow::Result<AnalysisRecordsPage> {
     if query.legacy {
         anyhow::ensure!(query.bcp_scope.is_none(), "旧分析结果没有 BCP 应用分组");
+        anyhow::ensure!(query.group.is_none(), "旧分析结果没有分组字段");
         return legacy_query::records_page(
             case_dir,
             &LegacyRecordsQuery {
@@ -228,12 +237,7 @@ pub fn records_page(
         );
     }
     let Some(connection) = record_query::open(case_dir, query.image_id)? else {
-        return Ok(AnalysisRecordsPage {
-            total: 0,
-            columns: Vec::new(),
-            properties: None,
-            items: Vec::new(),
-        });
+        return Ok(AnalysisRecordsPage::empty());
     };
     let page = record_query::records_page(
         &connection,
@@ -243,6 +247,7 @@ pub fn records_page(
             keyword: query.keyword,
             filters: &query.filters,
             bcp_scope: query.bcp_scope,
+            group: query.group,
             sort: query.sort,
             descending: query.descending,
             skip: query.skip,
@@ -253,6 +258,9 @@ pub fn records_page(
         total: page.total,
         columns: page.columns,
         properties: page.properties,
+        messages: page.messages,
+        group: page.group,
+        deleted: page.deleted,
         items: page
             .items
             .into_iter()
@@ -270,6 +278,8 @@ pub struct AnalysisColumnValuesQuery<'a> {
     pub legacy: bool,
     pub keyword: Option<&'a str>,
     pub bcp_scope: Option<&'a BcpRecordScope>,
+    /// The selected sub-item of the record type's group field.
+    pub group: Option<&'a str>,
     pub column: &'a str,
     pub filters: Vec<ColumnFilter>,
     pub limit: i64,
@@ -300,6 +310,7 @@ pub fn column_values(
             record_type: query.record_type,
             keyword: query.keyword,
             bcp_scope: query.bcp_scope,
+            group: query.group,
             column: query.column,
             filters: &query.filters,
             limit: query.limit,

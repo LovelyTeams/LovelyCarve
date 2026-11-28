@@ -1,6 +1,38 @@
-import type { RecordColumn, RecordFieldKind, RecordPropertyLayout } from '../../../lib/ipc/analysisResults';
+import type { RecordColumn, RecordFieldKind, RecordMessageLayout, RecordPropertyLayout } from '../../../lib/ipc/analysisResults';
 
-export type AnalysisPresentation = 'properties' | 'table';
+export type AnalysisPresentation = 'messages' | 'properties' | 'table';
+
+export const ANALYSIS_PRESENTATIONS: readonly AnalysisPresentation[] = ['messages', 'properties', 'table'];
+
+/** A conversation's columns: the message body, its time, sender and
+ *  direction, and every other visible column (shown with the message). */
+export interface ResolvedMessageLayout {
+  body: RecordColumn;
+  time: RecordColumn | null;
+  sender: RecordColumn | null;
+  outgoing: RecordColumn | null;
+  others: RecordColumn[];
+}
+
+/** Resolve a conversation only when every role names a column of its kind;
+ *  an outdated or malformed hint falls back to the other views. */
+export function resolveMessageLayout(layout: RecordMessageLayout | null | undefined, columns: RecordColumn[]): ResolvedMessageLayout | null {
+  if (!layout) return null;
+  const byId = new Map(columns.map(column => [column.id, column]));
+  const body = byId.get(layout.body);
+  if (!body || body.hidden || body.kind !== 'text') return null;
+  const role = (id: string | null | undefined, kinds: RecordFieldKind[]): RecordColumn | null | undefined => {
+    if (!id) return null;
+    const column = byId.get(id);
+    return column && kinds.includes(column.kind) ? column : undefined;
+  };
+  const time = role(layout.time, ['timestamp']);
+  const sender = role(layout.sender, ['text', 'enum']);
+  const outgoing = role(layout.outgoing, ['bool']);
+  if (time === undefined || sender === undefined || outgoing === undefined) return null;
+  const named = new Set([body, time, sender, outgoing].flatMap(column => (column ? [column.id] : [])));
+  return { body, time, sender, outgoing, others: columns.filter(column => !column.hidden && !named.has(column.id)) };
+}
 
 /** Narrowest share of a flexible (free text) table column. */
 export const FLEXIBLE_COLUMN_WIDTH = 200;

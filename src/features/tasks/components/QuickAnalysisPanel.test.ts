@@ -14,7 +14,7 @@ vi.mock('../composables/useTaskCenter', async importOriginal => ({
   useTaskCenter: () => ({ functions, tasks, loading: ref(false), error: ref(null), refresh: mocks.refresh, create: mocks.create, restart: mocks.restart, start: mocks.start }),
 }));
 vi.mock('../composables/usePluginCatalog', () => ({
-  usePluginCatalog: () => ({ text: (_pluginId: string, _key: string, fallback: string) => fallback }),
+  usePluginCatalog: () => ({ text: (_pluginId: string, _key: string, fallback: string) => fallback, iconOf: () => null }),
 }));
 vi.mock('../../../lib/ipc/tasks', async importOriginal => ({
   ...await importOriginal<typeof import('../../../lib/ipc/tasks')>(),

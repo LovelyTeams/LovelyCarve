@@ -36,6 +36,9 @@ pub struct PluginListResponse {
 pub struct PluginPackageInfo {
     id: String,
     name: String,
+    /// The plugin's icon, an SVG document compiled into its library
+    /// (`schema.json`); `None` for a package without one.
+    icon: Option<String>,
     version: String,
     description: Option<String>,
     publisher: Option<String>,
@@ -82,6 +85,8 @@ pub struct AnalyzerInfo {
 pub struct RecordTypeInfo {
     record_type: String,
     label: String,
+    /// The record type's icon (an SVG document).
+    icon: Option<String>,
     fields: Vec<RecordColumn>,
     properties: Option<crate::core::analysis::results::models::PropertyLayout>,
 }
@@ -104,6 +109,7 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                 PluginPackageInfo {
                     id: manifest.id.clone(),
                     name: manifest.name.clone(),
+                    icon: definition.icon().map(str::to_owned),
                     version: manifest.version.clone(),
                     description: manifest.description.clone(),
                     publisher: manifest.publisher.clone(),
@@ -152,6 +158,7 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                         .map(|schema| RecordTypeInfo {
                             record_type: schema.record_type.clone(),
                             label: schema.label.clone(),
+                            icon: schema.icon.clone(),
                             fields: record_query::columns(schema),
                             properties: schema.properties.clone(),
                         })

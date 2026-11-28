@@ -188,6 +188,7 @@ const pageArgs = (overrides: Record<string, unknown> = {}) => ({
   legacy: false,
   keyword: null,
   filters: null,
+  group: null,
   sort: null,
   descending: false,
   skip: 0,
@@ -308,7 +309,7 @@ describe('useAnalysisResults', () => {
     await vi.waitFor(() => expect(results.columnValuesLoading.value).toBe(false));
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_record_values', {
       imageId: 'image-1', runId: 'run-1', recordType: 'linux.user', legacy: false, keyword: 'root',
-      column: 'direction', filters: [{ column: 'username', values: ['root'] }], limit: ANALYSIS_FACET_LIMIT,
+      group: null, column: 'direction', filters: [{ column: 'username', values: ['root'] }], limit: ANALYSIS_FACET_LIMIT,
     });
     expect(results.columnValues.value?.truncated).toBe(true);
     expect(results.columnValues.value?.values[1].value).toBeNull();

@@ -262,7 +262,7 @@ impl PluginManifest {
             });
             PluginError::Manifest(if legacy {
                 "this is an LPP v1 manifest; LovelyCarve loads LPP v2 packages only \
-                 (rebuild the plugin with SDK 0.2, see docs/PLUGIN_PROTOCOL.md)"
+                 (rebuild the plugin with SDK 0.3, see docs/PLUGIN_PROTOCOL.md)"
                     .to_owned()
             } else {
                 error.to_string()

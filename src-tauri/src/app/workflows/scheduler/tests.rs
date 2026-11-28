@@ -112,10 +112,12 @@ fn bulk(run: &Run) -> lovelycarve_plugin::Result<()> {
 }
 
 fn e2e_plugin() -> Plugin {
+    let icon = lovelycarve_plugin::icon::EXAMPLE_ICON;
     Plugin::new(PLUGIN_ID)
-        .record::<User>()
-        .record::<HostFile>()
-        .record::<Line>()
+        .icon(icon)
+        .schema(User::schema().icon(icon))
+        .schema(HostFile::schema().icon(icon))
+        .schema(Line::schema().icon(icon))
         .analyzer("users", users)
         .analyzer("hosts", host_files)
         .analyzer("bulk", bulk)
@@ -356,6 +358,7 @@ async fn system_runs_publish_typed_records_with_provenance_and_facts() {
             keyword: None,
             filters: Vec::new(),
             bcp_scope: None,
+            group: None,
             sort: Some("uid"),
             descending: true,
             skip: 0,
@@ -467,6 +470,7 @@ async fn evidence_runs_get_their_declared_inputs_under_every_volume() {
             keyword: Some("FORENSIC"),
             filters: Vec::new(),
             bcp_scope: None,
+            group: None,
             sort: None,
             descending: false,
             skip: 0,
@@ -510,6 +514,7 @@ async fn runs_beyond_the_old_result_cap_publish_every_record() {
             keyword: None,
             filters: Vec::new(),
             bcp_scope: None,
+            group: None,
             sort: Some("index"),
             descending: true,
             skip: 0,

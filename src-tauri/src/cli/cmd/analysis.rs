@@ -126,6 +126,9 @@ pub struct RowsArgs {
     /// BCP：只看这个账号；空字符串表示无账号的记录
     #[arg(long, value_name = "账号")]
     pub bcp_account: Option<String>,
+    /// 只看分组字段的这个子项（results ls 中 groups.values 的 filter；空串为无值的记录）
+    #[arg(long, value_name = "值")]
+    pub group: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +164,9 @@ pub struct FacetsArgs {
     /// BCP：只看这个账号；空字符串表示无账号的记录
     #[arg(long, value_name = "账号")]
     pub bcp_account: Option<String>,
+    /// 只统计分组字段的这个子项（与 results rows --group 同一口径）
+    #[arg(long, value_name = "值")]
+    pub group: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -338,6 +344,7 @@ pub async fn results(exec: &Exec, args: ResultsArgs) -> Result<Output, CliError>
                     rows.keyword,
                     column_filters(&rows.filters)?,
                     scope,
+                    rows.group,
                     rows.sort,
                     Some(rows.desc),
                     rows.offset.max(0),
@@ -359,6 +366,7 @@ pub async fn results(exec: &Exec, args: ResultsArgs) -> Result<Output, CliError>
                     Some(facets.legacy),
                     facets.keyword,
                     scope,
+                    facets.group,
                     facets.column,
                     column_filters(&facets.filters)?,
                     Some(facets.limit.clamp(1, 500)),

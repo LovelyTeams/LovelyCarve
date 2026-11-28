@@ -5,7 +5,7 @@
         <div ref="dialogEl" class="ui-modal install-modal" role="dialog" aria-modal="true"
           :aria-labelledby="titleId" tabindex="-1" @keydown.esc.stop="close">
           <header class="ui-modal-header">
-            <span class="ui-modal-icon"><PackagePlus :size="18" aria-hidden="true" /></span>
+            <span class="ui-modal-icon" :class="{ own: !!inspection.icon }"><PluginIcon :svg="inspection.icon" :size="inspection.icon ? 32 : 18" :fallback="PackagePlus" /></span>
             <div class="ui-modal-heading">
               <h2 :id="titleId" class="ui-modal-title">{{ tr("安装插件包") }}</h2>
               <p class="ui-modal-subtitle" :title="name">{{ name }}</p>
@@ -47,6 +47,7 @@ import { tr, useLocale } from '../../../composables/useLocale';
 import { computed, ref, useId } from 'vue';
 import { CircleAlert, Loader2, PackagePlus, X } from 'lucide-vue-next';
 import FileDetailFields, { type FileDetailField } from '../../../components/layout/FileDetailFields.vue';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { useDialogFocus } from '../../../composables/useDialogFocus';
 import { joinList } from '../../../i18n/translate';
 import type { PackageInspection } from '../../../lib/ipc/plugins';
@@ -109,6 +110,8 @@ function close() {
 
 <style scoped>
 .install-modal { width: min(560px, 100%); }
+/* 插件包自带图标时显示图标本身。 */
+.ui-modal-icon.own { background: transparent; }
 .install-body { display: flex; flex-direction: column; gap: 12px; }
 .install-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .alert-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }

@@ -290,7 +290,7 @@ LovelyCarve 是信息密集的取证工作台：界面要让人一眼看清当�
 `db-browser.css`（SQLite / Realm）、`analysis-workspace.css`（搜索与雕刻工作区）、`analysis-detail.css`（记录详情块）。
 
 共享组件：`DetailDock`、`FileDetailLayout`、`FileDetailSection`、`FileDetailFields`、
-`WorkspaceStartState`、`AsyncPanelLoading`、`UiTransition`、`UiSelect`、`UiContextMenu`、`FileNodeIcon`、`BrandMark`。
+`WorkspaceStartState`、`AsyncPanelLoading`、`UiTransition`、`UiSelect`、`UiContextMenu`、`FileNodeIcon`、`PluginIcon`、`BrandMark`。
 
 下拉框一律用 `UiSelect`（`v-model` + `options: { value, label, disabled? }[]`，`@change` 在值更新后触发），
 不用原生 `<select>`：系统弹出的列表不跟随主题。触发按钮沿用 `ui-select` 外观并按最宽选项定宽，切换选项时
@@ -401,7 +401,10 @@ combobox 模式：方向键、Home / End、PageUp / PageDown、首字母跳转�
 - 左侧目录树复用 `useVirtualList`，固定行高 26px，仅渲染视口及缓冲行；导航完成后滚动到当前目录。子项计数按可见范围查询，优先读取快照，未覆盖时只请求单项分页的总数，滚动时替换待查询范围；开启隐藏空目录时仍补齐过滤所需的判定。
 - 分析结果按插件记录结构选择阅读方式：多条同构记录默认横向表格，插件声明 `properties`
   时默认纵向属性列表。属性名、主值、辅助键名由字段 id 指定，不在前端按插件名或字段名猜测。
-  工具栏保留「属性视图 / 表格视图」切换，并按插件与记录类型保存选择；搜索、分页、导出共用同一组记录。
+  插件声明 `messages` 时多出「对话视图」并默认使用：每条记录一个气泡（发送方与时间在头部、本机发出的靠右、
+  日期变化处插分隔），其余可见字段列在气泡下方。工具栏保留「属性视图 / 表格视图」切换，并按插件与记录类型
+  保存选择；搜索、分页、导出共用同一组记录。结果目录的运行与记录类型都显示插件图标，插件声明 `group` 的
+  记录类型可展开出按字段取值的子项，声明 `deleted` 时计数写成红色已删除数 / 总数。
   横向表格直接使用可见字段，仅无可见字段时补名称列；纵向属性列表保留同名多条记录，值允许换行，
   英文键名退为次要文字；没有属性角色的记录类型在属性视图中每条记录一张卡片，字段按宽度分列。
   源文件显示实际路径，点记录查看完整字段与全部来源，隐藏字段仍可在详情读取。
@@ -495,6 +498,9 @@ combobox 模式：方向键、Home / End、PageUp / PageDown、首字母跳转�
   形状由 `src/utils/fileIcons.ts` 按文件名判定，颜色仍按文件类别取 token；SVG 内联渲染，
   文件里的绘制颜色只是占位，统一换成 `currentColor`。新增文件图标放进该目录并补上查找表，
   文件列表里不混用 Lucide 图标。
+- 第二个例外是插件图标：插件与它的每种记录类型都带一个编译进插件库的 SVG，只经 `PluginIcon`
+  （`src/components/display/PluginIcon.vue`）以 `data:` URL 的图片显示，从不把插件的 SVG 插入页面；
+  缺图标时退回 Lucide 图形。插件图标保持插件自己的颜色，不加底色块也不换成 `currentColor`。
 - 同一概念全应用用同一个图标（RAID 用 `Server`，分区间隙用虚线方框），同一面板里并列的图标彼此不重复；
   工作区页面的起始状态图标与侧栏里该页的图标一致。
 - 图标高度约等于相邻文字的行高：

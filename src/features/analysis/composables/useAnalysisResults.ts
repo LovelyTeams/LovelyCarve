@@ -18,9 +18,10 @@ import {
   type AnalysisResultNode,
   type AnalysisRunAudit,
   type RecordColumn,
+  type RecordMessageLayout,
   type RecordPropertyLayout,
 } from '../../../lib/ipc/analysisResults';
-import { buildAnalysisGroups } from '../model/analysisResultView';
+import { allGroupNodes, buildAnalysisGroups } from '../model/analysisResultView';
 import { bcpDirectoryResults, buildBcpDirectories } from '../model/bcpDirectory';
 import { analysisCaseDirectory, analysisCompletedRuns } from './analysisContext';
 import type { ImageId } from '../../../lib/ipc/ids';
@@ -55,6 +56,10 @@ const selectedNode = shallowRef<AnalysisResultNode | null>(null);
 const records = shallowRef<AnalysisRecord[]>([]);
 const columns = shallowRef<RecordColumn[]>([]);
 const properties = shallowRef<RecordPropertyLayout | null>(null);
+/** The conversation layout the record type declares. */
+const messages = shallowRef<RecordMessageLayout | null>(null);
+/** The `bool` field marking deleted records. */
+const deletedField = ref<string | null>(null);
 const recordsTotal = ref(0);
 const pageIndex = ref(0);
 const keyword = ref('');
@@ -115,6 +120,8 @@ function clearSelection(): void {
   records.value = [];
   columns.value = [];
   properties.value = null;
+  messages.value = null;
+  deletedField.value = null;
   recordsTotal.value = 0;
   pageIndex.value = 0;
   keyword.value = '';
@@ -184,7 +191,11 @@ async function refreshTree(): Promise<void> {
     const focusedBcp = bcp.find(directory => directory.run.runId === focusedGroup?.run?.runId);
     const focused = focusedBcp?.run ?? (focusedGroup ? firstPopulated(focusedGroup.results) ?? focusedGroup.run : null);
     const current = selectedNode.value;
-    const again = current ? (findNode(next, current.nodeId) ?? bcpResults.find(node => node.nodeId === current.nodeId)) : null;
+    const again = current
+      ? (findNode(next, current.nodeId)
+        ?? bcpResults.find(node => node.nodeId === current.nodeId)
+        ?? allGroupNodes(next).find(node => node.nodeId === current.nodeId))
+      : null;
     if (focused) {
       clearSelection();
       selectedNode.value = focused;
@@ -224,6 +235,7 @@ async function loadRecords(): Promise<void> {
       keyword: keyword.value.trim() || undefined,
       filters: filtersToIpc(Object.entries(filters.value)),
       bcpScope: node.bcpScope,
+      group: node.group?.filter,
       sort: sort.value?.column, descending: sort.value?.descending,
       skip: pageIndex.value * ANALYSIS_PAGE_SIZE, limit: ANALYSIS_PAGE_SIZE,
     });
@@ -231,6 +243,8 @@ async function loadRecords(): Promise<void> {
     records.value = page.items;
     columns.value = page.columns;
     properties.value = page.properties ?? null;
+    messages.value = page.messages ?? null;
+    deletedField.value = page.deleted ?? null;
     recordsTotal.value = page.total;
   } catch (error) {
     if (requestId !== recordsRequestId) return;
@@ -361,6 +375,7 @@ export function useAnalysisResults() {
         imageId: node.imageId, runId: node.runId, recordType: node.artifactType, legacy: node.legacy,
         keyword: keyword.value.trim() || undefined,
         bcpScope: node.bcpScope,
+        group: node.group?.filter,
         column,
         filters: others, limit: ANALYSIS_FACET_LIMIT,
       });
@@ -435,6 +450,7 @@ export function useAnalysisResults() {
         keyword: exportKeyword,
         filters: exportFilters,
         bcpScope: node.bcpScope,
+        group: node.group?.filter,
         sort: exportSort?.column,
         descending: exportSort?.descending,
         skip: collected.length,
@@ -478,6 +494,8 @@ export function useAnalysisResults() {
     records,
     columns,
     properties,
+    messages,
+    deletedField,
     recordsTotal,
     pageIndex,
     pageCount,

@@ -5,5 +5,6 @@ pub(crate) mod bcp_groups;
 pub mod legacy_query;
 pub mod legacy_store;
 pub mod models;
+pub(crate) mod record_groups;
 pub mod record_query;
 pub mod record_store;

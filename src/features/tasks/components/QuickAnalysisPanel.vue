@@ -63,6 +63,7 @@
               <li v-for="plugin in group.plugins" :key="plugin.id" class="qa-tile" :class="{ selected: selection.isSelected(plugin.id), busy: stateOf(plugin).busy, 'has-status': stateOf(plugin).badge }">
                 <label class="qa-tile-choice" :title="tileTitle(plugin)">
                   <input type="checkbox" :checked="selection.isSelected(plugin.id)" :disabled="submitting || stateOf(plugin).busy" @change="selection.toggle(plugin.id)" />
+                  <PluginIcon class="qa-tile-icon" :svg="catalog.iconOf(plugin.id)" :size="18" />
                   <span class="qa-tile-name">{{ plugin.name }}</span>
                 </label>
                 <button
@@ -123,6 +124,7 @@ import { joinList } from '../../../i18n/translate';
  *  顶部与每个分类各有一个三态全选框，格子右侧的图标是该插件在当前目标上的最近任务状态。 */
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
+import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
   Apple, AppWindow, ChartColumn, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleAlert, CircleCheck, CirclePause,
@@ -560,6 +562,7 @@ async function onRestartAll(): Promise<void> {
 .qa-tile.selected { border-color: color-mix(in srgb, var(--primary-color) 55%, var(--border-color)); background: var(--sidebar-active-bg); }
 .qa-tile-choice { display: flex; flex: 1; align-items: center; align-self: stretch; gap: 8px; min-width: 0; padding: 0 4px 0 10px; cursor: pointer; }
 .qa-tile-choice input { flex-shrink: 0; width: 14px; height: 14px; margin: 0; cursor: pointer; }
+.qa-tile-icon { color: var(--text-secondary); }
 .qa-tile-name { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .selected .qa-tile-name { color: var(--primary-color); }
 .busy .qa-tile-choice, .busy .qa-tile-choice input { cursor: default; }

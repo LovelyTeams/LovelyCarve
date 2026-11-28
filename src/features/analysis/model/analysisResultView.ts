@@ -1,5 +1,5 @@
 import type { AnalysisResultNode } from '../../../lib/ipc/analysisResults';
-import type { ImageId } from '../../../lib/ipc/ids';
+import type { ImageId, NodeId } from '../../../lib/ipc/ids';
 
 /** One analyzer run of the evidence and its record types. */
 export interface AnalysisResultGroup {
@@ -26,12 +26,49 @@ export interface AnalysisResultSection {
 export interface AnalysisNodeLabels {
   node: (node: AnalysisResultNode) => string;
   category: (node: AnalysisResultNode) => string;
+  /** The value a record type's sub-item stands for. */
+  group: (node: AnalysisResultNode) => string;
 }
 
 export const declaredNodeLabels: AnalysisNodeLabels = {
   node: node => node.label,
   category: node => node.typeName,
+  group: node => (node.group?.value === null || node.group?.value === undefined ? '' : String(node.group.value)),
 };
+
+/** The id of a record type's sub-item node. */
+export function groupNodeId(result: AnalysisResultNode, filter: string): NodeId {
+  return JSON.stringify([result.nodeId, 'group', filter]);
+}
+
+/** A record type's sub-items (the values of its group field) as selectable
+ *  nodes: the record type's run and type, kept to one value. */
+export function analysisGroupNodes(result: AnalysisResultNode): AnalysisResultNode[] {
+  const groups = result.groups;
+  if (result.kind !== 'result' || !groups) return [];
+  return groups.values.map(group => ({
+    ...result,
+    nodeId: groupNodeId(result, group.filter),
+    childCount: group.count,
+    deletedCount: result.deletedCount === undefined ? undefined : group.deleted,
+    groups: undefined,
+    group: { resultNodeId: result.nodeId, filter: group.filter, value: group.value, column: groups.column },
+    children: [],
+  }));
+}
+
+/** Every sub-item node in the tree, to find a selection again after a reload. */
+export function allGroupNodes(tree: AnalysisResultNode[]): AnalysisResultNode[] {
+  const nodes: AnalysisResultNode[] = [];
+  const visit = (items: AnalysisResultNode[]) => {
+    for (const item of items) {
+      nodes.push(...analysisGroupNodes(item));
+      visit(item.children);
+    }
+  };
+  visit(tree);
+  return nodes;
+}
 
 /** Flatten the evidence and category levels; each run keeps its record
  *  types, and a run with only warnings still appears. */
@@ -70,7 +107,10 @@ export function buildAnalysisGroups(
         const header = groupOf(node, node);
         const headerMatches = matches(`${header.category} ${header.label} ${header.target}`);
         for (const result of node.children) {
-          if (result.kind === 'result' && (headerMatches || matches(labels.node(result)))) header.results.push(result);
+          if (result.kind !== 'result') continue;
+          const found = headerMatches || matches(labels.node(result))
+            || analysisGroupNodes(result).some(group => matches(labels.group(group)));
+          if (found) header.results.push(result);
         }
         if (!header.results.length && !(headerMatches && node.children.length === 0)) groups.delete(header.id);
       } else if (node.kind === 'result') {
@@ -97,8 +137,10 @@ export function sectionAnalysisGroups(groups: AnalysisResultGroup[]): AnalysisRe
   return [...sections.values()];
 }
 
-/** The run group that holds `node`: the run itself or one of its record types. */
+/** The run group that holds `node`: the run itself, one of its record types
+ *  or a sub-item of one. */
 export function groupOfNode(groups: AnalysisResultGroup[], node: AnalysisResultNode | null): AnalysisResultGroup | null {
   if (!node) return null;
-  return groups.find(group => group.run?.nodeId === node.nodeId || group.results.some(result => result.nodeId === node.nodeId)) ?? null;
+  const owner = node.group?.resultNodeId ?? node.nodeId;
+  return groups.find(group => group.run?.nodeId === node.nodeId || group.results.some(result => result.nodeId === owner)) ?? null;
 }
