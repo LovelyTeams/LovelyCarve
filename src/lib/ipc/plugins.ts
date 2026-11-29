@@ -25,6 +25,19 @@ export interface PluginAnalyzerInfo {
   emits: string[];
   provides: string[];
   requires: string[];
+  /** 读取的记录类型或 `@特征`。 */
+  reads: string[];
+  /** 不可调度的原因:缺少产出方、字段不符或读取关系成环。 */
+  unavailable: string | null;
+}
+
+/** Rust `RequiredPlugin`:分析器读取其记录的插件包,以及已安装的版本是否满足要求。 */
+export interface RequiredPlugin {
+  id: string;
+  /** 版本要求(`>=1.2`)。 */
+  version: string;
+  installed: string | null;
+  satisfied: boolean;
 }
 
 export interface PluginRecordTypeInfo {
@@ -66,6 +79,10 @@ export interface PluginPackageInfo {
   /** 包描述的哈希;每次握手都核对库报告的描述与它一致。 */
   schemaHash: string;
   analyzers: PluginAnalyzerInfo[];
+  /** 分析器读取其记录的插件包。 */
+  requires: RequiredPlugin[];
+  /** 插件包调用的宿主服务(`sqlite@1`……)。 */
+  services: string[];
   /** 插件包的探测器找到的目标类型。 */
   detectors: PluginDetectorInfo[];
   filesystems: string[];
@@ -148,6 +165,10 @@ export interface PackageInspection {
   permissions: PluginPermission[];
   memoryLimit: number;
   analyzers: InspectedAnalyzer[];
+  /** 分析器读取其记录的插件包;缺少时不妨碍安装,读取它的分析器暂不可用。 */
+  requires: RequiredPlugin[];
+  /** 插件包调用的宿主服务。 */
+  services: string[];
   filesystems: string[];
   recordTypes: number;
   sdk: string | null;

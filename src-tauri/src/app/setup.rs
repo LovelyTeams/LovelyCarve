@@ -252,6 +252,7 @@ pub(crate) fn build_task_scheduler(
                 id: entry.id,
                 kind: entry.kind,
                 label: entry.label,
+                parent: entry.parent,
             })
             .collect()
     });

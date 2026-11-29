@@ -18,7 +18,7 @@ use std::{
 use lovelycarve_plugin::{
     descriptor::{
         validate_plugin_id, AnalyzerDescriptor, Descriptor, OptionDescriptor, OptionValue,
-        TargetPattern, Trigger, FORMAT,
+        PluginRequirement, ReadDescriptor, TargetPattern, Trigger, FORMAT,
     },
     detector::DetectorDescriptor,
     record::PROFILE_FACT,
@@ -102,6 +102,10 @@ pub struct PluginManifest {
     pub sdk: String,
     /// A semantic version requirement on LovelyCarve.
     pub requires_host: Option<String>,
+    /// Packages whose analyzers produce records this package reads.
+    pub requires_plugins: Vec<PluginRequirement>,
+    /// Host services the package calls (`sqlite@1`, …).
+    pub requires_services: Vec<String>,
     /// The library inside the package directory (see [`Self::library_path`]).
     pub library: String,
     pub memory: Option<String>,
@@ -139,6 +143,8 @@ pub struct AnalyzerManifest {
     pub provides: Vec<String>,
     /// Profile facts an automatic run waits for.
     pub requires: Vec<String>,
+    /// Records of other analyzers the analyzer reads.
+    pub reads: Vec<ReadDescriptor>,
     /// Target and evidence scope: view path patterns the host resolves into
     /// the run's inputs (under a found target's root; evidence scope: under
     /// every volume).
@@ -243,6 +249,14 @@ impl PluginManifest {
         if let Some(requirement) = &descriptor.requires.host {
             check_host_requirement(requirement)?;
         }
+        for plugin in &descriptor.requires.plugins {
+            semver::VersionReq::parse(&plugin.version).map_err(|error| {
+                invalid(format!(
+                    "requires.plugins {} {:?} is not a version requirement: {error}",
+                    plugin.id, plugin.version
+                ))
+            })?;
+        }
         let analyzers = descriptor
             .analyzers
             .iter()
@@ -261,6 +275,8 @@ impl PluginManifest {
             license: descriptor.license,
             sdk: descriptor.sdk,
             requires_host: descriptor.requires.host,
+            requires_plugins: descriptor.requires.plugins,
+            requires_services: descriptor.requires.services,
             library: descriptor.library,
             memory: descriptor.memory,
             permissions: descriptor.permissions,
@@ -386,6 +402,7 @@ impl AnalyzerManifest {
             emits: analyzer.emits.clone(),
             provides: analyzer.provides.clone(),
             requires: analyzer.requires.clone(),
+            reads: analyzer.reads.clone(),
             inputs: analyzer.inputs.clone(),
             extensions: analyzer.extensions.clone(),
             mime_types: analyzer.mime_types.clone(),

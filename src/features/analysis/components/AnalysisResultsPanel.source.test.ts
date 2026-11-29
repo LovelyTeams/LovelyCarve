@@ -61,7 +61,7 @@ beforeEach(() => {
     selectedNode: ref({ kind: 'result', label: '用户', imageId: 'source-disk', pluginId: 'p', artifactType: 'linux.user', legacy: false, children: [] }),
     records: ref([record, { ...record, recordId: 'no-source', sources: [] }]), recordsTotal: ref(2),
     columns: ref([column('username', '用户名'), column('size', '大小', { kind: 'size' }), column('shell', 'Shell', { hidden: true })]),
-    properties: ref(null), messages: ref(null), deletedField: ref(null),
+    properties: ref(null), messages: ref(null), deletedField: ref(null), media: ref(null),
     pageIndex: ref(0), pageCount: ref(1), keyword: ref(''), filters: ref({}), sort: ref(null), recordsLoading: ref(false), recordsError: ref(null),
     columnValues: ref(null), columnValuesLoading: ref(false), columnValuesError: ref(null),
     detail: ref(record), detailColumns: ref([column('username', '用户名'), column('shell', 'Shell', { hidden: true })]),
@@ -206,6 +206,39 @@ describe('analysis UI feedback', () => {
     expect(host.querySelector('table')).not.toBeNull();
   });
 
+  it('shows media as thumbnails, in a gallery, inline in a conversation and in details', async () => {
+    const voice = { mime: 'audio/amr', size: 1200, sha256: 'ab'.repeat(32) };
+    (state.results.columns as ReturnType<typeof ref>).value = [
+      column('content', '内容'), column('voice', '语音', { kind: 'blob' }), column('sent', '发出', { kind: 'bool', hidden: true }),
+    ];
+    (state.results.media as ReturnType<typeof ref>).value = { field: 'voice', caption: 'content' };
+    (state.results.records as ReturnType<typeof ref>).value = [
+      { ...record, recordId: '1', values: { content: '语音消息', voice, sent: false } },
+      { ...record, recordId: '2', values: { content: '', voice, sent: true } },
+      { ...record, recordId: '3', values: { content: '文字', voice: null, sent: false } },
+    ];
+    (state.results.detail as ReturnType<typeof ref>).value = { ...record, values: { content: '语音消息', voice } };
+    (state.results.detailColumns as ReturnType<typeof ref>).value = [column('content', '内容'), column('voice', '语音', { kind: 'blob' })];
+    await nextTick();
+    expect([...host.querySelectorAll('tbody .media-thumb')].map(thumb => thumb.textContent?.trim())).toEqual(['amr', 'amr']);
+    expect(host.querySelector('.detail-media .media-full .media-caption')?.textContent).toContain('插件解码');
+
+    const gallery = [...host.querySelectorAll<HTMLButtonElement>('.reading-mode button')].find(mode => mode.textContent === '相册视图')!;
+    gallery.click();
+    await nextTick();
+    expect(host.querySelector('table')).toBeNull();
+    expect([...host.querySelectorAll('.gallery-caption')].map(caption => caption.textContent)).toEqual(['语音消息', '用户 root', '文字']);
+
+    (state.results.messages as ReturnType<typeof ref>).value = { body: 'content', time: null, sender: null, outgoing: 'sent' };
+    await nextTick();
+    [...host.querySelectorAll<HTMLButtonElement>('.reading-mode button')].find(mode => mode.textContent === '对话视图')!.click();
+    await nextTick();
+    const messages = [...host.querySelectorAll('.message')];
+    expect(messages.map(item => [!!item.querySelector('.message-attachment .media-full'), item.querySelector('.message-bubble')?.textContent ?? null]))
+      .toEqual([[true, '语音消息'], [true, null], [false, '文字']]);
+    expect(messages[0].querySelector('.message-meta')?.textContent ?? '').not.toContain('语音');
+  });
+
   it('announces record loading and errors in their original location', async () => {
     (state.results.recordsLoading as ReturnType<typeof ref>).value = true;
     await nextTick();
@@ -342,7 +375,7 @@ describe('analysis run overview', () => {
     target: { kind: 'system', id: 'sys', label: 'Ubuntu · part:2' }, options: { items: [] }, profile: { os: 'linux' },
     inputs: [{ path: '/etc/passwd', root: 'part:2', rootPath: 'etc/passwd', nodeId: null, size: 1873 }], inputCount: 1, schemaHash: 'hash', librarySha256: null, summary: '识别到 Ubuntu',
     recordCount: 34, recordTypes: [], warningCount: 1, warnings: [{ code: 'parse.skipped', message: '跳过一条记录', path: '/var/log/wtmp', nodeId: 'ext4:12' }],
-    badRegions: [{ offset: 4096, len: 512 }], syntheticBytes: 512,
+    badRegions: [{ offset: 4096, len: 512 }], syntheticBytes: 512, upstream: [], stale: false,
     startedAt: '2026-10-19T13:30:21Z', finishedAt: '2026-10-19T13:30:32.5Z', publishedAt: '2026-10-19T13:30:32.5Z',
   };
   async function showRun(overrides: Record<string, unknown> = {}) {

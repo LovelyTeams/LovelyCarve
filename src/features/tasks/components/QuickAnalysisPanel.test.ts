@@ -30,7 +30,7 @@ function fn(name: string, pluginName: string, displayName: string, typeName: str
   return {
     function: name, pluginId, pluginName, pluginVersion: '1', analyzer, displayName, typeName,
     target: 'os.windows', scope: 'target', trigger: 'manually', internal: false, singleInstance: false, emits: [],
-    provides: [], requires: [], extensions: [], mimeTypes: [], inputs: [], options: [], ...overrides,
+    provides: [], requires: [], extensions: [], mimeTypes: [], inputs: [], options: [], reads: [], traits: [], unavailable: null, ...overrides,
   };
 }
 function task(id: number, name: string, status: SchedTaskStatus, imageId = 'disk-a', systemId: string | null = SYSTEM): SchedTaskRecord {
@@ -131,6 +131,24 @@ describe('quick analysis checklist', () => {
     expect(checkbox('QQ').disabled).toBe(false);
     expect(host.querySelector('.qa-selectbar')?.textContent).toContain('5 个插件');
     expect(footer()).toContain('勾选要运行的插件');
+  });
+
+  it('locks a plugin whose analyzers cannot be scheduled and leaves an unavailable one out of its batch', async () => {
+    functions.value = [
+      fn('chat/messages', '聊天', '消息', 'baseinfo'),
+      fn('chat/summary', '聊天', '汇总', 'baseinfo', { unavailable: '没有产出 chat.contact 的分析器' }),
+      fn('graph/links', '关系', '关系图', 'analysis', { unavailable: '读取关系成环' }),
+    ];
+    tasks.value = [];
+    await mount();
+    expect(checkbox('关系').disabled).toBe(true);
+    expect(tile('关系').querySelector('label')?.title).toContain('关系图 不可用：读取关系成环');
+    expect(checkbox('聊天').disabled).toBe(false);
+    expect(tile('聊天').querySelector('label')?.title).toContain('汇总 不可用：没有产出 chat.contact 的分析器');
+    await tick(selectAll());
+    await click('开始分析');
+    expect(mocks.createBatch).toHaveBeenCalledOnce();
+    expect(mocks.createBatch).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'chat', analyzers: ['messages'] }));
   });
 
   it('lists only whole-evidence analyzers when no system was detected', async () => {

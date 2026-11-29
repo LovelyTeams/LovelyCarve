@@ -30,7 +30,7 @@ use crate::core::{
             self, record_filter, ColumnFilter, PublishedRun, RunRecordType, Scope, StoredRecord,
             MAX_PAGE_LIMIT,
         },
-        record_store::{column_json, sort_column, table_name, value_column, RunTarget},
+        record_store::{column_json, select_value, sort_column, table_name, RunTarget},
     },
     common::error::Failure,
 };
@@ -52,8 +52,7 @@ pub struct ReadRun {
     pub record_count: u64,
     pub warning_count: u64,
     pub synthetic_bytes: u64,
-    /// An upstream run this run read has been replaced since. No analyzer
-    /// reads another's records yet, so this is never set.
+    /// An upstream run this run read has been replaced since ("依赖已更新").
     pub stale: bool,
     pub published_at: String,
 }
@@ -69,7 +68,7 @@ impl ReadRun {
             record_count,
             warning_count: run.warning_count,
             synthetic_bytes: run.synthetic_bytes,
-            stale: false,
+            stale: run.stale,
             published_at: run.published_at.clone(),
         }
     }
@@ -305,6 +304,8 @@ pub struct RowsPage {
     pub messages: Option<MessageLayout>,
     pub group: Option<String>,
     pub deleted: Option<String>,
+    pub media: Option<lovelycarve_plugin::schema::MediaLayout>,
+    pub traits: crate::core::analysis::results::record_query::Traits,
     pub items: Vec<StoredRecord>,
     /// Continues after the last item; `None` on the last page.
     pub next_cursor: Option<String>,
@@ -337,12 +338,16 @@ struct Branch<'a> {
     mapping: Vec<Option<usize>>,
 }
 
-/// One page of records ([`RowsQuery`]).
+/// One page of records ([`RowsQuery`]); a record type `@<trait>` reads
+/// every type implementing the trait, by role.
 pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Resolved<RowsPage>> {
     anyhow::ensure!(
         (1..=MAX_PAGE_LIMIT).contains(&query.limit),
         Failure::invalid_input(format!("每页 1 到 {MAX_PAGE_LIMIT} 条：{}", query.limit))
     );
+    if let Some(name) = query.scope.record_type.strip_prefix('@') {
+        return traits::rows(connection, name, query);
+    }
     let digest = query_digest(query)?;
     let after = query.cursor.map(decode_cursor).transpose()?;
     let pinned;
@@ -425,7 +430,10 @@ pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Re
             .iter()
             .enumerate()
             .map(|(index, mapped)| match mapped {
-                Some(own) => format!(", t.{} AS f{index}", value_column(*own)),
+                Some(own) => format!(
+                    ", {} AS f{index}",
+                    select_value(&branch.found.stored.schema, *own)
+                ),
                 None => format!(", NULL AS f{index}"),
             })
             .collect::<String>();
@@ -484,6 +492,8 @@ pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Re
         messages: schema.messages.clone(),
         group: schema.group.clone(),
         deleted: schema.deleted.clone(),
+        media: schema.media.clone(),
+        traits: record_query::traits_of(schema),
         items,
         next_cursor,
     }))
@@ -649,6 +659,8 @@ fn key_value(value: &serde_json::Value) -> anyhow::Result<SqlValue> {
         }
     })
 }
+
+mod traits;
 
 #[cfg(test)]
 mod tests;

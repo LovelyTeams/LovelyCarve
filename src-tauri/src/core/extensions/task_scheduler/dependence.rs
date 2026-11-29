@@ -30,6 +30,8 @@ pub struct LocatedTarget {
     /// `os.linux`, `app.chrome`.
     pub kind: String,
     pub label: String,
+    /// The target it was found on (a found target's system).
+    pub parent: Option<String>,
 }
 
 /// 建任务的归属上下文:台账检材主键与目标参数。
@@ -57,6 +59,7 @@ pub fn new_task_for_function(
         params: target.params.clone(),
         single_instance: function.single_instance,
         internal: function.internal,
+        depends_on: String::new(),
     }
 }
 
@@ -120,10 +123,39 @@ pub fn check_follow_ups(
     let Some(function) = registry.get(&finished.name) else {
         return Ok(Vec::new());
     };
-    if function.provides.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut outcomes = Vec::new();
+    // Automatic readers of what the task emitted, on the same target.
+    for reader in registry.readers_of(&function.function) {
+        let params = match (reader.scope, &finished.params.system_id) {
+            (AnalyzerScope::Target, Some(target_id))
+                if kind_of_id(target_id).is_some_and(|kind| reader.applies_to(&kind)) =>
+            {
+                TaskParams {
+                    system_id: Some(target_id.clone()),
+                    target_label: finished.params.target_label.clone(),
+                    ..TaskParams::default()
+                }
+            }
+            (AnalyzerScope::Evidence, None) => TaskParams::default(),
+            (AnalyzerScope::Target | AnalyzerScope::Evidence | AnalyzerScope::Files, _) => continue,
+        };
+        if store.has_task(&reader.function, finished.evidence_id, params.target_key())? {
+            continue;
+        }
+        let new_task = new_task_for_function(
+            reader,
+            &TaskTarget {
+                evidence_id: finished.evidence_id,
+                params,
+            },
+            TaskTrigger::Auto,
+            Some(finished.id),
+        );
+        outcomes.push(store.insert_task(&new_task)?);
+    }
+    if function.provides.is_empty() {
+        return Ok(outcomes);
+    }
     for dependent in registry.waiting_for(&function.provides) {
         let params = match dependent.scope {
             AnalyzerScope::Target => match &finished.params.system_id {
@@ -243,16 +275,19 @@ mod tests {
                 id: "linux@part:2".to_owned(),
                 kind: "os.linux".to_owned(),
                 label: "Kali · part:2".to_owned(),
+                parent: None,
             },
             LocatedTarget {
                 id: "windows@part:3".to_owned(),
                 kind: "os.windows".to_owned(),
                 label: "Windows · part:3".to_owned(),
+                parent: None,
             },
             LocatedTarget {
                 id: "app.demo@part:2/home/kali/.demo/main".to_owned(),
                 kind: "app.demo".to_owned(),
                 label: "Demo kali/main".to_owned(),
+                parent: Some("linux@part:2".to_owned()),
             },
         ];
         let outcomes =

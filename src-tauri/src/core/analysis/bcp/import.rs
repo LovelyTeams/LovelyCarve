@@ -85,6 +85,7 @@ impl StagedImport {
                 finished_at: &chrono::Utc::now().to_rfc3339(),
                 read_faults: &ReadFaultReport::default(),
                 inputs: None,
+                upstream: &[],
             },
         )?
         .context(Failure::not_found("BCP 的暂存运行已不存在"))?;

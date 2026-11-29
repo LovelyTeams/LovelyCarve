@@ -138,6 +138,13 @@ describe('task list sections', () => {
     expect(host.querySelector('[aria-label="展开进行中"]')?.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('marks a created task that waits for the producers it reads', async () => {
+    entries.value = [plugin(9, 'created', { dependence: '3,4?' }), plugin(10, 'created')];
+    await mount();
+    expect(row('任务 9').querySelector('.task-badge')?.textContent).toBe('等待依赖');
+    expect(row('任务 10').querySelector('.task-badge')?.textContent).toBe('待派发');
+  });
+
   it('combines built-in operations with plugin tasks and respects native capabilities', async () => {
     entries.value.push(
       builtin('dockerPrepare', { id: 'docker-1', actions: [] }),

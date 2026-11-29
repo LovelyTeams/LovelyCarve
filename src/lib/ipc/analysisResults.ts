@@ -24,7 +24,16 @@ export type RecordFieldKind =
   | 'ip'
   | 'enum'
   | 'list'
-  | 'json';
+  | 'json'
+  /** 另一条记录(按键字段取值;列的 `references` 是它的记录类型)。 */
+  | 'ref'
+  /** 检材里的文件或字节范围:`{ root, path, offset?, length?, mime?, node? }`。 */
+  | 'file'
+  /** 插件解出的字节:页里是 `{ mime, size, sha256 }`,字节用 `analysisRecordBlob` 取。 */
+  | 'blob'
+  /** 位置:`{ lat, lon, accuracy? }`。 */
+  | 'geo'
+  | 'url';
 
 export interface RecordColumnChoice {
   id: string;
@@ -43,6 +52,14 @@ export interface RecordColumn {
   /** 时间戳字段进入时间线时的角色。 */
   timeline: string | null;
   choices: RecordColumnChoice[];
+  /** `ref` 列指向的记录类型。 */
+  references?: string;
+}
+
+/** 记录类型的媒体:作为图片、声音或视频显示的 `file` / `blob` 字段。Rust `MediaLayout`。 */
+export interface RecordMediaLayout {
+  field: string;
+  caption?: string | null;
 }
 
 export interface AnalysisResultNode {
@@ -71,6 +88,8 @@ export interface AnalysisResultNode {
   childCount: number;
   /** 结果项的运行留下的告警数。 */
   warningCount: number;
+  /** 结果项的运行读过的上游运行已被重跑(依赖已更新)。 */
+  stale: boolean;
   legacy: boolean;
   /** 记录类型的图标(插件库内的 SVG 文档,结果节点)。 */
   icon?: string;
@@ -185,6 +204,10 @@ export interface AnalysisRecordsPage {
   group?: string | null;
   /** 标记已删除记录的 bool 字段。 */
   deleted?: string | null;
+  /** 作为记录媒体显示的字段。 */
+  media?: RecordMediaLayout | null;
+  /** 记录类型实现的特征:特征 → 角色 → 字段 id(含 `message`)。 */
+  traits?: Record<string, Record<string, string>>;
   items: AnalysisRecord[];
 }
 
@@ -249,6 +272,25 @@ export interface AnalysisRunAudit {
   startedAt: string;
   finishedAt: string | null;
   publishedAt: string | null;
+  /** 运行读过记录的上游运行;`current` 为它仍是所在作业已发布的运行。 */
+  upstream: AnalysisRunUpstream[];
+  /** 有上游运行已被重跑(依赖已更新)。 */
+  stale: boolean;
+}
+
+export interface AnalysisRunUpstream {
+  recordType: string;
+  runId: string;
+  pluginId: string;
+  pluginVersion: string;
+  librarySha256: string | null;
+  count: number;
+  current: boolean;
+}
+
+/** 记录 `blob` 字段的字节(插件解出的媒体)。 */
+export function analysisRecordBlob(args: { imageId: ImageId; recordId: string; field: string }): Promise<ArrayBuffer> {
+  return invokeCmd<ArrayBuffer>('analysis_record_blob', args);
 }
 
 /** 检材 → 分类 → 分析器运行 → 记录类型 整树(未开案件返回空)。 */

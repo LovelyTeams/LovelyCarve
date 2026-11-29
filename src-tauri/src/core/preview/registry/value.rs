@@ -120,6 +120,47 @@ fn shorten(text: &str, limit: usize) -> String {
     }
 }
 
+/// A value's data as the hive stores it, for the registry service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypedData {
+    None,
+    Text(String),
+    Strings(Vec<String>),
+    Signed(i64),
+    Unsigned(u64),
+    Binary(Vec<u8>),
+}
+
+/// One value with typed data (the registry service's view of a value).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedValue {
+    /// Empty for the key's default value.
+    pub name: String,
+    pub type_name: String,
+    pub deleted: bool,
+    pub data: TypedData,
+}
+
+pub(super) fn typed(value: &CellKeyValue) -> TypedValue {
+    let (content, _) = value.get_content();
+    let data = match content {
+        CellValue::String(text) => TypedData::Text(text),
+        CellValue::MultiString(strings) => TypedData::Strings(strings),
+        CellValue::U32(number) => TypedData::Unsigned(u64::from(number)),
+        CellValue::U64(number) => TypedData::Unsigned(number),
+        CellValue::I32(number) => TypedData::Signed(i64::from(number)),
+        CellValue::I64(number) => TypedData::Signed(number),
+        CellValue::Binary(bytes) => TypedData::Binary(bytes),
+        CellValue::None | CellValue::Error => TypedData::None,
+    };
+    TypedValue {
+        name: value.detail.value_name(),
+        type_name: type_name(value),
+        deleted: value.cell_state.is_deleted_primary_file(),
+        data,
+    }
+}
+
 pub(super) fn row(index: u32, value: &CellKeyValue) -> RegistryValueRow {
     let (content, _) = value.get_content();
     let data = match text_of(value, &content) {

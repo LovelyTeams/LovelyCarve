@@ -223,7 +223,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `results rows <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] [--limit <limit>] [--cursor <游标>] [--all] [--legacy] [--offset <offset>]`
   分页读取一种记录：检材里产出它的全部已发布运行，可按目标、分析器或运行缩小
   (exit 2 when set: runs.warningCount, runs.syntheticBytes, runs.stale)
-- `results export <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] -o|--output <文件> [--format <jsonl|csv>]`
+- `results export <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] -o|--output <文件> [--format <jsonl|csv>] [--media <目录>]`
   把一种记录流式导出到新文件（JSONL 或 CSV）
   (exit 2 when set: runs.warningCount, runs.syntheticBytes, runs.stale)
 - `results facets <运行ID> <记录类型> <列> [--evidence <别名>] [--keyword <文本>] [--filter <列=值>…] [--limit <limit>] [--legacy] [--bcp-app <编码>…] [--bcp-account <账号>] [--group <值>]`

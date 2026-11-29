@@ -60,11 +60,16 @@
                 <span class="ui-badge sm">{{ scopeLabel(analyzer.scope) }}</span>
                 <span v-if="analyzer.scope === 'target'" class="ui-badge sm mono">{{ analyzer.target }}</span>
                 <span class="ui-badge sm">{{ analyzer.trigger === 'auto' ? tr("自动") : tr("手动") }}</span>
+                <span v-for="read in analyzer.reads" :key="read" class="ui-badge sm mono">{{ tr("读取") }} {{ read }}</span>
+                <span v-if="analyzer.unavailable" class="ui-badge sm danger" :title="analyzer.unavailable">{{ tr("不可用") }}</span>
               </li>
             </ul>
-            <div v-if="item.filesystems.length || item.detectors.length" class="capability-list">
+            <div v-if="item.filesystems.length || item.detectors.length || item.requires.length || item.services.length" class="capability-list">
               <span v-for="detector in item.detectors" :key="`${detector.kind}@${detector.on}`" class="ui-badge mono" :title="detector.on">{{ tr("探测") }} {{ detector.kind }}</span>
               <span v-for="filesystem in item.filesystems" :key="filesystem" class="ui-badge">{{ tr("文件系统") }} {{ filesystem }}</span>
+              <span v-for="required in item.requires" :key="required.id" class="ui-badge mono" :class="{ warn: !required.satisfied }"
+                :title="requirementState(required)">{{ tr("依赖") }} {{ required.id }} {{ required.version }}</span>
+              <span v-for="service in item.services" :key="service" class="ui-badge mono">{{ tr("服务") }} {{ service }}</span>
             </div>
             <dl class="plugin-details">
               <dt>{{ tr("标识") }}</dt><dd>{{ item.id }}</dd>
@@ -114,11 +119,11 @@ import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { confirm } from '../../../composables/useConfirm';
 import { usePluginCatalog } from '../../tasks/api';
 import { renderMarkdownPreview } from '../../preview/api';
-import { PLUGIN_PACKAGE_EXTENSION, type AnalyzerScope, type PackageInspection, type PluginPackageInfo } from '../../../lib/ipc/plugins';
+import { PLUGIN_PACKAGE_EXTENSION, type AnalyzerScope, type PackageInspection, type PluginPackageInfo, type RequiredPlugin } from '../../../lib/ipc/plugins';
 import { pluginTextKey } from '../../../lib/models/pluginText';
 import type { SafeHtmlString } from '../../../utils/safeHtml';
 import { formatBytes } from '../../../utils/format';
-import { permissionLabel, pluginFailure, type PluginFailure } from '../model/pluginPackages';
+import { permissionLabel, pluginFailure, requirementState as requiredState, type PluginFailure } from '../model/pluginPackages';
 import PluginInstallDialog from './PluginInstallDialog.vue';
 
 const INSPECTING = '\u0000inspect';
@@ -224,6 +229,10 @@ async function onReadmeToggle(item: PluginPackageInfo, event: Event) {
   } catch (cause) {
     if (!disposed) readmes[item.id] = { state: 'failed', text: tr("读取说明文档失败：{0}", { 0: String(cause) }) };
   }
+}
+
+function requirementState(required: RequiredPlugin): string {
+  return requiredState(required, tr);
 }
 
 function scopeLabel(scope: AnalyzerScope) {

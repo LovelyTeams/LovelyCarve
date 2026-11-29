@@ -143,7 +143,9 @@ fn base_block(primary: u32, secondary: u32) -> Vec<u8> {
     block
 }
 
-fn fixture() -> Vec<u8> {
+/// A small synthetic hive: `Software` (string, dword, binary, multi-string
+/// and default values) with `Tools`, `System`, a deleted key and value.
+pub(crate) fn fixture() -> Vec<u8> {
     let mut bin = Bin::new();
     let root = bin.key("ROOT", KEY_HIVE_ENTRY | KEY_NO_DELETE, 0, false);
     let software = bin.key("Software", 0, root, false);
@@ -192,6 +194,43 @@ fn open(bytes: Vec<u8>) -> (RegistryHive, RegistryDigest) {
 
 fn key_path(path: &str) -> RegistryKeyAddress {
     RegistryKeyAddress::Key { path: path.into() }
+}
+
+#[test]
+fn typed_keys_carry_the_data_as_stored() {
+    use super::value::{TypedData, TypedValue};
+
+    let (mut hive, _) = open(fixture());
+    let software = hive.typed_key("software").expect("Software, any case");
+    assert_eq!(software.name, "Software");
+    assert_eq!(software.subkeys, vec!["Tools".to_owned()]);
+    let typed = |name: &str, type_name: &str, data: TypedData| TypedValue {
+        name: name.to_owned(),
+        type_name: type_name.to_owned(),
+        deleted: false,
+        data,
+    };
+    let mut blob = vec![0xde, 0xad, 0xbe, 0xef];
+    blob.extend_from_slice(&utf16("secret.txt"));
+    assert_eq!(
+        software.values,
+        vec![
+            typed(
+                "Path",
+                "REG_SZ",
+                TypedData::Text("C:\\Tools\\nc.exe".to_owned())
+            ),
+            typed("Count", "REG_DWORD", TypedData::Unsigned(42)),
+            typed("Blob", "REG_BINARY", TypedData::Binary(blob)),
+            typed(
+                "List",
+                "REG_MULTI_SZ",
+                TypedData::Strings(vec!["alpha".to_owned(), "beta".to_owned()])
+            ),
+            typed("", "REG_SZ", TypedData::Text("default".to_owned())),
+        ]
+    );
+    assert!(hive.typed_key("Software\\Missing").is_err());
 }
 
 #[test]

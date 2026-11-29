@@ -335,23 +335,36 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
                         .iter()
                         .map(render::cell)
                         .collect();
+                    let reads: Vec<String> = function["reads"]
+                        .as_array()
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .map(|read| render::cell(&read["source"]))
+                        .collect();
                     json!({
                         "function": function["function"],
                         "target": function["target"],
                         "name": function["displayName"],
                         "emits": emits.join(" "),
+                        "reads": reads.join(" "),
+                        "unavailable": function["unavailable"],
                     })
                 })
                 .collect();
-            let mut out = render::table(
-                &rows,
-                &[
-                    ("分析器", "function"),
-                    ("目标", "target"),
-                    ("名称", "name"),
-                    ("产出", "emits"),
-                ],
-            );
+            let mut columns = vec![
+                ("分析器", "function"),
+                ("目标", "target"),
+                ("名称", "name"),
+                ("产出", "emits"),
+            ];
+            // Only a registry with reads or unschedulable analyzers needs the columns.
+            if rows.iter().any(|row| row["reads"] != "") {
+                columns.push(("读取", "reads"));
+            }
+            if rows.iter().any(|row| !row["unavailable"].is_null()) {
+                columns.push(("不可用", "unavailable"));
+            }
+            let mut out = render::table(&rows, &columns);
             if let Some(targets) = value["targets"].as_array() {
                 let rows: Vec<Value> = targets
                     .iter()

@@ -112,10 +112,22 @@ impl ResultSource {
                     .ok()
             })
             .unwrap_or_default();
+        // A trait (`@account`) is produced by the analyzers whose record
+        // types implement it.
+        let produces =
+            |function: &crate::core::extensions::task_scheduler::SchedFunction| match record_type
+                .strip_prefix('@')
+            {
+                Some(name) => function
+                    .traits
+                    .iter()
+                    .any(|implemented| implemented == name),
+                None => function.emits.iter().any(|emitted| emitted == record_type),
+            };
         let producers: Vec<Value> = registry
             .all()
             .iter()
-            .filter(|function| function.emits.iter().any(|emitted| emitted == record_type))
+            .filter(|function| produces(function))
             .map(|function| {
                 let latest = tasks
                     .iter()
@@ -191,6 +203,35 @@ fn discover_packages() -> Vec<PluginDefinition> {
         }
     }
     definitions
+}
+
+/// Adds the address the CLI takes (`/<alias>/<volume>/<path>`) to each
+/// `file` value of a record's `values`; `file_fields` names those fields.
+pub fn address_file_values(values: &mut Value, file_fields: &[String], alias: &str) {
+    for field in file_fields {
+        let Some(location) = values.get_mut(field).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let address = match (
+            location.get("root").and_then(Value::as_str),
+            location.get("path").and_then(Value::as_str),
+        ) {
+            (Some(root), Some(path)) => format!("/{alias}/{root}/{}", path.trim_start_matches('/')),
+            _ => continue,
+        };
+        location.insert("address".to_owned(), json!(address));
+    }
+}
+
+/// The ids of the `file` columns among `columns`.
+pub fn file_fields(
+    columns: &[crate::core::analysis::results::models::RecordColumn],
+) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|column| column.kind == "file")
+        .map(|column| column.id.clone())
+        .collect()
 }
 
 /// Adds to each source of a record the address the CLI takes:

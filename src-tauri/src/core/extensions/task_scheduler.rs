@@ -11,6 +11,8 @@
 //! | 一个插件在一个目标上的一批任务 | `batch.rs` |
 //! | 离线/超时巡检与分流 | `watchdog.rs` + `lifecycle.rs::handle_offline` |
 //! | 检材上线首任务与画像事实触发的后续任务 | `dependence.rs` |
+//! | 分析器之间的读取关系:产出方、缺少产出方与成环 | `read_graph.rs` |
+//! | 按需先跑产出方与派发前的依赖等待 | `upstream.rs` |
 //! | `PostActionWatcher` | `post_action.rs` |
 //! | `LOVELYCARVE_TASK_*` 环境变量 | `config.rs` |
 //!
@@ -28,9 +30,11 @@ mod functions;
 mod lifecycle;
 mod model;
 mod post_action;
+mod read_graph;
 mod scheduler;
 mod store;
 mod store_evidence;
+mod upstream;
 mod watchdog;
 
 #[cfg(test)]
@@ -42,7 +46,7 @@ pub use control::EvidenceWithdrawal;
 pub use dependence::{LocatedTarget, TaskTarget};
 pub use executor::{BoxFuture, ExecutionOutcome, TaskExecution, TaskProgress, TaskRunner};
 pub use functions::{
-    function_name, FunctionChoice, FunctionOption, FunctionRegistry, SchedFunction,
+    function_name, FunctionChoice, FunctionOption, FunctionRead, FunctionRegistry, SchedFunction,
 };
 pub use model::{
     EvidenceTaskStatus, NewTask, SchedEvent, SchedNotice, SchedNoticeKind, SchedTaskRecord,
@@ -51,3 +55,4 @@ pub use model::{
 pub use post_action::{PostAction, PostActionHandler, PostActionRequest};
 pub use scheduler::{RegistrySource, RunnerFactory, TargetsSource, TaskScheduler};
 pub use store::{InsertOutcome, TaskFilter, TaskStore};
+pub use upstream::job_key;

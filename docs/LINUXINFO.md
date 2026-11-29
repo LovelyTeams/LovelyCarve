@@ -31,7 +31,7 @@ just pack-plugins
 | `network` 网络信息 | `linux.network`、`linux.host` | NetworkManager、OpenWrt UCI、RedHat ifcfg、DHCP 租约、Hosts |
 | `usb` USB使用记录 | `linux.usb` | var/log 中的设备相关文本记录 |
 | `services` 服务与开机启动项 | `linux.service`、`linux.autostart` | systemd 单元与 target、init.d |
-| `software` 软件信息 | `linux.software` | DPKG status、RPM rpmdb.sqlite |
+| `software` 软件信息 | `linux.software` | DPKG status、RPM rpmdb.sqlite（经宿主的 `sqlite@1` 服务读取，含 WAL 中的行） |
 | `cron` 定时任务 | `linux.cron` | crontab 与用户 cron 文件 |
 | `recent` 用户痕迹 | `linux.recent` | GTK XBEL 最近访问 |
 

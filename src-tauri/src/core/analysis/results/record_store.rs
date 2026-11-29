@@ -42,9 +42,35 @@ use crate::core::{
 
 mod typed;
 
+pub use typed::StoredBlob;
 pub(crate) use typed::{
-    column_json, registered_schema, sort_column, table_name, value_column, TypeTable,
+    blob_id, column_json, registered_schema, select_value, sort_column, table_name, value_column,
+    TypeTable,
 };
+
+/// Where a run's writer finds the bytes its records' `blob` values name
+/// (the run's `run.blob` uploads).
+pub trait BlobSource {
+    /// Whether `id` names a complete upload of the run.
+    fn complete(&self, id: &str) -> bool;
+
+    /// The bytes, MIME type and SHA-256 of a complete upload. Called once
+    /// per stored value, while the batch's transaction is open.
+    fn take(&self, id: &str) -> anyhow::Result<StoredBlob>;
+}
+
+/// A run without uploads (importers, tests).
+pub struct NoBlobs;
+
+impl BlobSource for NoBlobs {
+    fn complete(&self, _id: &str) -> bool {
+        false
+    }
+
+    fn take(&self, id: &str) -> anyhow::Result<StoredBlob> {
+        anyhow::bail!("blob {id} was not uploaded")
+    }
+}
 
 /// `records.db` 结构。记录类型的表在首次登记时建立(见 [`TypeTable`])。
 pub(crate) const SCHEMA: StoreSchema = StoreSchema {
@@ -213,6 +239,27 @@ pub struct RunCompletion<'a> {
     /// The files the run opened, which replace the inputs listed when it
     /// began; `None` keeps those.
     pub inputs: Option<&'a OpenedInputs>,
+    /// The upstream runs the run read records of, kept under
+    /// [`READS_KEY`] in its profile.
+    pub upstream: &'a [UpstreamRead],
+}
+
+/// The profile key of a run's upstream audit. Runs that read nothing (and
+/// runs of earlier builds) have none.
+pub const READS_KEY: &str = "$reads";
+
+/// One upstream run a run read records of.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamRead {
+    pub record_type: String,
+    pub run_id: String,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    #[serde(default)]
+    pub library_sha256: Option<String>,
+    /// Records the run read from it.
+    pub count: u64,
 }
 
 /// A publication that took place.
@@ -350,6 +397,23 @@ pub fn publish(
             ],
         )?;
     }
+    if !completion.upstream.is_empty() {
+        let profile: String = transaction.query_row(
+            "SELECT profile FROM run WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )?;
+        let mut profile: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&profile).unwrap_or_default();
+        profile.insert(
+            READS_KEY.to_owned(),
+            serde_json::to_value(completion.upstream)?,
+        );
+        transaction.execute(
+            "UPDATE run SET profile = ?2 WHERE run_id = ?1",
+            params![run_id, serde_json::to_string(&profile)?],
+        )?;
+    }
     transaction.commit()?;
     Ok(Some(Published {
         published_at,
@@ -437,12 +501,22 @@ impl RecordWriter {
         self.time_points
     }
 
-    /// Validates and stores one batch in one transaction. Nothing is stored
-    /// when any record is refused.
+    /// Validates and stores one batch of records without `blob` values in
+    /// one transaction. Nothing is stored when any record is refused.
     pub fn insert_batch(&mut self, records: &[WireRecord]) -> Result<u64, RecordWriteError> {
+        self.insert_with_blobs(records, &NoBlobs)
+    }
+
+    /// [`RecordWriter::insert_batch`] for a run that uploads blobs: `blobs`
+    /// serves the bytes the records' `blob` values name.
+    pub fn insert_with_blobs(
+        &mut self,
+        records: &[WireRecord],
+        blobs: &dyn BlobSource,
+    ) -> Result<u64, RecordWriteError> {
         let mut prepared = Vec::with_capacity(records.len());
         for record in records {
-            prepared.push(self.prepare(record)?);
+            prepared.push(self.prepare(record, blobs)?);
         }
         let transaction = evidence_db::write_transaction(&self.connection)?;
         let mut per_type: HashMap<i64, i64> = HashMap::new();
@@ -466,7 +540,9 @@ impl RecordWriter {
                     prepared.sources,
                 ])?;
                 let record_id = transaction.last_insert_rowid();
-                table.insert(&transaction, record_id, &record.values)?;
+                table.insert(&transaction, record_id, &record.values, &mut |id| {
+                    blobs.take(id)
+                })?;
                 for point in table.time_points(&record.values) {
                     times.execute(params![
                         record_id,
@@ -531,7 +607,11 @@ impl RecordWriter {
         Ok(())
     }
 
-    fn prepare(&self, record: &WireRecord) -> Result<PreparedRecord, RecordWriteError> {
+    fn prepare(
+        &self,
+        record: &WireRecord,
+        blobs: &dyn BlobSource,
+    ) -> Result<PreparedRecord, RecordWriteError> {
         let table = self.types.get(&record.record_type).ok_or_else(|| {
             rejected(
                 "UNKNOWN_RECORD_TYPE",
@@ -550,6 +630,20 @@ impl RecordWriter {
                     format!("{}: {message}", record.record_type),
                 )
             })?;
+        for (field, value) in table.schema.fields.iter().zip(&record.values) {
+            if field.kind != lovelycarve_plugin::FieldKind::Blob {
+                continue;
+            }
+            if let Some(id) = blob_id(value).filter(|id| !blobs.complete(id)) {
+                return Err(rejected(
+                    "INVALID_RECORD",
+                    format!(
+                        "{}.{} names {id}, which is no complete upload of this run",
+                        record.record_type, field.id
+                    ),
+                ));
+            }
+        }
         let title = match &record.title {
             Some(title) if !title.trim().is_empty() => truncate(title, 1024).to_owned(),
             Some(_) | None => table.schema.render_title(&record.values),

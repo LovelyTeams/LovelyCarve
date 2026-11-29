@@ -16,7 +16,8 @@ use rusqlite::{Connection, OpenFlags};
 
 pub const VFS_NAME: &str = "memvfs";
 
-struct LovelyCarveSqliteOs;
+/// Sleep, randomness and the clock for LovelyCarve's SQLite VFSes.
+pub(super) struct LovelyCarveSqliteOs;
 
 impl OsCallback for LovelyCarveSqliteOs {
     fn sleep(&self, duration: Duration) {

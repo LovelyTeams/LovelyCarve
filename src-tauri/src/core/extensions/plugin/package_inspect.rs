@@ -60,6 +60,22 @@ pub struct InspectedAnalyzer {
     pub emits: Vec<String>,
 }
 
+/// A plugin package the inspected one reads records from
+/// (`requires.plugins`), and whether a fitting version is installed. A
+/// missing one does not block installation; the analyzers that read from
+/// it are unavailable until it is installed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequiredPlugin {
+    pub id: String,
+    /// The version requirement (`>=1.2`).
+    pub version: String,
+    /// The installed version, when the plugin is installed.
+    pub installed: Option<String>,
+    /// The installed version meets the requirement.
+    pub satisfied: bool,
+}
+
 /// Why an inspected package cannot be installed.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +104,10 @@ pub struct PackageInspection {
     pub permissions: Vec<PluginPermission>,
     pub memory_limit: u64,
     pub analyzers: Vec<InspectedAnalyzer>,
+    /// Packages whose records the analyzers read.
+    pub requires: Vec<RequiredPlugin>,
+    /// Host services the package calls (`sqlite@1`, …).
+    pub services: Vec<String>,
     pub filesystems: Vec<String>,
     /// Record types the package's descriptor describes.
     pub record_types: usize,
@@ -159,6 +179,35 @@ pub(super) fn invalid_package(error: PluginError) -> PluginError {
 }
 
 impl PluginManager {
+    /// The packages `manifest` reads records from, with what is installed.
+    pub fn required_plugins(&self, manifest: &super::PluginManifest) -> Vec<RequiredPlugin> {
+        manifest
+            .requires_plugins
+            .iter()
+            .map(|required| {
+                let installed = self
+                    .definition(&required.id)
+                    .ok()
+                    .map(|definition| definition.manifest.version.clone());
+                let satisfied = installed.as_deref().is_some_and(|version| {
+                    match (
+                        semver::VersionReq::parse(&required.version),
+                        semver::Version::parse(version),
+                    ) {
+                        (Ok(requirement), Ok(version)) => requirement.matches(&version),
+                        _ => false,
+                    }
+                });
+                RequiredPlugin {
+                    id: required.id.clone(),
+                    version: required.version.clone(),
+                    installed,
+                    satisfied,
+                }
+            })
+            .collect()
+    }
+
     /// Inspects `archive` (see the module docs).
     pub async fn inspect(&self, archive: PathBuf) -> Result<PackageInspection> {
         let facts = {
@@ -247,6 +296,8 @@ impl PluginManager {
                     emits: analyzer.result_types().map(str::to_owned).collect(),
                 })
                 .collect(),
+            requires: self.required_plugins(manifest),
+            services: manifest.requires_services.clone(),
             filesystems: manifest
                 .filesystems
                 .iter()

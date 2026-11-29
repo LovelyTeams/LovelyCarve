@@ -13,8 +13,8 @@ use crate::core::{
         bcp_groups,
         models::{BcpRecordScope, ColumnChoice, RecordColumn, RecordSource},
         record_store::{
-            self, column_json, registered_schema, sort_column, table_name, value_column, RunInput,
-            RunTarget,
+            self, column_json, registered_schema, select_value, sort_column, table_name,
+            value_column, RunInput, RunTarget,
         },
     },
     casework::evidence_db,
@@ -29,6 +29,75 @@ pub const PROFILE_FACT: &str = "profile.fact";
 /// The evidence's `records.db`, or `None` before its first run.
 pub fn open(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connection>> {
     evidence_db::open_reader(case_dir, image_id, &record_store::SCHEMA)
+}
+
+/// The bytes of a record's `blob` field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordBlob {
+    pub mime: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The `blob` value of field `field` of record `record_id`; `None` when the
+/// record, the field or its value is missing, or the field is no blob.
+pub fn record_blob(
+    connection: &Connection,
+    record_id: i64,
+    field: &str,
+) -> anyhow::Result<Option<RecordBlob>> {
+    let type_id: Option<i64> = connection
+        .query_row(
+            "SELECT type_id FROM record WHERE record_id = ?1",
+            [record_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(type_id) = type_id else {
+        return Ok(None);
+    };
+    let Some(schema) = registered_schema(connection, type_id)? else {
+        return Ok(None);
+    };
+    let Some(index) = schema
+        .field_index(field)
+        .filter(|&index| schema.fields[index].kind == FieldKind::Blob)
+    else {
+        return Ok(None);
+    };
+    connection
+        .query_row(
+            &format!(
+                "SELECT m{index}, h{index}, c{index} FROM {} WHERE record_id = ?1 AND c{index} IS NOT NULL",
+                table_name(type_id)
+            ),
+            [record_id],
+            |row| {
+                Ok(RecordBlob {
+                    mime: row.get(0)?,
+                    sha256: row.get(1)?,
+                    bytes: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+/// The job keys (`<plugin>/<analyzer>#<target>`) of the evidence's
+/// published runs; empty before its first run.
+pub fn published_job_keys(
+    case_dir: &Path,
+    image_id: &str,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let Some(connection) = open(case_dir, image_id)? else {
+        return Ok(std::collections::HashSet::new());
+    };
+    let mut statement = connection.prepare("SELECT job_key FROM run WHERE state = 'published'")?;
+    let keys = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(keys)
 }
 
 /// A published run, as the result tree lists it.
@@ -50,11 +119,23 @@ pub struct PublishedRun {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub published_at: String,
+    /// The SHA-256 of the library that ran; none for built-in importers.
+    pub library_sha256: Option<String>,
+    /// An upstream run this run read is no longer published: it was run
+    /// again since (its audit lists runs that are not current).
+    pub stale: bool,
 }
+
+/// `true` when the run's upstream audit (`$reads` in its profile) names a
+/// run that is no longer published.
+const STALE_COLUMN: &str =
+    "EXISTS (SELECT 1 FROM json_each(run.profile, '$.\"$reads\"') AS upstream \
+WHERE NOT EXISTS (SELECT 1 FROM run AS current WHERE current.state = 'published' \
+AND current.run_id = json_extract(upstream.value, '$.runId')))";
 
 const RUN_COLUMNS: &str = "run_id, job_key, plugin_id, plugin_version, analyzer, analyzer_name, \
 category, target_kind, target_id, target_label, summary, record_count, warning_count, \
-synthetic_bytes, started_at, finished_at, published_at";
+synthetic_bytes, started_at, finished_at, published_at, library_sha256";
 
 fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PublishedRun> {
     Ok(PublishedRun {
@@ -77,6 +158,8 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PublishedRun> {
         started_at: row.get(14)?,
         finished_at: row.get(15)?,
         published_at: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+        library_sha256: row.get(17)?,
+        stale: row.get(18)?,
     })
 }
 
@@ -87,7 +170,7 @@ fn count(value: i64) -> u64 {
 /// Every published run of the evidence: one per job.
 pub fn published_runs(connection: &Connection) -> anyhow::Result<Vec<PublishedRun>> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {RUN_COLUMNS} FROM run WHERE state = 'published'
+        "SELECT {RUN_COLUMNS}, {STALE_COLUMN} FROM run WHERE state = 'published'
          ORDER BY category, analyzer_name, target_label, run_id"
     ))?;
     let rows = statement.query_map([], run_from_row)?;
@@ -101,7 +184,9 @@ pub fn published_run(
 ) -> anyhow::Result<Option<PublishedRun>> {
     connection
         .query_row(
-            &format!("SELECT {RUN_COLUMNS} FROM run WHERE run_id = ?1 AND state = 'published'"),
+            &format!(
+                "SELECT {RUN_COLUMNS}, {STALE_COLUMN} FROM run WHERE run_id = ?1 AND state = 'published'"
+            ),
             [run_id],
             run_from_row,
         )
@@ -186,6 +271,7 @@ pub fn columns(schema: &RecordSchema) -> Vec<RecordColumn> {
                     label: choice.label.clone(),
                 })
                 .collect(),
+            references: field.references.clone(),
         })
         .collect()
 }
@@ -241,7 +327,24 @@ pub struct RecordsPage {
     pub messages: Option<lovelycarve_plugin::schema::MessageLayout>,
     pub group: Option<String>,
     pub deleted: Option<String>,
+    pub media: Option<lovelycarve_plugin::schema::MediaLayout>,
+    pub traits: Traits,
     pub items: Vec<StoredRecord>,
+}
+
+/// The traits a record type implements: trait → role → field id
+/// (`message` included, from its conversation layout).
+pub type Traits = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// [`Traits`] of `schema`.
+pub fn traits_of(schema: &RecordSchema) -> Traits {
+    lovelycarve_plugin::schema::traits::implemented(schema)
+        .into_iter()
+        .filter_map(|name| {
+            lovelycarve_plugin::schema::traits::roles(schema, name)
+                .map(|roles| (name.to_owned(), roles))
+        })
+        .collect()
 }
 
 /// One page of records (see [`RecordsQuery`]).
@@ -258,6 +361,8 @@ pub fn records_page(
             messages: None,
             group: None,
             deleted: None,
+            media: None,
+            traits: Traits::new(),
             items: Vec::new(),
         });
     };
@@ -297,7 +402,7 @@ pub fn records_page(
     let limit = query.limit.clamp(1, MAX_PAGE_LIMIT);
     let skip = query.skip.max(0);
     let value_columns = (0..schema.fields.len())
-        .map(|index| format!("t.{}", value_column(index)))
+        .map(|index| select_value(&schema, index))
         .collect::<Vec<_>>();
     let select = if value_columns.is_empty() {
         String::new()
@@ -320,6 +425,8 @@ pub fn records_page(
         messages: schema.messages.clone(),
         group: schema.group.clone(),
         deleted: schema.deleted.clone(),
+        media: schema.media.clone(),
+        traits: traits_of(&schema),
         items,
     })
 }
@@ -415,17 +522,24 @@ pub(super) fn record_filter(
     Ok(filter)
 }
 
-/// Whether checked values can filter a column: every kind but lists and
-/// JSON, whose cells reach the UI parsed rather than as stored.
+/// Whether checked values can filter a column: every kind but the ones
+/// whose cells reach the UI parsed rather than as stored (lists, JSON,
+/// refs, files, positions) or not at all (blobs).
 pub fn filterable(kind: FieldKind) -> bool {
     match kind {
-        FieldKind::List | FieldKind::Json => false,
+        FieldKind::List
+        | FieldKind::Json
+        | FieldKind::Ref
+        | FieldKind::File
+        | FieldKind::Blob
+        | FieldKind::Geo => false,
         FieldKind::Text
         | FieldKind::Timestamp
         | FieldKind::Path
         | FieldKind::Hash
         | FieldKind::Ip
         | FieldKind::Enum
+        | FieldKind::Url
         | FieldKind::Int
         | FieldKind::Float
         | FieldKind::Bool
@@ -473,8 +587,13 @@ fn column_predicate(
             | FieldKind::Hash
             | FieldKind::Ip
             | FieldKind::Enum
+            | FieldKind::Url
             | FieldKind::List
-            | FieldKind::Json => Some(Box::new(value.clone())),
+            | FieldKind::Json
+            | FieldKind::Ref
+            | FieldKind::File
+            | FieldKind::Geo => Some(Box::new(value.clone())),
+            FieldKind::Blob => None,
         };
         values.extend(bound);
     }
@@ -621,7 +740,7 @@ pub fn record_detail(
         return Ok(None);
     };
     let value_columns = (0..schema.fields.len())
-        .map(|index| format!(", t.{}", value_column(index)))
+        .map(|index| format!(", {}", select_value(&schema, index)))
         .collect::<String>();
     let record = connection
         .query_row(
@@ -673,13 +792,18 @@ fn text_column(kind: FieldKind) -> bool {
         | FieldKind::Hash
         | FieldKind::Ip
         | FieldKind::Enum
+        | FieldKind::Url
         | FieldKind::List
-        | FieldKind::Json => true,
+        | FieldKind::Json
+        | FieldKind::Ref
+        | FieldKind::File
+        | FieldKind::Geo => true,
         FieldKind::Int
         | FieldKind::Float
         | FieldKind::Bool
         | FieldKind::Size
-        | FieldKind::Duration => false,
+        | FieldKind::Duration
+        | FieldKind::Blob => false,
     }
 }
 
@@ -740,6 +864,20 @@ pub struct RunAudit {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub published_at: Option<String>,
+    /// The upstream runs the run read records of.
+    pub upstream: Vec<AuditUpstream>,
+    /// An upstream run is no longer published: it was run again since.
+    pub stale: bool,
+}
+
+/// One upstream run of an audit and whether it is still the published run
+/// of its job.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditUpstream {
+    #[serde(flatten)]
+    pub read: record_store::UpstreamRead,
+    pub current: bool,
 }
 
 /// Most warnings one audit lists.
@@ -843,6 +981,19 @@ pub fn run_audit(connection: &Connection, run_id: &str) -> anyhow::Result<Option
         }
         types
     };
+    let mut profile: serde_json::Value = serde_json::from_str(&profile)?;
+    let reads: Vec<record_store::UpstreamRead> = match profile
+        .as_object_mut()
+        .and_then(|profile| profile.remove(record_store::READS_KEY))
+    {
+        Some(reads) => serde_json::from_value(reads)?,
+        None => Vec::new(),
+    };
+    let mut upstream = Vec::with_capacity(reads.len());
+    for read in reads {
+        let current = published_run(connection, &read.run_id)?.is_some();
+        upstream.push(AuditUpstream { read, current });
+    }
     Ok(Some(RunAudit {
         run_id: run_id.to_owned(),
         state,
@@ -852,7 +1003,9 @@ pub fn run_audit(connection: &Connection, run_id: &str) -> anyhow::Result<Option
         analyzer_name,
         target,
         options: serde_json::from_str(&options)?,
-        profile: serde_json::from_str(&profile)?,
+        stale: upstream.iter().any(|upstream| !upstream.current),
+        upstream,
+        profile,
         inputs: serde_json::from_str(&inputs)?,
         input_count: count(input_count),
         schema_hash,

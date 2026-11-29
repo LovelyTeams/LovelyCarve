@@ -321,6 +321,7 @@ impl Fixture {
                     id: entry.id,
                     kind: entry.kind,
                     label: entry.label,
+                    parent: entry.parent,
                 })
                 .collect()
         });
@@ -997,6 +998,7 @@ async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {
             id: entry.id,
             kind: entry.kind,
             label: entry.label,
+            parent: entry.parent,
         })
         .collect();
     let source_id = image.id.clone();

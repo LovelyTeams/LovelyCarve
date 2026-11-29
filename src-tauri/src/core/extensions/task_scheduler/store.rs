@@ -142,7 +142,7 @@ impl TaskStore {
             "INSERT INTO task (evidence_id, function, plugin_id, analyzer, display_name, kind,
                                depends_on, trigger, parent_id, params, status, progress,
                                can_pause, single_instance, internal, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, ?8, ?9, ?10, 0, 0, ?11, ?12, ?13, ?13)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?14, ?7, ?8, ?9, ?10, 0, 0, ?11, ?12, ?13, ?13)",
             params![
                 new.evidence_id,
                 new.name,
@@ -157,6 +157,7 @@ impl TaskStore {
                 indexed_single_instance,
                 new.internal,
                 now,
+                new.depends_on,
             ],
         )
         .context("insert task")?;
@@ -168,6 +169,29 @@ impl TaskStore {
 
     pub fn get(&self, task_id: i64) -> anyhow::Result<Option<SchedTaskRecord>> {
         query_task(&self.conn(), task_id)
+    }
+
+    /// The newest unfinished task of the job (`function`, evidence, target).
+    pub fn unfinished_task(
+        &self,
+        function: &str,
+        evidence_id: i64,
+        target_key: &str,
+    ) -> anyhow::Result<Option<SchedTaskRecord>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM {TASK_SOURCE}
+             WHERE t.function = ?1 AND t.evidence_id = ?2 AND t.status IN ({UNFINISHED})
+             ORDER BY t.id DESC"
+        ))?;
+        let rows = statement.query_map(params![function, evidence_id], task_from_row)?;
+        for row in rows {
+            let task = row.context("query unfinished task")?;
+            if task.params.target_key() == target_key {
+                return Ok(Some(task));
+            }
+        }
+        Ok(None)
     }
 
     pub fn list(&self, filter: &TaskFilter) -> anyhow::Result<Vec<SchedTaskRecord>> {
@@ -565,6 +589,7 @@ pub(super) mod tests {
             params: TaskParams::default(),
             single_instance: true,
             internal: false,
+            depends_on: String::new(),
         }
     }
 

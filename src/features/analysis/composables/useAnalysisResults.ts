@@ -19,6 +19,7 @@ import {
   type AnalysisResultNode,
   type AnalysisRunAudit,
   type RecordColumn,
+  type RecordMediaLayout,
   type RecordMessageLayout,
   type RecordPropertyLayout,
 } from '../../../lib/ipc/analysisResults';
@@ -61,6 +62,8 @@ const properties = shallowRef<RecordPropertyLayout | null>(null);
 const messages = shallowRef<RecordMessageLayout | null>(null);
 /** The `bool` field marking deleted records. */
 const deletedField = ref<string | null>(null);
+/** The `file` / `blob` field shown as each record's media. */
+const media = shallowRef<RecordMediaLayout | null>(null);
 const recordsTotal = ref(0);
 const pageIndex = ref(0);
 const keyword = ref('');
@@ -118,6 +121,7 @@ function clearSelection(): void {
   properties.value = null;
   messages.value = null;
   deletedField.value = null;
+  media.value = null;
   recordsTotal.value = 0;
   pageIndex.value = 0;
   keyword.value = '';
@@ -248,6 +252,7 @@ async function loadRecords(): Promise<void> {
     properties.value = page.properties ?? null;
     messages.value = page.messages ?? null;
     deletedField.value = page.deleted ?? null;
+    media.value = page.media ?? null;
     recordsTotal.value = page.total;
   } catch (error) {
     if (requestId !== recordsRequestId) return;
@@ -499,6 +504,7 @@ export function useAnalysisResults() {
     properties,
     messages,
     deletedField,
+    media,
     recordsTotal,
     pageIndex,
     pageCount,

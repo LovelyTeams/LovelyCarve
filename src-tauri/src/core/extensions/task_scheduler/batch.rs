@@ -152,19 +152,54 @@ impl TaskScheduler {
             own.batch = Some(batch_id.clone());
             targets.push(manual_target(function, evidence_id, own, &located)?);
         }
-        let mut tasks = Vec::with_capacity(targets.len());
+        let mut tasks: Vec<Option<SchedTaskRecord>> = vec![None; targets.len()];
         let mut created = 0;
-        for (function, target) in chosen.iter().zip(&targets) {
-            let outcome = self.insert_manual(&bound, function, target)?;
+        for index in producers_first(&chosen) {
+            let outcome =
+                self.insert_manual(&bound, chosen[index], &targets[index], image_id, &located)?;
             if matches!(outcome, InsertOutcome::Created(_)) {
                 created += 1;
             }
-            tasks.push(outcome.into_record());
+            tasks[index] = Some(outcome.into_record());
         }
         Ok(SchedBatch {
             batch_id,
-            tasks,
+            tasks: tasks.into_iter().flatten().collect(),
             created,
         })
     }
+}
+
+/// The order to insert a batch in: each analyzer after the analyzers of the
+/// batch it reads from, so it waits for the batch's own tasks of them.
+fn producers_first(chosen: &[&SchedFunction]) -> Vec<usize> {
+    let mut done = vec![false; chosen.len()];
+    let mut order = Vec::with_capacity(chosen.len());
+    loop {
+        let mut progressed = false;
+        for (index, function) in chosen.iter().enumerate() {
+            if done[index] {
+                continue;
+            }
+            let blocked = chosen.iter().enumerate().any(|(other, candidate)| {
+                other != index
+                    && !done[other]
+                    && function
+                        .reads
+                        .iter()
+                        .any(|read| read.producers.contains(&candidate.function))
+            });
+            if !blocked {
+                done[index] = true;
+                order.push(index);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    // Analyzers on a read cycle are unavailable; keep them for the error.
+    order.extend((0..chosen.len()).filter(|index| !done[*index]));
+    order
 }

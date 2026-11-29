@@ -8,7 +8,7 @@ import {
 function node(nodeId: string, kind: AnalysisResultNode['kind'], label: string, children: AnalysisResultNode[] = [], extra: Partial<AnalysisResultNode> = {}): AnalysisResultNode {
   return {
     nodeId, kind, label, children, imageId: 'one', typeName: 'baseinfo', pluginId: 'plugin', analyzer: 'users', function: 'plugin/users',
-    sourceNodeId: null, targetLabel: '', artifactType: '', runId: '', completedAt: '', childCount: children.length, warningCount: 0, legacy: false,
+    sourceNodeId: null, targetLabel: '', artifactType: '', runId: '', completedAt: '', childCount: children.length, warningCount: 0, stale: false, legacy: false,
     ...extra,
   };
 }
@@ -32,6 +32,12 @@ describe('analysis result directory', () => {
         ['debian::baseinfo', 'baseinfo', 'Debian · part:3', 'debian', 1, 'run-3', [quiet]],
       ]);
     expect(buildAnalysisGroups(fixture, 'missing')).toEqual([]);
+    expect(groups.map(group => group.stale)).toEqual([false, false]);
+  });
+  it('marks a group whose runs read upstream records that were analysed again', () => {
+    const staleLogins = { ...logins, stale: true };
+    const tree = [node('disk', 'evidence', 'disk.vmdk', [node('kali', 'target', 'Kali · part:2', [node('kali::baseinfo', 'class', 'baseinfo', [users, staleLogins])])])];
+    expect(buildAnalysisGroups(tree, 'one').map(group => [group.id, group.stale])).toEqual([['kali::baseinfo', true]]);
   });
   it('makes a node of every run, named after its analyzer, holding its record types', () => {
     const runs = analysisRunNodes(fixture, 'one');

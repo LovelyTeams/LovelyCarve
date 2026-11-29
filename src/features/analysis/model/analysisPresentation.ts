@@ -1,8 +1,8 @@
 import type { RecordColumn, RecordFieldKind, RecordMessageLayout, RecordPropertyLayout } from '../../../lib/ipc/analysisResults';
 
-export type AnalysisPresentation = 'messages' | 'properties' | 'table';
+export type AnalysisPresentation = 'messages' | 'properties' | 'table' | 'gallery';
 
-export const ANALYSIS_PRESENTATIONS: readonly AnalysisPresentation[] = ['messages', 'properties', 'table'];
+export const ANALYSIS_PRESENTATIONS: readonly AnalysisPresentation[] = ['messages', 'properties', 'table', 'gallery'];
 
 /** A conversation's columns: the message body, its time, sender and
  *  direction, and every other visible column (shown with the message). */
@@ -52,8 +52,13 @@ export function columnWidth(kind: RecordFieldKind): number | null {
     case 'ip': return 152;
     case 'timestamp':
     case 'hash': return 240;
-    case 'path': return 280;
+    case 'path':
+    case 'file': return 280;
+    case 'blob': return 140;
+    case 'ref':
+    case 'geo': return 200;
     case 'text':
+    case 'url':
     case 'list':
     case 'json': return null;
   }

@@ -17,7 +17,14 @@ use super::{
     model::{NewTask, SchedTaskRecord, SchedTaskStatus, TaskParams},
     scheduler::{BoundCase, TaskScheduler},
     store::{InsertOutcome, TaskFilter},
+    upstream::{format_waits, Planner},
 };
+
+/// Whether new tasks of `function` may wait for producers: it reads other
+/// analyzers' records or waits for profile facts.
+pub(super) fn needs_upstream(function: &SchedFunction) -> bool {
+    !function.reads.is_empty() || !function.requires.is_empty()
+}
 use crate::core::common::error::Failure;
 use crate::core::extensions::plugin::{AnalyzerScope, TaskTrigger};
 
@@ -156,7 +163,7 @@ impl TaskScheduler {
         let function = registry
             .get(function)
             .ok_or_else(|| SchedError::FunctionUnknown(function.to_owned()))?;
-        let targets = if function.scope == AnalyzerScope::Target {
+        let targets = if function.scope == AnalyzerScope::Target || needs_upstream(function) {
             self.targets_for(image_id)
         } else {
             Vec::new()
@@ -166,18 +173,32 @@ impl TaskScheduler {
             .evidence_id_for_image(image_id)?
             .ok_or_else(|| SchedError::EvidenceUnknown(image_id.to_owned()))?;
         let target = manual_target(function, evidence_id, params, &targets)?;
-        self.insert_manual(&bound, function, &target)
+        self.insert_manual(&bound, function, &target, image_id, &targets)
     }
 
-    /// Inserts a manual task [`manual_target`] checked and announces it.
+    /// Inserts a manual task [`manual_target`] checked and announces it,
+    /// after the tasks of the producers it waits for (see
+    /// [`super::upstream`]).
     pub(super) fn insert_manual(
         &self,
         bound: &BoundCase,
         function: &SchedFunction,
         target: &TaskTarget,
+        image_id: &str,
+        targets: &[LocatedTarget],
     ) -> SchedResult<InsertOutcome> {
-        let new_task =
+        let mut new_task =
             dependence::new_task_for_function(function, target, TaskTrigger::Manually, None);
+        if function.single_instance {
+            if let Some(existing) = bound.store.unfinished_task(
+                &function.function,
+                target.evidence_id,
+                target.params.target_key(),
+            )? {
+                return Ok(InsertOutcome::Existing(existing));
+            }
+        }
+        new_task.depends_on = self.plan_upstream(bound, function, target, image_id, targets)?;
         let outcome = self.ordered(|| {
             let outcome = bound.store.insert_task(&new_task);
             if let Ok(InsertOutcome::Created(task)) = &outcome {
@@ -197,6 +218,62 @@ impl TaskScheduler {
             ),
         }
         Ok(outcome)
+    }
+
+    /// Creates the tasks of the producers a new task of `function` waits for
+    /// and returns its `depends_on` (see [`super::upstream`]). `targets` are
+    /// the evidence's targets when the caller already has them.
+    pub(super) fn plan_upstream(
+        &self,
+        bound: &BoundCase,
+        function: &SchedFunction,
+        target: &TaskTarget,
+        image_id: &str,
+        targets: &[LocatedTarget],
+    ) -> SchedResult<String> {
+        if let Some(reason) = &function.unavailable {
+            return Err(SchedError::InvalidParams(format!(
+                "{} 不可用：{reason}",
+                function.display_name
+            )));
+        }
+        if !needs_upstream(function) {
+            return Ok(String::new());
+        }
+        let located;
+        let targets = if targets.is_empty() {
+            located = self.targets_for(image_id);
+            located.as_slice()
+        } else {
+            targets
+        };
+        let published = crate::core::analysis::results::record_query::published_job_keys(
+            &bound.case_dir,
+            image_id,
+        )
+        .map_err(SchedError::Store)?;
+        let registry = self.registry();
+        self.ordered(|| {
+            let mut planner = Planner::new(
+                &bound.store,
+                &registry,
+                target.evidence_id,
+                targets,
+                &published,
+            );
+            let waits = planner.waits(function, target.params.target_key());
+            for task in &planner.created {
+                self.emit_task(task);
+                self.inner.post_actions.on_task_created(task.evidence_id);
+                tracing::info!(
+                    "task {} on {:?} runs first for {}",
+                    task.name,
+                    task.params.target_key(),
+                    function.function
+                );
+            }
+            waits.map(|waits| format_waits(&waits))
+        })
     }
 
     // ----- evidence hooks -----------------------------------------------------
@@ -425,6 +502,16 @@ impl TaskScheduler {
         let function = registry
             .get(&task.name)
             .ok_or_else(|| SchedError::FunctionUnknown(task.name.clone()))?;
+        let depends_on = self.plan_upstream(
+            bound,
+            function,
+            &TaskTarget {
+                evidence_id: task.evidence_id,
+                params: task.params.clone(),
+            },
+            &task.info.image_id,
+            &[],
+        )?;
         let new_task = NewTask {
             name: task.name.clone(),
             display_name: function.display_name.clone(),
@@ -437,6 +524,7 @@ impl TaskScheduler {
             params: task.params.clone(),
             single_instance: function.single_instance,
             internal: function.internal,
+            depends_on,
         };
         tracing::info!("restarting task {} ({})", task.id, task.name);
         let outcome = self.ordered(|| {

@@ -116,12 +116,15 @@ pub fn kind_of_id(id: &str) -> Option<String> {
     Some(system_kind(prefix))
 }
 
+/// The targets found on one image and the key of the detectors that found
+/// them.
+type FoundTargets = (u64, Arc<Vec<FoundTarget>>);
+
 /// Targets by image id (see the module docs).
 #[derive(Default)]
 pub struct TargetCache {
     systems: parking_lot::Mutex<HashMap<ImageId, Arc<Vec<DetectedSystem>>>>,
-    /// The found targets and the key of the detectors that found them.
-    found: parking_lot::Mutex<HashMap<ImageId, (u64, Arc<Vec<FoundTarget>>)>>,
+    found: parking_lot::Mutex<HashMap<ImageId, FoundTargets>>,
 }
 
 impl TargetCache {

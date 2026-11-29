@@ -21,13 +21,15 @@ use std::{
 };
 
 use lovelycarve_plugin::protocol::{
-    self, EmitAck, EmitBatch, FileInfo, FileRead, FileReadv, FindPage, Lease, NodeInfo, NodePage,
-    RunProgress, RunWarn, ViewFind, ViewList, ViewPath,
+    self, BlobAck, BlobPut, EmitAck, EmitBatch, FileInfo, FileRead, FileReadv, FindPage, Lease,
+    NodeInfo, NodePage, RunProgress, RunWarn, ViewFind, ViewList, ViewPath,
 };
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    run_blobs::RunBlobs,
+    run_reads::UpstreamReads,
     view::{FindScan, HostView},
     PluginError, PluginPermission, Result,
 };
@@ -46,6 +48,8 @@ use crate::core::{
     },
 };
 
+pub(super) mod services;
+
 /// Largest file one lease copies.
 const MAX_MATERIALIZED_FILE: u64 = 4 * 1024 * 1024 * 1024;
 /// Bytes and leases one run may hold at once.
@@ -63,6 +67,8 @@ pub type ProgressSink = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 struct RegisteredFile {
     info: FileInfo,
     node_id: String,
+    /// The directory node holding the file, when known (sidecar lookups).
+    parent_id: Option<String>,
 }
 
 struct LeaseEntry {
@@ -86,6 +92,12 @@ pub struct RunContext {
     materialize_root: PathBuf,
     scans: Mutex<HashMap<String, FindScan>>,
     writer: Mutex<RecordWriter>,
+    blobs: RunBlobs,
+    upstream: UpstreamReads,
+    /// The host services the package declares (`requires.services`).
+    declared_services: HashSet<String>,
+    /// Open service handles (`<run>.s3`).
+    service_handles: Mutex<HashMap<String, services::Handle>>,
     progress: ProgressSink,
     faults: Mutex<Vec<BadRegion>>,
     cancellation: CancellationToken,
@@ -117,6 +129,10 @@ impl RunContext {
             materialize_root,
             scans: Mutex::default(),
             writer: Mutex::new(writer),
+            blobs: RunBlobs::default(),
+            upstream: UpstreamReads::none(),
+            declared_services: HashSet::new(),
+            service_handles: Mutex::default(),
             progress,
             faults: Mutex::default(),
             cancellation: CancellationToken::new(),
@@ -125,6 +141,36 @@ impl RunContext {
 
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// Serves the run's declared reads from `upstream` (pinned when the run
+    /// starts).
+    pub fn with_upstream(mut self, upstream: UpstreamReads) -> Self {
+        self.upstream = upstream;
+        self
+    }
+
+    /// Serves the host services the package declares (`sqlite@1`, …).
+    pub fn with_services(mut self, services: impl IntoIterator<Item = String>) -> Self {
+        self.declared_services = services.into_iter().collect();
+        self
+    }
+
+    /// The upstream runs the run read and how many records of each.
+    pub fn upstream_audit(
+        &self,
+    ) -> Vec<crate::core::analysis::results::record_store::UpstreamRead> {
+        self.upstream.audit()
+    }
+
+    /// `records.read`: one page of a declared read.
+    pub fn records_read(
+        &self,
+        request: &lovelycarve_plugin::protocol::RecordsRead,
+    ) -> Result<lovelycarve_plugin::protocol::RecordsPage> {
+        self.check_run(&request.run_id)?;
+        self.check_cancelled()?;
+        self.upstream.page(request)
     }
 
     /// Ends every host call of the run in flight (`CANCELLED`).
@@ -176,7 +222,7 @@ impl RunContext {
         root: Option<String>,
         root_path: Option<String>,
     ) -> Result<FileInfo> {
-        self.register_file(
+        let info = self.register_file(
             &node.id,
             &node.name,
             view_path,
@@ -184,7 +230,11 @@ impl RunContext {
             root_path,
             node.deleted,
             super::view::timestamps(&node.timestamps),
-        )
+        )?;
+        if let Some(file) = self.files.lock().get_mut(&info.file_id) {
+            file.parent_id = node.parent_id.clone();
+        }
+        Ok(info)
     }
 
     /// Registers a file node as one of the run's handles.
@@ -229,6 +279,7 @@ impl RunContext {
             RegisteredFile {
                 info: info.clone(),
                 node_id: node_id.to_owned(),
+                parent_id: None,
             },
         );
         drop(files);
@@ -312,20 +363,20 @@ impl RunContext {
                 protocol::MAX_BATCH_RECORDS
             )));
         }
-        let accepted =
-            self.writer
-                .lock()
-                .insert_batch(&batch.records)
-                .map_err(|error| match error {
-                    RecordWriteError::Rejected { code, message } => PluginError::Rpc {
-                        code: code.to_owned(),
-                        message,
-                    },
-                    RecordWriteError::Store(error) => PluginError::Rpc {
-                        code: "HOST_STORE_FAILED".to_owned(),
-                        message: format!("records could not be stored: {error:#}"),
-                    },
-                })?;
+        let accepted = self
+            .writer
+            .lock()
+            .insert_with_blobs(&batch.records, &self.blobs)
+            .map_err(|error| match error {
+                RecordWriteError::Rejected { code, message } => PluginError::Rpc {
+                    code: code.to_owned(),
+                    message,
+                },
+                RecordWriteError::Store(error) => PluginError::Rpc {
+                    code: "HOST_STORE_FAILED".to_owned(),
+                    message: format!("records could not be stored: {error:#}"),
+                },
+            })?;
         Ok(EmitAck { accepted })
     }
 
@@ -360,6 +411,30 @@ impl RunContext {
         self.check_run(&progress.run_id)?;
         (self.progress)(progress.current, progress.total);
         Ok(())
+    }
+
+    /// `run.blob`: one chunk of a value a record will carry in a `blob`
+    /// field. A refused value is kept as a run warning.
+    pub fn blob(&self, put: BlobPut) -> Result<BlobAck> {
+        self.check_run(&put.run_id)?;
+        self.check_cancelled()?;
+        let mime = put.mime.clone();
+        match self
+            .blobs
+            .put(&self.materialize_root.join("blobs"), &self.run_id, put)?
+        {
+            Ok(id) => Ok(BlobAck {
+                blob_id: Some(id),
+                refused: None,
+            }),
+            Err(reason) => {
+                self.host_warning("blob_refused", &format!("{mime}: {reason}"), None);
+                Ok(BlobAck {
+                    blob_id: None,
+                    refused: Some(reason),
+                })
+            }
+        }
     }
 
     // ── file.* ─────────────────────────────────────────────────────────────

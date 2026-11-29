@@ -200,6 +200,7 @@ async fn run_analyzer(
             finished_at: &chrono::Utc::now().to_rfc3339(),
             read_faults: &prepared.context.read_faults(),
             inputs: Some(&prepared.context.opened_inputs()),
+            upstream: &prepared.context.upstream_audit(),
         },
     )?
     .context("the run was not published")?;

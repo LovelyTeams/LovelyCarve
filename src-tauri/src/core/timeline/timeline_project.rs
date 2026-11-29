@@ -648,6 +648,7 @@ mod tests {
                 finished_at: "2026-01-03T00:00:01Z",
                 read_faults: &ReadFaultReport::default(),
                 inputs: None,
+                upstream: &[],
             },
         )
         .expect("publish")

@@ -1,8 +1,10 @@
 //! One table per record type: column layout, typed binding and reading.
 //!
 //! Field `i` of a schema is column `c<i>`; a timestamp field also has the
-//! sort column `s<i>` (microseconds since the epoch). SQLite types follow
-//! the field kind, so sorting and range filters compare numbers as numbers.
+//! sort column `s<i>` (microseconds since the epoch), a blob field the MIME
+//! type `m<i>` and the SHA-256 `h<i>` of its bytes. SQLite types follow the
+//! field kind, so sorting and range filters compare numbers as numbers;
+//! `ref`, `file` and `geo` values are JSON text.
 
 use std::sync::Arc;
 
@@ -57,6 +59,12 @@ impl TypeTable {
                 columns.push(format!("s{index} INTEGER"));
                 names.push(format!("s{index}"));
             }
+            if field.kind == FieldKind::Blob {
+                columns.push(format!("m{index} TEXT"));
+                columns.push(format!("h{index} TEXT"));
+                names.push(format!("m{index}"));
+                names.push(format!("h{index}"));
+            }
         }
         let table = table_name(type_id);
         connection.execute_batch(&format!(
@@ -77,14 +85,29 @@ impl TypeTable {
         })
     }
 
+    /// Stores one record's values. `blob` turns the id a `blob` value names
+    /// into the bytes the run uploaded.
     pub(super) fn insert(
         &self,
         connection: &Connection,
         record_id: i64,
         values: &[Value],
-    ) -> rusqlite::Result<()> {
+        blob: &mut dyn FnMut(&str) -> anyhow::Result<StoredBlob>,
+    ) -> anyhow::Result<()> {
         let mut parameters = vec![SqlValue::Integer(record_id)];
         for (field, value) in self.schema.fields.iter().zip(values) {
+            if field.kind == FieldKind::Blob {
+                match blob_id(value) {
+                    Some(id) => {
+                        let stored = blob(id)?;
+                        parameters.push(SqlValue::Blob(stored.bytes));
+                        parameters.push(SqlValue::Text(stored.mime));
+                        parameters.push(SqlValue::Text(stored.sha256));
+                    }
+                    None => parameters.extend([SqlValue::Null, SqlValue::Null, SqlValue::Null]),
+                }
+                continue;
+            }
             parameters.push(sql_value(field.kind, value));
             if field.kind == FieldKind::Timestamp {
                 parameters.push(
@@ -125,6 +148,24 @@ impl TypeTable {
     }
 }
 
+/// The bytes of one `blob` value, as the run uploaded them.
+pub struct StoredBlob {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+}
+
+/// The id a `blob` value names (`{blob, mime}`).
+pub(crate) fn blob_id(value: &Value) -> Option<&str> {
+    let Value::Map(pairs) = value else {
+        return None;
+    };
+    pairs
+        .iter()
+        .find_map(|(key, item)| (key.as_str() == Some("blob")).then_some(item))
+        .and_then(Value::as_str)
+}
+
 /// The table of a registered type.
 pub(crate) fn table_name(type_id: i64) -> String {
     format!("rec_{type_id}")
@@ -135,11 +176,25 @@ pub(crate) fn value_column(index: usize) -> String {
     format!("c{index}")
 }
 
+/// What a page query selects for field `index` of `schema` (table alias
+/// `t`): the value column, or for a blob its metadata as JSON
+/// (`{mime, size, sha256}`), never the bytes.
+pub(crate) fn select_value(schema: &RecordSchema, index: usize) -> String {
+    match schema.fields.get(index).map(|field| field.kind) {
+        Some(FieldKind::Blob) => format!(
+            "CASE WHEN t.c{index} IS NULL THEN NULL ELSE \
+             json_object('mime', t.m{index}, 'size', length(t.c{index}), 'sha256', t.h{index}) END"
+        ),
+        _ => format!("t.{}", value_column(index)),
+    }
+}
+
 /// The column that orders field `index` of `schema`.
 pub(crate) fn sort_column(schema: &RecordSchema, index: usize) -> Option<String> {
     let field = schema.fields.get(index)?;
     Some(match field.kind {
         FieldKind::Timestamp => format!("s{index}"),
+        FieldKind::Blob => format!("m{index}"),
         _ => value_column(index),
     })
 }
@@ -164,14 +219,19 @@ fn sql_type(kind: FieldKind) -> &'static str {
     match kind {
         FieldKind::Int | FieldKind::Size | FieldKind::Bool => "INTEGER",
         FieldKind::Float | FieldKind::Duration => "REAL",
+        FieldKind::Blob => "BLOB",
         FieldKind::Text
         | FieldKind::Timestamp
         | FieldKind::Path
         | FieldKind::Hash
         | FieldKind::Ip
         | FieldKind::Enum
+        | FieldKind::Url
         | FieldKind::List
-        | FieldKind::Json => "TEXT",
+        | FieldKind::Json
+        | FieldKind::Ref
+        | FieldKind::File
+        | FieldKind::Geo => "TEXT",
     }
 }
 
@@ -190,7 +250,8 @@ fn sql_value(kind: FieldKind, value: &Value) -> SqlValue {
         | FieldKind::Path
         | FieldKind::Hash
         | FieldKind::Ip
-        | FieldKind::Enum => value
+        | FieldKind::Enum
+        | FieldKind::Url => value
             .as_str()
             .map_or(SqlValue::Null, |text| SqlValue::Text(text.to_owned())),
         FieldKind::Int | FieldKind::Size => match value {
@@ -211,7 +272,11 @@ fn sql_value(kind: FieldKind, value: &Value) -> SqlValue {
             Value::Boolean(flag) => SqlValue::Integer(i64::from(*flag)),
             _ => SqlValue::Null,
         },
-        FieldKind::List | FieldKind::Json => SqlValue::Text(json_of(value).to_string()),
+        FieldKind::List | FieldKind::Json | FieldKind::Ref | FieldKind::File | FieldKind::Geo => {
+            SqlValue::Text(json_of(value).to_string())
+        }
+        // Stored by `TypeTable::insert` from the uploaded bytes.
+        FieldKind::Blob => SqlValue::Null,
     }
 }
 
@@ -226,9 +291,15 @@ pub(crate) fn column_json(
     Ok(match (kind, value) {
         (_, ValueRef::Null) => serde_json::Value::Null,
         (FieldKind::Bool, ValueRef::Integer(number)) => serde_json::Value::Bool(number != 0),
-        (FieldKind::List | FieldKind::Json, ValueRef::Text(text)) => {
-            serde_json::from_slice(text).unwrap_or(serde_json::Value::Null)
-        }
+        (
+            FieldKind::List
+            | FieldKind::Json
+            | FieldKind::Ref
+            | FieldKind::File
+            | FieldKind::Geo
+            | FieldKind::Blob,
+            ValueRef::Text(text),
+        ) => serde_json::from_slice(text).unwrap_or(serde_json::Value::Null),
         (_, ValueRef::Integer(number)) => serde_json::Value::from(number),
         (_, ValueRef::Real(number)) => serde_json::Number::from_f64(number)
             .map_or(serde_json::Value::Null, serde_json::Value::Number),

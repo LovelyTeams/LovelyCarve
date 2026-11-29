@@ -147,6 +147,39 @@ pub async fn analysis_record_detail(
     .map_err(AppError::from)
 }
 
+/// 记录里 `blob` 字段的字节(插件解出的媒体,按记录列给出的 MIME 显示)。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn analysis_record_blob(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    record_id: String,
+    field: String,
+) -> Result<crate::host::Response, AppError> {
+    let case_dir = active_case_dir(&state).await?;
+    let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let record_id: i64 = record_id.parse().map_err(|_| {
+            crate::core::common::error::Failure::invalid_input(format!("记录 ID {record_id} 无效"))
+        })?;
+        let connection = crate::core::analysis::results::record_query::open(&case_dir, &image_id)?
+            .ok_or_else(|| crate::core::common::error::Failure::not_found("检材还没有分析结果"))?;
+        let blob = crate::core::analysis::results::record_query::record_blob(
+            &connection,
+            record_id,
+            &field,
+        )?
+        .ok_or_else(|| {
+            crate::core::common::error::Failure::not_found(format!(
+                "记录 {record_id} 的 {field} 没有媒体"
+            ))
+        })?;
+        Ok(blob.bytes)
+    })
+    .await
+    .map_err(|error| AppError::task_panicked("analysis_record_blob", error))?
+    .map_err(AppError::from)?;
+    Ok(crate::host::Response::new(bytes))
+}
+
 /// 一次运行的审计:目标、输入、选项、画像事实、告警与合成字节。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn analysis_run_get(

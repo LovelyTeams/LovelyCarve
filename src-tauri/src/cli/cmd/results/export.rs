@@ -19,7 +19,7 @@ use super::{
 use crate::{
     cli::{CliError, Output},
     core::analysis::results::{
-        record_query::{StoredRecord, MAX_PAGE_LIMIT},
+        record_query::{self, StoredRecord, MAX_PAGE_LIMIT},
         result_read::RowsPage,
     },
 };
@@ -35,10 +35,22 @@ pub fn export_rows(source: &ResultSource, export: &ExportArgs) -> Result<Output,
             ),
         ));
     }
+    if let Some(media) = &export.media {
+        if media.as_path().exists() {
+            return Err(CliError::new(
+                "alreadyExists",
+                format!(
+                    "{} 已存在：媒体导出到一个新目录，什么也没有写入；请换一个新的目录",
+                    media.text()
+                ),
+            ));
+        }
+    }
     let (alias, image_id) = source.resolve(export.scope.evidence.as_deref())?;
     let Some(connection) = source.records(&image_id)? else {
         return Err(source.not_produced(&image_id, &export.scope.record_type));
     };
+    let mut media_files: u64 = 0;
     let scope = read_scope(&export.scope);
     let filters = Filters::parse(&export.filter)?;
     let parent = destination
@@ -69,6 +81,9 @@ pub fn export_rows(source: &ResultSource, export: &ExportArgs) -> Result<Output,
             }
             for item in &current.items {
                 write_record(&mut writer, export.format, item, &current, &alias)?;
+                if let Some(media) = &export.media {
+                    media_files += save_media(&connection, media.as_path(), item, &current)?;
+                }
                 count += 1;
             }
             cursor = current.next_cursor.take();
@@ -84,14 +99,71 @@ pub fn export_rows(source: &ResultSource, export: &ExportArgs) -> Result<Output,
     file.persist_noclobber(destination)
         .map_err(|error| CliError::from(error.error))?;
     let first = first.ok_or_else(|| crate::cli::internal_error("导出没有读到任何一页"))?;
-    Ok(Output::json(json!({
+    let mut value = json!({
         "output": export.output.text(),
         "format": export.format,
         "evidence": alias,
         "recordType": first.record_type,
         "count": count,
         "runs": first.runs,
-    })))
+    });
+    if let Some(media) = &export.media {
+        value["media"] = json!({ "directory": media.text(), "files": media_files });
+    }
+    Ok(Output::json(value))
+}
+
+/// Saves the record's `blob` values under `directory` as
+/// `<record id>-<field>.<extension>`; how many it wrote. `file` values stay
+/// in the evidence: their address goes to `export`.
+fn save_media(
+    connection: &rusqlite::Connection,
+    directory: &Path,
+    item: &StoredRecord,
+    page: &RowsPage,
+) -> Result<u64, CliError> {
+    let Ok(record_id) = item.record_id.parse::<i64>() else {
+        return Ok(0);
+    };
+    let mut written = 0;
+    // Columns of a trait read are roles, not fields: its media are exported
+    // by record type.
+    for column in page.columns.iter().filter(|column| column.kind == "blob") {
+        let Some(blob) = record_query::record_blob(connection, record_id, &column.id)? else {
+            continue;
+        };
+        std::fs::create_dir_all(directory)?;
+        let extension = media_extension(&blob.mime);
+        let path = directory.join(format!("{record_id}-{}.{extension}", column.id));
+        let mut output = std::fs::File::create_new(&path)?;
+        output.write_all(&blob.bytes)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// A file name extension for a MIME type (`bin` when unknown).
+fn media_extension(mime: &str) -> &'static str {
+    match mime.split(';').next().unwrap_or_default().trim() {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/heic" => "heic",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/aac" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/amr" => "amr",
+        "audio/silk" => "silk",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "text/plain" => "txt",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    }
 }
 
 fn write_record(
@@ -103,10 +175,14 @@ fn write_record(
 ) -> Result<(), CliError> {
     let mut sources = serde_json::to_value(&item.sources)?;
     address_sources(&mut sources, alias);
+    let files = super::source::file_fields(&page.columns);
+    let mut values = serde_json::to_value(&item.values)?;
+    super::source::address_file_values(&mut values, &files, alias);
     match format {
         ExportFormat::Jsonl => {
             let mut value = serde_json::to_value(item)?;
             value["sources"] = sources;
+            value["values"] = values;
             writeln!(writer, "{}", serde_json::to_string(&value)?)?;
         }
         ExportFormat::Csv => {
@@ -116,7 +192,12 @@ fn write_record(
                 item.title.clone(),
             ];
             for column in &page.columns {
-                cells.push(cell(item.values.get(&column.id).unwrap_or(&Value::Null)));
+                let value = values.get(&column.id).unwrap_or(&Value::Null);
+                // A file cell is the address `export` takes.
+                cells.push(match value.get("address") {
+                    Some(Value::String(address)) if files.contains(&column.id) => address.clone(),
+                    _ => cell(value),
+                });
             }
             cells.push(
                 sources

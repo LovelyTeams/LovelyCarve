@@ -18,6 +18,7 @@ export function useAnalysisPresentation(
   columns: Ref<RecordColumn[]>,
   saved: Ref<RecordPropertyLayout | null>,
   savedMessages: Ref<RecordMessageLayout | null>,
+  hasMedia: Ref<boolean> = ref(false),
 ) {
   const catalog = usePluginCatalog();
   const preferences = ref<Record<string, AnalysisPresentation>>({});
@@ -38,7 +39,9 @@ export function useAnalysisPresentation(
   const messageLayout = computed(() => resolveMessageLayout(savedMessages.value, columns.value));
   const presentation = computed<AnalysisPresentation>(() => {
     const preferred = preferences.value[preferenceKey.value];
-    if (preferred && (preferred !== 'messages' || messageLayout.value)) return preferred;
+    if (preferred && (preferred !== 'messages' || messageLayout.value) && (preferred !== 'gallery' || hasMedia.value)) {
+      return preferred;
+    }
     if (messageLayout.value) return 'messages';
     return propertyLayout.value ? 'properties' : 'table';
   });

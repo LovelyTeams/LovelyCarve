@@ -177,6 +177,10 @@ pub struct ExportArgs {
     #[arg(long, value_enum, default_value_t = ExportFormat::Jsonl)]
     #[serde(default)]
     pub format: ExportFormat,
+    /// 把插件解出的媒体（blob 字段）另存到这个新目录，每个值一个文件
+    #[arg(long, value_parser = parse_host_path, value_name = "目录")]
+    #[serde(default)]
+    pub media: Option<HostPath>,
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -376,9 +380,13 @@ fn read(source: &ResultSource, command: ResultsCommand) -> Result<Output, CliErr
             let Some(detail) = detail else {
                 return Ok(Output::json(Value::Null));
             };
+            let files = source::file_fields(&detail.columns);
             let mut value = serde_json::to_value(&detail)?;
             if let Some(sources) = value.pointer_mut("/record/sources") {
                 address_sources(sources, &alias);
+            }
+            if let Some(values) = value.pointer_mut("/record/values") {
+                source::address_file_values(values, &files, &alias);
             }
             Ok(Output::json(value))
         }
@@ -569,11 +577,13 @@ fn read_rows(source: &ResultSource, rows: &RowsArgs) -> Result<Output, CliError>
             current.next_cursor = next.next_cursor;
         }
     }
+    let files = source::file_fields(&current.columns);
     let mut value = serde_json::to_value(&current)?;
     value["evidence"] = json!(alias);
     if let Some(items) = value["items"].as_array_mut() {
         for item in items {
             address_sources(&mut item["sources"], &alias);
+            source::address_file_values(&mut item["values"], &files, &alias);
         }
     }
     Ok(Output::json(value))

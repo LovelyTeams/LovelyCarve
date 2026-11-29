@@ -2,7 +2,7 @@
 //! record schemas stay in the plugin SDK; these models are what the result
 //! tree, the record table and the record detail show.
 
-pub use lovelycarve_plugin::schema::{MessageLayout, PropertyLayout};
+pub use lovelycarve_plugin::schema::{MediaLayout, MessageLayout, PropertyLayout};
 use serde::{Deserialize, Serialize};
 
 /// A node of the result tree: evidence → target → category → record type,
@@ -42,6 +42,9 @@ pub struct AnalysisTreeNode {
     pub child_count: u64,
     /// Warnings the run of a result node kept.
     pub warning_count: u64,
+    /// The run of a result node read upstream runs that were run again
+    /// since ("依赖已更新").
+    pub stale: bool,
     /// A result of an earlier LovelyCarve version (`analysis.db`), shown
     /// read-only without schema or provenance.
     pub legacy: bool,
@@ -124,6 +127,9 @@ pub struct RecordColumn {
     pub hidden: bool,
     pub timeline: Option<String>,
     pub choices: Vec<ColumnChoice>,
+    /// The record type a `ref` column points to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub references: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -182,6 +188,10 @@ pub struct AnalysisRecordsPage {
     pub group: Option<String>,
     /// The `bool` field marking deleted records.
     pub deleted: Option<String>,
+    /// The `file` or `blob` field shown as the record's media.
+    pub media: Option<MediaLayout>,
+    /// Trait → role → field id.
+    pub traits: crate::core::analysis::results::record_query::Traits,
     pub items: Vec<AnalysisRecord>,
 }
 
@@ -195,6 +205,8 @@ impl AnalysisRecordsPage {
             messages: None,
             group: None,
             deleted: None,
+            media: None,
+            traits: Default::default(),
             items: Vec::new(),
         }
     }

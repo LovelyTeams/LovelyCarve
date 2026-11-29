@@ -2,7 +2,7 @@
 // an inspected package relates to the installed one, a market entry's state
 // and a declared permission. Pure; translated through the given `tr`.
 import { sourceText, type Translator } from '../../../i18n/translate';
-import type { PackageChange, PackageRejectionReason, PluginPermission } from '../../../lib/ipc/plugins';
+import type { PackageChange, PackageRejectionReason, PluginPermission, RequiredPlugin } from '../../../lib/ipc/plugins';
 import type { MarketErrorReason, MarketStatus } from '../../../lib/ipc/pluginMarket';
 
 /** A failure as the page states it: what went wrong, and the backend's own words. */
@@ -86,6 +86,18 @@ export function marketStatusLabel(status: MarketStatus, tr: Translator = sourceT
     case 'bundled': return tr("内置");
     case 'unavailable': return tr("当前平台不可用");
   }
+}
+
+/** Whether the plugin a package reads records from is installed in a fitting version. */
+export function requirementState(required: RequiredPlugin, tr: Translator = sourceText): string {
+  if (required.satisfied) return tr("已安装 {0}", { 0: required.installed ?? '—' });
+  return required.installed ? tr("已安装 {0}，不满足 {1}", { 0: required.installed, 1: required.version }) : tr("未安装");
+}
+
+/** A required plugin as one line: id, version requirement and, when unmet, what is installed. */
+export function requirementLine(required: RequiredPlugin, tr: Translator = sourceText): string {
+  const name = `${required.id} ${required.version}`;
+  return required.satisfied ? name : tr("{0}：{1}", { 0: name, 1: requirementState(required, tr) });
 }
 
 export function permissionLabel(permission: PluginPermission, tr: Translator = sourceText): string {

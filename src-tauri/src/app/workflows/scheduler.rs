@@ -53,6 +53,8 @@ struct FinishedRun {
     read_faults: ReadFaultReport,
     /// The files the run opened.
     inputs: record_store::OpenedInputs,
+    /// The upstream runs it read records of.
+    upstream: Vec<record_store::UpstreamRead>,
 }
 
 type StagedRuns = Arc<Mutex<HashMap<(i64, u64), StagedRun>>>;
@@ -258,6 +260,7 @@ impl Execution {
                     finished_at: chrono::Utc::now().to_rfc3339(),
                     read_faults,
                     inputs: prepared.context.opened_inputs(),
+                    upstream: prepared.context.upstream_audit(),
                 });
             }
             None => return Err("任务已取消".to_owned()),
@@ -358,6 +361,7 @@ impl TaskRunner for PluginTaskRunner {
                 finished_at: &finished.finished_at,
                 read_faults: &finished.read_faults,
                 inputs: Some(&finished.inputs),
+                upstream: &finished.upstream,
             },
         )?
         .ok_or_else(|| anyhow::anyhow!("run {} was discarded before publication", staged.run_id))?;
@@ -446,5 +450,11 @@ fn remove_task_results(case_dir: &std::path::Path, task: &SchedTaskRecord) -> an
     Ok(())
 }
 
+#[cfg(test)]
+mod dependency_tests;
+#[cfg(test)]
+mod service_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

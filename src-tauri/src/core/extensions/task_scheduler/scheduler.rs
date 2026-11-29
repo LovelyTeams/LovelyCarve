@@ -33,6 +33,7 @@ use super::{
     model::{SchedEvent, SchedNotice, SchedNoticeKind, SchedTaskRecord, SchedTaskStatus},
     post_action::{PostActionHandler, PostActionWatcher},
     store::TaskStore,
+    upstream::{self, WaitState},
 };
 
 pub type RegistrySource = Arc<dyn Fn() -> FunctionRegistry + Send + Sync>;
@@ -45,6 +46,8 @@ type EventSink = Arc<dyn Fn(SchedEvent) + Send + Sync>;
 pub(super) struct BoundCase {
     pub(super) store: Arc<TaskStore>,
     pub(super) runner: Arc<dyn TaskRunner>,
+    /// The case directory (the evidence's `records.db` lives under it).
+    pub(super) case_dir: PathBuf,
 }
 
 /// 进程内的运行句柄。`seq` 区分同一任务
@@ -249,6 +252,7 @@ impl TaskScheduler {
         let bound = Arc::new(BoundCase {
             store: Arc::new(store),
             runner,
+            case_dir,
         });
         let _guard = self.inner.tick_lock.lock().await;
         self.on_blocking(move |scheduler| scheduler.recover(&bound))
@@ -416,6 +420,23 @@ impl TaskScheduler {
                             "function 已不存在（插件已被移除）",
                         );
                         continue;
+                    }
+                    if !task.dependence.is_empty() {
+                        match upstream::wait_state(&bound.store, &task) {
+                            Ok(WaitState::Ready) => {}
+                            Ok(WaitState::Pending) => continue,
+                            Ok(WaitState::Unmet(reason)) => {
+                                self.fail_before_dispatch(bound, &task, &reason);
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "dispatch: producers of task {}: {error:#}",
+                                    task.id
+                                );
+                                continue;
+                            }
+                        }
                     }
                     if free_slots == 0 {
                         continue;

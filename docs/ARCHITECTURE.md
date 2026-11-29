@@ -611,8 +611,25 @@ core/extensions/task_scheduler.rs      模块入口
 
 **自动任务。** 证据首次登记或重新上线时，目标来源列出检材上的目标；每个自动触发、不等待事实（`requires`
 为空）的分析器建首任务：检材级一条，目标级在每个适用的目标上各一条。任务成功后，等待它 `provides`
-中事实的自动分析器在同一目标（或整个检材）上建任务，所需事实都要有成功的发布者；同一作业已有任务时
+中事实的自动分析器、以及读取它产出类型的自动分析器在同一目标（或整个检材）上建任务，所需事实都要有成功的发布者；同一作业已有任务时
 不再自动创建，自动链因此不会循环。失败或取消不建后续任务；文件级分析器只能手动。
+
+**读取与依赖。** 分析器的 `reads` 在注册表构建时解析（`task_scheduler/read_graph.rs`）：每个读取找出产出方
+（产出该类型或实现该特征、字段相符），必需读取没有产出方、字段不符或读取成环（Tarjan 强连通分量）的
+分析器带 `unavailable` 原因，依赖它的分析器随之不可用。建任务时 `upstream.rs` 的 `Planner` 为读取范围
+（目标 → 上级目标 → 整个检材，或检材上的全部目标）内没有已发布运行的产出方作业先建任务或沿用其未结束的
+任务，把等待写进任务行的 `depends_on`（`12,15?`）；派发循环跳过等待未结束的任务，必需的产出方失败时把它
+以“依赖未满足”结束。运行开始时 `run_setup` 固定范围内已发布的上游运行（`plugin/run_reads.rs`），
+`records.read` 经 `result_read` 只读这些运行；发布时读过的运行写进运行 `profile` 的 `$reads`，
+`record_query` 用 SQL（`json_each`）对照各作业当前的已发布运行算出 `stale`。
+
+**宿主服务。** `plugin/run_context/services/` 按句柄或文件路由 `sqlite.*`、`text.*`、`plist.read`、
+`registry.*`，只服务包描述 `requires.services` 声明的服务。SQLite 经 `preview/sqlite/sqlite_reader_vfs.rs`
+的只读 VFS 按页读取检材（独占锁、关闭时不检查点，同目录的 `-wal` 一并读入），打开与解密与预览共用
+`sqlite_preview::open_service_conn`；文本用 `text_decode::detect`，注册表用 `RegistryHive::typed_key`。
+所有读取经 `RunContext::collect` 收集补零的坏区，服务打开的文件登记为运行的输入。`run.blob` 的上传由
+`plugin/run_blobs.rs` 暂存为带 SHA-256 的临时文件，记录写入时由 `record_store` 存进该类型表的 `c<i>`
+（字节）、`m<i>`（MIME）、`h<i>`（SHA-256）列。
 
 SQLite 写入：调度器对台账的读写全部在阻塞线程池上进行，台账忙时不占用异步运行时；状态迁移在一个
 `BEGIN IMMEDIATE` 事务里先校验当前状态再写（`TaskStore::transition` / `complete`），并行任务的提交、

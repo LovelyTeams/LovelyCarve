@@ -210,6 +210,8 @@ pub struct NewTask {
     pub params: TaskParams,
     pub single_instance: bool,
     pub internal: bool,
+    /// 它等待的产出方任务(`upstream::format_waits`;没有为空串)。
+    pub depends_on: String,
 }
 
 /// 检材级任务状态聚合,由任务行即时统计(PostActionWatcher 的"全部完成"

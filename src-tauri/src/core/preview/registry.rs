@@ -11,7 +11,7 @@ mod cells;
 mod header;
 mod search;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod value;
 
 use std::io::Cursor;
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::common::error::Failure;
 use crate::core::preview::filetime;
 pub use search::{RegistryMatch, RegistrySearch, RegistrySearchHit, RegistrySearchResult};
-pub use value::{RegistryValueDetail, RegistryValueRow};
+pub use value::{RegistryValueDetail, RegistryValueRow, TypedData, TypedValue};
 
 /// Subkeys one key listing holds.
 pub const MAX_SUBKEYS: usize = 20_000;
@@ -103,6 +103,15 @@ pub struct RegistryDigest {
     pub deleted_values: u64,
     pub warnings: Vec<String>,
     pub root: RegistryKeyView,
+}
+
+/// A key with typed values ([`RegistryHive::typed_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedKey {
+    pub name: String,
+    pub last_written: Option<String>,
+    pub subkeys: Vec<String>,
+    pub values: Vec<TypedValue>,
 }
 
 /// An opened hive.
@@ -444,6 +453,32 @@ impl RegistryHive {
                     .collect(),
             }),
         }
+    }
+
+    /// The allocated key at `path` (below the root, `\`-separated, matched
+    /// case-insensitively), with its values' data typed and its subkeys'
+    /// names: what the registry service serves.
+    pub fn typed_key(&mut self, path: &str) -> Result<TypedKey> {
+        let mut key = self.allocated(path)?;
+        let values = Self::listed_values(&key, path.is_empty())
+            .iter()
+            .map(value::typed)
+            .collect();
+        let subkeys = key
+            .read_sub_keys(&mut self.parser)
+            .iter()
+            .map(|child| child.key_name.clone())
+            .collect();
+        Ok(TypedKey {
+            name: if path.is_empty() {
+                self.root_name.clone()
+            } else {
+                key.key_name.clone()
+            },
+            last_written: last_written(&key),
+            subkeys,
+            values,
+        })
     }
 
     /// One value of a key in full, by its position in the key's list.

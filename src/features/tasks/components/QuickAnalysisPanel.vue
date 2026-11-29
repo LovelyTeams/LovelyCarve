@@ -60,9 +60,9 @@
           <UiTransition>
             <!-- Plugins as tiles, several per line; what each runs is in its tooltip. -->
             <ul v-if="isExpanded(group.key)" :id="`qa-group-${group.key}`" class="qa-grid">
-              <li v-for="plugin in group.plugins" :key="plugin.id" class="qa-tile" :class="{ selected: selection.isSelected(plugin.id), busy: stateOf(plugin).busy, 'has-status': stateOf(plugin).badge }">
+              <li v-for="plugin in group.plugins" :key="plugin.id" class="qa-tile" :class="{ selected: selection.isSelected(plugin.id), busy: stateOf(plugin).busy || stateOf(plugin).blocked, 'has-status': stateOf(plugin).badge }">
                 <label class="qa-tile-choice" :title="tileTitle(plugin)">
-                  <input type="checkbox" :checked="selection.isSelected(plugin.id)" :disabled="submitting || stateOf(plugin).busy" @change="selection.toggle(plugin.id)" />
+                  <input type="checkbox" :checked="selection.isSelected(plugin.id)" :disabled="submitting || stateOf(plugin).busy || stateOf(plugin).blocked" @change="selection.toggle(plugin.id)" />
                   <PluginIcon class="qa-tile-icon" :svg="catalog.iconOf(plugin.id)" :size="18" />
                   <span class="qa-tile-name">{{ plugin.name }}</span>
                 </label>
@@ -287,9 +287,11 @@ interface PluginState {
   /** One line per function that has a task, for the tooltip. */
   taskLines: string[];
   badge: PluginBadge | null;
+  /** No analyzer of the plugin can be scheduled (`SchedFunction.unavailable`). */
+  blocked: boolean;
 }
 
-const IDLE_STATE: PluginState = { busy: false, published: false, taskLines: [], badge: null };
+const IDLE_STATE: PluginState = { busy: false, published: false, taskLines: [], badge: null, blocked: false };
 
 const STATUS_ICON: Record<SchedTaskStatus, LucideIcon> = {
   created: Clock, queued: Clock, running: Loader2, pause: CirclePause, offline: Unplug,
@@ -334,6 +336,7 @@ const pluginStates = computed(() => {
         return `#${task.id} ${fn.displayName}${target} · ${statusText(task)}${detail ? ` · ${detail}` : ''}`;
       }),
       badge: badgeOf(latest, jobs.length),
+      blocked: plugin.functions.every(fn => fn.unavailable),
     });
   }
   return states;
@@ -361,6 +364,7 @@ function tileTitle(plugin: QuickPlugin): string {
     tr("目标：{0}", { 0: joinList(targetLabels(plugin), tr) }),
     state.busy ? tr("已有未结束的任务，可在任务列表中查看或取消") : null,
     state.badge ? tr("最近任务：{0}", { 0: state.badge.text }) : null,
+    ...plugin.functions.flatMap(fn => fn.unavailable ? [tr("{0} 不可用：{1}", { 0: fn.displayName, 1: fn.unavailable })] : []),
     ...state.taskLines,
   ].filter(Boolean).join('\n');
 }
@@ -405,7 +409,7 @@ function onClear(): void {
 type CheckState = 'all' | 'some' | 'none';
 
 function selectable(plugins: QuickPlugin[]): QuickPlugin[] {
-  return plugins.filter(plugin => !stateOf(plugin).busy);
+  return plugins.filter(plugin => !stateOf(plugin).busy && !stateOf(plugin).blocked);
 }
 function checkState(plugins: QuickPlugin[]): CheckState {
   const free = selectable(plugins);
@@ -483,7 +487,7 @@ async function onConfirm(): Promise<void> {
       let complete = true;
       // Target analyzers run on every target they apply to here, evidence analyzers on the whole evidence.
       const byTarget = new Map<string | null, SchedFunction[]>();
-      for (const fn of plugin.functions) {
+      for (const fn of plugin.functions.filter(item => !item.unavailable)) {
         const ids = fn.scope === 'target' ? targetsOf(fn, targetsAtStart).map(target => target.id) : [null];
         for (const id of ids) byTarget.set(id, [...(byTarget.get(id) ?? []), fn]);
       }

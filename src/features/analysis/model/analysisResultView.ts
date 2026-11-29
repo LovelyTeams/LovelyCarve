@@ -18,6 +18,8 @@ export interface AnalysisResultGroup {
   /** Warnings of the group's runs. */
   warningCount: number;
   legacy: boolean;
+  /** A run of the group read upstream records that were analysed again since. */
+  stale: boolean;
   results: AnalysisResultNode[];
 }
 
@@ -160,6 +162,7 @@ export function buildAnalysisGroups(
           run: groupRuns.length === 1 ? groupRuns[0]! : null,
           warningCount: groupRuns.reduce((sum, run) => sum + run.warningCount, 0),
           legacy: results.some(result => result.legacy),
+          stale: results.some(result => result.stale),
           results: shown,
         });
       }

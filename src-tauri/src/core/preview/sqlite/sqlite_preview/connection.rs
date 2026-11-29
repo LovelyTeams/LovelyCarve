@@ -21,6 +21,20 @@ pub(super) fn open_session_conn(
     })
 }
 
+/// Opens a database the reader VFS serves (the plugin SQLite service)
+/// exactly as the native view opens its own: key material, the probe that
+/// makes a wrong key fail here, the same error messages. Returns the
+/// connection plus whether the database was decrypted.
+pub(crate) fn open_service_conn(
+    registration: &crate::core::preview::sqlite::sqlite_reader_vfs::Registration,
+    head: Option<[u8; 16]>,
+    key: &SqliteKey,
+) -> anyhow::Result<(Connection, bool)> {
+    open_conn_with_head(head, key, || {
+        crate::core::preview::sqlite::sqlite_reader_vfs::open_readonly(registration)
+    })
+}
+
 #[cfg(test)]
 pub(super) fn open_path_conn(path: &Path, key: &SqliteKey) -> anyhow::Result<(Connection, bool)> {
     open_conn_with_head(read_head16(path), key, || {

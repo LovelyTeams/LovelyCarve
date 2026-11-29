@@ -184,6 +184,7 @@ fn node(node_id: String, kind: &'static str, label: String, image_id: &str) -> A
         completed_at: String::new(),
         child_count: 0,
         warning_count: 0,
+        stale: false,
         legacy: false,
         icon: None,
         deleted_count: None,
@@ -257,6 +258,7 @@ fn result_node(image_id: &str, run: &PublishedRun, stored: &RunRecordType) -> An
         completed_at: run.published_at.clone(),
         child_count: stored.record_count,
         warning_count: run.warning_count,
+        stale: run.stale,
         icon: stored.schema.icon.clone(),
         ..node(
             format!("{image_id}::{}::{record_type}", run.job_key),
@@ -333,6 +335,8 @@ pub fn records_page(
         messages: page.messages,
         group: page.group,
         deleted: page.deleted,
+        media: page.media,
+        traits: page.traits,
         items: page
             .items
             .into_iter()

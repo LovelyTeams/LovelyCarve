@@ -40,7 +40,7 @@ const catalog = (status: MarketCatalog['packages'][number]['status'], installed:
 const inspection: PackageInspection = {
   archive: 'C:\\data\\plugin-market\\downloads\\a.lcpkg', sha256: 'a'.repeat(64), size: 2048, pluginId: 'org.example.demo', name: '示例',
   version: '1.2.0', description: '示例插件', publisher: 'Example', license: 'MIT', permissions: [], memoryLimit: 1 << 30, analyzers: [],
-  filesystems: [], recordTypes: 0, sdk: '0.2.0', schemaHash: null, locales: {}, library: 'demo.dll', librarySha256: 'b'.repeat(64),
+  requires: [], services: [], filesystems: [], recordTypes: 0, sdk: '0.2.0', schemaHash: null, locales: {}, library: 'demo.dll', librarySha256: 'b'.repeat(64),
   installed: null, change: 'new', blocked: null,
 };
 const download: MarketDownload = { source: SOURCE, archive: inspection.archive, sha256: inspection.sha256, inspection };

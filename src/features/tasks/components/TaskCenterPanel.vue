@@ -312,6 +312,8 @@ function badgeLabel(entry: TaskEntry, indeterminate: boolean, percent: number): 
   if (entry.cancelling) return tr("取消中");
   if (entry.status === 'running') return indeterminate ? tr("处理中") : tr("执行中 {0}%", { 0: percent });
   if (entry.status === 'success') return null;
+  // A created task that waits for the producers of what it reads.
+  if (entry.source === 'plugin' && entry.status === 'created' && entry.job.dependence) return tr("等待依赖");
   return tr(TASK_STATUS_LABEL[entry.status]);
 }
 

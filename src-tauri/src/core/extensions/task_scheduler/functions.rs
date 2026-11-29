@@ -5,7 +5,9 @@
 //! 单实例、产出的记录类型、选项与画像事实(provides / requires)都来自包描述
 //! `plugin.json`。文件系统能力走懒探测路径,不进入任务调度。
 
-use lovelycarve_plugin::descriptor::TargetPattern;
+use std::collections::HashMap;
+
+use lovelycarve_plugin::descriptor::{PluginRequirement, ReadField, ReadScope, TargetPattern};
 use serde::Serialize;
 
 use super::model::TaskParams;
@@ -42,6 +44,25 @@ pub struct SchedFunction {
     /// 目标 / 检材作用域声明的输入路径模式。
     pub inputs: Vec<String>,
     pub options: Vec<FunctionOption>,
+    /// 读取的其他分析器的记录(见 `read_graph`)。
+    pub reads: Vec<FunctionRead>,
+    /// 产出的记录类型实现的特征(`message`、`account`……)。
+    pub traits: Vec<String>,
+    /// 不可调度的原因:缺少产出方、字段不符或读取关系成环。
+    pub unavailable: Option<String>,
+}
+
+/// 一个读取:记录类型或 `@特征`、用到的字段,以及注册表里相符的产出方。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionRead {
+    pub source: String,
+    pub optional: bool,
+    pub scope: ReadScope,
+    pub fields: Vec<ReadField>,
+    pub provided_by: Option<PluginRequirement>,
+    /// 产出方 function 名。
+    pub producers: Vec<String>,
 }
 
 /// 运行前可选的一个选项(默认值为 JSON)。
@@ -129,10 +150,34 @@ pub struct FunctionRegistry {
 impl FunctionRegistry {
     pub fn from_definitions(definitions: &[PluginDefinition]) -> Self {
         let mut functions = Vec::new();
+        let mut schemas = HashMap::new();
         for definition in definitions {
             let manifest = &definition.manifest;
             for analyzer in &manifest.analyzers {
+                let emitted = manifest.emitted_schemas(analyzer);
+                let mut traits: Vec<String> = emitted
+                    .iter()
+                    .flat_map(|schema| lovelycarve_plugin::schema::traits::implemented(schema))
+                    .map(str::to_owned)
+                    .collect();
+                traits.sort_unstable();
+                traits.dedup();
+                schemas.insert(function_name(&manifest.id, &analyzer.id), emitted);
                 functions.push(SchedFunction {
+                    reads: analyzer
+                        .reads
+                        .iter()
+                        .map(|read| FunctionRead {
+                            source: read.source.clone(),
+                            optional: read.optional,
+                            scope: read.scope,
+                            fields: read.fields.clone(),
+                            provided_by: read.provided_by.clone(),
+                            producers: Vec::new(),
+                        })
+                        .collect(),
+                    traits,
+                    unavailable: None,
                     function: function_name(&manifest.id, &analyzer.id),
                     plugin_id: manifest.id.clone(),
                     plugin_name: manifest.name.clone(),
@@ -173,7 +218,24 @@ impl FunctionRegistry {
             }
         }
         functions.sort_by(|left, right| left.function.cmp(&right.function));
+        super::read_graph::resolve(&mut functions, &schemas);
         Self { functions }
+    }
+
+    /// 自动触发、读取 `emitted` 中某个记录类型的 function(产出方成功后
+    /// 为它们建后续任务)。
+    pub fn readers_of<'a>(
+        &'a self,
+        producer: &'a str,
+    ) -> impl Iterator<Item = &'a SchedFunction> + 'a {
+        self.functions.iter().filter(move |entry| {
+            entry.trigger == TaskTrigger::Auto
+                && entry.unavailable.is_none()
+                && entry
+                    .reads
+                    .iter()
+                    .any(|read| read.producers.iter().any(|name| name == producer))
+        })
     }
 
     pub fn all(&self) -> &[SchedFunction] {
@@ -315,6 +377,9 @@ pub(super) mod tests {
                 mime_types: Vec::new(),
                 inputs: Vec::new(),
                 options: Vec::new(),
+                reads: Vec::new(),
+                traits: Vec::new(),
+                unavailable: None,
             }
         );
         assert_eq!(

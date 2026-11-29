@@ -13,7 +13,10 @@
             <span v-if="item.deleted" class="ui-badge sm danger">{{ tr("已删除") }}</span>
             <span v-if="item.record.severity" class="ui-badge sm" :class="severityTone(item.record.severity)">{{ severityLabel(item.record.severity, tr) }}</span>
           </header>
-          <button class="message-bubble" :class="{ empty: !item.body }" type="button" :data-column="layout.body.id" :title="tr('查看记录详情')" @click="emit('openRecord', item.record.recordId)">{{ item.body || '—' }}</button>
+          <div v-if="item.media" class="message-attachment" :data-column="mediaColumn?.id">
+            <RecordMedia :media="item.media" :mode="item.media.kind === 'image' ? 'thumb' : 'full'" />
+          </div>
+          <button v-if="item.body || !item.media" class="message-bubble" :class="{ empty: !item.body }" type="button" :data-column="layout.body.id" :title="tr('查看记录详情')" @click="emit('openRecord', item.record.recordId)">{{ item.body || '—' }}</button>
           <p v-if="item.meta.length || sources(item.record).length" class="message-meta">
             <span v-for="entry in item.meta" :key="entry.id" class="meta-entry" :data-column="entry.id"><span class="meta-label">{{ entry.label }}</span> {{ entry.value }}</span>
             <button v-if="sources(item.record).length" class="ui-btn link sm source-link" :disabled="locating" :title="sourceTitle(item.record)" @click="locate(item.record)"><LocateFixed :size="12" aria-hidden="true" /><span class="mono">{{ sources(item.record)[0]?.label }}</span></button>
@@ -37,6 +40,8 @@ import { useAnalysisLabels } from '../composables/useAnalysisLabels';
 import type { ResolvedMessageLayout } from '../model/analysisPresentation';
 import { analysisSources } from '../model/analysisSource';
 import { isEmptyValue, recordValueText, severityLabel, severityTone } from '../model/analysisValue';
+import { recordMedia } from '../model/recordMedia';
+import RecordMedia from './RecordMedia.vue';
 
 const props = defineProps<{
   node: AnalysisResultNode;
@@ -46,6 +51,8 @@ const props = defineProps<{
   deletedField: string | null;
   selectedRecordId: string | null;
   locating?: boolean;
+  /** The `file` / `blob` field shown as each message's attachment. */
+  mediaColumn?: RecordColumn | null;
 }>();
 const emit = defineEmits<{
   openRecord: [id: string];
@@ -80,9 +87,14 @@ const items = computed(() => {
       outgoing: isOutgoing,
       deleted: !!props.deletedField && record.values[props.deletedField] === true,
       body: isEmptyValue(record.values[body.id]) ? '' : text(record, body),
-      // The deletion flag shows as a badge; a selected sub-item's value is the same on every message.
+      media: props.mediaColumn
+        ? recordMedia(record.values[props.mediaColumn.id], props.mediaColumn, { imageId: record.imageId || props.node.imageId, recordId: record.recordId })
+        : null,
+      // The deletion flag shows as a badge; a selected sub-item's value is the same on every message;
+      // the attachment shows above the bubble.
       meta: others
-        .filter(column => column.id !== props.deletedField && column.id !== props.node.group?.column.id && !isEmptyValue(record.values[column.id]))
+        .filter(column => column.id !== props.deletedField && column.id !== props.node.group?.column.id
+          && column.id !== props.mediaColumn?.id && !isEmptyValue(record.values[column.id]))
         .map(column => ({ id: column.id, label: columnLabel(props.node, column), value: text(record, column) })),
     };
   });
@@ -123,6 +135,9 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .message-bubble { max-width: min(680px, 86%); padding: 8px 12px; border: 0; border-radius: var(--radius-lg); background: var(--surface-tertiary); color: var(--text-primary); font: inherit; font-size: 13px; line-height: 20px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; transition: background var(--transition-fast); }
 .message.outgoing .message-bubble { background: var(--primary-soft); }
 .message-bubble.empty { color: var(--text-secondary); }
+.message-attachment { max-width: min(420px, 86%); }
+.message-attachment :deep(.media-thumb) { height: auto; }
+.message-attachment :deep(.media-thumb img) { height: auto; max-width: 100%; max-height: 240px; border-radius: var(--radius-lg); }
 .message-bubble:hover { background: color-mix(in srgb, var(--primary-color) 10%, var(--surface-tertiary)); }
 .message-bubble:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; max-width: min(680px, 86%); margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 16px; }

@@ -82,6 +82,7 @@ fn run(case: &Path, run_id: &str, target: &str, schema: RecordSchema, records: &
             finished_at: "2026-11-29T00:00:01Z",
             read_faults: &ReadFaultReport::default(),
             inputs: None,
+            upstream: &[],
         },
     )
     .expect("publish")
@@ -310,6 +311,110 @@ fn pinned_runs_fail_once_replaced_and_limits_are_never_clamped() {
     };
     assert_eq!(
         code_of(&rows(&connection, &unknown).expect_err("column")),
+        Some(ErrorCode::InvalidInput)
+    );
+}
+
+#[test]
+fn trait_reads_cover_every_type_implementing_the_trait() {
+    let case = tempfile::tempdir().expect("case");
+    let chat = RecordSchema::new("chat.account", "账户")
+        .field(FieldSchema::new("wxid", "账号", FieldKind::Text).key())
+        .field(FieldSchema::new("nickname", "昵称", FieldKind::Text))
+        .implements("account", [("id", "wxid"), ("name", "nickname")]);
+    let mail = RecordSchema::new("mail.account", "邮箱")
+        .field(FieldSchema::new("address", "地址", FieldKind::Text).key())
+        .implements("account", [("id", "address")]);
+    let record = |record_type: &str, values: Vec<Value>| WireRecord {
+        record_type: record_type.to_owned(),
+        values,
+        title: None,
+        severity: None,
+        sources: Vec::new(),
+    };
+    run(
+        case.path(),
+        "run_chat",
+        "linux@part:1",
+        chat,
+        &[record(
+            "chat.account",
+            vec![Value::from("wxid_a"), Value::from("甲")],
+        )],
+    );
+    run(
+        case.path(),
+        "run_mail",
+        "linux@part:2",
+        mail,
+        &[
+            record("mail.account", vec![Value::from("a@example.com")]),
+            record("mail.account", vec![Value::from("b@example.com")]),
+        ],
+    );
+    let connection = record_query::open(case.path(), IMAGE)
+        .expect("open")
+        .expect("records");
+    let accounts = ReadScope {
+        record_type: "@account".to_owned(),
+        ..ReadScope::default()
+    };
+    let listed = |page: &RowsPage| -> Vec<(String, serde_json::Value, serde_json::Value)> {
+        page.items
+            .iter()
+            .map(|item| {
+                (
+                    item.record_type.clone(),
+                    item.values.get("id").cloned().unwrap_or_default(),
+                    item.values.get("name").cloned().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    let first = page(&connection, &query(&accounts, 2, None));
+    assert_eq!(first.total, 3);
+    assert_eq!(
+        first
+            .columns
+            .iter()
+            .map(|column| column.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "name"]
+    );
+    assert_eq!(
+        listed(&first),
+        vec![(
+            "chat.account".to_owned(),
+            serde_json::json!("wxid_a"),
+            serde_json::json!("甲")
+        )]
+    );
+    let second = page(
+        &connection,
+        &query(&accounts, 2, first.next_cursor.as_deref()),
+    );
+    assert_eq!(
+        listed(&second),
+        vec![
+            (
+                "mail.account".to_owned(),
+                serde_json::json!("a@example.com"),
+                serde_json::Value::Null
+            ),
+            (
+                "mail.account".to_owned(),
+                serde_json::json!("b@example.com"),
+                serde_json::Value::Null
+            ),
+        ]
+    );
+    assert_eq!(second.next_cursor, None);
+    let unknown = ReadScope {
+        record_type: "@payment".to_owned(),
+        ..ReadScope::default()
+    };
+    assert_eq!(
+        code_of(&rows(&connection, &query(&unknown, 10, None)).expect_err("unknown trait")),
         Some(ErrorCode::InvalidInput)
     );
 }

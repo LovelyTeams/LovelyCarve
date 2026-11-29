@@ -26,6 +26,7 @@ pub use session::cached_session;
 use session::*;
 pub(crate) use session::{read_node_prefix, sidecar_nodes};
 mod connection;
+pub(crate) use connection::open_service_conn;
 use connection::*;
 mod query;
 use query::*;

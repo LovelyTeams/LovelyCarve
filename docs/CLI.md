@@ -312,14 +312,14 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin market [ls] [--refresh]` | 插件发布页官方索引中的插件、最新版本与安装状态；`--refresh` 不用十分钟内读到的索引 |
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
 | `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出 `index.json` |
-| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出的记录类型与选项），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
-| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
+| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出与读取的记录类型、选项，不能调度的带 `unavailable` 原因），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
+| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
 | `results ls [--evidence 别名] [--target 目标ID]` | 已发布的结果：每行是一个运行在一个目标上产出的一种记录类型，带 `recordType`、`target`、条数、已删除数、`runId`、分析器、告警数、补零的源字节、是否过期与发布时间；声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数），BCP 结果带 `bcpGroups` |
-| `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`） |
-| `results export <记录类型> -o <新文件> [--format jsonl\|csv] [与 rows 相同的范围与筛选]` | 流式导出全部匹配的记录；输出文件写完才出现，不覆盖已有文件 |
+| `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源与 `file` 字段的值带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`）；`blob` 字段读作 `{ mime, size, sha256 }`。`<记录类型>` 写成 `@<特征>`（`@account`）时读取实现该特征的全部记录类型，列为特征的角色，每条记录另带 `type` |
+| `results export <记录类型> -o <新文件> [--format jsonl\|csv] [--media <新目录>] [与 rows 相同的范围与筛选]` | 流式导出全部匹配的记录；输出文件写完才出现，不覆盖已有文件。`--media` 把 `blob` 字段的字节写到新目录，文件名为 `<记录ID>-<字段>.<扩展名>`，结果带 `media.files` |
 | `results facets <运行ID> <记录类型> <列> [--keyword] [--filter 列=值]… [--group 值] [--limit]` | 一列的去重值与记录数（按数量降序，默认最多 200 个），在关键词、分组子项与其他列的筛选下统计 |
 | `results schema <记录类型>` | 记录类型的字段与类型：已发布过时取最新的结构，否则取已安装插件声明的结构 |
-| `results show <记录ID>` / `results run <运行ID>` | 单条记录 / 一次运行的审计：实际打开的文件、选项、画像事实、告警与补零的源字节 |
+| `results show <记录ID>` / `results run <运行ID>` | 单条记录 / 一次运行的审计：实际打开的文件、选项、画像事实、告警、补零的源字节，以及读过的上游运行（`upstream`，各带 `current`）与是否过期（`stale`） |
 | `results import [别名] [--replace]` | 把 BCP 数据包发布为分析结果 |
 
 每个分析器是自己的作业：同一插件、分析器、检材与目标最多一个未结束的任务，重复创建返回已有任务；重跑一个分析器只替换它自己的结果。插件任务不能暂停：`tasks cancel plugin:<n>` 结束执行，`tasks restart plugin:<n>` 从头再跑，成功后新结果替换旧结果；`tasks rm plugin:<n>` 删除任务及其发布的结果。

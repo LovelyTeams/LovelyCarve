@@ -61,6 +61,10 @@ pub struct PluginPackageInfo {
     /// The descriptor hash every handshake checks (`plugin.json`).
     schema_hash: String,
     analyzers: Vec<AnalyzerInfo>,
+    /// Packages whose records the analyzers read, with what is installed.
+    requires: Vec<crate::core::extensions::plugin::RequiredPlugin>,
+    /// Host services the package calls.
+    services: Vec<String>,
     /// The targets the package's detectors find.
     detectors: Vec<DetectorInfo>,
     filesystems: Vec<String>,
@@ -93,6 +97,11 @@ pub struct AnalyzerInfo {
     emits: Vec<String>,
     provides: Vec<String>,
     requires: Vec<String>,
+    /// The record types or `@traits` it reads.
+    reads: Vec<String>,
+    /// Why it cannot be scheduled: a missing producer, mismatching fields
+    /// or a cycle of reads.
+    unavailable: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -111,8 +120,11 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
     let manager = plugin_manager(&state)?;
     // Fingerprints hash the package directory on first listing.
     tokio::task::spawn_blocking(move || {
-        let packages = manager
-            .definitions()
+        let definitions = manager.definitions();
+        let registry = crate::core::extensions::task_scheduler::FunctionRegistry::from_definitions(
+            &definitions,
+        );
+        let packages = definitions
             .iter()
             .map(|definition| {
                 let manifest = &definition.manifest;
@@ -154,8 +166,21 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                             emits: analyzer.result_types().map(str::to_owned).collect(),
                             provides: analyzer.provides.clone(),
                             requires: analyzer.requires.clone(),
+                            reads: analyzer
+                                .reads
+                                .iter()
+                                .map(|read| read.source.clone())
+                                .collect(),
+                            unavailable: registry
+                                .get(&crate::core::extensions::task_scheduler::function_name(
+                                    &manifest.id,
+                                    &analyzer.id,
+                                ))
+                                .and_then(|function| function.unavailable.clone()),
                         })
                         .collect(),
+                    requires: manager.required_plugins(manifest),
+                    services: manifest.requires_services.clone(),
                     detectors: manifest
                         .detectors
                         .iter()

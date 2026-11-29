@@ -95,6 +95,7 @@ pub fn function_nodes(
                 completed_at: run.completed_at.clone(),
                 child_count: children.len() as u64,
                 warning_count: 0,
+                stale: false,
                 legacy: true,
                 icon: None,
                 deleted_count: None,
@@ -141,6 +142,7 @@ fn result_nodes(
         completed_at: String::new(),
         child_count: count,
         warning_count: 0,
+        stale: false,
         legacy: true,
         icon: None,
         deleted_count: None,
@@ -247,6 +249,8 @@ pub fn records_page(
         messages: None,
         group: None,
         deleted: None,
+        media: None,
+        traits: Default::default(),
         items,
     })
 }
@@ -366,6 +370,7 @@ fn declared_columns(
             hidden: false,
             timeline: None,
             choices: Vec::new(),
+            references: None,
         })
         .collect())
 }

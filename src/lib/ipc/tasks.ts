@@ -132,6 +132,27 @@ export interface SchedFunction {
   /** 目标 / 检材作用域声明的输入路径模式。 */
   inputs: string[];
   options: SchedFunctionOption[];
+  /** 读取的其他分析器的记录。 */
+  reads: SchedFunctionRead[];
+  /** 产出的记录类型实现的特征(`message`、`account`……)。 */
+  traits: string[];
+  /** 不可调度的原因:缺少产出方、字段不符或读取关系成环。 */
+  unavailable: string | null;
+}
+
+/** Rust `ReadScope`:读本目标及其上级的结果,还是整个检材的。 */
+export type SchedReadScope = 'target' | 'evidence';
+
+/** 一个读取:记录类型或 `@特征`、用到的字段与注册表里相符的产出方。 */
+export interface SchedFunctionRead {
+  source: string;
+  optional: boolean;
+  scope: SchedReadScope;
+  fields: { id: string; kind: string }[];
+  /** 限定的产出插件与版本要求。 */
+  providedBy: { id: string; version: string } | null;
+  /** 产出方 function 名。 */
+  producers: string[];
 }
 
 /** 识别出的系统挂载的一个卷。 */

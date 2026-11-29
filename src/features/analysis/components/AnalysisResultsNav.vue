@@ -23,6 +23,7 @@
               <PluginIcon class="run-icon" :svg="runIcon(group)" :size="22" />
               <span class="run-text"><span class="run-name">{{ group.label }}</span></span>
               <span v-if="group.legacy" class="ui-badge sm">{{ tr("旧版") }}</span>
+              <span v-if="group.stale" class="ui-badge sm warn">{{ tr("依赖已更新") }}</span>
               <span v-if="group.warningCount" class="ui-badge sm warn run-warnings" :title="tr('{0} 条告警', { 0: group.warningCount.toLocaleString() })"><TriangleAlert :size="11" aria-hidden="true" />{{ group.warningCount.toLocaleString() }}</span>
             </button>
           </div>

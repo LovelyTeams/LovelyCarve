@@ -9,6 +9,7 @@
             <h2>{{ nodeLabel(node) }}</h2>
             <span v-if="node.legacy" class="ui-badge sm">{{ tr("旧版") }}</span>
             <span v-if="audit?.state === 'superseded'" class="ui-badge sm warn">{{ tr("已被替换") }}</span>
+            <span v-if="audit?.stale" class="ui-badge sm warn">{{ tr("依赖已更新") }}</span>
           </div>
           <p class="run-target">{{ targetText }}</p>
           <p class="run-meta">
@@ -75,6 +76,18 @@
             </ul>
             <button v-if="audit.inputs.length > LIST_PREVIEW" class="ui-btn link sm list-toggle" type="button" @click="allInputs = !allInputs">{{ allInputs ? tr("收起") : tr("显示全部（{0}）", { 0: audit.inputs.length.toLocaleString() }) }}</button>
           </section>
+
+          <section v-if="audit?.upstream.length" class="ui-card" :aria-label="tr('上游结果')">
+            <header class="ui-card-header"><h3 class="ui-card-title"><Workflow :size="15" aria-hidden="true" />{{ tr("上游结果") }}</h3><span class="ui-count">{{ audit.upstream.length.toLocaleString() }}</span></header>
+            <ul class="detail-list">
+              <li v-for="item in audit.upstream" :key="`${item.runId}:${item.recordType}`" class="input-row">
+                <span class="location-text mono" :title="item.runId">{{ item.recordType }}</span>
+                <span class="mono upstream-plugin">{{ item.pluginId }} {{ item.pluginVersion }}</span>
+                <span v-if="!item.current" class="ui-badge sm warn">{{ tr("已重新分析") }}</span>
+                <span class="input-size mono">{{ item.count.toLocaleString() }}</span>
+              </li>
+            </ul>
+          </section>
         </div>
 
         <div class="overview-column">
@@ -133,7 +146,7 @@ import { tr, useLocale } from '../../../composables/useLocale';
  *  The tree node alone carries the outputs, so results of an earlier
  *  version, which have no audit, still get their overview. */
 import { computed, ref, watch } from 'vue';
-import { ChevronRight, CircleAlert, ClipboardList, FileInput, Fingerprint, Info, Loader2, LocateFixed, ShieldAlert, SlidersHorizontal, Table2, TriangleAlert } from 'lucide-vue-next';
+import { ChevronRight, CircleAlert, ClipboardList, FileInput, Fingerprint, Info, Loader2, LocateFixed, ShieldAlert, SlidersHorizontal, Table2, TriangleAlert, Workflow } from 'lucide-vue-next';
 import FileDetailFields, { type FileDetailField } from '../../../components/layout/FileDetailFields.vue';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
 import type { AnalysisResultNode, AnalysisRunAudit, AnalysisRunInput, AnalysisRunWarning } from '../../../lib/ipc/analysisResults';
@@ -273,6 +286,7 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 .location-text { min-width: 0; color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .input-row .location, .input-row .location-text { flex: 1; }
 .input-size { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.upstream-plugin { flex-shrink: 0; color: var(--text-secondary); font-size: 11px; }
 .list-toggle { margin: 0 12px 12px; }
 
 @container run-overview (max-width: 900px) {

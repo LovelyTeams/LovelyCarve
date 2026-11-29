@@ -17,6 +17,7 @@
       <span v-else-if="selectedNode.kind !== 'result'" class="toolbar-title"><ClipboardList :size="14" />{{ tr("运行信息") }}</span>
       <div v-if="selectedNode.kind === 'result'" class="ui-seg reading-mode" role="group" :aria-label="tr('结果展示方式')">
         <button v-if="messageLayout" class="ui-seg-item" type="button" :aria-pressed="presentation === 'messages'" :title="tr('按对话阅读消息')" @click="setPresentation('messages')"><MessagesSquare :size="13" aria-hidden="true" />{{ tr("对话视图") }}</button>
+        <button v-if="mediaCol" class="ui-seg-item" type="button" :aria-pressed="presentation === 'gallery'" :title="tr('按缩略图浏览媒体')" @click="setPresentation('gallery')"><Images :size="13" aria-hidden="true" />{{ tr("相册视图") }}</button>
         <button class="ui-seg-item" type="button" :aria-pressed="presentation === 'properties'" :title="tr('纵向阅读属性和值')" @click="setPresentation('properties')"><List :size="13" aria-hidden="true" />{{ tr("属性视图") }}</button>
         <button class="ui-seg-item" type="button" :aria-pressed="presentation === 'table'" :title="tr('横向对比多条记录')" @click="setPresentation('table')"><Table2 :size="13" aria-hidden="true" />{{ tr("表格视图") }}</button>
       </div>
@@ -44,7 +45,8 @@
           <div v-if="recordsLoading" class="ui-empty state-box" role="status"><span class="ui-empty-icon accent"><Loader2 :size="22" class="spin" /></span><p class="ui-empty-desc">{{ tr("正在读取记录…") }}</p></div>
           <div v-else-if="recordsError" class="ui-empty state-box error" role="alert"><span class="ui-empty-icon"><CircleAlert :size="22" /></span><p class="ui-empty-desc">{{ tr("记录读取失败：{0}", { 0: recordsError }) }}</p><div class="ui-empty-actions"><button class="ui-btn" @click="retryRecords">{{ tr("重试") }}</button></div></div>
           <div v-else-if="records.length === 0" class="ui-empty state-box" role="status"><span class="ui-empty-icon"><Inbox :size="24" /></span><p class="ui-empty-title">{{ keyword || filtersActive ? tr("没有匹配的记录") : tr("此结果项暂无记录") }}</p><div class="ui-empty-actions"><button v-if="keyword" class="ui-btn" @click="keywordInput = ''; applyKeyword('')">{{ tr("清除搜索") }}</button><button v-if="filtersActive" class="ui-btn" @click="clearFilters">{{ tr("清除筛选") }}</button><button v-if="!keyword && !filtersActive && runNode" class="ui-btn" @click="selectNode(runNode)"><ClipboardList :size="14" />{{ tr("查看运行信息") }}</button></div></div>
-          <AnalysisMessageList v-else-if="presentation === 'messages' && messageLayout" :node="selectedNode" :records="records" :layout="messageLayout" :deleted-field="deletedField" :selected-record-id="selectedRecordId" :locating="locating" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
+          <AnalysisMessageList v-else-if="presentation === 'messages' && messageLayout" :node="selectedNode" :records="records" :layout="messageLayout" :deleted-field="deletedField" :selected-record-id="selectedRecordId" :locating="locating" :media-column="mediaCol" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
+          <AnalysisGallery v-else-if="presentation === 'gallery' && mediaCol" :records="records" :media-column="mediaCol" :caption-column="captionCol" :deleted-field="deletedField" :selected-record-id="selectedRecordId" @open-record="openRecord" @record-menu="onRecordContextMenu" />
           <AnalysisPropertyList v-else-if="presentation === 'properties'" :node="selectedNode" :records="records" :columns="columns" :properties="propertyLayout" :selected-record-id="selectedRecordId" :locating="locating" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
           <table v-else class="data-table records-table" :style="{ minWidth: `${tableWidth}px` }" :aria-label="nodeLabel(selectedNode)">
             <colgroup>
@@ -67,7 +69,7 @@
             <tbody><tr v-for="(record, index) in records" :key="record.recordId" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId, deleted: isDeleted(record) }" :aria-selected="selectedRecordId === record.recordId" tabindex="0" @click="openRecord(record.recordId)" @keydown.enter.prevent="openRecord(record.recordId)" @keydown.down.prevent="moveRow($event, index + 1)" @keydown.up.prevent="moveRow($event, index - 1)" @contextmenu="onRecordContextMenu($event, record)">
               <td class="row-number mono">{{ pageIndex * ANALYSIS_PAGE_SIZE + index + 1 }}</td>
               <td v-if="showTitleColumn" :title="record.title"><span class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ record.title }}</span></span></td>
-              <td v-for="(column, columnIndex) in tableColumns" :key="column.id" :data-column="column.id" :class="{ mono: MONO_KINDS.has(column.kind), numeric: NUMERIC_KINDS.has(column.kind), empty: isEmptyValue(record.values[column.id]) }" :title="cellText(record, column, Infinity)"><span v-if="columnIndex === 0 && (record.severity || isDeleted(record))" class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ cellText(record, column) }}</span></span><template v-else>{{ cellText(record, column) }}</template></td>
+              <td v-for="(column, columnIndex) in tableColumns" :key="column.id" :data-column="column.id" :class="{ mono: MONO_KINDS.has(column.kind), numeric: NUMERIC_KINDS.has(column.kind), empty: isEmptyValue(record.values[column.id]) }" :title="cellText(record, column, Infinity)"><RecordMedia v-if="isMediaKind(column.kind)" :media="cellMedia(record, column)" mode="thumb" /><span v-else-if="columnIndex === 0 && (record.severity || isDeleted(record))" class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ cellText(record, column) }}</span></span><template v-else>{{ cellText(record, column) }}</template></td>
               <td><span class="table-sources"><button class="ui-btn link sm table-source" :aria-label="tr('定位源文件')" :disabled="locating || !sources(record).length" :title="sources(record)[0] ? `${tr('定位源文件')} · ${sources(record)[0]?.label}` : tr('此记录未提供源文件位置')" @click.stop="locateRecord(record)" @keydown.enter.stop><LocateFixed :size="13" aria-hidden="true" /><span class="mono">{{ sources(record)[0]?.label || tr('无来源') }}</span></button><button v-if="sources(record).length > 1" class="ui-btn ghost sm source-more mono" type="button" :title="tr('查看全部来源（{0}）', { 0: sources(record).length })" :aria-label="tr('查看全部来源（{0}）', { 0: sources(record).length })" @click.stop="openRecord(record.recordId)" @keydown.enter.stop>+{{ (sources(record).length - 1).toLocaleString() }}</button></span></td>
             </tr></tbody>
           </table>
@@ -97,6 +99,11 @@
           <FileDetailLayout v-else-if="detail" :title="detail.title">
             <template #icon><PluginIcon :svg="recordIcon(selectedNode)" :size="24" :fallback="Table2" /></template>
             <template #badges><span class="ui-badge">{{ scopeLabel(selectedNode) }}</span><span v-if="isDeleted(detail)" class="ui-badge danger">{{ tr("已删除") }}</span><span v-if="detail.severity" class="ui-badge" :class="severityTone(detail.severity)">{{ severityLabel(detail.severity, tr) }}</span><span v-if="detail.legacy" class="ui-badge">{{ tr("旧版") }}</span></template>
+            <FileDetailSection v-if="detailMedia.length" :title="tr('媒体')" wide>
+              <div class="detail-media">
+                <RecordMedia v-for="item in detailMedia" :key="mediaKey(item.media)" :media="item.media" mode="full" :caption="item.caption" />
+              </div>
+            </FileDetailSection>
             <FileDetailSection :title="tr('记录内容')" wide>
               <FileDetailFields :fields="detailFields" />
             </FileDetailSection>
@@ -164,10 +171,12 @@ import FileDetailFields, { type FileDetailField } from '../../../components/layo
 import AnalysisRunOverview from './AnalysisRunOverview.vue';
 import AnalysisPropertyList from './AnalysisPropertyList.vue';
 import AnalysisMessageList from './AnalysisMessageList.vue';
+import AnalysisGallery from './AnalysisGallery.vue';
+import RecordMedia from './RecordMedia.vue';
 import AnalysisColumnFilterPopover from './AnalysisColumnFilterPopover.vue';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Copy, Download, Funnel, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Copy, Download, Funnel, Images, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
@@ -184,6 +193,7 @@ import { analysisRunNodes } from '../model/analysisResultView';
 import { columnWidth, FLEXIBLE_COLUMN_WIDTH } from '../model/analysisPresentation';
 import { analysisSources } from '../model/analysisSource';
 import { isEmptyValue, recordCsvValue, recordValueText, severityLabel, severityTone, truncateText } from '../model/analysisValue';
+import { mediaColumn, mediaKey, recordMedia, type RecordMediaValue } from '../model/recordMedia';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import type { ImageId } from '../../../lib/ipc/ids';
 const props = defineProps<{ imageId: ImageId; locating?: boolean }>();
@@ -193,13 +203,36 @@ function locateRecord(record: AnalysisRecord) {
   const source = sources(record)[0];
   if (source && !props.locating) emit('openFile', source.target);
 }
-const { tree, treeLoading, treeError, dirty, selectedNode, records, columns, properties, messages, deletedField, recordsTotal,
+const { tree, treeLoading, treeError, dirty, selectedNode, records, columns, properties, messages, deletedField, media, recordsTotal,
   pageIndex, pageCount, keyword, filters, sort, recordsLoading, recordsError, detail, detailColumns, detailLoading,
   detailError, selectedRecordId, audit, auditLoading, auditError, closeDetail: clearDetail, retryRecords, retryAudit,
   setImageId, ensureFresh, selectNode, goToPage, applyKeyword, applyColumnFilter, clearColumnFilter, clearFilters,
   loadColumnValues, columnValues, columnValuesLoading, columnValuesError, toggleSort, openRecord: loadRecord, exportRecords, reload } = useAnalysisResults();
 const { nodeLabel, nodeLabels, columnLabel, choiceLabel, groupLabel, scopeLabel, recordIcon } = useAnalysisLabels();
-const { propertyLayout, messageLayout, presentation, setPresentation } = useAnalysisPresentation(selectedNode, columns, properties, messages);
+/** The field each record shows as its image, sound or video, and its caption. */
+const mediaCol = computed(() => mediaColumn(media.value, columns.value));
+const captionCol = computed(() => columns.value.find(column => column.id === media.value?.caption) ?? null);
+const { propertyLayout, messageLayout, presentation, setPresentation } = useAnalysisPresentation(selectedNode, columns, properties, messages, computed(() => !!mediaCol.value));
+/** `file` and `blob` columns show their media instead of text. */
+function isMediaKind(kind: RecordFieldKind): boolean {
+  return kind === 'file' || kind === 'blob';
+}
+function cellMedia(record: AnalysisRecord, column: RecordColumn): RecordMediaValue | null {
+  return recordMedia(record.values[column.id], column, { imageId: record.imageId || props.imageId, recordId: record.recordId });
+}
+/** The media of the open record: every `file` / `blob` field with a value. */
+const detailMedia = computed(() => {
+  const record = detail.value;
+  if (!record) return [];
+  return detailColumns.value.flatMap(column => {
+    const value = isMediaKind(column.kind) ? cellMedia(record, column) : null;
+    if (!value) return [];
+    const caption = column.id === mediaCol.value?.id && captionCol.value
+      ? recordValueText(record.values[captionCol.value.id], captionCol.value.kind, { tr })
+      : columnLabel(selectedNode.value, column);
+    return [{ media: value, caption }];
+  });
+});
 /** Records the record type's deletion flag marks. */
 function isDeleted(record: AnalysisRecord): boolean {
   return !!deletedField.value && record.values[deletedField.value] === true;
@@ -609,6 +642,7 @@ th[aria-sort='ascending'] .sort-header > svg, th[aria-sort='descending'] .sort-h
 .source-more { --ui-btn-h: 24px; padding: 0 4px; font-size: 11px; }
 
 .results-body { container: detail-host / inline-size; position: relative; display: flex; flex: 1; min-height: 0; }
+.detail-media { display: flex; flex-direction: column; gap: 12px; }
 .result-table { flex: 1; min-width: 0; display: flex; flex-direction: column; container: analysis-records / inline-size; }
 .table-scroll { flex: 1; min-height: 0; overflow: auto; }
 .table-scroll.sheet { background: var(--surface-primary); }

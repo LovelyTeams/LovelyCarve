@@ -33,7 +33,9 @@ mod package_platforms;
 mod process_guard;
 mod remote_volume;
 mod run;
+mod run_blobs;
 mod run_context;
+mod run_reads;
 mod run_setup;
 mod source_registry;
 mod view;
@@ -59,6 +61,7 @@ pub use package::{is_package_directory, Locales, PluginDefinition, README_FILE};
 pub use package_archive::{digest_file, FileDigest, PackageArchive, MAX_PACKAGE_BYTES};
 pub use package_inspect::{
     InspectedAnalyzer, InstallBlock, InstalledVersion, PackageChange, PackageInspection,
+    RequiredPlugin,
 };
 pub use package_install::{InstalledPackage, PACKAGE_EXTENSION};
 pub use package_platforms::{current_platform, describe_archive, ArchiveDescription};

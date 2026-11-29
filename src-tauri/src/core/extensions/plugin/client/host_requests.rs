@@ -2,8 +2,8 @@
 //! (routed to its [`RunContext`] by the id they carry) and the frozen
 //! `source.*` methods filesystem plugins read raw bytes with.
 use lovelycarve_plugin::protocol::{
-    self, method, EmitBatch, FileHandleId, FileRead, FileReadv, LeaseId, RunProgress, RunWarn,
-    ViewFind, ViewList, ViewPath,
+    self, method, BlobPut, EmitBatch, FileHandleId, FileRead, FileReadv, LeaseId, RunProgress,
+    RunWarn, ViewFind, ViewList, ViewPath,
 };
 
 use super::*;
@@ -28,6 +28,19 @@ pub(super) fn dispatch_host_request(
             let progress: RunProgress = decode(params)?;
             services.run(&progress.run_id)?.progress(progress)?;
             Ok(Value::Nil)
+        }
+        method::RUN_BLOB => {
+            let put: BlobPut = decode(params)?;
+            encode(&services.run(&put.run_id)?.blob(put)?)
+        }
+        method::RECORDS_READ => {
+            let request: protocol::RecordsRead = decode(params)?;
+            encode(&services.run(&request.run_id)?.records_read(&request)?)
+        }
+        name if lovelycarve_plugin::services::wire::service_of(name).is_some() => {
+            let id = crate::core::extensions::plugin::run_context::services::route(&params)
+                .ok_or_else(|| invalid_params("a service call names a handle, a view or a file"))?;
+            services.run(&id)?.service(name, params)
         }
         method::FILE_READ => {
             let read: FileRead = decode(params)?;

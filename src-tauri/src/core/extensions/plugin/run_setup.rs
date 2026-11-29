@@ -14,7 +14,10 @@ use lovelycarve_plugin::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{AnalyzerManifest, FindScan, HostView, PluginDefinition, ProgressSink, RunContext};
+use super::{
+    run_reads::UpstreamReads, AnalyzerManifest, FindScan, HostView, PluginDefinition, ProgressSink,
+    RunContext,
+};
 use crate::core::common::error::Failure;
 use crate::core::{
     analysis::{
@@ -249,15 +252,36 @@ pub fn prepare_run(
         run_id,
         &manifest.emitted_schemas(plan.analyzer),
     )?;
+    // The upstream runs the run reads: those on its target, the target it
+    // was found on and the evidence, pinned now.
+    let chain: Vec<String> = Some(target.id.clone())
+        .filter(|id| !id.is_empty())
+        .into_iter()
+        .chain(target.parent.clone())
+        .chain([String::new()])
+        .collect();
+    let (upstream, skipped) =
+        UpstreamReads::pin(plan.case_dir, &image_id, &plan.analyzer.reads, &chain)?;
     let view_info = view.as_ref().map(|view| view.info().clone());
-    let context = Arc::new(RunContext::new(
-        run_id.to_owned(),
-        Arc::clone(plan.image),
-        view,
-        manifest.permissions.iter().copied(),
-        writer,
-        progress,
-    ));
+    let context = Arc::new(
+        RunContext::new(
+            run_id.to_owned(),
+            Arc::clone(plan.image),
+            view,
+            manifest.permissions.iter().copied(),
+            writer,
+            progress,
+        )
+        .with_upstream(upstream)
+        .with_services(manifest.requires_services.iter().cloned()),
+    );
+    for run in skipped {
+        context.host_warning(
+            "UPSTREAM_SKIPPED",
+            &format!("运行 {} 的记录不符合读取声明：{}", run.run_id, run.reason),
+            None,
+        );
+    }
     let mut files = Vec::with_capacity(inputs.len());
     for input in inputs {
         let path = input

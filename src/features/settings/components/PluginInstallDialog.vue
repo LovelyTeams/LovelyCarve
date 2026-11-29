@@ -53,7 +53,7 @@ import { joinList } from '../../../i18n/translate';
 import type { PackageInspection } from '../../../lib/ipc/plugins';
 import { pluginText, pluginTextKey } from '../../../lib/models/pluginText';
 import { formatBytes } from '../../../utils/format';
-import { blockTitle, changeIsWarning, changeLabel, permissionLabel, type PluginFailure } from '../model/pluginPackages';
+import { blockTitle, changeIsWarning, changeLabel, permissionLabel, requirementLine, type PluginFailure } from '../model/pluginPackages';
 
 const props = defineProps<{
   inspection: PackageInspection | null;
@@ -90,6 +90,15 @@ const fields = computed<FileDetailField[]>(() => {
     { label: tr("权限"), value: item.permissions.length ? joinList(item.permissions.map(permission => permissionLabel(permission, tr)), tr) : tr("无需额外权限") },
     { label: tr("分析器"), value: item.analyzers.length ? joinList(item.analyzers.map(analyzer => text(pluginTextKey.analyzer(analyzer.id), analyzer.name)), tr) : tr("暂无") },
   );
+  if (item.requires.length) {
+    rows.push({
+      label: tr("依赖插件"),
+      value: joinList(item.requires.map(required => requirementLine(required, tr)), tr),
+      mono: true,
+      warning: item.requires.some(required => !required.satisfied),
+    });
+  }
+  if (item.services.length) rows.push({ label: tr("宿主服务"), value: item.services.join(' '), mono: true });
   if (item.filesystems.length) rows.push({ label: tr("文件系统"), value: item.filesystems.join(' '), mono: true });
   rows.push(
     { label: tr("记录类型"), value: item.recordTypes },

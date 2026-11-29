@@ -81,6 +81,7 @@ fn case() -> tempfile::TempDir {
             finished_at: "2026-11-29T00:00:01Z",
             read_faults: &ReadFaultReport::default(),
             inputs: None,
+            upstream: &[],
         },
     )
     .expect("publish")

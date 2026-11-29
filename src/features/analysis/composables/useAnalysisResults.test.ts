@@ -182,7 +182,7 @@ function auditOf(runId: string): AnalysisRunAudit {
     target: { kind: 'system', id: 'linux@part:2', label: 'Kali · part:2' }, options: {}, profile: { hostname: 'kali' },
     inputs: [], inputCount: 0, schemaHash: 'fnv1a64:0', librarySha256: 'a'.repeat(64), summary: null, recordCount: 2, recordTypes: [], warningCount: 1,
     warnings: [{ code: 'MALFORMED_LINE', message: '第 2 行字段不足', path: 'etc/passwd', nodeId: null }],
-    badRegions: [], syntheticBytes: 0, startedAt: '2026-09-18T00:00:00Z', finishedAt: '2026-09-18T00:00:01Z', publishedAt: '2026-09-18T00:00:01Z',
+    badRegions: [], syntheticBytes: 0, upstream: [], stale: false, startedAt: '2026-09-18T00:00:00Z', finishedAt: '2026-09-18T00:00:01Z', publishedAt: '2026-09-18T00:00:01Z',
   };
 }
 

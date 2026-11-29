@@ -359,6 +359,7 @@ fn linux_system() -> LocatedTarget {
         id: "linux@part:2".to_owned(),
         kind: "os.linux".to_owned(),
         label: "Kali · part:2".to_owned(),
+        parent: None,
     }
 }
 
@@ -639,6 +640,7 @@ async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
                     id: "windows@part:3".to_owned(),
                     kind: "os.windows".to_owned(),
                     label: "Windows · part:3".to_owned(),
+                    parent: None,
                 },
             ]
         } else {
@@ -1153,7 +1155,16 @@ async fn function_metadata_reaches_task_rows() {
             include_internal: false,
         })
         .expect("list");
-    assert!(visible.is_empty());
+    // Only the provider of the fact it requires, which runs first; the
+    // task waits for it without failing when it does.
+    assert_eq!(
+        visible
+            .iter()
+            .map(|task| task.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["org.test.first/stage_one"]
+    );
+    assert_eq!(task.dependence, format!("{}?", visible[0].id));
 }
 
 #[tokio::test]

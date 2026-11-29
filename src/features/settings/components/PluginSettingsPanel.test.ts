@@ -28,8 +28,8 @@ const plugin: PluginPackageInfo = {
   id: 'org.test.demo', name: '示例插件', version: '1.0.0', description: '示例说明', publisher: 'LovelyTeams', license: 'MIT', hasReadme: true,
   directory: 'D:\\plugins\\demo', library: 'D:\\plugins\\demo\\demo.dll',
   libraryPresent: true, removable: false, memoryLimit: 1 << 30, fingerprint: '123456', state: 'configured', error: null, permissions: [],
-  sdk: '0.2.0', schemaHash: 'fnv1a64:1', analyzers: [{ id: 'scan', name: '扫描', target: 'os.linux', scope: 'target', category: 'baseinfo', trigger: 'manually', emits: [], provides: [], requires: [] }], detectors: [],
-  filesystems: ['demofs'], records: [{ recordType: 'demo.item', label: '条目', fields: [] }],
+  sdk: '0.2.0', schemaHash: 'fnv1a64:1', analyzers: [{ id: 'scan', name: '扫描', target: 'os.linux', scope: 'target', category: 'baseinfo', trigger: 'manually', emits: [], provides: [], requires: [], reads: [], unavailable: null }], detectors: [],
+  requires: [], services: [], filesystems: ['demofs'], records: [{ recordType: 'demo.item', label: '条目', fields: [] }],
   locales: { en: { 'plugin.name': 'Demo plugin', 'record.demo.item': 'Items' } },
 };
 const installed: PluginPackageInfo = {
@@ -38,7 +38,7 @@ const installed: PluginPackageInfo = {
 const inspection = (overrides: Partial<PackageInspection> = {}): PackageInspection => ({
   archive: 'D:\\Downloads\\extra.lcpkg', sha256: 'a'.repeat(64), size: 2048, pluginId: 'org.test.extra', name: '附加插件', version: '1.1.0',
   description: null, publisher: null, license: null, permissions: ['network'], memoryLimit: 1 << 30,
-  analyzers: [{ id: 'scan', name: '扫描', scope: 'target', target: 'os.linux', emits: [] }], filesystems: [], recordTypes: 1, sdk: '0.2.0', schemaHash: 'fnv1a64:1',
+  analyzers: [{ id: 'scan', name: '扫描', scope: 'target', target: 'os.linux', emits: [] }], requires: [], services: [], filesystems: [], recordTypes: 1, sdk: '0.2.0', schemaHash: 'fnv1a64:1',
   locales: {}, library: 'extra.dll', librarySha256: 'b'.repeat(64),
   installed: { version: '1.0.0', bundled: false, librarySha256: 'c'.repeat(64) }, change: 'upgrade', blocked: null,
   ...overrides,

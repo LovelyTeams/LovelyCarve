@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeIsWarning, changeLabel, failureReason, marketStatusLabel, pluginFailure } from './pluginPackages';
+import { changeIsWarning, changeLabel, failureReason, marketStatusLabel, pluginFailure, requirementLine } from './pluginPackages';
 
 describe('plugin package labels', () => {
   it('names a failure by the reason the backend gave, keeping its words', () => {
@@ -18,5 +18,12 @@ describe('plugin package labels', () => {
     expect(['new', 'upgrade', 'downgrade', 'reinstall', 'rebuild'].filter(change => changeIsWarning(change as never)))
       .toEqual(['downgrade', 'rebuild']);
     expect(marketStatusLabel('updateAvailable')).toBe('可更新');
+  });
+
+  it('states a required plugin with what is installed when it falls short', () => {
+    expect(requirementLine({ id: 'org.base', version: '>=1.2', installed: '1.4.0', satisfied: true })).toBe('org.base >=1.2');
+    expect(requirementLine({ id: 'org.base', version: '>=1.2', installed: '1.0.0', satisfied: false }))
+      .toBe('org.base >=1.2：已安装 1.0.0，不满足 >=1.2');
+    expect(requirementLine({ id: 'org.base', version: '>=1.2', installed: null, satisfied: false })).toBe('org.base >=1.2：未安装');
   });
 });

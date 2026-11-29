@@ -56,9 +56,12 @@ pub fn groups(
     let kind = schema.fields[index].kind;
     let column = format!("t.{}", value_column(index));
     let key = match kind {
-        FieldKind::Text | FieldKind::Enum | FieldKind::Path | FieldKind::Ip | FieldKind::Hash => {
-            format!("NULLIF({column}, '')")
-        }
+        FieldKind::Text
+        | FieldKind::Enum
+        | FieldKind::Path
+        | FieldKind::Ip
+        | FieldKind::Hash
+        | FieldKind::Url => format!("NULLIF({column}, '')"),
         FieldKind::Bool
         | FieldKind::Int
         | FieldKind::Float
@@ -66,7 +69,11 @@ pub fn groups(
         | FieldKind::Size
         | FieldKind::Duration
         | FieldKind::List
-        | FieldKind::Json => column,
+        | FieldKind::Json
+        | FieldKind::Ref
+        | FieldKind::File
+        | FieldKind::Blob
+        | FieldKind::Geo => column,
     };
     let deleted =
         deleted_column(schema).map_or_else(|| "0".to_owned(), |flag| format!("SUM({flag} = 1)"));

@@ -197,6 +197,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::analysis::analysis_results::analysis_records_page,
             commands::analysis::analysis_results::analysis_record_values,
             commands::analysis::analysis_results::analysis_record_detail,
+            commands::analysis::analysis_results::analysis_record_blob,
             commands::analysis::analysis_results::analysis_run_get,
             commands::extensions::task_scheduler::sched_task_functions,
             commands::extensions::task_scheduler::sched_targets_list,

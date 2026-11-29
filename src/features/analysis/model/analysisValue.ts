@@ -55,6 +55,26 @@ export function recordValueText(
     case 'timestamp':
       if (typeof value === 'string') return timestampText(value);
       return typeof value === 'number' ? String(value) : JSON.stringify(value);
+    case 'ref':
+      return structured(value, entries => entries.map(([, key]) => keyText(key)).join(' · '));
+    case 'file':
+      return structured(value, (_, map) => {
+        const path = typeof map.path === 'string' ? map.path : '';
+        const range = typeof map.offset === 'number'
+          ? tr("{0} @ {1}+{2}", { 0: path, 1: map.offset.toLocaleString(), 2: typeof map.length === 'number' ? map.length.toLocaleString() : '?' })
+          : path;
+        return range;
+      });
+    case 'blob':
+      return structured(value, (_, map) => [typeof map.mime === 'string' ? map.mime : '', typeof map.size === 'number' ? formatBytes(map.size) : '']
+        .filter(Boolean).join(' · '));
+    case 'geo':
+      return structured(value, (_, map) => {
+        const coordinate = (key: string) => typeof map[key] === 'number' ? (map[key] as number).toFixed(6) : '?';
+        const accuracy = typeof map.accuracy === 'number' ? tr("（±{0} 米）", { 0: Math.round(map.accuracy) }) : '';
+        return `${coordinate('lat')}, ${coordinate('lon')}${accuracy}`;
+      });
+    case 'url':
     case 'text':
     case 'int':
     case 'float':
@@ -64,6 +84,21 @@ export function recordValueText(
     case null:
       return typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value);
   }
+}
+
+/** A map value (`ref`, `file`, `blob`, `geo`) through `format`; anything
+ *  else as JSON. */
+function structured(
+  value: unknown,
+  format: (entries: [string, unknown][], map: Record<string, unknown>) => string,
+): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return JSON.stringify(value);
+  const map = value as Record<string, unknown>;
+  return format(Object.entries(map), map) || JSON.stringify(value);
+}
+
+function keyText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
 /** Long cell text, cut for the table. */

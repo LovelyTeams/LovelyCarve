@@ -60,7 +60,7 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
   "publisher": "Example Labs",
   "license": "MIT",
   "sdk": "0.4.0",
-  "requires": { "host": ">=1.7.0" },
+  "requires": { "host": ">=1.7.0", "plugins": [{ "id": "org.example.base", "version": ">=1.2" }], "services": ["sqlite@1"] },
   "library": "demo",
   "memory": "1GiB",
   "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">…</svg>",
@@ -83,6 +83,17 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
       "target": "app.chrome",
       "emits": ["demo.visit"],
       "inputs": ["History"]
+    },
+    {
+      "id": "logins",
+      "label": "账户登录",
+      "target": "os.linux",
+      "emits": ["demo.login"],
+      "reads": [
+        { "type": "demo.user", "fields": [{ "id": "name", "kind": "text" }] },
+        { "type": "@account", "fields": [{ "id": "id", "kind": "text" }], "optional": true, "scope": "evidence",
+          "provided_by": { "id": "org.example.base", "version": ">=1.2" } }
+      ]
     },
     {
       "id": "mail",
@@ -117,6 +128,8 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `description` / `publisher` / `license` | 可选：一行说明（最多 1024 个字符，`plugin.description` 键翻译）、发布者与许可证（SPDX 表达式，取自 crate 的 `license`；各最多 128 个字符） |
 | `sdk` | 构建库的 SDK 版本 |
 | `requires.host` | 可选：对 LovelyCarve 版本的语义化版本要求，不满足时不加载 |
+| `requires.plugins` | 构建写入：读取限定了产出插件（`provided_by`）的插件包与版本要求，同一插件的多个要求以 `, ` 合并。缺少或版本不满足时照常安装，读取它的分析器不可用 |
+| `requires.services` | 调用的宿主服务（见[宿主服务](#宿主服务)）：`sqlite@1`、`text@1`、`plist@1`、`registry@1`，各写一次；调用未声明的服务以 `SERVICE_NOT_DECLARED` 失败 |
 | `library` | 构建写入：包目录内的相对路径；没有库扩展名时按平台补前后缀 |
 | `memory` | `64MiB`–`64GiB`，缺省 `2GiB`，Windows 以 Job Object 强制 |
 | `permissions` | `file_materialize`：允许 `file.materialize`；`network`：向加载器声明联网意图（`LOVELYCARVE_NETWORK_PERMISSION`），不是操作系统防火墙 |
@@ -126,6 +139,7 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `analyzers[].category` | 结果树分类，缺省 `analysis` |
 | `analyzers[].trigger` | `auto` 的分析器在检材上线或所需事实发布时自动建任务；缺省 `manual`，`file` 目标只能手动 |
 | `analyzers[].provides` / `requires` | 成功运行后发布的画像事实 / 自动运行等待的画像事实（见[画像事实与自动任务](#画像事实与自动任务)） |
+| `analyzers[].reads` | 读取的其他分析器的记录，最多 32 个（见[读取其他分析器的结果](#读取其他分析器的结果)）；`file` 目标的分析器不能读取，也不能读取自己产出的类型 |
 | `analyzers[].inputs` | 系统、探测器目标与检材目标的输入路径模式（最多 64 个），宿主在运行前解析成输入文件；探测器目标的模式在它的目录下匹配，检材目标的模式在每个卷下匹配 |
 | `analyzers[].extensions` / `mime_types` | 仅 `file` 目标：接受的扩展名（小写、无点）与 MIME |
 | `analyzers[].internal` | 默认任务列表中隐藏 |
@@ -197,11 +211,34 @@ Detector::new("app.chrome")
 ```
 
 - `type` 是带命名空间的小写标识（`linux.login`）；一个插件最多 256 种记录类型，每种最多 128 个字段。
-- 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。
+- 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`，以及下表的结构化类型。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。
 - `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段只在详情中显示；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
 - `timestamp` 值为 RFC 3339。带时区偏移的时间可设 `timeline` 角色（`login`、`modified` 等），并投影到案件时间线；没有偏移的本地时间（时区未知）照常存储、显示与排序，但不进入全局时间线，避免被当作 UTC。
 
-宿主为每种记录类型建一张类型化的表（时间戳另有排序列），按字段类型排序与检索；结构随结果一起保存，插件卸载后结果仍可读。
+| 类型 | 值 | 说明 |
+| --- | --- | --- |
+| `ref` | `{ <字段 id>: 文本 / 整数 / 布尔 }` | 另一条记录的 key 字段取值（1–16 个）；字段的 `references` 写被引用的记录类型（`FieldSchema::references`） |
+| `file` | `{ root, path, offset?, length?, mime?, node? }` | 检材中的一个文件或其中一段字节：`root` 是卷键、`path` 是卷内路径；CLI 输出另附它的检材地址 |
+| `blob` | `{ id, mime }` | 运行经 `run.blob` 上传的字节（插件解出的图片、语音）：单个最多 16 MiB，一次运行合计 1 GiB，超出的值被拒收并记告警 `blob_refused`，记录里该字段为空。读取时值为 `{ mime, size, sha256 }`，字节经 `analysis_record_blob` 读出 |
+| `geo` | `{ lat, lon, accuracy? }` | 纬度、经度（度）与可选的精度（米） |
+| `url` | 文本 | 带 scheme 的地址（`https:`、`file:`……），按文本检索 |
+
+宿主为每种记录类型建一张类型化的表（时间戳另有排序列，`blob` 另存 MIME 与 SHA-256），按字段类型排序与检索；结构随结果一起保存，插件卸载后结果仍可读。
+
+### 特征
+
+特征是跨插件约定的一组角色，记录结构声明自己的哪些字段担任这些角色（`traits`），读取方即可按特征读取任何实现它的类型（`@account`），不必认识产出它的插件：
+
+| 特征 | 角色（必填在前） |
+| --- | --- |
+| `account` | `id`（text、hash、enum、int、path、ip），`name`（text） |
+| `contact` | `id`，`name`，`account`（同 `id` 的类型） |
+| `location` | `position`（geo），`time`（timestamp） |
+| `web_visit` | `url`（url），`title`（text），`time` |
+| `call` | `party`（同 `id` 的类型），`time`，`duration`（duration），`direction`（enum、text、bool） |
+| `message` | 即 `messages` 展示角色：`body`，`time`，`sender`，`outgoing` |
+
+角色引用的字段必须存在且类型相符，一个字段可担任多个特征的角色。Rust SDK 写作 `schema.implements("account", [("id", "uid"), ("name", "name")])` 或 `#[record(account(id = "uid", name = "name"))]`。
 
 ### 展示角色
 
@@ -218,8 +255,9 @@ Rust SDK 使用 `schema.properties(PropertyLayout::new("value").label("name").se
 | `messages` | `body`（text，可见）必填；`time`（timestamp，可见）、`sender`（text / enum，可见）、`outgoing`（bool，可隐藏）可选，每个字段只担任一个角色 | 「对话视图」：每条记录一个消息气泡，头部是发送方与时间，`outgoing` 为真的消息（本机发出）在右侧，日期变化处插入日期分隔；其余可见字段列在气泡下方。声明后结果项默认以对话视图打开 |
 | `group` | text、enum、bool、int、path、ip 或 hash 字段 | 结果树在该记录类型下按字段取值列出子项（如短信的文件夹、日历的日历名、命令历史的用户），各带条数，记录多的在前，最多 200 项；没有值的记录归为一项。选中子项时表格、筛选、导出都只取该值的记录 |
 | `deleted` | bool 字段 | 字段为真的记录视为已删除：结果树以“红色已删除数 / 总数”计数，表格与对话视图把它们标红并加删除徽章 |
+| `media` | `field`（file 或 blob 字段）必填，`caption`（text 字段）可选 | 表格以缩略图显示该字段，可切换「相册视图」；详情中查看图片、播放音视频（可拖动进度）；对话视图把它作为消息的附件。网页播放不了的格式（AMR、SILK 等）只显示类型，可经 CLI `results export --media` 导出 |
 
-Rust SDK 写作 `schema.messages(MessageLayout::new("content").time("time").sender("number").outgoing("sent"))`、`schema.group("folder")`、`schema.deleted("deleted")`，或在 `#[record(...)]` 中写 `messages(body = "content", time = "time", sender = "number", outgoing = "sent")`、`group = "folder"`、`deleted = "deleted"`。
+Rust SDK 写作 `schema.messages(MessageLayout::new("content").time("time").sender("number").outgoing("sent"))`、`schema.group("folder")`、`schema.deleted("deleted")`、`schema.media(MediaLayout::new("photo").caption("name"))`，或在 `#[record(...)]` 中写 `messages(body = "content", time = "time", sender = "number", outgoing = "sent")`、`group = "folder"`、`deleted = "deleted"`、`media(field = "photo", caption = "name")`。
 
 展示声明随结构保存到结果库，插件卸载后仍可用。已安装插件的新展示声明只在旧结果的可见字段 id 与类型
 完全兼容时用于阅读，不重写已有记录。用户可以切换阅读方式；切换不会改变排序、检索、分页或导出内容。
@@ -313,6 +351,8 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 | `run.emit` | `{ run_id, records: [{ type, values, title?, severity?, sources? }] }` → `{ accepted }` | 一批最多 4096 条记录；`values` 按结构字段顺序；只接受分析器 `emits` 声明的类型（SDK 先以 `UNDECLARED_RECORD_TYPE` 拒绝，宿主也只为声明的类型建表）；宿主写入后才回复，批次即背压 |
 | `run.warn` | `{ run_id, code, message, file_id? }` | 运行无法完成的部分，随结果保存，不使运行失败；每次运行最多保存 10,000 条 |
 | `run.progress` | `{ run_id, current, total?, message? }` | 任务进度 |
+| `run.blob` | `{ run_id, blob_id?, mime, size, offset, data }` → `{ blob_id?, refused? }` | 上传 `blob` 字段的字节：首块不带 `blob_id`，声明 MIME 与总大小（超过单值或本次运行的上限时立即拒收并记告警），之后按顺序续传，每块最多 4 MiB；值完整后，记录以 `{ id, mime }` 引用它，未完整或未知的 `id` 使该批记录被拒绝 |
+| `records.read` | `{ run_id, source, filters?, cursor?, limit }` → `{ items: [{ id, run_id, type, values, sources? }], cursor? }` | 读取声明的读取（`source` 为记录类型或 `@特征`）：每页最多 1000 条，`values` 只含声明的字段（特征读取为角色），`filters` 是字段相等条件；所固定的上游运行被替换时以 `SOURCE_CHANGED` 失败 |
 | `file.read` / `file.readv` | `{ file_id, offset, length }` / `{ file_id, ranges }` | 单次读取最多 4 MiB；`readv` 最多 64 段、合计 8 MiB 减 4 KiB；读到文件末尾截断 |
 | `file.materialize` / `file.release` | `{ file_id }` / `{ lease_id }` | 需要 `file_materialize` 权限：在宿主临时目录生成副本；单个文件 4 GiB，每次运行最多 16 个租约、合计 8 GiB；运行结束时全部清理 |
 | `view.stat` / `view.open` | `{ view_id, path }` | 节点信息，或打开文件得到 `FileInfo`；不存在时返回 nil |
@@ -336,6 +376,40 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 识别对检材的每个卷运行操作系统识别；Btrfs 卷与逻辑检材的根卷还会向下探查一级目录（Btrfs 子卷 `@`、文件夹检材中的 `rootfs/`）。每个系统得到一个检材内稳定的 ID（`linux@part:2`、`linux@root/rootfs`）。识别结果按检材缓存，卸载检材时清除。
 
+## 宿主服务
+
+宿主服务是宿主替插件解析常见格式的方法，与预览共用同一套解析核心：插件不必自带 SQLite、编码检测或注册表解析，读取同样经过视图、容错读取与运行审计。插件包在 `requires.services` 中声明用到的服务，未声明的调用以 `SERVICE_NOT_DECLARED` 失败。文件以 `{ view_id, path }`（视图中的路径）或 `{ file_id }`（已打开的文件或输入）指定；打开得到的句柄属于这次运行，运行结束时全部关闭。
+
+| 服务 | 方法 | 说明 |
+| --- | --- | --- |
+| `sqlite@1` | `sqlite.open { file, key? }` → `{ handle, encrypted, wal, size, source }`；`sqlite.query { handle, sql, params, offset, limit }` → `{ columns, rows, more }`；`sqlite.deleted { handle, table? }` → `{ rows, omitted }`；`sqlite.close` | 只读打开：数据库经按页读取检材的 VFS 读取，同目录的 `-wal` 一并读入，WAL 里尚未检查点的行可见；`key` 为 SQLCipher 口令或原始密钥（可带兼容版本、页大小与迭代次数）。每次最多返回 1000 行，`more` 为真时以 `offset` 续读；只接受只读语句。`deleted` 恢复空闲页与空闲块中的已删除记录 |
+| `text@1` | `text.open { file, encoding? }` → `{ handle, encoding, from_bom, size, source }`；`text.lines { handle, limit }` → `{ lines: [{ number, offset, text }], done, had_errors }`；`text.close` | 按 BOM、内容检测或指定的编码解码（UTF-8 / 16、GBK、Big5、Shift_JIS……），逐行返回行号与行首在文件中的字节偏移；每页最多 1000 行，解码不了的字节替换为 U+FFFD 并置 `had_errors` |
+| `plist@1` | `plist.read { file }` → `{ value, format, source }` | XML 与二进制属性列表；`value` 为 MessagePack 值（`data` 为字节，`date` 为 RFC 3339 文本） |
+| `registry@1` | `registry.open { file }` → `{ handle, root, source }`；`registry.key { handle, path }` → `{ name, last_written?, subkeys, values: [{ name, kind, deleted, data }] }`（不存在时为 nil）；`registry.close` | Windows 注册表配置单元：值按类型给出（`REG_SZ` 为文本、`REG_DWORD` / `REG_QWORD` 为整数、`REG_MULTI_SZ` 为文本列表、其余为字节），从单元残留中恢复的值带 `deleted` 标记 |
+
+服务打开的文件（以及 SQLite 的 WAL）记入运行审计的输入；服务读取遇到坏扇区补零的字节与插件自己读取的一样记入这次运行的坏区与“读不出的源字节”。`source` 是该文件的来源，可直接作为记录的来源。
+
+## 读取其他分析器的结果
+
+分析器可以读取其他分析器产出的记录，由宿主按依赖关系安排运行顺序：
+
+```json
+{ "type": "demo.user", "fields": [{ "id": "name", "kind": "text" }], "optional": false, "scope": "target", "provided_by": { "id": "org.example.base", "version": ">=1.2" } }
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `type` | 记录类型，或 `@<特征>`（实现该特征的全部记录类型，见[特征](#特征)） |
+| `fields` | 用到的字段（特征读取为角色）及其类型；产出方的结构必须有这些字段，类型相同，或读作 `text` 时产出方为 `path`、`hash`、`ip`、`enum`、`url` |
+| `optional` | 可选读取：没有产出方时分析器照常可用，产出方失败也不阻止它运行 |
+| `scope` | `target`（缺省）读本目标、其上级目标与整个检材的结果；`evidence` 读检材上全部目标的结果 |
+| `provided_by` | 只读这个插件（满足版本要求时）的产出，汇总进 `requires.plugins` |
+
+- **可调度性**：注册表在插件加载后为每个读取找出产出方（产出该类型或实现该特征、字段相符的分析器）。必需读取没有产出方、字段不符、读取关系成环（含经由其他分析器的环），或只能读到不可用的分析器时，分析器不可用：`plugin_list`、`analyze ls` 与快速分析给出原因，建任务被拒绝。
+- **按需先跑**：为读取方建任务（手动、批次、重新分析或自动）时，读取范围内每个还没有已发布运行的产出方作业先建任务（它自己的读取同样处理），已有未结束任务的沿用它；读取方的任务行在 `depends_on` 中记下等待的任务（`12,15?`，`?` 为可选读取或画像事实的产出方），任务中心显示「等待依赖」。等待的任务全部结束前不派发；必需读取的产出方失败或被取消时，读取方以“依赖未满足”结束。
+- **自动后续**：自动触发的读取方在产出方成功后于同一目标（或整个检材）上建任务。
+- **固定与审计**：运行开始时宿主为每个读取固定范围内已发布的运行；`records.read` 只读这些运行，其中一个被替换（产出方重新分析）后以 `SOURCE_CHANGED` 失败。发布时运行记下读过的上游运行（记录类型、运行 ID、插件与版本、库 SHA-256、条数），运行信息列出它们；之后任一上游运行被替换，这次运行即为“过期”，结果树与运行信息标「依赖已更新」，CLI 的 `results` 页头带 `stale`，重新分析读取方即可更新。范围内已发布、但存的结构与读取声明不符的运行（较早的版本缺少所读字段）不被读取，运行开始时各记一条 `UPSTREAM_SKIPPED` 告警。
+
 ## 结果发布
 
 运行成功后，宿主在一个事务中把暂存运行发布为该**作业**的当前结果。作业是（插件、分析器、检材、目标），目标是系统或探测器目标的 ID、文件节点或整个检材；运行记下目标的类型（`os.linux`、`app.chrome`、`evidence`、`file`）、ID 与显示名：
@@ -351,10 +425,10 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 已发布的运行不再改变，读取只需要检材的 `records.db`，不需要案件锁或检材本身；CLI 的 `results` 命令因此能在桌面或案件后端占用案件时读取（见 [CLI](CLI.md)）。读取契约（`core/analysis/results/result_read.rs`）：
 
-- **寻址**：按记录类型读取一份检材的当前结果，可再按目标（`target.id`，整个检材为空串）、分析器（`插件/分析器` 或分析器 ID）缩小，或固定若干运行。
+- **寻址**：按记录类型读取一份检材的当前结果，可再按目标（`target.id`，整个检材为空串）、分析器（`插件/分析器` 或分析器 ID）缩小，或固定若干运行。`@<特征>` 读取实现该特征的全部记录类型，列为特征的角色，记录另带所属类型。
 - **合并**：多个运行产出同一类型（每个目标一个，或多个分析器都产出它）时读作一张表：列取最新运行的结构，旧结构的字段按 id 与类型对应，对不上的字段读作空值。
 - **分页**：键集游标，每页 1–500 条，超出范围报 `invalidInput`，不截断。游标带着首页解析出的运行与查询条件的摘要：所固定的运行被替换时以 `sourceChanged` 失败并指出现在的运行，换了查询条件的游标报 `invalidInput`。
-- **页头**：列出参与读取的运行，各带分析器、插件版本、目标、条数、告警数、读不出的源字节与是否过期（上游结果已被替换；在分析器读取其他分析器的结果之前恒为假）。
+- **页头**：列出参与读取的运行，各带分析器、插件版本、目标、条数、告警数、读不出的源字节与是否过期（它读过的上游运行已被替换，见[读取其他分析器的结果](#读取其他分析器的结果)）。
 - **未产出**：声明了该类型、但没有记录的运行读作零条并带上这次运行；没有已发布的运行声明该类型时为未产出，CLI 报 `notFound` 并列出能产出它的分析器及其最近的任务。
 
 ## 画像事实与自动任务
@@ -374,7 +448,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 - **状态**：`created → queued → running → success | failed | cancel`，`offline` 为可恢复的中间态。任务不能暂停：取消即结束执行，重新分析从头开始。旧案件里处于 `pause` 的任务行可以开始（从头再跑）或取消。
 - **作业唯一**：同一作业最多一个未结束的任务；`sched_task_create` 命中时返回已有任务（`created: false`）。整个检材的作业另有台账的部分唯一索引兜底。
 - **批次**：`sched_task_batch_create` 为一个插件在一个目标上的分析器各建一个任务（不列出分析器时取适用于该目标、非内部的全部分析器；文件目标另按文件名筛选），参数带同一个批次号 `batch`。每个选项只交给声明了它的分析器，没有分析器声明的选项报错；全部校验通过才开始建任务。批次只用于分组：调度、发布与重跑仍按单个任务，一个分析器失败不影响其他分析器；已有未结束任务的作业沿用那个任务（和它原来的批次）。
-- **并发**：派发循环按创建顺序领取 `created` 任务，排队与运行中的任务总数不超过 `LOVELYCARVE_TASK_MAX_RUNNING`（缺省 4，最多 32）。
+- **并发**：派发循环按创建顺序领取 `created` 任务，排队与运行中的任务总数不超过 `LOVELYCARVE_TASK_MAX_RUNNING`（缺省 4，最多 32）；`depends_on` 中等待的任务未全部结束的任务暂不领取（见[读取其他分析器的结果](#读取其他分析器的结果)）。
 - **取消与重启**：取消运行中的任务会撤销其令牌并结束它的插件进程，同插件的其他任务继续；被替代的执行迟到的结果被丢弃。终态任务重启时创建新任务（`info.parentTid` 指向原任务），离线任务重新排队。只有终态任务可以删除。
 - **看门狗**：运行中的任务在更新超时（`LOVELYCARVE_TASK_UPDATE_TIMEOUT`，缺省 900 秒）内没有进度时判为失败（通知 `taskTimeout`）；插件进程消失超过离线超时（`LOVELYCARVE_TASK_OFFLINE_TIMEOUT`，缺省 60 秒）时判为离线（通知 `taskOffline`），自动任务重新排队、手动任务判失败。打开案件时，上次会话遗留的 `queued` / `running` 任务按同样规则处理。
 - **收尾动作**：检材的全部任务结束后去抖 5 秒，发出 `allTasksFinished` 通知并执行 `task_followup.actions` 中的动作。
@@ -463,8 +537,11 @@ export_plugin!(plugin);
 - `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。
 - `Timestamp`：`from_unix`、`from_unix_millis`、`from_unix_nanos`、`with_offset`、`local`（时区未知的本地时间）、`parse`。
+- 结构化字段：`RecordRef`（`key` / `and` / `keys`）、`FileLocation`（`new`、`of(&FileRef)`、`range`、`mime`）、`Blob`（`Run::blob(mime, &bytes)` 上传，被拒收时为 `None`）、`Geo`、`Url`，`Option<_>` 表示可缺失。
+- 读取：`#[derive(Reads)]` 描述读到的记录（`#[reads(type = "demo.user")]` 或 `#[reads(trait = "account")]`，`#[read(kind = "…", rename = "…")]`），`Analyzer::reads(Reads::of::<T>().optional().across_evidence().provided_by(id, 版本))` 声明，运行中 `run.read::<T>()?` 逐条读出（自动翻页，`Upstream<T>` 带记录 ID、运行与来源）。
+- 宿主服务：`Plugin::uses("sqlite@1")` 声明；`View::sqlite(path)` / `FileRef::sqlite()`（`sqlite_with_key` 用于 SQLCipher）得到 `Sqlite`，`query(sql, params)` 逐行迭代、`deleted(table)` 恢复已删除记录；`View::text` / `FileRef::text(encoding)` 得到逐行的 `TextReader`；`plist` 得到 `Plist`，`registry` 得到 `Registry`（`root`、`key(path)`）。
 - 文件系统：实现 `FileSystemParser` 与 `Volume`，以 `Plugin::filesystem` 注册。
-- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
+- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`harness.upstream(&产出方, &产出方的运行)` 把另一次测试运行的记录交给读取方，SQLite、文本与属性列表服务在本地夹具上照宿主的方式应答（注册表服务只在宿主中提供），`TestRun::blobs` 是运行上传的字节。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
 插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
 
@@ -516,7 +593,7 @@ export_plugin!(plugin);
 
 | 命令 | CLI | 用途 |
 | --- | --- | --- |
-| `plugin_list` | `plugin ls` | 插件包、说明、发布者、许可证、分析器（目标与产出的记录类型）、记录类型、语言包、加载失败的包与安装目录 |
+| `plugin_list` | `plugin ls` | 插件包、说明、发布者、许可证、分析器（目标、产出与读取的记录类型、不可用的原因）、依赖的插件包与是否满足、宿主服务、记录类型、语言包、加载失败的包与安装目录 |
 | `plugin_inspect` | `plugin inspect` | 检视 `.lcpkg`：标识、声明、摘要与已安装版本的关系，不安装 |
 | `plugin_install` / `plugin_uninstall` | `plugin install` / `plugin rm` | 安装检视过的 `.lcpkg`（带它的 SHA-256；CLI 内部先检视）、卸载已安装的插件包 |
 | `plugin_readme` | `plugin readme` | 插件包的 `README.md` |
@@ -528,7 +605,8 @@ export_plugin!(plugin);
 | `sched_task_create` / `sched_task_batch_create` | `analyze run` | 创建一个插件任务 / 为一个插件在一个目标上的分析器建一批任务 |
 | `sched_task_restart` / `sched_task_remove` | `tasks restart` / `tasks rm` | 重新运行、删除插件任务及其结果 |
 | `task_list` / `task_status` / `task_cancel` | `tasks ls` / `show` / `cancel` | 任务中心：插件任务与内置任务的统一列表 |
-| `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get` | `results ls`、`results rows` / `results export`、`results facets`、`results show`、`results run` | 结果树、按列排序、检索与按值筛选的分页记录、一列的去重值、记录详情、运行审计 |
+| `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get` | `results ls`、`results rows` / `results export`、`results facets`、`results show`、`results run` | 结果树、按列排序、检索与按值筛选的分页记录、一列的去重值、记录详情、运行审计（含读过的上游运行与是否过期） |
+| `analysis_record_blob` | `results export --media` | 一条记录 `blob` 字段的字节 |
 
 CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进程直接按[读取契约](#读取结果)读 `case.db` 与 `records.db`；`results schema` 列出一种记录类型的字段与类型。没有专门命令的调度接口（如 `sched_task_start`）经 `lovelycarve-cli rpc <命令名>` 调用。
 
