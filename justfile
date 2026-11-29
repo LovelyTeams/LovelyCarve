@@ -253,7 +253,7 @@ test-components *args:
 clippy-components:
     {{ cargo_env }}cargo clippy --locked --workspace --all-targets
 
-# Build lc-plugin-host and stage every plugin package (library and schema.json); pass --release for bundles.
+# Build lc-plugin-host and stage every plugin package (library and plugin.json); pass --release for bundles.
 [group("plugins")]
 build-plugins *args:
     {{ cargo_env }}bun scripts/build-plugins.ts {{ args }}
