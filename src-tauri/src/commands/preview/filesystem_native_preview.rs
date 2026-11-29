@@ -283,6 +283,44 @@ pub async fn fs_gguf_preview(
     .map_err(|err| AppError::task_panicked("fs_gguf_preview", err))?
 }
 
+/// 属性列表整份读取：二进制 plist 的偏移表与尾部在文件末尾。
+const PLIST_READ_CAP: usize = 64 * 1024 * 1024;
+
+/// 解析镜像内的属性列表（二进制 `bplist00` 或 XML），供「原类型视图」按树渲染；
+/// NSKeyedArchiver 归档另给出解档后的对象图。
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fs_plist_preview(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    node_id: NodeId,
+) -> Result<crate::core::preview::plist_preview::PlistReport, AppError> {
+    let image = loaded_image_app_error(&state, &image_id).await?;
+    tokio::task::spawn_blocking(
+        move || -> Result<crate::core::preview::plist_preview::PlistReport, AppError> {
+            let mut session = fs_tree::FsSession::new(&image);
+            let stat = session.file_stat(&node_id).map_err(AppError::from)?;
+            if stat.size > PLIST_READ_CAP as u64 {
+                return Err(AppError::resource_limit(format!(
+                    "属性列表大于 {} MiB 原类型预览上限；请导出后用专用工具查看。",
+                    PLIST_READ_CAP / (1024 * 1024)
+                )));
+            }
+            let data = session
+                .read_file_limited(&node_id, PLIST_READ_CAP)
+                .map_err(AppError::from)?;
+            if data.len() as u64 != stat.size {
+                return Err(AppError::new(
+                    crate::core::common::error::ErrorCode::CorruptData,
+                    format!("属性列表只读到 {} / {} 字节", data.len(), stat.size),
+                ));
+            }
+            crate::core::preview::plist_preview::parse(&data).map_err(AppError::from)
+        },
+    )
+    .await
+    .map_err(|err| AppError::task_panicked("fs_plist_preview", err))?
+}
+
 /// ZIP 结构解析的读取上限。压缩包的中央目录在文件**尾部**，而文件节点的读取原语
 /// 没有按偏移随机读，故须把整包载入内存才能定位中央目录 —— 128 MiB 对齐应用既有
 /// 「整文件读取」上限，覆盖绝大多数取证压缩包；超出的在尾部中央目录不可达时报错。

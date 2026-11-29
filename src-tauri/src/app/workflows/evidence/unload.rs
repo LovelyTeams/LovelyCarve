@@ -53,6 +53,8 @@ pub(crate) async fn remove_image_runtime(
         sqlite_session,
         zip_session,
         realm_session,
+        evtx_session,
+        registry_session,
         session_snapshots,
         media_temp,
         // Shared scratch directory and admission lock.
@@ -195,6 +197,24 @@ pub(crate) async fn remove_image_runtime(
             .is_some_and(|session| session.image_id() == image_id)
         {
             *sqlite_session = None;
+        }
+    }
+    {
+        let mut evtx_session = evtx_session.lock().await;
+        if evtx_session
+            .as_ref()
+            .is_some_and(|entry| entry.key.image == image_id)
+        {
+            *evtx_session = None;
+        }
+    }
+    {
+        let mut registry_session = registry_session.lock().await;
+        if registry_session
+            .as_ref()
+            .is_some_and(|entry| entry.key.image == image_id)
+        {
+            *registry_session = None;
         }
     }
     flat_walk_cache.lock().purge_image(image_id);

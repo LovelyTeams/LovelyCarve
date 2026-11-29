@@ -158,11 +158,17 @@ impl Parser {
         let hive_bins_size = base_block_base.hive_bins_data_size;
 
         let mut file_offset_absolute = self.file_info.hbin_offset_absolute;
+        // LovelyCarve: the hive bins span `hive_bins_size` bytes from the first
+        // one, not from the file start; comparing the file offset with the size
+        // never scanned the last hive bin.
+        let hive_bins_end = file_offset_absolute
+            .saturating_add(hive_bins_size as usize)
+            .min(self.file_info.buffer.len());
         let mut parser_recover_deleted = ParserRecoverDeleted {
             file_info: &self.file_info,
             state: &mut self.state,
         };
-        while file_offset_absolute < hive_bins_size as usize {
+        while file_offset_absolute < hive_bins_end {
             let file_offset_absolute_ret =
                 parser_recover_deleted.find_free_keys_and_values(file_offset_absolute)?;
             file_offset_absolute = file_offset_absolute_ret;

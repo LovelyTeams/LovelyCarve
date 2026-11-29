@@ -95,6 +95,14 @@ pub struct AppState {
     /// reader works from immutable in-memory bytes, so paging a table reuses
     /// this shared slice instead of re-reading the file or creating a temp copy.
     pub realm_session: Arc<Mutex<Option<RealmBytesCache>>>,
+    /// Single-slot cache for the event log native view: the most recently
+    /// indexed `.evtx`, keyed by its node. Paging and filtering reuse the
+    /// index; opening another log drops it.
+    pub evtx_session: Arc<Mutex<Option<EvtxSession>>>,
+    /// Single-slot cache for the registry native view: the most recently
+    /// opened hive with its transaction logs replayed. Requests clone the Arc
+    /// and lock the hive itself, so a search releases it between steps.
+    pub registry_session: Arc<Mutex<Option<Arc<RegistrySession>>>>,
     /// Volume snapshots built on image load when NO case is open, keyed by
     /// evidence and volume ([`VolumeRef`](crate::core::common::ids::VolumeRef)). Process-local — the `.dirz` is built to a temp
     /// file, imported into a temp index file, then deleted — so caseless
@@ -167,6 +175,8 @@ impl AppState {
             sqlite_session: Arc::default(),
             zip_session: Arc::default(),
             realm_session: Arc::default(),
+            evtx_session: Arc::default(),
+            registry_session: Arc::default(),
             session_snapshots: Arc::default(),
             media_temp: Arc::default(),
             media_scratch: parking_lot::Mutex::new(None),
@@ -191,7 +201,7 @@ mod runs;
 mod size_tree;
 mod snapshot;
 mod walk;
-pub use preview::{RealmBytesCache, ZipBytesCache};
+pub use preview::{EvtxSession, RealmBytesCache, RegistrySession, ZipBytesCache};
 pub use runs::{GlobalSearchRunState, RunRegistration, RunRegistry, TimelineBuildRunState};
 pub use size_tree::{SizeTreeCache, SizeTreeSlot};
 pub use snapshot::{SessionIndex, SessionSnapshot, SessionSnapshots};

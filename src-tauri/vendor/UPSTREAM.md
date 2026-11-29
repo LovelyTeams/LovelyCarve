@@ -6,7 +6,7 @@
 表中的提交是核对或选用的源码基准；本地移植/兼容补丁并不等于整个上游仓库。
 同一版本的上游维护改动也按源码核对；不通过修改版本号伪造升级。
 
-仓库只保留当前构建使用的依赖源码。移除随已删除分析插件失去用途的 EVTX 库，以及 vendor 中不在本仓库运行的上游 GitHub Actions；保留其余读取器的许可证、来源和回归样本。
+仓库只保留当前构建使用的依赖源码，不保留 vendor 中不在本仓库运行的上游 GitHub Actions；保留各读取器的许可证、来源和回归样本。
 
 | 目录 | 当前版本 | 上游提交 / 来源 | 本次处理 |
 | --- | --- | --- | --- |
@@ -34,7 +34,8 @@
 | `luks` | `0.1.8` | [284f06487d7a](https://github.com/SecurityRonin/luks-forensic/commit/284f06487d7a66f13ed27c61be5e26f0863c0e4f) | 来源记录与上游最新提交一致，保留现有本地补丁。 |
 | `magika` | `1.1.1-dev` | [26b6a9ba7e92](https://github.com/google/magika/commit/26b6a9ba7e92f2b0a3745970a9190ec0dde9bf83) | 同步最后的 ORT 兼容源码（RAR MIME 修正）；上游 2.0.0-dev 已迁至 tract 且未发布，本次不迁移推理运行时，也不降级至 1.1.0。 |
 | `ort-sys` | `2.0.0-rc.12` | crates.io 包，[079ecb47034e](https://github.com/pykeio/ort/commit/079ecb47034ec8188e3a06fc04f49ec28a6499e8) | 仅供 `src-tauri/components` 通过 `[patch.crates-io]` 使用；`copy_dylibs` 改为从最近的 `build` 目录推出 profile 目录，适配 Cargo 新的 build-dir 布局，其余源码与下载清单不变，见 LOVELYCARVE.md。 |
-| `notatin` | `1.0.1` | [ae3a70611bc3](https://github.com/strozfriedberg/notatin/commit/ae3a70611bc37b2ca04637671ceb14ccab9d5a87) | 同步默认分支的 nom 8 / thiserror 2 解析器和版权更新；保留独立 crate 布局。 |
+| `notatin` | `1.0.1` | [ae3a70611bc3](https://github.com/strozfriedberg/notatin/commit/ae3a70611bc37b2ca04637671ceb14ccab9d5a87) | 同步默认分支的 nom 8 / thiserror 2 解析器和版权更新；保留独立 crate 布局。2026-11-29 修正已删除单元恢复漏扫最后一个 hive bin，供注册表原类型视图使用，见 LOVELYCARVE.md 与 [REGISTRY](../../docs/formats/REGISTRY.md)。 |
+| `evtx` | `0.15.1` | crates.io 包，[7653a95c81d2](https://github.com/omerbenamram/EVTX/commit/7653a95c81d23fb3f2bf111ccd7d8df377ddd693)（`v0.15.1`） | 2026-11-29 带入，供事件日志原类型视图使用；源码不变，清单去掉 serde_json `preserve_order`（避免特性合并改变宿主全部 JSON 的键序）与 log 的静态级别，不带 `evtx_dump` / 基准程序及其依赖；上游单元测试所需样本不随仓库提供。见 LOVELYCARVE.md 与 [EVTX](../../docs/formats/EVTX.md)。 |
 | `ntfs` | `0.4.0` | [47ae0168f6c6](https://github.com/ColinFinck/ntfs/commit/47ae0168f6c607208b27c61ed89b4ffac9a3c99a) | 默认分支运行时代码已最新；保留损坏 attribute-list 迭代终止修复；按属性类型在解引用前过滤，避免重解析查询展开无关的过期引用。 |
 | `qcow2` | `0.1.3-lovelycarve` | [3ed3ff55b96a](https://github.com/vasi/qcow2-rs/commit/3ed3ff55b96a2f519216ace7b3a02ac29bf8ba65) | 2026-10-13 对照 libqcow 全部 42 API；原创 Rust v1/2/3、DEFLATE、RAW/QCOW 父链、legacy AES、元数据/seek/cancel；边界及许可证见 LOVELYCARVE.md 与 [QCOW](../../docs/formats/QCOW.md)。 |
 | `realm-db-reader` | `0.2.1` | [e6c90c65c04b](https://github.com/maartenstaa/realm-db-reader/commit/e6c90c65c04b1e3fcfef796571a664bfa98e2f5b) | 发布版本和运行时代码已最新；保留内存读取及空表补丁。 |

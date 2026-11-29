@@ -50,6 +50,12 @@ export const GGUF_EXT = new Set(['gguf']);
 /** KeePass KDBX 密码库——预览侧走 KDBX 视图（无需密钥的外部头部；解密后浏览群组、
  *  条目、历史版本与附件）。改后缀的库靠文件头签名识别。 */
 export const KDBX_EXT = new Set(['kdbx']);
+/** Windows 事件日志——预览侧走事件列表视图（级别 / 事件 ID / 来源 / 关键字筛选）。
+ *  注册表配置单元没有固定扩展名（SYSTEM、NTUSER.DAT、Amcache.hve…），只按文件头识别。 */
+export const EVTX_EXT = new Set(['evtx']);
+/** Apple 属性列表（二进制与 XML）——预览侧走键 / 类型 / 值树视图。CODE_EXT 的子集，
+ *  但分类时先于 CODE_EXT 判定。 */
+export const PLIST_EXT = new Set(['plist']);
 /** ZIP 压缩包——预览侧走内部结构目录树 + 成员内容预览（ZipViewer，经
  *  fs_zip_preview 解析中央目录、fs_zip_member_read 解压单成员）。仅纯 `.zip`：
  *  jar/apk/war/ipa 等 ZIP 容器仍由 Magika 识别 / PK 魔数路径进入该视图，但不放进

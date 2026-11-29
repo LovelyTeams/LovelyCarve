@@ -200,13 +200,21 @@ lovelycarve-cli -C "<case-dir>" sqlite tables /nas/part:0/data/msgstore.db
 lovelycarve-cli -C "<case-dir>" sqlite query /nas/part:0/data/msgstore.db "SELECT id, body FROM messages WHERE chat_id = ?1 ORDER BY id" --param 12 --limit 50
 ```
 
-`inspect` parses SQLite, Realm, ZIP, CSV, executables (PE, ELF, Mach-O, ar), GGUF, Vim swap files and KeePass KDBX databases; `--as` chooses the parser when the content type is ambiguous. `cat --member <path>` reads one member of a ZIP.
+`inspect` parses SQLite, Realm, ZIP, CSV, executables (PE, ELF, Mach-O, ar), GGUF, Vim swap files, KeePass KDBX databases, Windows event logs (`evtx`: counts by level, source and event ID, recovered records, damage), registry hives (`registry`: header, root key, deleted keys, replayed transaction logs) and property lists (`plist`, keyed archives resolved); `--as` chooses the parser when the content type is ambiguous. `cat --member <path>` reads one member of a ZIP.
 
 A KDBX database without credentials reports its outer header (version, cipher, key derivation parameters, seeds). `--password`, `--keyfile` (a host file) or `--transformed-key` decrypt it and report groups, entries, history, attachments and metadata, protected values in plaintext; wrong credentials fail with `invalidInput`:
 
 ```text
 lovelycarve-cli -C "<case-dir>" inspect /nas/part:0/home/alice/Passwords.kdbx
 lovelycarve-cli -C "<case-dir>" inspect /nas/part:0/home/alice/Passwords.kdbx --password @pw.txt --keyfile "<absolute-keyfile>"
+```
+
+Single events, registry keys, values and hive searches go through `rpc` with the file's node ID (`ls -l`): `fs_evtx_records` (`query` filters `levels`, `eventIds` such as `4624,4625,-4634`, `provider`, `text`, `order`; `offset` / `limit` page), `fs_evtx_event` (`index`), `fs_registry_key` / `fs_registry_value` (`address` `{"kind":"key","path":"Software\\Microsoft"}`, `index`) and `fs_registry_search` (`query`). The record ID shown is the event's `EventRecordID`; a dirty hive's `.LOG1` / `.LOG2` are replayed when `parentId` names its directory:
+
+```text
+lovelycarve-cli -C "<case-dir>" inspect /pc/part:2/Windows/System32/winevt/Logs/Security.evtx
+lovelycarve-cli -C "<case-dir>" rpc fs_evtx_records --body '{"imageId":"pc","nodeId":"<node-id>","query":{"levels":["auditFailure"],"eventIds":"4625"},"offset":0,"limit":100}'
+lovelycarve-cli -C "<case-dir>" rpc fs_registry_key --body '{"imageId":"pc","nodeId":"<node-id>","parentId":"<config-dir-node-id>","address":{"kind":"key","path":"Microsoft\\Windows\\CurrentVersion\\Run"}}'
 ```
 
 ### BCP exchange packages

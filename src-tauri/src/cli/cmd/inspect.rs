@@ -34,6 +34,9 @@ pub enum Format {
     Gguf,
     VimSwap,
     Kdbx,
+    Evtx,
+    Registry,
+    Plist,
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
@@ -337,6 +340,16 @@ fn recognize(head: &[u8], name: &str) -> Option<Format> {
     if head.get(16..20) == Some(b"T-DB") {
         return Some(Format::Realm);
     }
+    if starts(b"ElfFile\0") {
+        return Some(Format::Evtx);
+    }
+    // A primary hive; its transaction logs share the signature with another file type.
+    if starts(b"regf") && head.get(28..32) == Some(&[0, 0, 0, 0]) {
+        return Some(Format::Registry);
+    }
+    if starts(b"bplist00") {
+        return Some(Format::Plist);
+    }
     if starts(b"MZ")
         || starts(b"\x7fELF")
         || starts(b"!<arch>\n")
@@ -363,6 +376,8 @@ fn recognize(head: &[u8], name: &str) -> Option<Format> {
         "gguf" => Some(Format::Gguf),
         "swp" | "swo" => Some(Format::VimSwap),
         "kdbx" => Some(Format::Kdbx),
+        "evtx" => Some(Format::Evtx),
+        "plist" => Some(Format::Plist),
         "exe" | "dll" | "sys" | "so" | "dylib" | "elf" | "o" | "a" | "ko" => Some(Format::Binary),
         _ => None,
     }
@@ -386,7 +401,7 @@ pub async fn inspect(exec: &Exec, args: InspectArgs) -> Result<Output, CliError>
                 CliError::new(
                     "unsupportedFormat",
                     format!(
-                        "无法识别 {} 的格式；用 --as sqlite|realm|zip|csv|binary|gguf|vim-swap|kdbx 指定，或用 identify 识别内容类型",
+                        "无法识别 {} 的格式；用 --as sqlite|realm|zip|csv|binary|gguf|vim-swap|kdbx|evtx|registry|plist 指定，或用 identify 识别内容类型",
                         target.address()
                     ),
                 )
@@ -446,6 +461,32 @@ pub async fn inspect(exec: &Exec, args: InspectArgs) -> Result<Output, CliError>
                 .map_err(operation("fs_vim_swap_preview"))?,
             &target,
             Some("vim-swap"),
+        ),
+        Format::Evtx => with_path(
+            crate::commands::preview::evtx_preview::fs_evtx_preview(state, image_id, node_id)
+                .await
+                .map_err(operation("fs_evtx_preview"))?,
+            &target,
+            Some("evtx"),
+        ),
+        Format::Registry => with_path(
+            crate::commands::preview::registry_preview::fs_registry_preview(
+                state,
+                image_id,
+                node_id,
+                parent(&target),
+            )
+            .await
+            .map_err(operation("fs_registry_preview"))?,
+            &target,
+            Some("registry"),
+        ),
+        Format::Plist => with_path(
+            preview::fs_plist_preview(state, image_id, node_id)
+                .await
+                .map_err(operation("fs_plist_preview"))?,
+            &target,
+            Some("plist"),
         ),
         Format::Kdbx => {
             use crate::commands::preview::kdbx_preview as kdbx;
@@ -743,6 +784,16 @@ mod tests {
             Some(Format::Kdbx)
         );
         assert_eq!(recognize(b"", "Passwords.KDBX"), Some(Format::Kdbx));
+        assert_eq!(recognize(b"ElfFile\0", "renamed.bin"), Some(Format::Evtx));
+        assert_eq!(recognize(b"", "Security.evtx"), Some(Format::Evtx));
+        let mut hive = vec![0u8; 64];
+        hive[..4].copy_from_slice(b"regf");
+        assert_eq!(recognize(&hive, "NTUSER.DAT"), Some(Format::Registry));
+        // A transaction log carries the same signature.
+        hive[28] = 2;
+        assert_eq!(recognize(&hive, "NTUSER.DAT.LOG1"), None);
+        assert_eq!(recognize(b"bplist00\xd1", "data"), Some(Format::Plist));
+        assert_eq!(recognize(b"<?xml", "Info.plist"), Some(Format::Plist));
         // KeePass 1.x shares the first signature but is not KDBX.
         assert_eq!(
             recognize(b"\x03\xd9\xa2\x9a\x65\xfb\x4b\xb5", "old.kdb"),

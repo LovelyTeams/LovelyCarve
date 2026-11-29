@@ -200,6 +200,10 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 - RAID/物理磁盘：`raid_auto_detect`、`raid_manual_assemble`、`physical_disks_list`
 - 文件恢复（文件系统记录与签名雕刻）：`carve_formats`、`carve_start`、`carve_scan_status`、`carve_scan_pause`、`carve_scan_resume`、`carve_scan_list`、`carve_scan_remove`、`carve_results_page`、`carve_filesystem_results`、`carve_preview`、`carve_recover`
 - 文件系统：`fs_children`、`fs_flat_page`、`fs_flat_ext_counts`、`fs_size_tree`、`fs_read`、`fs_read_large`、`fs_media_temp`、`fs_preview*`、`fs_export*`、`fs_digest`、`fs_identify_type`
+- Windows 事件日志与注册表：`fs_evtx_preview`（建立或复用索引并返回概况）、`fs_evtx_records`（筛选后的一页记录）、`fs_evtx_event`
+  （一条事件的字段与 XML），日志整份读入后由 vendored `evtx` 逐块解析，索引缓存在 `AppState::evtx_session`；`fs_registry_preview`、
+  `fs_registry_key`、`fs_registry_value`、`fs_registry_search`（分步搜索，每步之间释放配置单元，新的搜索打断旧的），配置单元与同目录的
+  `.LOG1` / `.LOG2` 由 vendored notatin 打开并缓存在 `AppState::registry_session`；属性列表为 `fs_plist_preview`。两个会话槽都在卸载检材时清除。
 - 原类型预览：SQLite、Realm、二进制、GGUF、ZIP、CSV、Vim swap 等（后端解析）；KeePass KDBX 由 `fs_kdbx_header`（无需密钥的外部头部）、
   `fs_kdbx_open`（凭据为密码 / 宿主或同检材密钥文件 / 转换密钥，凭据错误为 `invalidInput`）和 `fs_kdbx_attachment`（≤1 MiB 附件字节）读取，
   解析在 vendored `kdbx-reader`，前端解密后只保留转换密钥用于后续读取；文档/办公/邮件/电子书/压缩包/CAD/3D/图表，

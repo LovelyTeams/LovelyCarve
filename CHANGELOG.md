@@ -9,6 +9,9 @@
 
 ### Added
 
+- Windows 事件日志（`.evtx`，或以 `ElfFile` 开头的改名文件）的原类型视图：列出全部事件，含从块的空闲空间恢复的旧记录；按关键字、事件 ID（事件查看器写法，如 `4624, 4688-4690, -4634`）、来源与级别筛选（安全审核事件归为审核成功 / 失败），按时间新旧排序，滚动时分页读取；选中事件查看事件数据、System 字段、所在块与偏移以及 XML。读取器为 vendored `evtx` 0.15.1，宿主为全部记录建立索引后在后端筛选。CLI `inspect` 识别事件日志并输出概况，记录与单条事件经 `rpc fs_evtx_records` / `fs_evtx_event` 读取。
+- Windows 注册表配置单元（以 `regf` 开头的 SYSTEM、SOFTWARE、NTUSER.DAT、Amcache.hve 等）的原类型视图：键树、值与值详情（文本、多字符串、数值、十六进制）；未正常关闭的配置单元自动回放同目录的 `.LOG1` / `.LOG2`；从空闲单元恢复的键与值单列，并按父键链还原已删除键原来的位置；全库搜索键名、值名与值数据（含二进制数据中的文本）。CLI `inspect` 识别配置单元，键、值与搜索经 `rpc fs_registry_key` / `fs_registry_value` / `fs_registry_search` 读取。
+- 属性列表（二进制 `bplist00`、XML 与 OpenStep）的原类型视图：键 / 类型 / 值树，可筛选、全部展开或折叠；展开数据中嵌套的二进制 plist，NSKeyedArchiver 归档可切换为解档后的对象图。CLI `inspect` 识别 plist。
 - 分析结果目录改为图标树：每次运行带插件图标，记录类型带各自的图标与右对齐的条数；插件为记录声明删除标记时，计数显示为红色已删除数 / 总数，表格与详情把已删除记录标红并加徽章；声明分组字段的记录类型可展开出按取值划分的子项（如短信的文件夹、日历的日历名、命令历史的用户），各带条数，选中后表格、筛选与导出只针对该子项（CLI `results rows` / `results facets --group`）。插件声明消息角色的记录类型新增「对话视图」：气泡头部是发送方与时间，本机发出的消息靠右，日期变化处有分隔。`linuxinfo` 为每种记录类型配了图标，并按用户、用户类型、来源或包管理器分组。
 - 插件 SDK 0.3：`Plugin::icon` 与 `RecordSchema::icon` / `#[record(icon = "icons/<名称>.svg")]` 把 SVG 图标编译进插件库，`RecordSchema` 新增 `messages`、`group`、`deleted` 展示角色（`MessageLayout`）。图标经 `plugin.hello` 报告并写入 `schema.json`，记录类型图标随结构保存，插件卸载后结果仍带图标；「设置 → 插件」、插件市场（已安装的插件）、安装确认、快速分析与文件分析任务都显示插件图标。
 - 磁盘镜像中使用 containerd 镜像存储的 Docker（Docker Engine 29 起新安装的默认方式，例如 WSL 发行版里装的 Docker）现在也会出现在「Docker 容器」下：程序只读解析 containerd overlayfs 快照器的元数据（`metadata.db`），从容器的可写层经 init 层找到镜像的每一层后合并，浏览、预览、搜索、索引与挂载与 overlay2 容器相同。

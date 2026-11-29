@@ -76,6 +76,12 @@
 
           <VimSwapViewer v-else-if="category === 'vimswap'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" :dark="dark" />
 
+          <EvtxViewer v-else-if="category === 'evtx'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" />
+
+          <RegistryViewer v-else-if="category === 'registry'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" :parent-id="node.parent_id" />
+
+          <PlistViewer v-else-if="category === 'plist'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" />
+
           <!-- 文档 / 办公 / 邮件 / 非 zip 压缩包 / CAD / 3D / 图表等「rich」类别统一交给
                Flyfish File Viewer（RichPreviewViewer），库内按扩展名分派渲染器。 -->
           <RichPreviewViewer v-else-if="category === 'rich'" :key="node.id" class="viewer-fill" :image-id="imageId" :node="node" />
@@ -241,6 +247,9 @@ const SqliteViewer = defineAsyncComponent(() => import('./viewers/SqliteViewer.v
 const RealmViewer = defineAsyncComponent(() => import('./viewers/RealmViewer.vue'));
 const KdbxViewer = defineAsyncComponent(() => import('./viewers/KdbxViewer.vue'));
 const VimSwapViewer = defineAsyncComponent(() => import('./viewers/VimSwapViewer.vue'));
+const EvtxViewer = defineAsyncComponent(() => import('./viewers/EvtxViewer.vue'));
+const RegistryViewer = defineAsyncComponent(() => import('./viewers/RegistryViewer.vue'));
+const PlistViewer = defineAsyncComponent(() => import('./viewers/PlistViewer.vue'));
 const ZipViewer = defineAsyncComponent(() => import('./viewers/ZipViewer.vue'));
 const RichPreviewViewer = defineAsyncComponent(() => import('./viewers/RichPreviewViewer.vue'));
 

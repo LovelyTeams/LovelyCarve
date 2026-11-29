@@ -91,6 +91,28 @@ describe('usePreviewCategory', () => {
     expect(resolve({ ext: 'swp', bytes: new TextEncoder().encode('b0VIM') }).category).toBe('code');
   });
 
+  it('opens event logs, registry hives and property lists by their signatures', () => {
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const evtx = encode('ElfFile\u0000\u0000\u0000');
+    const hive = new Uint8Array(64);
+    hive.set(encode('regf'));
+    const log = hive.slice();
+    log[28] = 2;
+    const bplist = encode('bplist00Ñ');
+    const xmlPlist = encode('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "x">\n<plist version="1.0"><dict/></plist>');
+    const xml = ident({ label: 'xml', mime_type: 'text/xml' });
+    expect(resolve({ ext: 'evtx' }).category).toBe('evtx');
+    expect(resolve({ ext: 'bin', bytes: evtx, typeIdent: ident({ label: 'unknown', is_text: false }) }).category).toBe('evtx');
+    expect(resolve({ ext: '', bytes: hive }).category).toBe('registry');
+    expect(resolve({ ext: 'dat', bytes: hive, typeIdent: ident({ is_text: false }) }).category).toBe('registry');
+    // A transaction log shares the signature but is not a hive.
+    expect(resolve({ ext: 'LOG1', bytes: log }).category).toBe('unsupported');
+    expect(resolve({ ext: '', bytes: bplist }).category).toBe('plist');
+    expect(resolve({ ext: 'plist' }).category).toBe('plist');
+    expect(resolve({ ext: 'xml', bytes: xmlPlist, typeIdent: xml }).category).toBe('plist');
+    expect(resolve({ ext: 'xml', bytes: encode('<?xml version="1.0"?><root/>'), typeIdent: xml }).category).toBe('structured');
+  });
+
   it('keeps directories out of file viewers even when content hints exist', () => {
     expect(resolve({ ext: 'sqlite', kind: 'dir', bytes: TEXT, typeIdent: ident({}) }).category).toBe('unsupported');
   });

@@ -690,6 +690,20 @@ reader uses the unmodified RustCrypto crates aes 0.8, twofish 0.7, chacha20 0.9,
 argon2 0.5, sha2 0.10 and hmac 0.12, quick-xml 0.42, flate2 and base64 0.22
 (MIT and/or Apache-2.0); versions are pinned in the Rust lockfiles.
 
+## Windows event log and registry readers
+
+`src-tauri/vendor/evtx` is evtx 0.15.1 by Omer Ben-Amram and contributors
+(<https://github.com/omerbenamram/EVTX>, commit
+`7653a95c81d23fb3f2bf111ccd7d8df377ddd693`), licensed under MIT OR
+Apache-2.0; both license texts are retained in that directory and its only
+local change, the manifest, is described in its `LOVELYCARVE.md`. The event
+logs and Windows renderings in `src-tauri/test_data/evtx` are copied unmodified
+from the same commit's `samples/mta` (MIT OR Apache-2.0); their sources and
+hashes are in that directory's README. Registry hives are read with notatin
+1.0.1 by Stroz Friedberg / LevelBlue (Apache-2.0, `src-tauri/vendor/notatin`,
+its local patch described in its `LOVELYCARVE.md`), and property lists with the
+unmodified plist 1.10 crate (MIT).
+
 ## Volume Shadow Copy reader
 
 `src-tauri/vendor/vsc` contains `vsc-core` 0.2.2 from

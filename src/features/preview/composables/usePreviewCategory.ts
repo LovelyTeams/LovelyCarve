@@ -5,12 +5,14 @@ import {
   AUDIO_EXT,
   CODE_EXT,
   CSV_EXT,
+  EVTX_EXT,
   EXECUTABLE_EXT,
   GGUF_EXT,
   IMAGE_EXT,
   KDBX_EXT,
   MD_EXT,
   PE_EXT,
+  PLIST_EXT,
   REALM_EXT,
   RICH_EXT,
   SQLITE_EXT,
@@ -106,6 +108,32 @@ function looksVimSwap(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && VIM_SWAP_MAGIC.every((value, index) => bytes[index] === value);
 }
 
+function startsWith(bytes: Uint8Array, magic: string, offset = 0): boolean {
+  if (bytes.length < offset + magic.length) return false;
+  for (let index = 0; index < magic.length; index += 1) {
+    if (bytes[offset + index] !== magic.charCodeAt(index)) return false;
+  }
+  return true;
+}
+
+/** A Windows XML event log: the file header starts with `ElfFile\0`. */
+function looksEvtx(bytes: Uint8Array): boolean {
+  return startsWith(bytes, 'ElfFile\u0000');
+}
+
+/** A primary registry hive: `regf` with file type 0 (its transaction logs share the signature). */
+function looksRegistry(bytes: Uint8Array): boolean {
+  return startsWith(bytes, 'regf') && bytes.length >= 32 &&
+    bytes[28] === 0 && bytes[29] === 0 && bytes[30] === 0 && bytes[31] === 0;
+}
+
+/** A property list: binary `bplist00`, or XML whose first kilobyte opens a `plist`. */
+function looksPlist(bytes: Uint8Array): boolean {
+  if (startsWith(bytes, 'bplist00')) return true;
+  const head = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 1024));
+  return /^﻿?\s*(<\?xml[^>]*>\s*)?(<!DOCTYPE\s+plist[^>]*>\s*)?<plist[\s>]/i.test(head);
+}
+
 function categoryFromExtAndBytes(nodeKind: string, ext: string, bytes: Uint8Array): PreviewCategory {
   if (nodeKind !== 'file') return 'unsupported';
   const normalizedExt = ext.toLowerCase();
@@ -116,6 +144,8 @@ function categoryFromExtAndBytes(nodeKind: string, ext: string, bytes: Uint8Arra
   if (PE_EXT.has(normalizedExt) || EXECUTABLE_EXT.has(normalizedExt) || AR_EXT.has(normalizedExt)) return 'binary';
   if (GGUF_EXT.has(normalizedExt)) return 'gguf';
   if (KDBX_EXT.has(normalizedExt)) return 'kdbx';
+  if (EVTX_EXT.has(normalizedExt)) return 'evtx';
+  if (PLIST_EXT.has(normalizedExt)) return 'plist';
   if (REALM_EXT.has(normalizedExt)) return 'realm';
   if (SQLITE_EXT.has(normalizedExt)) return 'sqlite';
   if (RICH_EXT.has(normalizedExt)) return 'rich';
@@ -143,6 +173,9 @@ function categoryFromExtAndBytes(nodeKind: string, ext: string, bytes: Uint8Arra
   if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x47 && bytes[2] === 0x55 && bytes[3] === 0x46) return 'gguf';
   if (looksKdbx(bytes)) return 'kdbx';
   if (looksVimSwap(bytes)) return 'vimswap';
+  if (looksEvtx(bytes)) return 'evtx';
+  if (looksRegistry(bytes)) return 'registry';
+  if (looksPlist(bytes)) return 'plist';
   if (looksRealm(bytes)) return 'realm';
   if (looksSqlite(bytes)) return 'sqlite';
   if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) return 'zip';
@@ -256,9 +289,14 @@ export function usePreviewCategory(options: UsePreviewCategoryOptions) {
   const category = computed<PreviewCategory>(() => {
     if (options.nodeKind() !== 'file') return 'unsupported';
     // Magika has no KeePass label and reads the encrypted payload as noise;
-    // the KDBX signature decides. A Vim swap file reads as text to it.
+    // the KDBX signature decides. A Vim swap file reads as text to it. Event
+    // logs, registry hives and property lists are decided by their signatures
+    // too (an XML plist would otherwise read as generic XML).
     if (looksKdbx(options.bytes())) return 'kdbx';
     if (looksVimSwap(options.bytes())) return 'vimswap';
+    if (looksEvtx(options.bytes())) return 'evtx';
+    if (looksRegistry(options.bytes())) return 'registry';
+    if (looksPlist(options.bytes())) return 'plist';
     const ident = identCategory.value;
     // 特例：扩展名已指明 rich（Flyfish 渲染）而 magika 只给出泛文本判定时让扩展名
     // 赢——否则 .eml/.rtf/.mbox 这类文本型扩展会被 text/plain 高置信度识别抢到

@@ -1,0 +1,838 @@
+use crate::err::{
+    ChunkError, DeserializationError, DeserializationResult, EvtxChunkResult, EvtxError,
+};
+
+use crate::evtx_record::{
+    EVTX_RECORD_HEADER_SIZE, EVTX_RECORD_MAGIC, EvtxRecord, EvtxRecordHeader,
+};
+use crate::utils::bytes;
+
+use log::{debug, info, trace};
+
+use crate::binxml::ir::{IrTemplateCache, build_record_content};
+use crate::string_cache::StringCache;
+use crate::{ParserSettings, checksum_ieee};
+
+use bumpalo::Bump;
+use std::sync::Arc;
+
+pub(crate) const EVTX_CHUNK_HEADER_SIZE: usize = 512;
+
+bitflags! {
+    #[derive(Debug)]
+    pub struct ChunkFlags: u32 {
+        const EMPTY = 0x0;
+        const DIRTY = 0x1;
+        const NO_CRC32 = 0x4;
+    }
+}
+
+#[derive(Debug)]
+pub struct EvtxChunkHeader {
+    pub first_event_record_number: u64,
+    pub last_event_record_number: u64,
+    pub first_event_record_id: u64,
+    pub last_event_record_id: u64,
+    pub header_size: u32,
+    pub last_event_record_data_offset: u32,
+    pub free_space_offset: u32,
+    pub events_checksum: u32,
+    pub header_chunk_checksum: u32,
+    pub flags: ChunkFlags,
+    // A list of buckets containing the offsets of all strings in the chunk.
+    // Each bucket contains an initial offset for a `BinXmlNameLink`, which in turn contains
+    // the offset for the next strings.
+    // Empty buckets are given the value 0.
+    //  ----------       ------------------
+    // |          |     |                  |
+    // |  offset  | --> |  BinXmlNameLink  | ---> 0
+    // |          |     |                  |
+    //  ----------       ------------------
+    strings_offsets: [u32; 64],
+    template_offsets: [u32; 32],
+}
+
+/// A struct which owns all the data associated with a chunk.
+/// See EvtxChunk for more.
+pub struct EvtxChunkData {
+    pub header: EvtxChunkHeader,
+    pub data: Vec<u8>,
+    /// The chunk's number in the file, which errors about its records name. The chunks that
+    /// [`EvtxParser`](crate::EvtxParser) reads have it; [`EvtxChunkData::new`] leaves it `None`.
+    pub number: Option<u64>,
+}
+
+impl EvtxChunkData {
+    /// Construct a new chunk from the given data.
+    /// Note that even when validate_checksum is set to false, the header magic is still checked.
+    pub fn new(data: Vec<u8>, validate_checksum: bool) -> EvtxChunkResult<Self> {
+        let header = EvtxChunkHeader::from_bytes(&data)?;
+
+        let chunk = EvtxChunkData {
+            header,
+            data,
+            number: None,
+        };
+        if validate_checksum && let Some(err) = chunk.checksum_error() {
+            return Err(err);
+        }
+
+        Ok(chunk)
+    }
+
+    /// Require that the settings live at least as long as &self.
+    pub fn parse(&mut self, settings: Arc<ParserSettings>) -> EvtxChunkResult<EvtxChunk<'_>> {
+        EvtxChunk::new_with_arena(
+            &self.data,
+            &self.header,
+            settings,
+            Bump::new(),
+            Default::default(),
+            self.number,
+        )
+    }
+
+    /// Computed CRC32 of the header (bytes 0..120 and 128..512).
+    fn header_crc(&self) -> u32 {
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&self.data[..120]);
+        hasher.update(&self.data[128..512]);
+        hasher.finalize()
+    }
+
+    pub fn validate_data_checksum(&self) -> bool {
+        self.header.flags.contains(ChunkFlags::NO_CRC32)
+            || self
+                .data
+                .get(EVTX_CHUNK_HEADER_SIZE..self.header.free_space_offset as usize)
+                .is_some_and(|data| self.header.events_checksum == checksum_ieee(data))
+    }
+
+    pub fn validate_header_checksum(&self) -> bool {
+        self.header.flags.contains(ChunkFlags::NO_CRC32)
+            || self.header.header_chunk_checksum == self.header_crc()
+    }
+
+    pub fn validate_checksum(&self) -> bool {
+        self.checksum_error().is_none()
+    }
+
+    /// The first check `validate_checksum` fails: the header's CRC32, then the records'.
+    fn checksum_error(&self) -> Option<ChunkError> {
+        if self.header.flags.contains(ChunkFlags::NO_CRC32) {
+            return None;
+        }
+        let (expected, found) = (self.header.header_chunk_checksum, self.header_crc());
+        if expected != found {
+            return Some(ChunkError::InvalidChunkHeaderChecksum { expected, found });
+        }
+        let offset = self.header.free_space_offset;
+        let Some(records) = self.data.get(EVTX_CHUNK_HEADER_SIZE..offset as usize) else {
+            return Some(ChunkError::InvalidFreeSpaceOffset { offset });
+        };
+        let (expected, found) = (self.header.events_checksum, checksum_ieee(records));
+        (expected != found).then_some(ChunkError::InvalidChunkChecksum { expected, found })
+    }
+}
+
+/// A struct which can hold references to chunk data (`EvtxChunkData`).
+/// All references are created together,
+/// and can be assume to live for the entire duration of the parsing phase.
+/// See more info about lifetimes in `IterChunkRecords`.
+#[derive(Debug)]
+pub struct EvtxChunk<'chunk> {
+    pub data: &'chunk [u8],
+    pub header: &'chunk EvtxChunkHeader,
+    pub(crate) string_cache: StringCache,
+    #[doc(hidden)]
+    pub arena: Bump,
+
+    pub(crate) settings: Arc<ParserSettings>,
+    /// Lazily-populated per-chunk program caches for `EvtxRecord::into_*`.
+    pub(crate) render_caches: std::cell::RefCell<crate::binxml::compiled::RenderCaches>,
+    /// What `EvtxRecord::into_*` may still spend on this pass over the chunk's records.
+    pub(crate) render_budget: crate::binxml::compiled::ChunkBudget,
+    /// Cross-chunk compiled-program store (per parser run; fresh per chunk
+    /// when constructed through the public standalone-chunk API).
+    pub(crate) program_store: std::sync::Arc<crate::binxml::compiled::ProgramStore>,
+    /// The chunk's number in the file, when the parser read it, for where errors are.
+    pub(crate) number: Option<u64>,
+}
+
+impl<'chunk> EvtxChunk<'chunk> {
+    /// Will fail if the data starts with an invalid evtx chunk header.
+    pub fn new(
+        data: &'chunk [u8],
+        header: &'chunk EvtxChunkHeader,
+        settings: Arc<ParserSettings>,
+    ) -> EvtxChunkResult<EvtxChunk<'chunk>> {
+        EvtxChunk::new_with_arena(
+            data,
+            header,
+            settings,
+            Bump::new(),
+            Default::default(),
+            None,
+        )
+    }
+
+    /// Will fail if the data starts with an invalid evtx chunk header.
+    ///
+    /// The provided arena is reset before use, so any previously allocated chunk-scoped
+    /// data is cleared while retaining the bump capacity.
+    pub(crate) fn new_with_arena(
+        data: &'chunk [u8],
+        header: &'chunk EvtxChunkHeader,
+        settings: Arc<ParserSettings>,
+        mut arena: Bump,
+        program_store: Arc<crate::binxml::compiled::ProgramStore>,
+        number: Option<u64>,
+    ) -> EvtxChunkResult<EvtxChunk<'chunk>> {
+        arena.reset();
+
+        info!("Initializing string cache");
+        let string_cache = StringCache::populate(data, &header.strings_offsets)
+            .map_err(|e| ChunkError::FailedToBuildStringCache { source: e })?;
+
+        Ok(EvtxChunk {
+            header,
+            data,
+            string_cache,
+            arena,
+            settings,
+            render_caches: Default::default(),
+            render_budget: Default::default(),
+            program_store,
+            number,
+        })
+    }
+
+    /// Iterate raw record windows (header walk only, no content build).
+    /// Used by the compiled-template render path.
+    pub(crate) fn iter_raw(&self) -> IterRawRecords<'_> {
+        IterRawRecords {
+            chunk: self,
+            walk: Some(EVTX_CHUNK_HEADER_SIZE as u64),
+            carve: 0..0,
+        }
+    }
+
+    /// Number of non-empty template-table buckets (cache size hint).
+    pub(crate) fn estimated_template_buckets(&self) -> usize {
+        self.header
+            .template_offsets
+            .iter()
+            .filter(|&&offset| offset > 0)
+            .count()
+    }
+
+    /// Return an iterator of records from the chunk.
+    /// See `IterChunkRecords` for a more detailed explanation regarding the lifetime scopes of the
+    /// resulting records.
+    pub fn iter(&mut self) -> IterChunkRecords<'_> {
+        // Each pass renders its records within a budget of its own.
+        self.render_budget = Default::default();
+        let estimated_template_buckets = self.estimated_template_buckets();
+        IterChunkRecords {
+            raw: self.iter_raw(),
+            ir_template_cache: IrTemplateCache::with_capacity(
+                estimated_template_buckets,
+                &self.arena,
+            ),
+        }
+    }
+}
+
+/// An iterator over a chunk, yielding records.
+/// This iterator can be created using the `iter` function on `EvtxChunk`.
+///
+/// The 'a lifetime is (as can be seen in `iter`), smaller than the `chunk lifetime.
+/// This is because we can only guarantee that the `EvtxRecord`s we are creating are valid for
+/// the duration of the `EvtxChunk` borrow (records reference chunk-scoped data and allocations).
+///
+/// In practice we have
+///
+/// | EvtxChunkData ---------------------------------------| Must live the longest, contain the actual data we refer to.
+///
+/// | EvtxChunk<'chunk>: ---------------------------- | Borrows `EvtxChunkData`.
+///     &'chunk EvtxChunkData, StringCache, Bump
+///
+/// | IterChunkRecords<'a: 'chunk>:  ----- | Borrows `EvtxChunk` for 'a, but will only yield `EvtxRecord<'a>`.
+///     &'a EvtxChunkData<'chunk>
+///
+/// The reason we only keep a single 'a lifetime (and not 'chunk as well) is because we don't
+/// care about the larger lifetime, and so it allows us to simplify the definition of the struct.
+pub struct IterChunkRecords<'a> {
+    raw: IterRawRecords<'a>,
+    /// Per-iterator template cache used during streaming tree construction.
+    ir_template_cache: IrTemplateCache<'a>,
+}
+
+impl<'a> Iterator for IterChunkRecords<'a> {
+    type Item = std::result::Result<EvtxRecord<'a>, EvtxError>;
+
+    fn next(&mut self) -> Option<<Self as Iterator>::Item> {
+        let chunk = self.raw.chunk;
+        loop {
+            let raw = match self.raw.next()? {
+                Ok(raw) => raw,
+                Err(err) => return Some(Err(err)),
+            };
+
+            let cache = &mut self.ir_template_cache;
+            let built = chunk
+                .render_budget
+                .build(|budget| build_record_content(raw.bytes, chunk, cache, budget));
+            let (content, nodes) = match built {
+                Ok(built) => built,
+                // Carved hits that don't parse are noise, not errors.
+                Err(err) if raw.recovered => {
+                    debug!("Skipping carved record {}: {err:?}", raw.event_record_id);
+                    self.raw.rescan_after(&raw);
+                    continue;
+                }
+                Err(err) => return Some(Err(EvtxError::record(raw.event_record_id, err))),
+            };
+
+            return Some(Ok(EvtxRecord {
+                chunk,
+                event_record_id: raw.event_record_id,
+                timestamp: raw.timestamp,
+                content,
+                nodes,
+                binxml_offset: raw.binxml_offset,
+                binxml_size: raw.bytes.len() as u32,
+                recovered: raw.recovered,
+            }));
+        }
+    }
+}
+
+/// One raw record: identifying header fields plus its BinXML byte window.
+pub(crate) struct RawRecord<'a> {
+    pub(crate) event_record_id: u64,
+    pub(crate) timestamp: crate::evtx_record::Timestamp,
+    pub(crate) binxml_offset: u64,
+    pub(crate) bytes: &'a [u8],
+    /// Carved from unallocated chunk space (see `ParserSettings::recover_records`).
+    pub(crate) recovered: bool,
+}
+
+/// Iterator over raw record windows. Created by [`EvtxChunk::iter_raw`].
+///
+/// It walks the chunk's live records one after another, from the chunk header to the free
+/// space (`free_space_offset`) or the last record (`last_event_record_id`). Past a record it
+/// can't read, it reports the error and resyncs on the next live record (see
+/// [`IterRawRecords::find_live_record`]). With `recover_records`, it also carves the stale
+/// records between and after them.
+pub(crate) struct IterRawRecords<'a> {
+    chunk: &'a EvtxChunk<'a>,
+    /// Where the next live record starts, or `None` past the live area.
+    walk: Option<u64>,
+    /// The span left to carve for stale records before walking on (`recover_records`).
+    carve: std::ops::Range<u64>,
+}
+
+impl<'a> Iterator for IterRawRecords<'a> {
+    type Item = std::result::Result<RawRecord<'a>, EvtxError>;
+
+    fn next(&mut self) -> Option<<Self as Iterator>::Item> {
+        loop {
+            if let Some(raw) = self.carve_record() {
+                return Some(Ok(raw));
+            }
+            let offset = self.walk?;
+            if offset >= self.live_end() {
+                self.skip_to(offset, None);
+                continue;
+            }
+            match self.record_at(offset, false) {
+                Ok((raw, end)) => {
+                    if raw.event_record_id == self.chunk.header.last_event_record_id {
+                        self.skip_to(end, None);
+                    } else {
+                        self.walk = Some(end);
+                    }
+                    return Some(Ok(raw));
+                }
+                Err(err) => {
+                    let next = self.find_live_record(offset + 1);
+                    self.skip_to(offset, next);
+                    // Zeroes where a record should start are where the free space really
+                    // starts when the header's `free_space_offset` is too large (issue
+                    // #197), unless live records follow them.
+                    if next.is_some() || !is_blank(&err) {
+                        return Some(Err(EvtxError::FailedToReadRecordAt {
+                            chunk: self.chunk.number,
+                            offset,
+                            source: Box::new(err),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A zeroed or truncated record header.
+fn is_blank(err: &EvtxError) -> bool {
+    matches!(
+        err,
+        EvtxError::DeserializationError(
+            DeserializationError::InvalidEvtxRecordHeaderMagic {
+                magic: [0, 0, 0, 0]
+            } | DeserializationError::Truncated { .. }
+        )
+    )
+}
+
+impl<'a> IterRawRecords<'a> {
+    /// End of the live area: the free space, or the chunk's end when it says more.
+    fn live_end(&self) -> u64 {
+        u64::from(self.chunk.header.free_space_offset).min(self.chunk.data.len() as u64)
+    }
+
+    /// Walk on from `next` (`None`: no more live records). With `recover_records`, carve
+    /// the stale records from `from` up to it, or to the chunk's end, first.
+    fn skip_to(&mut self, from: u64, next: Option<u64>) {
+        self.walk = next;
+        if self.chunk.settings.should_recover_records() {
+            self.carve = from..next.unwrap_or(self.chunk.data.len() as u64);
+        }
+    }
+
+    /// The offset of the next live record at or after `from`: a record magic whose header
+    /// and trailing size copy check out, whose record starts by the chunk's last record and
+    /// ends in the live area, and whose ID is in the chunk header's range. A chunk caught
+    /// while it was being reused (a volume shadow copy's, say) also holds records of the
+    /// log's other pass over it, whose IDs are outside that range.
+    fn find_live_record(&self, mut from: u64) -> Option<u64> {
+        let header = &self.chunk.header;
+        let ids = header.first_event_record_id..=header.last_event_record_id;
+        let live_end = self.live_end();
+        // Search up to the magic of a record at the last record's offset.
+        let search_end = live_end.min(u64::from(header.last_event_record_data_offset) + 4);
+        while let Some(pos) = self.find_magic(from, search_end) {
+            if let Ok((raw, end)) = self.record_at(pos, true)
+                && end <= live_end
+                && ids.contains(&raw.event_record_id)
+            {
+                return Some(pos);
+            }
+            from = pos + 1;
+        }
+        None
+    }
+
+    /// The next record magic in `[from, until)`.
+    fn find_magic(&self, from: u64, until: u64) -> Option<u64> {
+        let data = self.chunk.data;
+        let until = (until as usize).min(data.len());
+        let from = (from as usize).min(until);
+        memchr::memmem::find(&data[from..until], EVTX_RECORD_MAGIC).map(|hit| (from + hit) as u64)
+    }
+
+    /// Carve the next stale record that ends in the carve span, and move past it.
+    fn carve_record(&mut self) -> Option<RawRecord<'a>> {
+        if self.carve.is_empty() {
+            return None;
+        }
+        while let Some(pos) = self.find_magic(self.carve.start, self.carve.end) {
+            match self.record_at(pos, true) {
+                Ok((raw, end)) if end <= self.carve.end => {
+                    self.carve.start = end;
+                    return Some(raw);
+                }
+                _ => self.carve.start = pos + 1,
+            }
+        }
+        self.carve.start = self.carve.end;
+        None
+    }
+
+    /// Resume carving just after `raw`'s magic, for a hit that turned out to be noise
+    /// (real records may sit inside the span it claimed).
+    pub(crate) fn rescan_after(&mut self, raw: &RawRecord<'_>) {
+        self.carve.start = raw.binxml_offset - EVTX_RECORD_HEADER_SIZE as u64 + 1;
+    }
+
+    /// The record at `record_start` and the offset it ends at. A carved one must also end
+    /// with the copy of its size.
+    // Called once a record, and LLVM only just inlines it: a small change to the record header
+    // parse made it a call, ~24 instructions a record (0.2% of rendering security_big_sample).
+    #[inline(always)]
+    fn record_at(
+        &self,
+        record_start: u64,
+        carving: bool,
+    ) -> std::result::Result<(RawRecord<'a>, u64), EvtxError> {
+        let chunk = self.chunk;
+        let record_header = EvtxRecordHeader::from_bytes_at(chunk.data, record_start as usize)?;
+
+        trace!(
+            "Record id - {} header - {:?}",
+            record_header.event_record_id, record_header
+        );
+
+        let binxml_data_size = record_header.record_data_size()?;
+
+        trace!("Need to deserialize {} bytes of binxml", binxml_data_size);
+
+        let binxml_start = record_start + EVTX_RECORD_HEADER_SIZE as u64;
+        let binxml_end = binxml_start.saturating_add(binxml_data_size as u64);
+        if binxml_end > chunk.data.len() as u64 {
+            return Err(EvtxError::record(
+                record_header.event_record_id,
+                EvtxError::FailedToCreateRecordModel("record BinXML slice is out of bounds"),
+            ));
+        }
+
+        if carving
+            && bytes::read_u32_le(chunk.data, binxml_end as usize) != Some(record_header.data_size)
+        {
+            return Err(EvtxError::FailedToCreateRecordModel(
+                "carved record size copy mismatch",
+            ));
+        }
+
+        let raw = RawRecord {
+            event_record_id: record_header.event_record_id,
+            timestamp: record_header.timestamp,
+            binxml_offset: binxml_start,
+            bytes: &chunk.data[binxml_start as usize..binxml_end as usize],
+            recovered: carving,
+        };
+        Ok((raw, record_start + u64::from(record_header.data_size)))
+    }
+}
+
+impl EvtxChunkHeader {
+    pub fn from_bytes(data: &[u8]) -> DeserializationResult<EvtxChunkHeader> {
+        // We only parse the fixed header prefix; the rest of the chunk may be shorter in some
+        // corrupted cases, but the header itself must be present.
+        let _ = bytes::slice_r(data, 0, EVTX_CHUNK_HEADER_SIZE, "EVTX chunk header")?;
+
+        let magic = bytes::read_array_r::<8>(data, 0, "chunk header magic")?;
+
+        if &magic != b"ElfChnk\x00" {
+            return Err(DeserializationError::InvalidEvtxChunkMagic { magic });
+        }
+
+        let first_event_record_number =
+            bytes::read_u64_le_r(data, 8, "chunk.first_event_record_number")?;
+        let last_event_record_number =
+            bytes::read_u64_le_r(data, 16, "chunk.last_event_record_number")?;
+        let first_event_record_id = bytes::read_u64_le_r(data, 24, "chunk.first_event_record_id")?;
+        let last_event_record_id = bytes::read_u64_le_r(data, 32, "chunk.last_event_record_id")?;
+
+        let header_size = bytes::read_u32_le_r(data, 40, "chunk.header_size")?;
+        let last_event_record_data_offset =
+            bytes::read_u32_le_r(data, 44, "chunk.last_event_record_data_offset")?;
+        let free_space_offset = bytes::read_u32_le_r(data, 48, "chunk.free_space_offset")?;
+        let events_checksum = bytes::read_u32_le_r(data, 52, "chunk.events_checksum")?;
+
+        let raw_flags = bytes::read_u32_le_r(data, 120, "chunk.flags")?;
+        // Keep the bits evtx doesn't know, so that they show.
+        let flags = ChunkFlags::from_bits_retain(raw_flags);
+
+        let header_chunk_checksum = bytes::read_u32_le_r(data, 124, "chunk.header_chunk_checksum")?;
+
+        // Offsets arrays: fixed sizes (64 + 32 u32s).
+        let mut strings_offsets = [0_u32; 64];
+        for (i, offset) in strings_offsets.iter_mut().enumerate() {
+            *offset = bytes::read_u32_le_r(data, 128 + i * 4, "chunk.strings_offsets")?;
+        }
+        let mut template_offsets = [0_u32; 32];
+        for (i, offset) in template_offsets.iter_mut().enumerate() {
+            *offset = bytes::read_u32_le_r(data, 384 + i * 4, "chunk.template_offsets")?;
+        }
+
+        Ok(EvtxChunkHeader {
+            first_event_record_number,
+            last_event_record_number,
+            first_event_record_id,
+            last_event_record_id,
+            header_size,
+            last_event_record_data_offset,
+            free_space_offset,
+            events_checksum,
+            header_chunk_checksum,
+            flags,
+            template_offsets,
+            strings_offsets,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ensure_env_logger_initialized;
+    use crate::evtx_parser::EVTX_CHUNK_SIZE;
+    use crate::evtx_parser::EVTX_FILE_HEADER_SIZE;
+
+    #[test]
+    fn test_parses_evtx_chunk_header() {
+        ensure_env_logger_initialized();
+        let evtx_file = include_bytes!("../samples/security.evtx");
+        let chunk_header =
+            &evtx_file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_HEADER_SIZE];
+
+        let chunk_header = EvtxChunkHeader::from_bytes(chunk_header).unwrap();
+
+        let expected = EvtxChunkHeader {
+            first_event_record_number: 1,
+            last_event_record_number: 91,
+            first_event_record_id: 1,
+            last_event_record_id: 91,
+            header_size: 128,
+            last_event_record_data_offset: 64928,
+            free_space_offset: 65376,
+            events_checksum: 4_252_479_141,
+            header_chunk_checksum: 978_805_790,
+            flags: ChunkFlags::EMPTY,
+            strings_offsets: [0_u32; 64],
+            template_offsets: [0_u32; 32],
+        };
+
+        assert_eq!(
+            chunk_header.first_event_record_number,
+            expected.first_event_record_number
+        );
+        assert_eq!(
+            chunk_header.last_event_record_number,
+            expected.last_event_record_number
+        );
+        assert_eq!(
+            chunk_header.first_event_record_id,
+            expected.first_event_record_id
+        );
+        assert_eq!(
+            chunk_header.last_event_record_id,
+            expected.last_event_record_id
+        );
+        assert_eq!(chunk_header.header_size, expected.header_size);
+        assert_eq!(
+            chunk_header.last_event_record_data_offset,
+            expected.last_event_record_data_offset
+        );
+        assert_eq!(chunk_header.free_space_offset, expected.free_space_offset);
+        assert_eq!(chunk_header.events_checksum, expected.events_checksum);
+        assert_eq!(
+            chunk_header.header_chunk_checksum,
+            expected.header_chunk_checksum
+        );
+        assert_eq!(chunk_header.strings_offsets.len(), 64);
+        assert_eq!(chunk_header.template_offsets.len(), 32);
+    }
+
+    #[test]
+    fn test_validate_checksum() {
+        ensure_env_logger_initialized();
+        let evtx_file = include_bytes!("../samples/security.evtx");
+        let chunk_data =
+            evtx_file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_SIZE].to_vec();
+
+        let chunk = EvtxChunkData::new(chunk_data, false).unwrap();
+        assert!(chunk.validate_checksum());
+    }
+
+    #[test]
+    fn checksum_errors_say_which_check_failed() {
+        let file = include_bytes!("../samples/security.evtx");
+        let original = &file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_SIZE];
+        let stored =
+            |data: &[u8], at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let error = |data| {
+            EvtxChunkData::new(data, true)
+                .err()
+                .expect("a checksum error")
+        };
+        for offset in [0, 511, EVTX_CHUNK_SIZE as u32 + 1, u32::MAX] {
+            let mut data = original.to_vec();
+            data[48..52].copy_from_slice(&offset.to_le_bytes());
+            // The header's CRC32 covers the free space offset and is checked first.
+            let computed = EvtxChunkData::new(data.clone(), false)
+                .unwrap()
+                .header_crc();
+            let err = error(data.clone());
+            assert!(
+                matches!(err, ChunkError::InvalidChunkHeaderChecksum { expected, found }
+                    if expected == stored(&data, 124) && found == computed),
+                "{err:?}"
+            );
+
+            // With a valid header CRC32, the offset must fail without slicing the records.
+            data[124..128].copy_from_slice(&computed.to_le_bytes());
+            let err = error(data);
+            assert!(
+                matches!(err, ChunkError::InvalidFreeSpaceOffset { offset: found } if found == offset),
+                "{err:?}"
+            );
+        }
+
+        let mut data = original.to_vec();
+        data[EVTX_CHUNK_HEADER_SIZE] ^= 1;
+        let records = &data[EVTX_CHUNK_HEADER_SIZE..stored(&data, 48) as usize];
+        let (expected, found) = (stored(&data, 52), checksum_ieee(records));
+        let err = error(data.clone());
+        assert!(
+            matches!(err, ChunkError::InvalidChunkChecksum { expected: e, found: f }
+                if e == expected && f == found),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("chunk data CRC32 invalid (stored {expected:#010x}, computed {found:#010x})")
+        );
+    }
+
+    #[test]
+    fn unknown_chunk_flags_are_kept() {
+        let file = include_bytes!("../samples/security.evtx");
+        let mut header =
+            file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_HEADER_SIZE].to_vec();
+        header[120..124].copy_from_slice(&0x8001_u32.to_le_bytes());
+        let header = EvtxChunkHeader::from_bytes(&header).unwrap();
+        assert_eq!(header.flags.bits(), 0x8001);
+        assert!(header.flags.contains(ChunkFlags::DIRTY));
+    }
+
+    #[test]
+    fn test_iter_ends_cleanly_when_chunk_header_offsets_are_too_large() {
+        ensure_env_logger_initialized();
+
+        let evtx_file = include_bytes!("../samples/security.evtx");
+        let chunk_data =
+            evtx_file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_SIZE].to_vec();
+
+        // Parse once to get a baseline count.
+        let mut baseline = EvtxChunkData::new(chunk_data.clone(), false).unwrap();
+        let settings = Arc::new(ParserSettings::new());
+        let baseline_count = {
+            let mut chunk = baseline.parse(Arc::clone(&settings)).unwrap();
+            chunk
+                .iter()
+                .try_fold(0usize, |acc, record| record.map(|_| acc + 1))
+                .unwrap()
+        };
+
+        // Now simulate a broken chunk header like in issue #197: `last_event_record_id` and
+        // `free_space_offset` are larger than the actual number of records/data.
+        let mut corrupted = EvtxChunkData::new(chunk_data, false).unwrap();
+        corrupted.header.last_event_record_id =
+            corrupted.header.last_event_record_id.saturating_add(100);
+        corrupted.header.free_space_offset = EVTX_CHUNK_SIZE as u32;
+
+        let corrupted_count = {
+            let mut chunk = corrupted.parse(settings).unwrap();
+            chunk
+                .iter()
+                .try_fold(0usize, |acc, record| record.map(|_| acc + 1))
+                .unwrap()
+        };
+
+        assert_eq!(corrupted_count, baseline_count);
+    }
+
+    /// Chunk 0 of security.evtx (records 1 to 91), and the offset of each record by ID.
+    fn security_chunk() -> (Vec<u8>, Vec<usize>) {
+        let file = include_bytes!("../samples/security.evtx");
+        let data = file[EVTX_FILE_HEADER_SIZE..EVTX_FILE_HEADER_SIZE + EVTX_CHUNK_SIZE].to_vec();
+        let mut offsets = vec![0, EVTX_CHUNK_HEADER_SIZE];
+        for id in 1..91 {
+            let size = bytes::read_u32_le(&data, offsets[id] + 4).unwrap();
+            offsets.push(offsets[id] + size as usize);
+        }
+        (data, offsets)
+    }
+
+    /// The raw records of a chunk: `(ID, recovered)` for each, `None` for an error.
+    fn raw_records(data: Vec<u8>, recover: bool) -> Vec<Option<(u64, bool)>> {
+        let mut chunk_data = EvtxChunkData::new(data, false).unwrap();
+        let settings = Arc::new(ParserSettings::new().recover_records(recover));
+        let chunk = chunk_data.parse(settings).unwrap();
+        chunk
+            .iter_raw()
+            .map(|raw| raw.ok().map(|raw| (raw.event_record_id, raw.recovered)))
+            .collect()
+    }
+
+    fn live(ids: std::ops::RangeInclusive<u64>) -> impl Iterator<Item = Option<(u64, bool)>> {
+        ids.map(|id| Some((id, false)))
+    }
+
+    #[test]
+    fn walk_resyncs_past_a_corrupt_record() {
+        let (mut data, at) = security_chunk();
+        data[at[30]] = b'X';
+        let expected: Vec<_> = live(1..=29).chain([None]).chain(live(31..=91)).collect();
+        assert_eq!(raw_records(data.clone(), false), expected);
+        assert_eq!(raw_records(data, true), expected);
+    }
+
+    #[test]
+    fn walk_resyncs_past_zeroed_records() {
+        let (mut data, at) = security_chunk();
+        data[at[30]..at[41]].fill(0);
+        let expected: Vec<_> = live(1..=29).chain([None]).chain(live(41..=91)).collect();
+        assert_eq!(raw_records(data.clone(), false), expected);
+        assert_eq!(raw_records(data, true), expected);
+    }
+
+    #[test]
+    fn walk_resyncs_on_records_in_the_chunk_header_range_only() {
+        // Record 31 now has an ID from another pass of the log over the chunk.
+        let (mut data, at) = security_chunk();
+        data[at[30]] = b'X';
+        data[at[31] + 8..at[31] + 16].copy_from_slice(&1000_u64.to_le_bytes());
+        let before = || live(1..=29).chain([None]);
+        assert_eq!(
+            raw_records(data.clone(), false),
+            before().chain(live(32..=91)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            raw_records(data, true),
+            before()
+                .chain([Some((1000, true))])
+                .chain(live(32..=91))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn walk_resyncs_on_records_up_to_the_last_records_offset_only() {
+        // The chunk header puts its last record at record 35's offset.
+        let (mut data, at) = security_chunk();
+        data[44..48].copy_from_slice(&(at[35] as u32).to_le_bytes());
+        data[at[36]] = b'X';
+        let before = || live(1..=35).chain([None]);
+        assert_eq!(
+            raw_records(data.clone(), false),
+            before().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            raw_records(data, true),
+            before()
+                .chain((37..=91).map(|id| Some((id, true))))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn walk_follows_record_sizes_whatever_the_ids() {
+        // Only the resync checks IDs: record 40, which record 39 leads to, stays live with an
+        // ID from another pass of the log over the chunk, as in libevtx.
+        let (mut data, at) = security_chunk();
+        data[at[30]] = b'X';
+        data[at[40] + 8..at[40] + 16].copy_from_slice(&1000_u64.to_le_bytes());
+        let expected: Vec<_> = live(1..=29)
+            .chain([None])
+            .chain(live(31..=39))
+            .chain([Some((1000, false))])
+            .chain(live(41..=91))
+            .collect();
+        assert_eq!(raw_records(data.clone(), false), expected);
+        assert_eq!(raw_records(data, true), expected);
+    }
+}

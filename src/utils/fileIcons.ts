@@ -154,6 +154,7 @@ export const EXTRA_SUFFIXES_BY_ICON_KEY: Associations = [
   ['document', ['text']],
   ['json', ['json5']],
   ['lock', ['kdbx', 'kdb', 'keyx']],
+  ['log', ['evtx', 'evt']],
   ['kotlin', ['kts']],
   ['python', ['pyi']],
   ['settings', ['cfg', 'env', 'properties']],

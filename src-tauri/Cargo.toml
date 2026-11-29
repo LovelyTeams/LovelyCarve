@@ -79,8 +79,8 @@ aes = "0.9.3"
 # 逻辑搜索（文件方式）关键词匹配：多模式 Aho-Corasick，Standard 模式报告全部
 # 命中（含重叠），逐编码（ASCII/UTF-8/UTF-16LE/UTF-16BE/GBK）各建一台自动机。
 aho-corasick = "1.1.5"
-amiga-rdb = { path = "vendor/amiga-rdb" }
 aix-jfs-reader = { path = "vendor/aix-jfs-reader" }
+amiga-rdb = { path = "vendor/amiga-rdb" }
 amiga-reader = { path = "vendor/amiga-reader" }
 anyhow = "1.0.104"
 apfs = { path = "vendor/apfs" }
@@ -118,6 +118,8 @@ dirs = "7.0.0"
 # 配合 chardetng 把检测出的编码解码为 UTF-8（WHATWG 标准实现，BOM 识别 + 替换字符
 # 反馈）。chardetng 已传递依赖它，这里显式声明供 core::text_decode 直接使用。
 encoding_rs = "0.8.42"
+# Windows 事件日志（EVTX）原类型视图；vendored 清单去掉了 serde_json 的 preserve_order，见 vendor/evtx/LOVELYCARVE.md。
+evtx = { path = "vendor/evtx" }
 ewf = { path = "vendor/ewf", default-features = false }
 exfat = { path = "vendor/exfat", default-features = false, features = ["std"] }
 ext4-view = { path = "vendor/ext4-view", default-features = false, features = ["std"] }
@@ -266,8 +268,8 @@ vhd = { package = "vhd-core", path = "vendor/vhd" }
 vhdx = { package = "vhdx-core", path = "vendor/vhdx" }
 vmdk = { package = "vmdk-core", path = "vendor/vmdk", features = ["full-encoding", "trace"] }
 vmfs-reader = { path = "vendor/vmfs-reader" }
-vxfs-reader = { path = "vendor/vxfs-reader" }
 vsc = { package = "vsc-core", path = "vendor/vsc" }
+vxfs-reader = { path = "vendor/vxfs-reader" }
 xdvdfs-reader = { path = "vendor/xdvdfs-reader" }
 xfs-fuse = { path = "vendor/xfs-fuse" }
 yaffs2-reader = { path = "vendor/yaffs2-reader" }
@@ -352,6 +354,15 @@ opt-level = 3
 [profile.dev.package.kdbx-reader]
 opt-level = 3
 [profile.dev.package.chacha20]
+opt-level = 3
+
+# The native view indexes every record of an event log and searches every key
+# and value of a registry hive.
+[profile.dev.package.evtx]
+opt-level = 3
+[profile.dev.package.utf16-simd]
+opt-level = 3
+[profile.dev.package.notatin]
 opt-level = 3
 
 # Reopening logical phone evidence can inflate tens of GiB before showing the
@@ -515,6 +526,14 @@ opt-level = 3
 
 # UDF validates descriptor and directory CRCs while traversing metadata.
 [profile.release.package.lamfold-udf]
+opt-level = 3
+
+# Event-log indexing renders every record; registry search reads every cell.
+[profile.release.package.evtx]
+opt-level = 3
+[profile.release.package.utf16-simd]
+opt-level = 3
+[profile.release.package.notatin]
 opt-level = 3
 
 # Performance-oriented comparison profile for parser, decompression, hash,

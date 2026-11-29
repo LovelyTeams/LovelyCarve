@@ -82,6 +82,9 @@ LovelyCarve 用纯 Rust 读取镜像容器、分区表、文件系统和加密�
 | 小米备份 | [MIUI_BAK.md](MIUI_BAK.md) | ZIP / 目录内 `.bak` 自动展开；Android Backup 头、TAR 与压缩流 |
 | iOS 备份 | [IOS_BACKUPS.md](../IOS_BACKUPS.md) | 本地备份浏览、加密备份解锁与异常检查 |
 | KeePass KDBX | [KDBX.md](KDBX.md) | pykeepass 读取部分的 Rust 改写；KDBX 3 / 4、AES / Twofish / ChaCha20、AES-KDF / Argon2、密钥文件与转换密钥、头部与数据块校验、原类型视图 |
+| Windows 事件日志 | [EVTX.md](EVTX.md) | vendored evtx；活动与未分配空间中恢复的记录、System 字段索引、级别 / 事件 ID / 来源 / 关键字筛选、事件数据与 XML、原类型视图 |
+| Windows 注册表 | [REGISTRY.md](REGISTRY.md) | vendored notatin；键树与值、`.LOG1` / `.LOG2` 回放、空闲单元中恢复的键与值及其原位置、全库搜索、原类型视图 |
+| 属性列表 | [PLIST.md](PLIST.md) | 二进制、XML 与 OpenStep plist；嵌套二进制 plist、NSKeyedArchiver 解档、原类型视图 |
 
 其余格式（VDI、DMG、AD1 等镜像容器）的实现位置见 [架构说明的镜像与证据源](../ARCHITECTURE.md#镜像与证据源)，上游版本、本地补丁与测试样本记录在各 vendor 目录的 `LOVELYCARVE.md` / `ORIGIN.md` 中。命令行下的检材登记、解锁和导出示例见 [CLI 手册](../CLI.md)。
 

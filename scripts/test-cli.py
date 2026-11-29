@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import queue
 import signal
 import sqlite3
@@ -39,6 +40,47 @@ CONTENT = b"hello forensic world\npassword test\n"
 
 def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def registry_hive():
+    """A one-bin registry hive: ROOT\\Software with a REG_SZ value, and a key
+    deleted from Software whose free cell still names it as the parent."""
+    written = 133_587_666_123_456_789  # 2024-04-28T08:30:12.3456789Z
+    hbin = bytearray(b"hbin" + bytes(28))
+    struct.pack_into("<I", hbin, 8, 4096)
+
+    def cell(body, free=False):
+        offset, size = len(hbin), (len(body) + 11) // 8 * 8
+        hbin.extend(struct.pack("<i", size if free else -size) + body + bytes(size - 4 - len(body)))
+        return offset
+
+    def key(name, flags, parent, free=False):
+        body = bytearray(76)
+        struct.pack_into("<2sHQ4xI", body, 0, b"nk", flags | 0x0020, written, parent)
+        for field in (28, 32, 40, 44, 48):
+            struct.pack_into("<I", body, field, 0xFFFF_FFFF)
+        struct.pack_into("<H", body, 72, len(name))
+        return cell(bytes(body) + name.encode(), free)
+
+    root = key("ROOT", 0x0004 | 0x0008, 0)
+    software = key("Software", 0, root)
+    data = "C:\\Tools\\nc.exe\0".encode("utf-16-le")
+    path = cell(struct.pack("<2sHIIIHH", b"vk", 4, len(data), cell(data), 1, 1, 0) + b"Path")
+    # Cell offsets are relative to the bin; the counts and lists sit 20 / 28
+    # (subkeys) and 36 / 40 (values) bytes into the key's body.
+    struct.pack_into("<I4xI", hbin, root + 24, 1, cell(b"lf" + struct.pack("<HI4s", 1, software, b"Soft")))
+    struct.pack_into("<II", hbin, software + 40, 1, cell(struct.pack("<I", path)))
+    key("Evil", 0, software, free=True)
+    hbin.extend(struct.pack("<i", 4096 - len(hbin)) + bytes(4092 - len(hbin)))
+    base = bytearray(4096)
+    struct.pack_into("<4sIIQ7I", base, 0, b"regf", 1, 1, written, 1, 5, 0, 1, 0x20, 4096, 1)
+    name = "\\??\\C:\\Users\\alice\\NTUSER.DAT".encode("utf-16-le")
+    base[48:48 + len(name)] = name
+    checksum = 0
+    for (word,) in struct.iter_unpack("<I", bytes(base[:508])):
+        checksum ^= word
+    struct.pack_into("<I", base, 508, {0: 1, 0xFFFF_FFFF: 0xFFFF_FFFE}.get(checksum, checksum))
+    return bytes(base + hbin)
 
 
 def documents(text):
@@ -439,6 +481,38 @@ def test_analysis(cli, root):
     wrong = cli.run("--json", "--image", vault, "inspect", address, "--password", f"@{password}", expected=1)
     assert json.loads(wrong.stderr)["error"]["code"] == "invalidInput", wrong.stderr
 
+    # Windows event logs, registry hives and property lists are recognized by
+    # their signatures; rpc reads single events and keys by node ID.
+    evtx = Path(__file__).resolve().parents[1] / "src-tauri" / "test_data" / "evtx" / "custom.evtx"
+    windows = root / "windows"
+    windows.mkdir()
+    (windows / "operational.bin").write_bytes(evtx.read_bytes())
+    (windows / "NTUSER.DAT").write_bytes(registry_hive())
+    (windows / "settings").write_bytes(plistlib.dumps({"Name": "Alice", "Launches": 3}, fmt=plistlib.FMT_BINARY))
+    log = cli.json("--image", windows, "inspect", "/windows/folder:/operational.bin")
+    assert (log["format"], log["records"], log["channels"]) == ("evtx", 137, ["MtaTest-Provider/Operational"]), log
+    evtx_node = {"imageId": "windows", "nodeId": path_id("folder:", "operational.bin")}
+    page = cli.json("--image", windows, "rpc", "fs_evtx_records", "--body",
+                    json.dumps({**evtx_node, "query": {"text": "HOST-001"}, "offset": 0, "limit": 10}))
+    assert (page["total"], page["rows"][0]["recordId"], page["rows"][0]["summary"]) == (1, 1, "Target=host-001, Port=1001"), page
+    event = cli.json("--image", windows, "rpc", "fs_evtx_event", "--body",
+                     json.dumps({**evtx_node, "index": page["rows"][0]["index"]}))
+    assert event["recordId"] == 1 and {"name": "Target", "value": "host-001"} in event["data"], event
+    refused = cli.run("--json", "--image", windows, "rpc", "fs_evtx_records", "--body",
+                      json.dumps({**evtx_node, "query": {"eventIds": "1-"}, "offset": 0, "limit": 10}), expected=1)
+    assert json.loads(refused.stderr)["error"]["code"] == "invalidInput", refused.stderr
+    hive = cli.json("--image", windows, "inspect", "/windows/folder:/NTUSER.DAT")
+    assert (hive["format"], hive["rootName"], hive["checksumOk"], hive["dirty"]) == ("registry", "ROOT", True, False), hive
+    assert [key["name"] for key in hive["root"]["subkeys"]] == ["Software"], hive["root"]
+    assert [(key["name"], key["location"]) for key in hive["deletedKeys"]] == [("Evil", "Software")], hive["deletedKeys"]
+    software = cli.json("--image", windows, "rpc", "fs_registry_key", "--body", json.dumps({
+        "imageId": "windows", "nodeId": path_id("folder:", "NTUSER.DAT"), "address": {"kind": "key", "path": "Software"}}))
+    assert [(value["name"], value["typeName"], value["data"]) for value in software["values"]] == [
+        ("Path", "REG_SZ", "C:\\Tools\\nc.exe")], software
+    plist = cli.json("--image", windows, "inspect", "/windows/folder:/settings")
+    assert (plist["format"], plist["encoding"]) == ("plist", "binary"), plist
+    assert {child["key"]: child["value"] for child in plist["root"]["children"]} == {"Name": "Alice", "Launches": "3"}, plist
+
     # BCP packages, as a ZIP and as a directory, publish once and reuse the run.
     bcp_directory = root / "bcp export"
     bcp_directory.mkdir()
@@ -512,7 +586,8 @@ def test_analysis(cli, root):
         assert json.loads(malformed.stderr)["error"]["code"] == "usage", malformed.stderr
     missing = cli.run("--json", "-C", case, "results", "show", "no-such-record", "--evidence", "bcp-zip", expected=1)
     assert json.loads(missing.stderr)["error"]["code"] == "notFound", missing.stderr
-    print("CLI analysis tests passed: SQLite WAL by path and node ID, read-only queries, ISO members, KeePass KDBX, BCP import, results and column filters")
+    print("CLI analysis tests passed: SQLite WAL by path and node ID, read-only queries, ISO members, KeePass KDBX, "
+          "event logs, registry hives, property lists, BCP import, results and column filters")
 
 
 def test_carving(cli, root):
