@@ -14,6 +14,7 @@ pub(crate) mod load_reader;
 pub mod mi_bak;
 pub mod optical_disc;
 pub mod pmfx;
+pub(in crate::core::evidence) mod reader_pool;
 pub mod sevenz_image;
 pub mod tar_image;
 pub mod vhd_image;

@@ -31,6 +31,7 @@ use crate::core::evidence::readers::docker_image::DockerImage;
 use crate::core::evidence::readers::ewf_image::{EwfAcquiryInfo, EwfHandle};
 use crate::core::evidence::readers::folder_image::FolderImage;
 use crate::core::evidence::readers::pmfx::{self, PmfxImage};
+use crate::core::evidence::readers::reader_pool::ReaderPool;
 use crate::core::evidence::readers::sevenz_image::SevenzImage;
 use crate::core::evidence::readers::tar_image::TarImage;
 use crate::core::evidence::readers::vhd_image::VhdHandle;
@@ -167,6 +168,12 @@ impl SourceFileSnapshot {
             modified_unix_ms: metadata.modified().ok().and_then(unix_ms),
             created_unix_ms: metadata.created().ok().and_then(unix_ms),
         }
+    }
+
+    /// Whether the file still has this length and these timestamps.
+    pub(super) fn is_current(&self) -> bool {
+        std::fs::metadata(&self.path)
+            .is_ok_and(|metadata| Self::from_metadata(&self.path, &metadata) == *self)
     }
 }
 

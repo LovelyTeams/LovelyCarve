@@ -139,13 +139,13 @@ impl ImageSource {
                 let reader = VmdkHandle::open_nested(&descriptor)?;
                 return Ok(Self::Vmdk {
                     size_bytes: reader.media_size(),
-                    reader: FairMutex::new(reader),
+                    reader: ReaderPool::single(reader),
                 });
             }
             let reader = VmdkHandle::open_nested(container)?;
             return Ok(Self::Vmdk {
                 size_bytes: reader.media_size(),
-                reader: FairMutex::new(reader),
+                reader: ReaderPool::single(reader),
             });
         }
 
@@ -159,10 +159,11 @@ impl ImageSource {
                     VhdHandle::open_vhd_nested(Arc::clone(file))?,
                 )
             };
+            // Read through the parent's filesystem: one instance, no reopen.
             return Ok(Self::VhdFamily {
                 size_bytes: reader.media_size(),
                 sector_size: reader.bytes_per_sector(),
-                reader: FairMutex::new(reader),
+                reader: ReaderPool::single(reader),
                 format,
             });
         }

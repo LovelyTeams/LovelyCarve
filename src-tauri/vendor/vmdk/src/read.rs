@@ -221,33 +221,63 @@ impl<R: Read + Seek> VmdkReader<R> {
         data_size: u32,
         offset_in_grain: u64,
     ) -> io::Result<usize> {
-        use flate2::read::ZlibDecoder;
-
-        let grain_size_bytes = self.sparse_grain_size_bytes();
+        let grain_len = usize::try_from(self.sparse_grain_size_bytes()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "grain size exceeds the address space",
+            )
+        })?;
         let mut compressed = vec![0u8; data_size as usize];
         self.read_exact_at(data_offset, &mut compressed)?;
 
-        // Bound the decode to one grain (+1 sentinel byte). A legitimate grain
-        // decompresses to exactly grain_size_bytes; anything larger is a crafted
-        // decompression bomb and is refused before the expansion is materialised.
-        let mut decoder = ZlibDecoder::new(compressed.as_slice()).take(grain_size_bytes + 1);
-        let mut grain_data = Vec::new();
-        decoder.read_to_end(&mut grain_data)?;
-        if grain_data.len() as u64 > grain_size_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "compressed grain decompresses beyond its grain size (possible decompression bomb)",
-            ));
+        // A read of the whole grain decodes straight into the caller's buffer.
+        if offset_in_grain == 0 && buf.len() == grain_len {
+            return inflate_grain(&compressed, buf);
         }
+        let mut grain_data = vec![0u8; grain_len];
+        let decoded = inflate_grain(&compressed, &mut grain_data)?;
 
         let start = offset_in_grain as usize;
-        let end = (start + buf.len()).min(grain_data.len());
+        let end = (start + buf.len()).min(decoded);
         let n = end.saturating_sub(start);
         if n > 0 {
             buf[..n].copy_from_slice(&grain_data[start..end]);
         }
         Ok(n)
     }
+}
+
+/// Inflate one grain's zlib stream into `grain` (exactly one grain long) with a
+/// single `Finish` call, returning the decoded length. Bounded to one grain: a
+/// legitimate grain decompresses to at most `grain.len()` bytes, so one more
+/// byte of output marks a crafted decompression bomb, refused before the
+/// expansion is materialised. A stream that ends early decodes short, as when
+/// it was read to its end.
+fn inflate_grain(compressed: &[u8], grain: &mut [u8]) -> io::Result<usize> {
+    use flate2::{Decompress, FlushDecompress, Status};
+
+    let corrupt =
+        |error: flate2::DecompressError| io::Error::new(io::ErrorKind::InvalidInput, error);
+    let mut inflater = Decompress::new(true);
+    let status = inflater
+        .decompress(compressed, grain, FlushDecompress::Finish)
+        .map_err(corrupt)?;
+    let decoded = inflater.total_out() as usize;
+    if status == Status::StreamEnd || decoded < grain.len() {
+        return Ok(decoded);
+    }
+    let consumed = (inflater.total_in() as usize).min(compressed.len());
+    let mut probe = [0u8; 1];
+    inflater
+        .decompress(&compressed[consumed..], &mut probe, FlushDecompress::Finish)
+        .map_err(corrupt)?;
+    if inflater.total_out() as usize > decoded {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "compressed grain decompresses beyond its grain size (possible decompression bomb)",
+        ));
+    }
+    Ok(decoded)
 }
 
 impl<R: Read + Seek> Read for VmdkReader<R> {

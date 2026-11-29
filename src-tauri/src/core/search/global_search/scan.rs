@@ -9,8 +9,8 @@ pub(super) fn recover_poison<T>(result: std::sync::LockResult<T>) -> T {
     result.unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 封装镜像的 worker 各自重开一份句柄：VMDK / VHD(X) / PMFX 的读取器串行在
-/// 一把锁后；EWF 可以并发读，但各自的块缓存免得所有 worker 争用同一把缓存锁。
+/// 封装镜像（EWF / VMDK / VHD(X) / PMFX）的 worker 各自重开一份句柄：这些读取器
+/// 已能并发读，但各自的块缓存与解码缓存免得所有 worker 争用同一把缓存锁。
 /// 其余来源共享同一 `EvidenceSession`。
 pub(super) fn worker_reopen_path(image: &EvidenceSession) -> Option<&Path> {
     matches!(

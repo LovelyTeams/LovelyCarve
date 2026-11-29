@@ -156,7 +156,7 @@ impl DiskImage {
                 reader,
                 format: ImageFormat::Vhdx,
                 ..
-            } => reader.lock().file_snapshots().to_vec(),
+            } => reader.peek(|reader| reader.file_snapshots().to_vec()),
             ImageSource::Raw { .. }
             | ImageSource::Qcow2 { .. }
             | ImageSource::Vdi { .. }
@@ -216,17 +216,7 @@ impl DiskImage {
                     created_unix_ms: snapshot.created_unix_ms,
                 })
                 .collect(),
-            ImageSource::Vmdk { reader, .. } => reader
-                .lock()
-                .file_snapshots()
-                .iter()
-                .map(|snapshot| SourceFileSnapshot {
-                    path: snapshot.path.clone(),
-                    len: snapshot.len,
-                    modified_unix_ms: snapshot.modified_unix_ms,
-                    created_unix_ms: snapshot.created_unix_ms,
-                })
-                .collect(),
+            ImageSource::Vmdk { reader, .. } => reader.peek(vmdk_source_snapshots),
             ImageSource::Ad1 { image } => image
                 .segment_files()
                 .iter()

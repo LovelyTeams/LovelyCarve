@@ -10,12 +10,13 @@ impl DiskImage {
         self.source.len() == 0
     }
 
-    /// Handle for one of several threads reading this image at once. The
-    /// VMDK / VHD(X) / PMFX decoders serialize every read behind one lock.
-    /// EWF reads run concurrently; a parallel scan still reopens it so each
-    /// worker keeps private block and chunk caches instead of sharing one
-    /// cache lock. Those callers get a privately reopened handle; every other
-    /// source is shared. A failed reopen falls back to sharing (same bytes).
+    /// Handle for one of several threads reading this image at once. EWF,
+    /// VMDK, VHD(X) and PMFX reads already run concurrently (EWF through
+    /// `&self`, the others on pooled reader instances), but a parallel scan
+    /// still reopens them so each worker keeps private block and decoder
+    /// caches instead of sharing one cache lock. Those callers get a privately
+    /// reopened handle; every other source is shared. A failed reopen falls
+    /// back to sharing (same bytes).
     pub fn concurrent_reader(self: &Arc<Self>) -> Arc<DiskImage> {
         let serialized = matches!(
             self.source,

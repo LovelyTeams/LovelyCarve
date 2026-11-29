@@ -311,12 +311,14 @@ impl ImageSource {
         }
 
         if should_open_as_pmfx(path)? {
+            let sources = vec![source_file_snapshot(path)?];
             let reader = PmfxImage::open(path)
                 .with_context(|| format!("failed to open PMFX image: {}", path.display()))?;
+            let reopen_path = path.to_path_buf();
             return Ok(Self::Pmfx {
                 size_bytes: reader.media_size(),
                 sector_size: reader.sector_size(),
-                reader: FairMutex::new(reader),
+                reader: reopening_pool(reader, sources, move || PmfxImage::open(&reopen_path)),
             });
         }
 
@@ -360,9 +362,12 @@ impl ImageSource {
 
             match VmdkHandle::open(&vmdk_path) {
                 Ok(reader) => {
+                    let sources = vmdk_source_snapshots(&reader);
                     return Ok(Self::Vmdk {
                         size_bytes: reader.media_size(),
-                        reader: FairMutex::new(reader),
+                        reader: reopening_pool(reader, sources, move || {
+                            VmdkHandle::open(&vmdk_path)
+                        }),
                     });
                 }
                 Err(err) => {
@@ -377,15 +382,25 @@ impl ImageSource {
             || is_vhdx
             || has_vhd_signature(path)?
         {
-            let (format, reader) = if is_vhdx {
-                (ImageFormat::Vhdx, VhdHandle::open_vhdx(path)?)
+            let (format, reader, sources) = if is_vhdx {
+                let reader = VhdHandle::open_vhdx(path)?;
+                let sources = reader.file_snapshots().to_vec();
+                (ImageFormat::Vhdx, reader, sources)
             } else {
-                (ImageFormat::Vhd, VhdHandle::open_vhd(path)?)
+                let sources = vec![source_file_snapshot(path)?];
+                (ImageFormat::Vhd, VhdHandle::open_vhd(path)?, sources)
             };
+            let reopen_path = path.to_path_buf();
             return Ok(Self::VhdFamily {
                 size_bytes: reader.media_size(),
                 sector_size: reader.bytes_per_sector(),
-                reader: FairMutex::new(reader),
+                reader: reopening_pool(reader, sources, move || {
+                    if is_vhdx {
+                        VhdHandle::open_vhdx(&reopen_path)
+                    } else {
+                        VhdHandle::open_vhd(&reopen_path)
+                    }
+                }),
                 format,
             });
         }

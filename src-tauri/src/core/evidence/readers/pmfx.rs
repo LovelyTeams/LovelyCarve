@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context};
 use binrw::{BinRead, BinReaderExt};
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::core::common::error::Failure;
 
@@ -211,25 +211,22 @@ impl PmfxImage {
             return Ok(vec![0; final_size]);
         }
 
-        let payload = self.read_physical_payload(entry)?;
+        let mut payload = self.read_physical_payload(entry)?;
         if !self.header.compressed() || u64::from(entry.stored_size) == self.header.block_size {
             if payload.len() < final_size {
                 anyhow::bail!("short PMFX raw block {block_index}");
             }
-            return Ok(payload[..final_size].to_vec());
+            payload.truncate(final_size);
+            return Ok(payload);
         }
 
-        let mut decoder = ZlibDecoder::new(payload.as_slice());
         let block_size = block_size_usize(self.header.block_size)?;
-        let mut decoded = Vec::with_capacity(block_size);
-        decoder
-            .read_to_end(&mut decoded)
+        let mut decoded = vec![0u8; block_size];
+        let decoded_len = inflate_into(&payload, &mut decoded)
             .with_context(|| format!("zlib decompress PMFX block {block_index}"))?;
-        if decoded.len() != block_size {
+        if decoded_len != block_size {
             anyhow::bail!(
-                "bad PMFX zlib output for block {block_index}: {} != {}",
-                decoded.len(),
-                block_size
+                "bad PMFX zlib output for block {block_index}: {decoded_len} != {block_size}"
             );
         }
         decoded.truncate(final_size);
@@ -484,6 +481,26 @@ fn read_l1(file: &mut File, header: &PmfxHeader) -> anyhow::Result<Vec<u64>> {
     Ok(l1)
 }
 
+/// Inflate one zlib stream into `output` with a single `Finish` call: no
+/// buffered reader, window copy or growing vector. Returns the decoded length,
+/// or `output.len() + 1` when the stream holds more than `output`.
+fn inflate_into(stored: &[u8], output: &mut [u8]) -> Result<usize, flate2::DecompressError> {
+    let mut inflater = Decompress::new(true);
+    let status = inflater.decompress(stored, output, FlushDecompress::Finish)?;
+    let decoded = inflater.total_out() as usize;
+    if status == Status::StreamEnd || decoded < output.len() {
+        return Ok(decoded);
+    }
+    let consumed = (inflater.total_in() as usize).min(stored.len());
+    let mut probe = [0u8; 1];
+    inflater.decompress(&stored[consumed..], &mut probe, FlushDecompress::Finish)?;
+    Ok(if inflater.total_out() as usize > decoded {
+        output.len() + 1
+    } else {
+        decoded
+    })
+}
+
 fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
     file.seek(SeekFrom::Start(offset))
         .with_context(|| format!("seek PMFX image to 0x{offset:x}"))?;
@@ -579,8 +596,43 @@ mod tests {
         let mut block0 = vec![0u8; block_size];
         block0[510..512].copy_from_slice(&[0x55, 0xaa]);
         let block1 = vec![0x5au8; block_size];
-        let compressed0 = zlib(&block0);
+        let file = synthetic_pmfx(&zlib(&block0), &block1);
 
+        let mut image = PmfxImage::open(file.path()).expect("open synthetic PMFX");
+        assert_eq!(image.media_size(), 2048);
+        assert_eq!(image.sector_size(), 512);
+
+        let mut buf = vec![0u8; 2048];
+        let first = image.read_at(0, &mut buf).expect("read first block");
+        let second = image
+            .read_at(first as u64, &mut buf[first..])
+            .expect("read second block");
+        assert_eq!(first, 1024);
+        assert_eq!(second, 1024);
+        assert_eq!(&buf[..1024], &block0);
+        assert_eq!(&buf[1024..], &block1);
+    }
+
+    #[test]
+    fn rejects_zlib_blocks_that_decode_short_long_or_corrupt() {
+        let block1 = vec![0x5au8; 1024];
+        let mut corrupt = zlib(&[7u8; 1024]);
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 1;
+        for payload in [zlib(&[7u8; 1023]), zlib(&[7u8; 1025]), corrupt] {
+            let file = synthetic_pmfx(&payload, &block1);
+            let mut image = PmfxImage::open(file.path()).expect("open synthetic PMFX");
+            let mut buf = vec![0u8; 1024];
+            assert!(image.read_at(0, &mut buf).is_err());
+            // The raw block next to the bad one still reads.
+            assert_eq!(image.read_at(1024, &mut buf).expect("raw block"), 1024);
+            assert_eq!(buf, block1);
+        }
+    }
+
+    /// Two 1 KiB blocks: block 0 stored as `compressed0`, block 1 stored raw.
+    fn synthetic_pmfx(compressed0: &[u8], block1: &[u8]) -> NamedTempFile {
+        let block_size = block1.len();
         let header_size = 0x100usize;
         let l1_offset = 0x100usize;
         let l2_offset = 0x200usize;
@@ -611,25 +663,12 @@ mod tests {
         bytes[entry1 + 8..entry1 + 12].copy_from_slice(&(block_size as u32).to_le_bytes());
         bytes[entry1 + 12..entry1 + 16].copy_from_slice(&(block_size as u32).to_le_bytes());
 
-        bytes[payload0_offset..payload0_offset + compressed0.len()].copy_from_slice(&compressed0);
-        bytes[payload1_offset..payload1_offset + block1.len()].copy_from_slice(&block1);
+        bytes[payload0_offset..payload0_offset + compressed0.len()].copy_from_slice(compressed0);
+        bytes[payload1_offset..payload1_offset + block1.len()].copy_from_slice(block1);
 
         let mut file = NamedTempFile::new().expect("temp file");
         file.write_all(&bytes).expect("write synthetic PMFX");
-
-        let mut image = PmfxImage::open(file.path()).expect("open synthetic PMFX");
-        assert_eq!(image.media_size(), 2048);
-        assert_eq!(image.sector_size(), 512);
-
-        let mut buf = vec![0u8; 2048];
-        let first = image.read_at(0, &mut buf).expect("read first block");
-        let second = image
-            .read_at(first as u64, &mut buf[first..])
-            .expect("read second block");
-        assert_eq!(first, 1024);
-        assert_eq!(second, 1024);
-        assert_eq!(&buf[..1024], &block0);
-        assert_eq!(&buf[1024..], &block1);
+        file
     }
 
     fn zlib(data: &[u8]) -> Vec<u8> {

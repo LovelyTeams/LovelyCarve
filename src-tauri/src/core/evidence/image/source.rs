@@ -28,8 +28,10 @@ pub(super) enum ImageSource {
         size_bytes: u64,
         sector_size: usize,
     },
+    /// VMDK, VHD / VHDX and PMFX readers take `&mut self`; a pool of
+    /// instances lets concurrent reads proceed side by side.
     Vmdk {
-        reader: FairMutex<VmdkHandle>,
+        reader: ReaderPool<VmdkHandle>,
         size_bytes: u64,
     },
     Qcow2 {
@@ -45,7 +47,7 @@ pub(super) enum ImageSource {
         sector_size: usize,
     },
     VhdFamily {
-        reader: FairMutex<VhdHandle>,
+        reader: ReaderPool<VhdHandle>,
         size_bytes: u64,
         sector_size: usize,
         format: ImageFormat,
@@ -65,7 +67,7 @@ pub(super) enum ImageSource {
         _tempfile: File,
     },
     Pmfx {
-        reader: FairMutex<PmfxImage>,
+        reader: ReaderPool<PmfxImage>,
         size_bytes: u64,
         sector_size: usize,
     },
@@ -471,13 +473,9 @@ impl ImageSource {
             Self::Ewf { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
                 reader.read_at(off, dst)
             })),
-            Self::Vmdk { reader, .. } => {
-                let (filled, faults) = tolerant_fill(start, dst, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
-                });
-                Ok((filled, faults))
-            }
+            Self::Vmdk { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
+                reader.with(|reader| reader.read_at(off, dst))
+            })),
             Self::Qcow2 { reader, .. } => {
                 let filled = reader
                     .read_at(start, dst)
@@ -490,20 +488,12 @@ impl ImageSource {
                     .with_context(|| format!("failed to read VDI at offset {start}"))?;
                 Ok((filled, Vec::new()))
             }
-            Self::VhdFamily { reader, .. } => {
-                let (filled, faults) = tolerant_fill(start, dst, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
-                });
-                Ok((filled, faults))
-            }
-            Self::Pmfx { reader, .. } => {
-                let (filled, faults) = tolerant_fill(start, dst, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
-                });
-                Ok((filled, faults))
-            }
+            Self::VhdFamily { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
+                reader.with(|reader| reader.read_at(off, dst))
+            })),
+            Self::Pmfx { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
+                reader.with(|reader| reader.read_at(off, dst))
+            })),
             Self::Docker { image } => {
                 let start = usize::try_from(start)
                     .context("image offset does not fit in memory address space")?;
@@ -602,11 +592,10 @@ impl ImageSource {
                 Ok((buf, faults))
             }
             Self::Vmdk { reader, .. } => {
-                // Keep each decoder lock scoped to one offset-addressed read.
+                // Each offset-addressed read takes one pooled instance.
                 let mut buf = vec![0u8; available];
                 let (filled, faults) = tolerant_fill(start, &mut buf, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
+                    reader.with(|reader| reader.read_at(off, dst))
                 });
                 buf.truncate(filled);
                 Ok((buf, faults))
@@ -636,11 +625,10 @@ impl ImageSource {
                 Ok((buf, Vec::new()))
             }
             Self::VhdFamily { reader, .. } => {
-                // Serialize the seek/read pair over the Rust virtual-disk reader.
+                // The seek/read pair runs on one pooled instance.
                 let mut buf = vec![0u8; available];
                 let (filled, faults) = tolerant_fill(start, &mut buf, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
+                    reader.with(|reader| reader.read_at(off, dst))
                 });
                 buf.truncate(filled);
                 Ok((buf, faults))
@@ -648,8 +636,7 @@ impl ImageSource {
             Self::Pmfx { reader, .. } => {
                 let mut buf = vec![0u8; available];
                 let (filled, faults) = tolerant_fill(start, &mut buf, |off, dst| {
-                    let mut reader = reader.lock();
-                    reader.read_at(off, dst)
+                    reader.with(|reader| reader.read_at(off, dst))
                 });
                 buf.truncate(filled);
                 Ok((buf, faults))
@@ -785,12 +772,12 @@ pub(super) fn source_file_meta(
             let created = meta.created().ok().and_then(unix_ms);
             let on_disk = match source {
                 ImageSource::Ewf { reader, .. } => reader.segments_on_disk_bytes(),
-                ImageSource::Vmdk { reader, .. } => reader.lock().files_on_disk_bytes(),
+                ImageSource::Vmdk { reader, .. } => reader.peek(VmdkHandle::files_on_disk_bytes),
                 ImageSource::VhdFamily {
                     reader,
                     format: ImageFormat::Vhdx,
                     ..
-                } => reader.lock().files_on_disk_bytes(),
+                } => reader.peek(VhdHandle::files_on_disk_bytes),
                 ImageSource::Ad1 { image } => Some(image.outer_len()),
                 ImageSource::SplitRaw { reader } => Some(reader.media_size()),
                 ImageSource::Cue { image } => {
@@ -812,6 +799,38 @@ pub(super) fn open_raw_mmap(path: &Path, format: ImageFormat) -> anyhow::Result<
         size_bytes: mmap.len() as u64,
         mmap,
         format,
+    })
+}
+
+/// Source file snapshots of every descriptor, extent and parent file a VMDK
+/// reader opened.
+pub(super) fn vmdk_source_snapshots(reader: &VmdkHandle) -> Vec<SourceFileSnapshot> {
+    reader
+        .file_snapshots()
+        .iter()
+        .map(|snapshot| SourceFileSnapshot {
+            path: snapshot.path.clone(),
+            len: snapshot.len,
+            modified_unix_ms: snapshot.modified_unix_ms,
+            created_unix_ms: snapshot.created_unix_ms,
+        })
+        .collect()
+}
+
+/// A reader pool whose further instances come from `open`, kept only while
+/// every file in `sources` still matches its snapshot from the first open.
+pub(super) fn reopening_pool<T>(
+    first: T,
+    sources: Vec<SourceFileSnapshot>,
+    open: impl Fn() -> anyhow::Result<T> + Send + Sync + 'static,
+) -> ReaderPool<T> {
+    ReaderPool::new(first, move || {
+        let reader = open()?;
+        anyhow::ensure!(
+            sources.iter().all(SourceFileSnapshot::is_current),
+            "source files changed since the image was opened"
+        );
+        Ok(reader)
     })
 }
 

@@ -29,6 +29,17 @@ Local modifications:
   multi-extent sparse delta layers because the upstream composition erases
   allocation provenance. Base split sparse images remain supported.
 
+- A compressed (streamOptimized) grain inflates in one `Decompress` call with
+  `FlushDecompress::Finish`, straight into the caller's buffer when the read
+  covers the whole grain, instead of a buffered `take(grain + 1)` read into a
+  growing vector. A stream that still produces output once a full grain has
+  been decoded is refused as before (decompression bomb); one that ends early
+  decodes short, as before. On 8 018 real 64 KiB grains compressed at the
+  default zlib level, decoding went from about 530 to 645 MiB/s.
+
+Concurrent reads are the application's job: it keeps a pool of independent
+`VmdkFileReader` instances per image (`core/evidence/readers/reader_pool.rs`).
+
 Verification: `just test-vmdk`, `just test`, and `just test-cli`.
 Committed synthetic/QEMU images are tested locally; optional external corpora
 require separately supplied evidence and are not implied by a passing test run.
