@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,10 +37,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use memmap2::Mmap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::EvidenceCache;
+use crate::core::evidence::readers::load_reader::LoadReader;
 use crate::core::evidence::readers::tar_image::TarImage;
 
 mod bak;
@@ -160,7 +162,7 @@ impl ZipImage {
     }
 
     /// Like `open`, with cumulative logical backup input bytes reported while
-    /// decoding embedded `.bak` / `.ab` members on the opening worker thread.
+    /// indexing embedded `.bak` / `.ab` members on the opening worker thread.
     pub fn open_with_progress(
         path: impl AsRef<Path>,
         progress: &dyn Fn(&str, u64, u64),
@@ -169,19 +171,17 @@ impl ZipImage {
             path,
             EvidenceCache::Disabled,
             progress,
-            &tokio_util::sync::CancellationToken::new(),
+            &CancellationToken::new(),
         )
     }
 
-    /// With a case cache directory, embedded backups are restored from the
-    /// listing saved there by an earlier open of the same archive (see
-    /// `bak::listing`) and decode on their first content read; otherwise they
-    /// all decode now and the listing is saved for the next open.
+    /// Embedded backups are indexed as streams or restored from the case
+    /// listing. Their TARs are materialised only on the first content read.
     pub(crate) fn open_cancellable(
         path: impl AsRef<Path>,
         cache: EvidenceCache<'_>,
         progress: &dyn Fn(&str, u64, u64),
-        cancel: &tokio_util::sync::CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<Self> {
         anyhow::ensure!(
             !cancel.is_cancelled(),
@@ -194,15 +194,31 @@ impl ZipImage {
                 unsafe { Mmap::map(&file) }.with_context(|| format!("mmap {}", path.display()))?;
             ArchiveBytes(Arc::new(mmap))
         };
-        let mut archive = ZipArchive::new(Cursor::new(outer.clone()))
-            .with_context(|| format!("read zip central directory: {}", path.display()))?;
+        let reader = LoadReader {
+            input: Cursor::new(outer.clone()),
+            cancel,
+            progress: &|_| {},
+            consumed: 0,
+        };
+        let parsed = ZipArchive::new(reader);
+        anyhow::ensure!(
+            !cancel.is_cancelled(),
+            Failure::cancelled("image load cancelled")
+        );
+        let parsed =
+            parsed.with_context(|| format!("read zip central directory: {}", path.display()))?;
+        let metadata = parsed.metadata();
+        // SAFETY: this is the exact cursor used to parse the metadata. Drop the
+        // load-only wrapper so published readers can outlive the loading task.
+        let mut archive =
+            unsafe { ZipArchive::unsafe_new_with_metadata(parsed.into_inner().input, metadata) };
 
         let label = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
 
-        let (mut entries, mut total_size) = scan_zip(&mut archive)
+        let (mut entries, mut total_size) = scan_zip(&mut archive, cancel)
             .with_context(|| format!("scan zip archive: {}", path.display()))?;
         if entries.len() <= 1 {
             // Only the synthetic root: an empty / unusable archive. Bail so
@@ -434,9 +450,9 @@ impl ZipImage {
         Ok(buf)
     }
 
-    /// The decoded TAR of backup `index`, decoding it now when the backup was
-    /// restored from a listing. Concurrent readers of one backup wait for a
-    /// single decode; different backups decode independently.
+    /// The decoded TAR of backup `index`, materialised on first content read.
+    /// Concurrent readers of one backup wait for a single decode; different
+    /// backups decode independently.
     fn backup_tar(&self, index: usize) -> Result<&TarImage> {
         let backup = self
             .bak_archives
@@ -465,8 +481,9 @@ impl ZipImage {
 /// Walk the archive's central directory once, returning the indexed members
 /// (including a synthetic root and synthesised ancestor directories) and the
 /// summed uncompressed regular-file size.
-fn scan_zip(
-    archive: &mut ZipArchive<Cursor<ArchiveBytes>>,
+fn scan_zip<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    cancel: &CancellationToken,
 ) -> Result<(BTreeMap<String, ZipEntry>, u64)> {
     let mut entries: BTreeMap<String, ZipEntry> = BTreeMap::new();
     entries.insert(String::new(), dir_entry(String::new()));
@@ -475,6 +492,10 @@ fn scan_zip(
     let mut capped = false;
     let mut unreadable_count = 0usize;
     for index in 0..count {
+        anyhow::ensure!(
+            !cancel.is_cancelled(),
+            Failure::cancelled("image load cancelled")
+        );
         if entries.len() >= MAX_ENTRIES {
             capped = true;
             break;
@@ -614,6 +635,11 @@ fn scan_zip(
             }
         }
     }
+    // A cancellation during the last member would otherwise pass unnoticed.
+    anyhow::ensure!(
+        !cancel.is_cancelled(),
+        Failure::cancelled("image load cancelled")
+    );
 
     if capped {
         tracing::warn!(
@@ -776,6 +802,32 @@ mod tests {
             writer.finish().expect("finish zip");
         }
         tmp
+    }
+
+    #[test]
+    fn stops_indexing_when_cancelled_during_a_local_header_read() {
+        let file = build_zip(&[("a.txt", b"first", false), ("b.txt", b"second", false)]);
+        let cancel = CancellationToken::new();
+        let scanning = std::cell::Cell::new(false);
+        let progress = |_| {
+            if scanning.get() {
+                cancel.cancel();
+            }
+        };
+        let mut archive = ZipArchive::new(LoadReader {
+            input: file.reopen().unwrap(),
+            cancel: &cancel,
+            progress: &progress,
+            consumed: 0,
+        })
+        .unwrap();
+        scanning.set(true);
+
+        let error = scan_zip(&mut archive, &cancel).unwrap_err();
+        assert_eq!(
+            crate::core::common::error::code_of(&error),
+            Some(crate::core::common::error::ErrorCode::Cancelled)
+        );
     }
 
     #[test]

@@ -1,19 +1,19 @@
 //! Project recognised Xiaomi/Android backups beneath their ZIP member paths.
 //! Failed or encrypted backups retain their original readable file node.
 //!
-//! With a case cache, the projection one open decodes is saved as a
-//! [`listing`] bound to the archive and to every candidate member. Reopening
-//! the unchanged archive restores the backup directories from it without
-//! decoding; each backup then decodes on its first content read and must
-//! reproduce exactly the members the listing projected.
+//! Opening streams each backup's TAR and keeps only its member headers as the
+//! projection. With a case cache the projection is saved as a [`listing`], so
+//! an unchanged archive reopens without decoding. A backup's TAR is
+//! materialised on its first content read and must reproduce exactly the
+//! projected members.
 
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use super::*;
 use crate::core::common::error::Failure;
-use crate::core::evidence::readers::mi_bak::open_bak_archive_from_reader;
-use crate::core::evidence::readers::tar_image::{TarEntry, TarEntryKind};
+use crate::core::evidence::readers::mi_bak::{open_bak_archive_from_reader, with_bak_tar};
+use crate::core::evidence::readers::tar_image::{index_tar_stream, TarEntry, TarEntryKind};
 
 mod listing;
 
@@ -32,8 +32,7 @@ pub(super) fn listing_path(cache_directory: &Path) -> PathBuf {
     cache_directory.join(listing::LISTING_FILE)
 }
 
-/// A backup member projected as a directory. Its TAR decodes at open, or on
-/// the first content read when the projection came from a saved listing.
+/// A backup member projected as a directory, materialised at first content read.
 pub(crate) struct ZipBackup {
     label: String,
     member_index: usize,
@@ -81,7 +80,7 @@ impl ZipBackup {
         })
         .with_context(|| format!("decode backup {:?}", self.label))?;
         verify(&tar)
-            .with_context(|| format!("backup {:?} no longer matches its listing", self.label))?;
+            .with_context(|| format!("backup {:?} no longer matches its index", self.label))?;
         tracing::info!(
             "mi-bak: decoded ZIP member {:?} on first read (entries={}) in {:.3?}",
             self.label,
@@ -141,15 +140,8 @@ pub(super) fn index_backups(
             return Ok(backups);
         }
     }
-    let (backups, expansions) = decode_all(
-        archive,
-        entries,
-        total_size,
-        &candidates,
-        source.path,
-        progress,
-        cancel,
-    )?;
+    let (backups, expansions) =
+        index_members(archive, entries, total_size, &candidates, progress, cancel)?;
     if let (Some(path), Some(identities)) = (source.listing, identities.as_deref()) {
         if let Err(error) = listing::save(path, source.archive_len, identities, &expansions) {
             tracing::warn!(
@@ -226,14 +218,13 @@ fn restore(
     Some(backups)
 }
 
-/// Decodes every candidate, returning the published backups and, per
-/// candidate, what it projected (`None` when it stayed a file).
-fn decode_all(
+/// Indexes each candidate's TAR stream and returns the projected directories
+/// and their listings (`None` for a candidate that stayed a file).
+fn index_members(
     archive: &mut ZipArchive<Cursor<ArchiveBytes>>,
     entries: &mut BTreeMap<String, ZipEntry>,
     total_size: &mut u64,
     candidates: &[ZipEntry],
-    source_path: &Path,
     progress: &dyn Fn(&str, u64, u64),
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(Vec<ZipBackup>, Vec<Option<Expansion>>)> {
@@ -267,7 +258,7 @@ fn decode_all(
                 size: entry.size,
                 total,
             };
-            open_bak_archive_from_reader(&mut observed, source_path, entry.rel_path.clone())
+            with_bak_tar(&mut observed, index_tar_stream)
         });
         anyhow::ensure!(
             !cancel.is_cancelled(),
@@ -275,15 +266,17 @@ fn decode_all(
         );
         done = done.saturating_add(entry.size);
         progress(&entry.rel_path, done, total);
-        let backup = match result {
-            Ok(backup) => backup,
+        let (members, backup_size) = match result {
+            Ok(index) => index,
             Err(error) => {
                 tracing::warn!("mi-bak: keeping ZIP member {:?}: {error:#}", entry.rel_path);
                 expansions.push(None);
                 continue;
             }
         };
-        if backup.entry_count() > MAX_ENTRIES.saturating_sub(entries.len()) {
+        // The synthetic TAR root becomes the backup directory itself.
+        let entry_count = members.len().saturating_sub(1);
+        if entry_count > MAX_ENTRIES.saturating_sub(entries.len()) {
             tracing::warn!(
                 "mi-bak: keeping ZIP member {:?}: entry cap reached",
                 entry.rel_path
@@ -293,9 +286,9 @@ fn decode_all(
         }
 
         let expansion = Expansion {
-            total_size: backup.total_size(),
-            entries: backup
-                .entries()
+            total_size: backup_size,
+            entries: members
+                .values()
                 .filter(|member| !member.rel_path.is_empty())
                 .map(listed_entry)
                 .collect(),
@@ -303,17 +296,16 @@ fn decode_all(
         let backup_index = backups.len();
         project(entries, total_size, entry, backup_index, &expansion);
         tracing::info!(
-            "mi-bak: indexed ZIP member {:?} (entries={})",
-            entry.rel_path,
-            backup.entry_count()
+            "mi-bak: indexed ZIP member {:?} (entries={entry_count})",
+            entry.rel_path
         );
         backups.push(ZipBackup {
             label: entry.rel_path.clone(),
             member_index,
             size: entry.size,
-            entry_count: backup.entry_count(),
-            total_size: backup.total_size(),
-            tar: OnceLock::from(backup),
+            entry_count,
+            total_size: backup_size,
+            tar: OnceLock::new(),
             decoding: Mutex::new(()),
         });
         expansions.push(Some(expansion));
@@ -326,12 +318,12 @@ fn decode_all(
 /// Streams ZIP member `member_index` through `decode`, then requires that the
 /// member was consumed to exactly its logical length `size`. The member reader
 /// verifies the CRC at its end, so a short or corrupt member never publishes.
-fn decode_member(
+fn decode_member<T>(
     archive: &mut ZipArchive<Cursor<ArchiveBytes>>,
     member_index: usize,
     size: u64,
-    decode: impl FnOnce(&mut dyn Read) -> Result<TarImage>,
-) -> Result<TarImage> {
+    decode: impl FnOnce(&mut dyn Read) -> Result<T>,
+) -> Result<T> {
     let limit = size
         .checked_add(1)
         .context(Failure::corrupt("backup size overflow"))?;
@@ -396,8 +388,8 @@ fn listed_entry(member: &TarEntry) -> ListedEntry {
     }
 }
 
-/// A backup restored from a listing serves content only once its decoded TAR
-/// holds exactly the members the listing projected beneath it.
+/// A backup serves content only once its decoded TAR holds exactly the members
+/// projected beneath it, whether indexed by this open or restored from a listing.
 pub(super) fn verify_projection(
     entries: &BTreeMap<String, ZipEntry>,
     backup_index: usize,

@@ -2,10 +2,10 @@
 //! cache as zstd-compressed JSON (`evidence/<uid>/cache/zip-backups.zst`).
 //!
 //! For every backup candidate member the listing records either the members
-//! its decoded TAR projected or that it stayed a file. It is bound to the
-//! archive length and to each candidate's path, central-directory index, local
-//! header offset, CRC-32 and sizes, so a changed archive never restores a stale
-//! tree. An unreadable or mismatched listing only costs a full decode.
+//! its TAR projected or that it stayed a file. It is bound to the archive
+//! length and to each candidate's path, central-directory index, local header
+//! offset, CRC-32 and sizes, so a changed archive never restores a stale tree.
+//! An unreadable or mismatched listing only costs indexing the backups again.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};

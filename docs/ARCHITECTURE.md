@@ -257,17 +257,17 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 | TAR / TAR.GZ / ZIP / 7Z / folder | 逻辑证据源 | 无分区表，暴露为合成只读文件树 |
 | PhysicalDrive | `core::evidence::physical_disk` | Windows 物理磁盘，通常需要管理员权限 |
 
-ZIP 与本机目录检材中的小米 `.bak` / Android `.ab` 复用 `readers::mi_bak`，跳过小米前缀、
-解析 Android Backup 头并将 TAR 物化到自动清理的临时文件。ZIP 通过成员流直接
-解码，不额外写出 `.bak` 副本；`zip_image::bak` 将 TAR 条目投影到原成员路径下，
-读取与流式导出转给对应 `TarImage`。解码后的偏移不作为原 ZIP 的数据位置。
+ZIP 与本机目录检材中的小米 `.bak` / Android `.ab` 复用 `readers::mi_bak`，跳过小米前缀并
+解析 Android Backup 头。ZIP 加载时 `tar_image::index_tar_stream` 流式扫描备份的 TAR，只保留
+条目元数据，`zip_image::bak` 将条目投影到原成员路径下；首次读取某个备份的内容时才把它解码为
+自动清理的临时 TAR（`TarImage`），解出的条目与投影逐条一致才对外提供读取与流式导出。
+本机目录检材在加载时生成临时 TAR。解码后的偏移不作为原 ZIP 的数据位置。
 未识别、加密、解码失败或超出条目上限的备份保留原始文件节点；ZIP 成员完整读取、
-CRC 与逻辑长度核对成功后才发布目录。格式与外部参考见 [小米备份](formats/MIUI_BAK.md)。
+CRC 与逻辑长度核对、TAR 流读完且压缩尾部校验成功后才发布目录。格式与外部参考见 [小米备份](formats/MIUI_BAK.md)。
 案件内的 `image_load` 把检材缓存目录（`EvidenceCache::Directory`）交给打开器：
-`zip_image::bak::listing` 把一次完整解码得到的投影存为 `cache/zip-backups.zst`，按 ZIP 长度与
-候选成员的路径、目录序号、本地头偏移、CRC-32 和大小绑定。再次打开时直接投影清单，备份在首次读取
-内容时才解码，解出的 TAR 与清单逐条一致才对外提供；还原的备份参与证据指纹的值与即时解码相同，
-案件索引照常复用。
+`zip_image::bak::listing` 把流式扫描得到的投影存为 `cache/zip-backups.zst`，按 ZIP 长度与
+候选成员的路径、目录序号、本地头偏移、CRC-32 和大小绑定。再次打开时直接投影清单，不再扫描备份；
+还原的备份参与证据指纹的值与流式扫描相同，案件索引照常复用。
 
 分区识别不能仅凭首扇区末尾的 `0x55AA` 判断 MBR：NTFS 等卷引导扇区也含此标记。
 MBR 解析先校验四个分区项的启动标志（`0x00` / `0x80`），拒绝将引导代码或提示文字解释为分区表；

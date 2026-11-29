@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -132,7 +132,7 @@ impl TarImage {
     pub fn open_from_tar_reader(
         path: PathBuf,
         label: Option<String>,
-        reader: &mut impl Read,
+        reader: &mut dyn Read,
     ) -> Result<Self> {
         let mut tmp = tempfile::tempfile().context("create tempfile for decoded tar")?;
         let mut buf = vec![0u8; 1024 * 1024];
@@ -164,8 +164,11 @@ impl TarImage {
         outer: Mmap,
         tempfile: Option<File>,
     ) -> Result<Self> {
-        let (entries, total_size) =
-            scan_tar(&outer).with_context(|| format!("scan tar archive: {}", path.display()))?;
+        // Seek past member bodies, so indexing a multi-GiB mmap reads only headers.
+        let mut archive = tar::Archive::new(Cursor::new(&outer[..]));
+        let members = archive.entries_with_seek().context("read tar entries")?;
+        let (entries, total_size) = scan_tar(members, TarSource::Mapped)
+            .with_context(|| format!("scan tar archive: {}", path.display()))?;
         if entries.len() <= 1 {
             // Only the synthetic root: not a usable tar (empty, compressed, or
             // mis-named). Bail so `core::evidence::image` keeps probing as RAW.
@@ -346,33 +349,53 @@ impl TarImage {
     }
 }
 
-/// Walk the outer tar once, returning the indexed members (including a
-/// synthetic root and synthesised ancestor directories) and the summed
-/// regular-file size.
-fn scan_tar(outer: &Mmap) -> Result<(BTreeMap<String, TarEntry>, u64)> {
+/// Index a sequential TAR's metadata without retaining its decoded bytes.
+pub(super) fn index_tar_stream(reader: &mut dyn Read) -> Result<(BTreeMap<String, TarEntry>, u64)> {
+    let mut archive = tar::Archive::new(reader);
+    let members = archive.entries().context("read tar entries")?;
+    let (entries, total_size) = scan_tar(members, TarSource::Streamed)?;
+    // The TAR end marker can precede the compression trailer. Fully consume
+    // the payload so decoder trailer and checksum errors propagate.
+    io::copy(archive.into_inner(), &mut io::sink()).context("validate decoded tar stream")?;
+    anyhow::ensure!(entries.len() > 1, "no tar members found");
+    Ok((entries, total_size))
+}
+
+/// Where [`scan_tar`] reads members from, which decides how it treats a member
+/// the `tar` crate cannot read (the crate stops iterating after it either way).
+#[derive(Clone, Copy)]
+enum TarSource {
+    /// An mmap-backed archive: the members before the damage stay browsable.
+    Mapped,
+    /// A decoded stream indexed without keeping its bytes: the index covers
+    /// the whole stream or fails, so a damaged backup stays a regular file.
+    Streamed,
+}
+
+/// Walk the members once, synthesising missing ancestors and the root.
+fn scan_tar<R: Read>(
+    members: tar::Entries<'_, R>,
+    source: TarSource,
+) -> Result<(BTreeMap<String, TarEntry>, u64)> {
     let mut entries: BTreeMap<String, TarEntry> = BTreeMap::new();
     entries.insert(String::new(), dir_entry(String::new()));
 
-    let mut archive = tar::Archive::new(Cursor::new(&outer[..]));
     let mut capped = false;
     let mut sparse_count = 0usize;
-    // `entries_with_seek` skips past each member's data with a `seek` instead of
-    // reading through it (which plain `entries()` does). On a multi-GiB archive
-    // that turns the index walk from an O(archive bytes) full read into an
-    // O(members) header-only scan — opening a 63 GiB phone tar drops from
-    // minutes (reading every byte) to seconds. Safe here because we iterate
-    // strictly in archive order and never read a member body out of sequence.
-    for entry in archive.entries_with_seek().context("read tar entries")? {
+    for entry in members {
         if entries.len() >= MAX_ENTRIES {
             capped = true;
             break;
         }
         let mut entry = match entry {
             Ok(entry) => entry,
-            Err(err) => {
-                tracing::warn!("tar: skipping unreadable entry: {err:#}");
-                continue;
-            }
+            Err(err) => match source {
+                TarSource::Streamed => return Err(err).context("read streamed tar entry"),
+                TarSource::Mapped => {
+                    tracing::warn!("tar: skipping unreadable entry: {err:#}");
+                    continue;
+                }
+            },
         };
         // PAX 1.0 GNU sparse metadata (if any) must be read before we take the
         // immutable `entry.header()` borrow below — `pax_extensions` needs

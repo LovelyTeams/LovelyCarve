@@ -164,7 +164,9 @@ fn auto_expands_stored_and_deflated_backups_with_lazy_reads() {
             assert_eq!(image.lookup(root).unwrap().kind, ZipEntryKind::Dir);
             assert_eq!(image.children(root).len(), 2);
             assert_eq!(image.total_size(), 14);
+            assert!(image.bak_archives[0].decoded().is_none());
             assert_eq!(image.read(&path, 3).unwrap(), b"pay");
+            assert!(image.bak_archives[0].decoded().is_some());
             assert_eq!(image.read(&path, usize::MAX).unwrap(), b"payload");
             assert!(image.data_location(&path).is_none());
             assert!(image.data_location(root).is_none());
@@ -259,6 +261,39 @@ fn bad_zip_crc_does_not_publish_backup_tree() {
     );
 }
 
+#[test]
+fn truncated_tar_body_stays_a_regular_zip_member() {
+    let mut bytes = backup(false);
+    let tar_start = b"MIUI BACKUP\0prefixANDROID BACKUP\n5\n0\nnone\n".len();
+    bytes.truncate(tar_start + 512 + 3); // The first TAR header declares seven bytes.
+    let file = zip(&bytes, CompressionMethod::Deflated);
+    let image = ZipImage::open(file.path()).unwrap();
+    assert!(image.bak_archives.is_empty());
+    assert_eq!(
+        image.read("MIUI/backup/app.BAK", usize::MAX).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn damaged_gzip_trailer_stays_a_regular_zip_member() {
+    let mut bytes = b"ANDROID BACKUP\n5\n1\nnone\n".to_vec();
+    let plain = backup(false);
+    let tar_start = b"MIUI BACKUP\0prefixANDROID BACKUP\n5\n0\nnone\n".len();
+    let mut encoder = flate2::write::GzEncoder::new(&mut bytes, Compression::default());
+    encoder.write_all(&plain[tar_start..]).unwrap();
+    encoder.finish().unwrap();
+    let crc = bytes.len() - 8;
+    bytes[crc] ^= 1;
+    let file = zip(&bytes, CompressionMethod::Stored);
+    let image = ZipImage::open(file.path()).unwrap();
+    assert!(image.bak_archives.is_empty());
+    assert_eq!(
+        image.read("MIUI/backup/app.BAK", usize::MAX).unwrap(),
+        bytes
+    );
+}
+
 /// Two backups (DEFLATE and STORED members, plain and zlib payloads), an
 /// ordinary `.bak` that stays a file, and a plain member.
 fn write_phone_zip(path: &Path, first_backup: &[u8]) {
@@ -313,13 +348,13 @@ fn reopening_restores_backup_directories_from_the_listing_and_decodes_on_first_r
     let cache = directory.path().join("cache");
     write_phone_zip(&archive, &backup(false));
 
-    let (decoded, decode_updates) = open_with_cache(&archive, &cache);
-    assert!(decode_updates > 0);
-    assert_eq!(decoded.bak_archives.len(), 2);
-    assert!(decoded
+    let (indexed, index_updates) = open_with_cache(&archive, &cache);
+    assert!(index_updates > 0);
+    assert_eq!(indexed.bak_archives.len(), 2);
+    assert!(indexed
         .bak_archives
         .iter()
-        .all(|backup| backup.decoded().is_some()));
+        .all(|backup| backup.decoded().is_none()));
     assert!(listing_path(&cache).is_file());
 
     let (restored, restore_updates) = open_with_cache(&archive, &cache);
@@ -328,12 +363,12 @@ fn reopening_restores_backup_directories_from_the_listing_and_decodes_on_first_r
         .bak_archives
         .iter()
         .all(|backup| backup.decoded().is_none()));
-    assert_eq!(restored.entries, decoded.entries);
-    assert_eq!(restored.total_size(), decoded.total_size());
-    assert_eq!(backup_summary(&restored), backup_summary(&decoded));
+    assert_eq!(restored.entries, indexed.entries);
+    assert_eq!(restored.total_size(), indexed.total_size());
+    assert_eq!(backup_summary(&restored), backup_summary(&indexed));
     assert_eq!(
         restored.children("MIUI/backup/first.bak").len(),
-        decoded.children("MIUI/backup/first.bak").len()
+        indexed.children("MIUI/backup/first.bak").len()
     );
 
     // Content reads decode only the backup they touch.
@@ -363,7 +398,7 @@ fn reopening_restores_backup_directories_from_the_listing_and_decodes_on_first_r
 }
 
 #[test]
-fn a_changed_archive_decodes_again_instead_of_restoring_its_old_listing() {
+fn a_changed_archive_is_indexed_again_instead_of_restoring_its_old_listing() {
     let directory = tempfile::tempdir().unwrap();
     let archive = directory.path().join("phone.zip");
     let cache = directory.path().join("cache");
@@ -376,7 +411,7 @@ fn a_changed_archive_decodes_again_instead_of_restoring_its_old_listing() {
     assert!(changed
         .bak_archives
         .iter()
-        .all(|backup| backup.decoded().is_some()));
+        .all(|backup| backup.decoded().is_none()));
 
     // The refreshed listing serves the next open.
     let (restored, updates) = open_with_cache(&archive, &cache);
@@ -418,7 +453,7 @@ fn a_backup_that_differs_from_its_listing_refuses_content_reads() {
     assert_eq!(restored.lookup(path).unwrap().mtime, 1);
     let error = restored.read(path, usize::MAX).unwrap_err();
     assert!(
-        format!("{error:#}").contains("no longer matches its listing"),
+        format!("{error:#}").contains("no longer matches its index"),
         "{error:#}"
     );
     assert!(restored.bak_archives[0].decoded().is_none());
@@ -453,7 +488,7 @@ fn restored_backups_keep_the_evidence_fingerprint() {
         .unwrap()
     };
     let uncached = open(EvidenceCache::Disabled);
-    let decoded = open(EvidenceCache::Directory(&cache));
+    let indexed = open(EvidenceCache::Directory(&cache));
     let restored = open(EvidenceCache::Directory(&cache));
     assert!(restored
         .zip
@@ -465,11 +500,11 @@ fn restored_backups_keep_the_evidence_fingerprint() {
     assert!(restored.has_expanded_backups());
     assert_eq!(
         restored.evidence_fingerprint(),
-        decoded.evidence_fingerprint()
+        indexed.evidence_fingerprint()
     );
     assert_eq!(
         uncached.evidence_fingerprint(),
-        decoded.evidence_fingerprint()
+        indexed.evidence_fingerprint()
     );
 }
 

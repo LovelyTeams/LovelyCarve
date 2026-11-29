@@ -3,10 +3,9 @@
 //! Xiaomi app backups commonly wrap an Android Backup (`ANDROID BACKUP\n`)
 //! stream with a small proprietary prefix. The reference JavaScript tool drops
 //! everything before the `AN` marker, parses the Android Backup header, inflates
-//! the payload when requested, and extracts the resulting tar. Folder and ZIP evidence
-//! uses the faster path here: the original `.bak` remains untouched, the payload
-//! is materialised once as a temporary tar, and individual files are read lazily
-//! from that tar index.
+//! the payload when requested, and extracts the resulting tar. ZIP evidence can
+//! index that TAR stream directly. Folder evidence and content reads inside ZIP
+//! backups use a temporary TAR for random access.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
@@ -137,13 +136,23 @@ pub fn open_bak_archive(input_path: &Path, label: String) -> Result<TarImage> {
     open_bak_archive_from_reader(file, input_path, label)
 }
 
-/// Index an embedded backup directly from a sequential archive member reader.
-/// Only the decoded tar is materialised; no intermediate `.bak` copy is needed.
+/// Materialise the decoded TAR of a backup for random-access content reads.
 pub fn open_bak_archive_from_reader(
-    mut input: impl Read,
+    input: impl Read,
     input_path: &Path,
     label: String,
 ) -> Result<TarImage> {
+    with_bak_tar(input, |reader| {
+        TarImage::open_from_tar_reader(input_path.to_path_buf(), Some(label), reader)
+    })
+}
+
+/// Decode a sequential backup and pass its TAR stream to a consumer that
+/// reads it through EOF, including any compression trailer.
+pub(super) fn with_bak_tar<T>(
+    mut input: impl Read,
+    consume: impl FnOnce(&mut dyn Read) -> Result<T>,
+) -> Result<T> {
     // Keep an overlap so a magic split across input buffers is recognised.
     // Replay the bytes already read past the marker before continuing input.
     let finder = Finder::new(ANDROID_BACKUP_MAGIC);
@@ -181,7 +190,7 @@ pub fn open_bak_archive_from_reader(
         ));
     }
 
-    let archive = if compressed {
+    let result = if compressed {
         let mut signature = [0u8; 2];
         reader
             .read_exact(&mut signature)
@@ -189,19 +198,17 @@ pub fn open_bak_archive_from_reader(
         let is_gzip = gzipf::check_signature(&signature);
         let mut compressed_reader = BufReader::new(Cursor::new(signature).chain(&mut reader));
         if is_gzip {
-            let mut decoder = GzipDecoder::new(&mut compressed_reader);
-            TarImage::open_from_tar_reader(input_path.to_path_buf(), Some(label), &mut decoder)
+            consume(&mut GzipDecoder::new(&mut compressed_reader))
         } else {
-            let mut decoder = ValidatedZlib::new(&mut compressed_reader);
-            TarImage::open_from_tar_reader(input_path.to_path_buf(), Some(label), &mut decoder)
+            consume(&mut ValidatedZlib::new(&mut compressed_reader))
         }
     } else {
-        TarImage::open_from_tar_reader(input_path.to_path_buf(), Some(label), &mut reader)
+        consume(&mut reader)
     }?;
     // A compressed payload may finish before its enclosing ZIP member. Drain
     // that reader too, so a bad ZIP CRC or truncated member cannot be published.
     io::copy(&mut reader, &mut io::sink()).context("validate enclosing backup stream")?;
-    Ok(archive)
+    Ok(result)
 }
 
 fn find_android_backup_offset(file: &mut File) -> io::Result<Option<u64>> {
