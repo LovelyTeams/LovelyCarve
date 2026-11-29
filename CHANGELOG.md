@@ -23,6 +23,7 @@
 ### Fixed
 
 - iOS 文件系统提取包优先按系统版本文件识别，避免包内路径的备份关键词导致误判。
+- Windows 安装版与便携版启动时不再记录「IPC custom protocol failed」警告：内容安全策略只放行 `https://ipc.localhost` 与 `https://asset.localhost`，而窗口实际使用 `http://` 源，前后端调用因此全部退回较慢的 postMessage 通道（二进制结果按 JSON 数组传输）。同一原因使视频、音频预览报「内置播放器无法解码」，大于 16 MiB 的文档预览无法加载，现已恢复。
 
 ## [1.5.0] - 2026-11-28
 

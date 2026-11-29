@@ -26,7 +26,8 @@ export function fsMediaTemp(args: {
 
 /** Asset-protocol URL for a materialised temp file path, for a `<video>` /
  *  `<audio>` `src`. `convertFileSrc` builds the platform-correct origin
- *  (`https://asset.localhost/…` on Windows, `asset://localhost/…` elsewhere). */
+ *  (`http://asset.localhost/…` on Windows, `asset://localhost/…` elsewhere),
+ *  which the CSP in `tauri.conf.json` must admit in `media-src`. */
 export function mediaStreamUrl(path: string): string {
   return convertFileSrc(path);
 }

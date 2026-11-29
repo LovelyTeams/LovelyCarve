@@ -168,3 +168,40 @@ impl Response {
         self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Tauri 2 serves Windows webviews from `http://tauri.localhost` and sends
+    /// commands and asset reads to `http://ipc.localhost` / `http://asset.localhost`
+    /// (`ipc://localhost` / `asset://localhost` elsewhere). A CSP without them
+    /// pushes every command onto the slower postMessage bridge and blocks media
+    /// previews. `tauri dev` loads the dev server without the CSP, so only
+    /// packaged builds would show it. An `http:` source also admits `https:`.
+    #[test]
+    fn csp_admits_the_ipc_and_asset_protocols() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("parse tauri.conf.json");
+        let csp = config["app"]["security"]["csp"]
+            .as_str()
+            .expect("tauri.conf.json sets a CSP");
+        let sources = |directive: &str| -> Vec<&str> {
+            csp.split(';')
+                .map(str::split_whitespace)
+                .find_map(|mut tokens| (tokens.next() == Some(directive)).then(|| tokens.collect()))
+                .unwrap_or_default()
+        };
+        let required = [
+            ("connect-src", "ipc:"),
+            ("connect-src", "http://ipc.localhost"),
+            ("connect-src", "asset:"),
+            ("connect-src", "http://asset.localhost"),
+            ("media-src", "asset:"),
+            ("media-src", "http://asset.localhost"),
+        ];
+        let missing: Vec<(&str, &str)> = required
+            .into_iter()
+            .filter(|&(directive, source)| !sources(directive).contains(&source))
+            .collect();
+        assert_eq!(missing, Vec::<(&str, &str)>::new());
+    }
+}

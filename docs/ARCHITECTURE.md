@@ -78,6 +78,8 @@ just ipc-check
 
 等价要求：`rg "@tauri-apps/api/core|@tauri-apps/api/event" src --glob "!src/lib/ipc/**"` 必须为空。
 
+命令经 Tauri 的 `ipc` 协议发送，媒体与大文件预览经 `asset` 协议读取：Windows 上分别是 `http://ipc.localhost`、`http://asset.localhost`（窗口未开启 `useHttpsScheme`，页面源为 `http://tauri.localhost`），macOS / Linux 上是 `ipc://localhost`、`asset://localhost`。`tauri.conf.json` 的 CSP 必须在 `connect-src` 与 `media-src` 中放行它们，否则命令全部退回较慢的 postMessage 通道（二进制结果按 JSON 数组传输），音视频和大文件预览也无法加载。`tauri dev` 直接加载开发服务器、不应用 CSP，只有打包后的程序会暴露这类问题，所以由 `host.rs` 的 `csp_admits_the_ipc_and_asset_protocols` 测试检查。
+
 应用层 `bindWorkspaceServices.ts` 持有案件、任务、分析、证据的注册回调和生产 disposer。任务/分析通过可替换的只读上下文订阅当前案件，避免直接引用案件单例造成循环。案件切换先关闭标签和视图，再等待标签防抖及已发出的派生数据写入，然后调用后端；请求代际防止旧读取、水合、选择器或订阅回填。迟到句柄即时释放，dispose 幂等；切页保留后台任务，不等于取消或卸载证据。
 
 功能内部就近引用实现；功能之间只使用声明的 `api.ts`、组件入口或纯契约。共享层不引用业务，纯模型无响应式/宿主 I/O。`just frontend-structure-check` 使用 TS AST 和 Vue SFC 解析器检查两类 script、静态/动态/type-only import、别名、失效 import/style 路径、允许的跨功能边及运行时依赖环。允许边与所有权表见 [前端模块与生命周期](FRONTEND_STRUCTURE.md)，具体规则在 `scripts/lib/frontend-structure.ts`。
