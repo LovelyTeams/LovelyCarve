@@ -31,12 +31,11 @@ pub(crate) async fn remove_image_runtime(
         bcp_imports: _,
         // Weak per-path entries that free themselves.
         image_load_locks: _,
-        plugins,
+        // Discovered packages; workers end with their tasks.
+        plugins: _,
         // Machine-wide market index and downloads; holds no image state.
         plugin_market: _,
         targets,
-        // Serialises plugin opens; holds no image state.
-        plugin_open_lock: _,
         tasks,
         // Case-scope tasks, withdrawn when evidence leaves the case.
         scheduler: _,
@@ -157,15 +156,6 @@ pub(crate) async fn remove_image_runtime(
     if let Some(image) = removed_image {
         image.revoke_decrypted_partitions();
         image.revoke_apfs_keys();
-        let manager = plugins.read().clone();
-        for volume in image.take_external_volumes() {
-            if let Err(error) = volume.close().await {
-                tracing::debug!("plugin fs.close failed during image unload: {error}");
-            }
-            if let Some(manager) = &manager {
-                manager.sources().remove(volume.source_id());
-            }
-        }
     }
     targets.forget(image_id);
     assembled_arrays

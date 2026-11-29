@@ -11,9 +11,8 @@
 //! run's view (one detected system, or every volume of the evidence),
 //! resolves the analyzer's declared inputs, and streams the typed records
 //! the plugin emits into the evidence's `records.db`
-//! ([`crate::core::analysis::results::record_store`]). Packages with
-//! filesystem parsers keep one shared instance for browsing (the frozen
-//! `fs.*` / `source.*` methods).
+//! ([`crate::core::analysis::results::record_store`]). A declarative
+//! package runs the same way on the shared executor library.
 
 mod client;
 mod codec;
@@ -31,15 +30,12 @@ mod package_inspect;
 mod package_install;
 mod package_platforms;
 mod process_guard;
-mod remote_volume;
 mod run;
 mod run_blobs;
 mod run_context;
 mod run_reads;
 mod run_setup;
-mod source_registry;
 mod view;
-mod wire;
 
 pub use codec::MAX_FRAME_SIZE;
 pub use connection::PluginConnection;
@@ -49,11 +45,11 @@ pub use detect::{
 pub use error::{PackageRejection, PluginError, Result};
 pub use log_file::{PluginLogLevel, PluginLogStore};
 pub use lovelycarve_plugin::wire::{LppMessage, RpcError};
-pub use manager::{PluginManager, PluginState, ProbeMatch, RejectedPackage};
+pub use manager::{PluginManager, RejectedPackage};
 pub use manifest::{
-    is_valid_plugin_id, AnalyzerManifest, AnalyzerScope, FilesystemManifest, OptionChoice,
-    OptionKind, OptionManifest, PluginManifest, PluginPermission, TaskTrigger, MAX_ATTRIBUTION,
-    MAX_DESCRIPTION,
+    is_valid_plugin_id, AnalyzerManifest, AnalyzerScope, OptionChoice, OptionKind, OptionManifest,
+    PluginManifest, PluginPermission, TaskTrigger, LEGACY_MANIFEST_FILE, MANIFEST_FILE,
+    MAX_ATTRIBUTION, MAX_DESCRIPTION,
 };
 #[cfg(test)]
 pub(crate) use manifest::{test_descriptor, test_manifest};
@@ -64,10 +60,8 @@ pub use package_inspect::{
     RequiredPlugin,
 };
 pub use package_install::{InstalledPackage, PACKAGE_EXTENSION};
-pub use package_platforms::{current_platform, describe_archive, ArchiveDescription};
-pub(crate) use remote_volume::RemoteVolume;
+pub use package_platforms::{current_platform, describe_archive, ArchiveDescription, ANY_PLATFORM};
 pub use run::TaskWorker;
 pub use run_context::{ProgressSink, RunContext};
 pub use run_setup::{prepare_run, PreparedRun, RunPlan, RunTargetSpec};
-pub use source_registry::{SourceHandle, SourceInfo, SourceRegistry};
 pub use view::{FindScan, HostView, Located, LocatedFile, Resolved};

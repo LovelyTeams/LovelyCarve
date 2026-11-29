@@ -99,7 +99,6 @@ const fields = computed<FileDetailField[]>(() => {
     });
   }
   if (item.services.length) rows.push({ label: tr("宿主服务"), value: item.services.join(' '), mono: true });
-  if (item.filesystems.length) rows.push({ label: tr("文件系统"), value: item.filesystems.join(' '), mono: true });
   rows.push(
     { label: tr("记录类型"), value: item.recordTypes },
     { label: tr("内存上限"), value: formatBytes(item.memoryLimit) },

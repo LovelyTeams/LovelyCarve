@@ -1,8 +1,8 @@
-# LovelyCarve 插件协议（LPP）v3
+# LovelyCarve 插件协议
 
-LovelyCarve 插件是原生动态库（`.dll` / `.so` / `.dylib`），连同包描述与语言包组成一个**插件包**。插件在代码中声明自己：身份、若干**分析器**、找出目标的**探测器**，以及分析器产出的记录类型；构建把这份声明从库中导出为包内的 `plugin.json`。每个分析器在一个目标上运行——一个识别出的操作系统、探测器在检材上找到的目标（如一个浏览器配置目录）、整个检材或用户选中的文件，各自调度、发布与重跑；插件也可以解析文件系统。插件通过只读视图与文件句柄读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
+LovelyCarve 插件包由包描述 `plugin.json`、语言包和一个原生动态库（`.dll` / `.so` / `.dylib`）组成；不需要代码的分析器可以写成没有库的[声明式插件包](#声明式插件包)。插件声明自己：身份、若干**分析器**、找出目标的**探测器**，以及分析器产出的记录类型；构建把这份声明写成包内的 `plugin.json`。每个分析器在一个目标上运行——一个识别出的操作系统、探测器在检材上找到的目标（如一个浏览器配置目录）、整个检材或用户选中的文件，各自调度、发布与重跑，也可以读取其他分析器的结果。插件通过只读视图、文件句柄与宿主服务读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
 
-每个插件实例运行在独立的 `lc-plugin-host` 进程里，LovelyCarve 通过它的标准输入输出交换 LPP 帧。只加载 SDK 0.4 构建的插件包（描述格式 3、协议 3）：SDK 0.3 及更早的插件包（`plugin.toml`）会被拒绝并提示重新构建；它们写下的结果仍可读（见[旧版本数据](#旧版本数据)）。
+公开的契约只有两样：[C ABI](#c-abi-v1)（入口符号与函数表）与 [`plugin.json`](#pluginjson) 的格式。每个任务的插件实例运行在独立的 `lc-plugin-host` 进程里，LovelyCarve 与它交换的帧（下文的方法与载荷）随应用一起发布，由 SDK 实现，插件作者不直接面对。只加载 SDK 0.4 构建的插件包（描述格式 3）：SDK 0.3 及更早的插件包（`plugin.toml`）会被拒绝并提示重新构建；它们写下的结果仍可读（见[旧版本数据](#旧版本数据)）。
 
 ## 插件包
 
@@ -35,8 +35,8 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 
 安装分两步，插件包中的代码在用户确认之前不会运行：
 
-1. **检视**（`plugin_inspect`）：只读出压缩包里的 `plugin.json`、语言包与说明文档，按发现时的规则校验，并计算压缩包和当前平台库文件的 SHA-256。结果列出插件 ID、名称、版本、说明、发布者、许可证、权限、内存上限、分析器（目标与产出的记录类型）、文件系统、记录类型数、SDK、描述哈希与两个摘要，以及与已安装版本的关系：`new`（未安装）、`upgrade` / `downgrade`（按语义化版本比较）、`reinstall`（同版本、同一个库）或 `rebuild`（同版本号、不同的库）。内置同 ID 插件、没有当前平台的库或没有安装目录时，检视结果带上不能安装的原因。
-2. **安装**（`plugin_install`）：必须带上检视报告的压缩包 SHA-256，字节不同就拒绝。宿主先解压到安装根目录下的 `.staging-*` 临时目录并再次校验，然后在 `lc-plugin-host` 中启动这份暂存的库一次，按每次运行相同的规则核对它的 `plugin.hello`（协议、插件 ID 与描述哈希），通过后才停止旧版本的共享实例，以 `<安装根目录>/<插件 ID>` 原子替换。任何一步失败，已安装的版本保持原样。
+1. **检视**（`plugin_inspect`）：只读出压缩包里的 `plugin.json`、语言包与说明文档，按发现时的规则校验，并计算压缩包和当前平台库文件的 SHA-256。结果列出插件 ID、名称、版本、说明、发布者、许可证、权限、内存上限、分析器（目标与产出的记录类型）、依赖的插件包与宿主服务、记录类型数、SDK、描述哈希与两个摘要，以及与已安装版本的关系：`new`（未安装）、`upgrade` / `downgrade`（按语义化版本比较）、`reinstall`（同版本、同一个库；声明式插件包为同一份描述）或 `rebuild`（同版本号、不同的库或描述）。内置同 ID 插件、没有当前平台的库（声明式插件包不需要库）或没有安装目录时，检视结果带上不能安装的原因。
+2. **安装**（`plugin_install`）：必须带上检视报告的压缩包 SHA-256，字节不同就拒绝。宿主先解压到安装根目录下的 `.staging-*` 临时目录并再次校验，然后在 `lc-plugin-host` 中启动这份暂存的插件一次（声明式插件包由执行库启动），按每次运行相同的规则核对它的 `plugin.hello`（插件 ID 与描述哈希），通过后才以 `<安装根目录>/<插件 ID>` 原子替换。任何一步失败，已安装的版本保持原样。
 
 不能检视或安装时，错误带一个原因（IPC 错误的 `context.reason`，界面据此给出说明，原始诊断一并显示）：`invalidArchive`（压缩包无效）、`invalidPackage`（`plugin.json` 或语言包无效）、`noLibrary`（没有当前平台的库）、`bundled`（内置插件不能替换）、`changed`（压缩包在检视后被修改）、`libraryRejected`（库未通过启动校验）、`inUse`（旧版本仍被运行中的任务占用）、`noInstallRoot`（没有安装目录）。
 
@@ -113,7 +113,6 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
       "label": "Chrome {1}/{2}"
     }
   ],
-  "filesystems": [{ "id": "vendorfs", "priority": 100 }],
   "records": [{ "type": "demo.user", "label": "用户", "icon": "<svg …>", "fields": [{ "id": "name", "label": "用户名", "kind": "text", "key": true }] }],
   "hash": "fnv1a64:3f0c…"
 }
@@ -147,7 +146,6 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `analyzers[].options` | 运行前可选的选项，`type` 为 `multi`、`choice`、`flag` 或 `text`；`multi` / `choice` 必须有 `choices`，`default` 类型须与 `type` 一致；`multi` 不选即全部 |
 | `analyzers[].sqlite` / `lines` / `keyvalue` | 仅声明式插件包：分析器的引擎规则（见[声明式插件包](#声明式插件包)），三者取一 |
 | `detectors` | 找出目标的规则（见[探测器](#探测器)）；一个插件最多 64 个 |
-| `filesystems` | 库解析的文件系统（冻结的 `fs.*` 方法）与优先级 |
 | `records` | 全部记录结构（见[记录结构](#记录结构)），含 SDK 内置的画像事实类型 `profile.fact` |
 | `hash` | 描述哈希：去掉 `library` 与 `hash` 后的 MessagePack 编码的 FNV-1a 64（`fnv1a64:` 前缀） |
 
@@ -457,16 +455,6 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 任务行的 `params` 是作业目标与选项（`nodeId` / `fileName`，`systemId` 存系统或探测器目标的 ID、`targetLabel`，`options`，`batch`），`result` 是摘要、记录数、时间点数、告警数、读不出的源字节数与运行 ID。
 
-## 文件系统插件
-
-声明文件系统的插件包为浏览提供一个共享实例（与任务实例分开），沿用冻结的方法：
-
-- `fs.probe`：识别逻辑源，返回文件系统、置信度与可选标签；置信度 0 表示不匹配。
-- `fs.open`：创建会话并返回不透明根节点；`fs.children`、`fs.children_page`（每页 1000 项，单目录上限 1,000,000 项）、`fs.stat`、`fs.read_range`（大范围按 4 MiB 分块）、`fs.close`。
-- 插件 → 宿主：`source.info`、`source.read`（单次 4 MiB）、`source.readv`（最多 128 段、合计 8 MiB 减 4 KiB）。
-
-元数据调用 15 秒超时，目录调用 60 秒，打开与读取 120 秒；超时的请求被取消。插件节点 ID 在到达前端前包上插件与会话身份，宿主不让插件解释宿主的路由 ID。共享实例按需启动；崩溃时状态记为 `crashed`，下次使用时重新启动。
-
 ## 进程边界与资源限制
 
 `lc-plugin-host` 以清空的环境变量启动（只保留定位系统库与临时目录所需的少数变量），Windows 上不带控制台窗口，并加入 Job Object：关闭即终止、单进程、描述声明的内存上限。所有平台都有 kill-on-drop、RPC / 帧 / 并发上限、超时、句柄归属与读取范围检查。非 Windows 构建尚无原生的进程树或内存沙箱，不受信任的插件应部署在操作系统沙箱中。
@@ -541,7 +529,6 @@ export_plugin!(plugin);
 - 结构化字段：`RecordRef`（`key` / `and` / `keys`）、`FileLocation`（`new`、`of(&FileRef)`、`range`、`mime`）、`Blob`（`Run::blob(mime, &bytes)` 上传，被拒收时为 `None`）、`Geo`、`Url`，`Option<_>` 表示可缺失。
 - 读取：`#[derive(Reads)]` 描述读到的记录（`#[reads(type = "demo.user")]` 或 `#[reads(trait = "account")]`，`#[read(kind = "…", rename = "…")]`），`Analyzer::reads(Reads::of::<T>().optional().across_evidence().provided_by(id, 版本))` 声明，运行中 `run.read::<T>()?` 逐条读出（自动翻页，`Upstream<T>` 带记录 ID、运行与来源）。
 - 宿主服务：`Plugin::uses("sqlite@1")` 声明；`View::sqlite(path)` / `FileRef::sqlite()`（`sqlite_with_key` 用于 SQLCipher）得到 `Sqlite`，`query(sql, params)` 逐行迭代、`deleted(table)` 恢复已删除记录；`View::text` / `FileRef::text(encoding)` 得到逐行的 `TextReader`；`plist` 得到 `Plist`，`registry` 得到 `Registry`（`root`、`key(path)`）。
-- 文件系统：实现 `FileSystemParser` 与 `Volume`，以 `Plugin::filesystem` 注册。
 - 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`harness.upstream(&产出方, &产出方的运行)` 把另一次测试运行的记录交给读取方，SQLite、文本与属性列表服务在本地夹具上照宿主的方式应答（注册表服务只在宿主中提供），`TestRun::blobs` 是运行上传的字节。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
 插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。SDK 的特性 `declarative` 提供声明式插件包的读取与执行（`lovelycarve_plugin::declarative`），插件库本身用不到它。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
@@ -606,13 +593,13 @@ convert = { time = "webkit" }
 
 ## 插件市场
 
-插件市场是一份 `index.json` 索引，列出可安装的插件、版本和每个平台的 `.lcpkg`。LovelyCarve 只读取[插件发布页](https://lovelyteams.github.io/LovelyCarve-Plugin-Site/)的官方索引 `https://lovelyteams.github.io/LovelyCarve-Plugin-Site/index.json`：不能添加其他索引源，也没有镜像或回退。插件包的完整性依赖索引列出的 SHA-256。读到的索引在进程内缓存 10 分钟，刷新时或要安装的版本不在缓存的索引中时重新读取。
+插件市场是一份 `index-v2.json` 索引（格式 2），列出可安装的插件、版本和每个平台的 `.lcpkg`；没有库文件的声明式插件包以平台 `any` 列出一次，任何平台都可安装。LovelyCarve 只读取[插件发布页](https://lovelyteams.github.io/LovelyCarve-Plugin-Site/)的官方索引 `https://lovelyteams.github.io/LovelyCarve-Plugin-Site/index-v2.json`：不能添加其他索引源，也没有镜像或回退。发布页上的 `index.json`（格式 1）留给 SDK 0.4 之前的客户端，保持不变。插件包的完整性依赖索引列出的 SHA-256。读到的索引在进程内缓存 10 分钟，刷新时或要安装的版本不在缓存的索引中时重新读取。
 
 发布页通过 `lovelycarve://install-plugin?id=<插件 ID>&version=<语义化版本>` 打开桌面安装流程。LovelyCarve 用官方索引解析当前平台的包、校验并检视，确认后安装。链接只传插件 ID 和版本。
 
 ```json
 {
-  "format": 1,
+  "format": 2,
   "title": "实验室插件",
   "description": "可选",
   "packages": [{
@@ -637,16 +624,16 @@ convert = { time = "webkit" }
 }
 ```
 
-读取规则是严格的：`format` 必须为 `1`，任何未知成员或违反下列规则的值都使整份索引被拒绝，错误指出出问题的成员（如 `packages[3].versions[0].packages[1].sha256`）。
+读取规则是严格的：`format` 必须为 `2`，任何未知成员或违反下列规则的值都使整份索引被拒绝，错误指出出问题的成员（如 `packages[3].versions[0].packages[1].sha256`）。
 
 - `title` 与各插件的 `name` 是 1–256 个字符的一行文本；`description` 最多 1024 个字符，`publisher` / `license` 最多 128 个字符；`locales` 只能有 `plugin.name` 和 `plugin.description`。
 - 插件 `id` 遵循包描述的规则且在索引中唯一；每个插件 1–256 个版本，`version` 是语义化版本且不重复，`published` 是 RFC 3339 时间。
-- 每个版本 1–16 个平台的插件包，`platform` 形如 `<系统>-<架构>`（Rust 的命名：`windows-x86_64`、`linux-aarch64`、`macos-aarch64`）且不重复；`size` 为 1 字节到 2 GiB；`sha256` 为 64 位小写十六进制。
+- 每个版本 1–16 个平台的插件包，`platform` 形如 `<系统>-<架构>`（Rust 的命名：`windows-x86_64`、`linux-aarch64`、`macos-aarch64`），或为 `any`，且不重复；`size` 为 1 字节到 2 GiB；`sha256` 为 64 位小写十六进制。
 - `url` 是相对索引所在目录、只用 `/` 分隔且不离开该目录的路径，或绝对 `https://` URL（不带凭据与片段）。
 
 清单把每个插件与已安装版本比较：安装取当前平台可安装的最高正式版，没有正式版时取最高预发布版；状态为未安装、已安装、可更新、已安装更新版本、内置（不能替换）或当前平台不可用。安装一个版本时，宿主把插件包下载到用户数据目录的 `plugin-market/downloads/<SHA-256>.lcpkg`，大小或 SHA-256 与索引不符时丢弃；然后按[安装与卸载](#安装与卸载)检视它，插件包的 ID 与版本必须与索引列出的一致。用户在检视结果上确认后才安装，安装或放弃后删除下载；中断留下的下载满一天后于下次启动时删除。索引的名称、说明与权限是发布者的声明，实际安装的内容以插件包自己的 `plugin.json` 为准。
 
-`plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index.json`：每个插件包按安装时的规则读取 `plugin.json` 与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
+`plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index-v2.json`：每个插件包按安装时的规则读取 `plugin.json` 与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台（声明式插件包为 `any`），SDK 0.4 之前的插件包（只有 `plugin.toml`）跳过并在结果的 `legacy` 中列出，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index-v2.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
 
 ## 应用接口
 
@@ -658,8 +645,7 @@ convert = { time = "webkit" }
 | `plugin_readme` | `plugin readme` | 插件包的 `README.md` |
 | `plugin_market_list` | `plugin market ls` | 官方索引的插件、版本与安装状态 |
 | `plugin_market_download` / `plugin_market_release` | `plugin market install` | 从官方索引下载并校验、检视一个版本；安装后或放弃时删除下载 |
-| `plugin_market_index` | `plugin market index` | 为目录中的 `.lcpkg` 生成 `index.json` |
-| `plugin_restart` | `rpc plugin_restart` | 重启文件系统插件的共享实例 |
+| `plugin_market_index` | `plugin market index` | 为目录中的 `.lcpkg` 生成 `index-v2.json` |
 | `sched_task_functions`、`sched_targets_list` | `analyze ls` | 可调度的分析器（目标、产出的记录类型、选项与画像事实），以及检材上的目标：识别出的系统及其挂载、探测器找到的目标 |
 | `sched_task_create` / `sched_task_batch_create` | `analyze run` | 创建一个插件任务 / 为一个插件在一个目标上的分析器建一批任务 |
 | — | `analyze try` | 在临时案件中运行插件包目录（已安装与否均可）的一个分析器并返回记录，不留下任务与结果 |
@@ -674,7 +660,7 @@ CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进�
 
 ## 旧版本数据
 
-- SDK 0.3 及更早构建的插件包（`plugin.toml` 与 `schema.json`，LPP v1 / v2）不再加载，需用 SDK 0.4 重新构建。
+- SDK 0.3 及更早构建的插件包（`plugin.toml` 与 `schema.json`）不再加载，需用 SDK 0.4 重新构建；文件系统插件（冻结的 `fs.*` 方法）已移除，声明了 `filesystems` 的 `plugin.json` 不再加载。
 - 这些插件写进 `records.db` 的运行照常读取：结果树按它们的目标与分类列出，`results` 命令按记录类型读取。它们的作业与新版分析器不同，重新分析不会替换它们；删除旧任务即删除它的结果。
 - 旧案件中 v1 插件写进检材 `analysis.db` 的结果在结果树中以“旧版”标记只读展示：没有字段类型、排序只按文本、来源取自旧的 `source.*` 属性，也没有运行审计。新运行一律写入 `records.db`，旧结果不迁移、不改写。
 - 旧任务行中的平台与子项参数在读取时忽略；旧结果的 `artifactCount` 读作记录数。
@@ -685,9 +671,9 @@ CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进�
 
 - `just build-plugins [--release]`：构建工作区，把各插件库（`[lib]` 为 `cdylib` 的成员，执行库除外）复制到其 crate 目录并写出 `plugin.json`，为每个声明式插件包写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
 - `just pack-plugins`：为每个工作区插件生成可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出到 `dist-pack/`。
-- `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index.json`（见[插件市场](#插件市场)）。
+- `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index-v2.json`（见[插件市场](#插件市场)）。
 - `just test-plugins`、`just clippy-plugins`：测试与检查工作区。
 - `just run-example probe_plugin <镜像路径> <插件 ID> <分析器>[,<分析器>…]|'*' <输出 JSON> [--target <目标 ID> | --file <卷键> <路径>]`：先打印检材上的目标（识别出的系统与探测器找到的目标），再在一个临时案件中为每个分析器走完整的任务流程（加载器、视图、输入、`records.db`），`*` 为插件适用于该检材的全部分析器；不给 `--target` 时，目标分析器在第一个适用的目标上运行；输出已发布的记录与每个运行的审计。
 - `just run-example probe_evidence_path <镜像路径> <卷键> <路径>...`：以插件看到的检材视图读取路径。
 
-可选的真实镜像测试：设置 `LOVELYCARVE_TEST_LINUX_IMAGE` 指向本地 Linux 镜像并运行 `just build-plugins` 后，执行 `just test linuxinfo_analyzes_every_linux_system_of_a_real_image -- --ignored --nocapture`；设置 `LOVELYCARVE_TEST_LCPKG` 指向 `just pack-plugins` 生成的插件包后，执行 `just test built_package_installs_and_starts` 检查它能否安装与启动。私有检材与生成的结果不进入版本库。
+可选的真实镜像测试：设置 `LOVELYCARVE_TEST_LINUX_IMAGE` 指向本地 Linux 镜像并运行 `just build-plugins` 后，执行 `just test linuxinfo_analyzes_every_linux_system_of_a_real_image -- --ignored --nocapture`；设置 `LOVELYCARVE_TEST_LCPKG` 指向 `just pack-plugins` 生成的插件包后，执行 `just test built_package_installs_and_starts` 检查它能否安装与启动；设置 `LOVELYCARVE_TEST_MARKET` 指向带 `index-v2.json` 的市场目录（如 `plugin-site/docs`）后，执行 `just test linuxinfo_installs_from_the_index` 检查 linuxinfo 能否从索引安装并启动。私有检材与生成的结果不进入版本库。

@@ -28,6 +28,7 @@
 
 ### Changed
 
+- **破坏性变更**：插件市场改读官方索引 `index-v2.json`（格式 2）：声明式插件包以平台 `any` 列出一次，任何平台都可安装；`plugin market index`（`just market-index`）写出这个文件，并跳过 SDK 0.4 之前的插件包。插件发布页上的 `index.json`（格式 1）留给旧版客户端，不再更新。
 - E01 / Ex01 读取更快：每块直接解压到目标缓冲区，大块顺序读取把相邻块的存储字节合并为一次读取；导航、预览与后台哈希等任务可同时读取同一份 E01，此前所有读取排在一把锁后。Windows 上并发读取同一分卷时按需再打开文件句柄，避免系统对单个句柄的读取逐个排队。在一份 E01 的 3 GiB 有数据区间上，16 MiB 顺序读取约快 1.7 倍，8 个线程同时做 64 KiB 读取约快 2.5 倍，读出的字节不变。
 - VMDK、VHD / VHDX 与 PMFX 同样不再把同一份检材的所有读取排在一把锁后：每个读取用一个空闲的读取器，所有读取器都忙时按需再打开一个（每份检材至多 8 个），新读取器只在源文件与打开时一致时使用。streamOptimized VMDK 的压缩 grain 与 PMFX 的压缩块改为一次解压到目标缓冲区。8 个线程同时做 64 KiB 读取时，VMDK 约快 3 倍，VHD 与 WSL 的 VHDX 约快 4 倍；单线程读取不变。
 - **破坏性变更**：插件包改用构建时从库导出的 `plugin.json`（描述格式 3、协议 3），`plugin.toml` 与 `schema.json` 不再读取；只有 `plugin.toml` 的插件包不加载并提示用 SDK 0.4 重新构建，它们写下的结果仍可读。插件必须带图标——插件本身一个，注册的每种记录类型各一个，只能是编译进库的 SVG（根元素带 `viewBox`，最多 32 KiB，不含脚本、样式表、内嵌图片、外部引用与 `currentColor`）；缺少图标的库不能导出描述，握手被拒绝。
@@ -36,6 +37,10 @@
 - **破坏性变更**：IPC `analysis_result_tree` 的层级改为 检材 → 目标 → 分类 → 记录类型（节点种类 `evidence` / `target` / `class` / `result`，目标按 ID 归并），记录类型节点带 `analyzerName`；`sched_task_functions`、`plugin_list` 与 `plugin_inspect` 的分析器新增 `target` 与 `emits`，作用域 `system` 改为 `target`，`platforms` 去掉；`plugin_list` 新增 `detectors`；`sched_systems_list` 由 `sched_targets_list` 取代（系统带 `system` 详情，探测器找到的目标带 `parent`、`root` 与 `detector`）。新运行记下目标的类型（`os.linux`、`app.chrome`、`evidence`、`file`），此前系统记作 `system`、文件记作 `files`。
 - ZIP 检材中的小米 / Android 备份加载时不再全部解码写成临时 TAR：首次加载（含不在案件中打开）只流式扫描备份来建立目录，读取某个备份内的文件时才解码该备份，含大量备份的手机 ZIP 加载更快，不再占用与备份等量的临时磁盘空间。TAR 截断或压缩尾部损坏的备份保留为原始文件。扫描 ZIP 目录期间也能取消加载。
 - Docker 读取提速：磁盘镜像中的 Docker 容器首次展开时合并各层快约 25 倍（3.7 万个条目的容器由 2.6 秒降到 0.1 秒），重新打开案件后恢复容器的文件来源映射快约 5 倍，探测容器只读取共享目录的目录项；预览等在一次请求里先取属性再读内容时，容器文件不再为每一步重新打开宿主卷。Docker / OCI 镜像归档的压缩层并行解压（6 层、解压后 1 GB 的归档打开由 2.6 秒降到 1.1 秒），超过 16 MiB 的层解压到关闭即删的临时文件，不再整层留在内存里（同一归档的私有内存由约 1.4 GB 降到 0.1 GB 以下）。已分析过的容器在升级后首次展开时会重新合并一次。
+
+### Removed
+
+- **破坏性变更**：文件系统插件（冻结的 `fs.*` / `source.*` 方法）连同插件的共享实例、未知分区的插件探测与 IPC `plugin_restart` 一并移除；「设置 → 插件」不再有「重置」与运行状态，SDK 去掉 `Plugin::filesystem`、`FileSystemParser` 与 `Source`，声明了 `filesystems` 的 `plugin.json` 不再加载。工作区与插件市场中没有插件包使用它。
 
 ### Fixed
 

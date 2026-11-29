@@ -9,17 +9,14 @@ use std::time::Instant;
 use crate::host::State;
 use serde::Serialize;
 
-use crate::app::workflows::filesystem::prepare_remote_partition;
 use crate::commands::filesystem::filesystem_page::{
-    fs_node_page_from_filedb, fs_node_page_from_sorted_nodes, normalize_fs_node_page_size,
-    FsNodePage,
+    fs_node_page_from_filedb, fs_node_page_from_sorted_nodes, FsNodePage,
 };
 use crate::commands::filesystem::filesystem_snapshot_index::{
     case_index_targets, index_targets, query_snapshot_index_child_counts,
     query_snapshot_index_children, IndexCoverage, SnapshotIndexTarget,
 };
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::fs_dispatch::Volume as _;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode};
 use crate::core::filesystem::volumes::apfs::has_live_apfs_roots;
 use crate::core::{catalog::filedb::filedb_file, catalog::filedb::filedb_query};
@@ -45,7 +42,6 @@ pub async fn fs_children(
         .await
         .map_err(|error| AppError::task_panicked("fs_children APFS roots", error))?;
     }
-    prepare_remote_partition(&state, &image, &parent_id).await?;
     // Volume index fast path: the case's published indexes, or the caseless
     // session indexes.
     let targets = index_targets(&state, &image, &image_id, IndexCoverage::Any).await;
@@ -152,7 +148,6 @@ pub async fn fs_children_page(
     query: Option<crate::core::catalog::directory_query::DirectoryQuery>,
 ) -> Result<FsNodePage, AppError> {
     let image = loaded_image_app_error(&state, &image_id).await?;
-    prepare_remote_partition(&state, &image, &parent_id).await?;
     if let Some(query) = query {
         return crate::commands::filesystem::filesystem_directory::page(
             state, image_id, parent_id, query, cursor, page_size,
@@ -247,32 +242,8 @@ pub async fn fs_children_page(
 
     let parent_for_log = parent_id.clone();
     let started = Instant::now();
-    let normalized_page_size = normalize_fs_node_page_size(page_size);
     tracing::debug!("fs_children_page begin image={image_id} parent={parent_for_log}");
     let result = tokio::task::spawn_blocking(move || {
-        if let Some(volume) = image.external_volume(&parent_id) {
-            let options = fs_tree::ChildrenOptions {
-                include_deleted_ntfs: true,
-                include_unallocated_nodes: true,
-            };
-            if let Some(page) = volume
-                .children_page(
-                    &image,
-                    &parent_id,
-                    options,
-                    cursor.as_deref(),
-                    normalized_page_size,
-                )
-                .map_err(AppError::from)?
-            {
-                return Ok(FsNodePage {
-                    items: page.items,
-                    next_cursor: page.next_cursor,
-                    total: page.total,
-                    truncated: false,
-                });
-            }
-        }
         let nodes = fs_tree::children_for_image(&image, &parent_id).map_err(AppError::from)?;
         fs_node_page_from_sorted_nodes(nodes, cursor.as_deref(), page_size)
     })

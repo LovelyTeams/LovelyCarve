@@ -1,6 +1,6 @@
 //! Plugin packages and the plugin market: list, inspect, install and remove
 //! packages; list the official market index and install from it; write a
-//! market directory's `index.json`.
+//! market directory's `index-v2.json`.
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -70,7 +70,7 @@ pub enum MarketCommand {
     Ls(MarketListArgs),
     /// 从官方索引下载插件包，按索引校验大小与 SHA-256，检视后安装
     Install(MarketInstallArgs),
-    /// 为目录中的 .lcpkg 生成 index.json
+    /// 为目录中的 .lcpkg 生成插件市场的 index-v2.json
     Index(MarketIndexArgs),
 }
 
@@ -96,7 +96,7 @@ pub struct MarketInstallArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketIndexArgs {
-    /// 放着 .lcpkg 的市场目录；index.json 写在这里
+    /// 放着 .lcpkg 的市场目录；index-v2.json 写在这里
     #[arg(value_parser = parse_host_path, value_name = "目录")]
     pub directory: HostPath,
     /// 市场标题
@@ -284,7 +284,23 @@ fn render_inspection(value: &Value) -> String {
                 .map_or(0, Vec::len)
                 .to_string(),
         ),
-        ("文件系统", render::cell(&value["filesystems"])),
+        (
+            "依赖插件",
+            value["requires"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|required| {
+                    format!(
+                        "{} {}",
+                        render::cell(&required["id"]),
+                        render::cell(&required["version"])
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        ("宿主服务", render::cell(&value["services"])),
         ("SHA-256", render::cell(&value["sha256"])),
         ("库", render::cell(&value["library"])),
         ("库 SHA-256", render::cell(&value["librarySha256"])),

@@ -1,27 +1,7 @@
-use std::sync::Arc;
-
 use lovelycarve_plugin::protocol::{self, Hello};
 use tokio::io::{duplex, split};
 
-use crate::core::evidence::partitions::SectorSource;
-
 use super::*;
-
-struct MemorySource(Vec<u8>);
-
-impl SectorSource for MemorySource {
-    fn read(&self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
-        let start = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(self.0.len());
-        let end = start.saturating_add(len).min(self.0.len());
-        Ok(self.0[start..end].to_vec())
-    }
-
-    fn size(&self) -> u64 {
-        self.0.len() as u64
-    }
-}
 
 fn map(entries: &[(&str, Value)]) -> Value {
     Value::Map(
@@ -43,11 +23,7 @@ pub(in crate::core::extensions::plugin) fn hello(plugin: &str) -> Value {
 }
 
 #[tokio::test]
-async fn nested_source_read_does_not_deadlock_plugin_call() {
-    let sources = SourceRegistry::default();
-    let memory_source: Arc<dyn SectorSource + Send + Sync> =
-        Arc::new(MemorySource(b"abcdef".to_vec()));
-    let source = sources.register(Arc::clone(&memory_source), 512);
+async fn a_host_call_during_a_plugin_call_does_not_deadlock() {
     let (host_stream, plugin_stream) = duplex(16 * 1024);
     let (host_reader, host_writer) = split(host_stream);
     let (mut plugin_reader, mut plugin_writer) = split(plugin_stream);
@@ -82,36 +58,37 @@ async fn nested_source_read_does_not_deadlock_plugin_call() {
             &mut plugin_writer,
             &LppMessage::request(
                 3,
-                "source.read",
+                "view.stat",
                 map(&[
-                    ("source_id", Value::from(source.source_id)),
-                    ("offset", Value::from(1)),
-                    ("length", Value::from(3)),
+                    ("view_id", Value::from("run_unknown.v1")),
+                    ("path", Value::from("etc")),
                 ]),
             ),
         )
         .await
-        .expect("request source bytes");
+        .expect("nested host call");
         let LppMessage::Response {
             id: 3,
-            result: Some(bytes),
-            error: None,
+            error: Some(error),
             ..
         } = read_frame(&mut plugin_reader)
             .await
-            .expect("source.read response")
+            .expect("view.stat response")
         else {
-            panic!("expected successful source response");
+            panic!("expected the host's answer");
         };
-        write_frame(&mut plugin_writer, &LppMessage::success(id, bytes))
-            .await
-            .expect("send ping response");
+        write_frame(
+            &mut plugin_writer,
+            &LppMessage::success(id, Value::from(error.code)),
+        )
+        .await
+        .expect("send ping response");
     });
 
     let client = PluginClient::connect(
         Box::new(host_reader),
         Box::new(host_writer),
-        HostRpcServices::new(sources),
+        HostRpcServices::default(),
         None,
         None,
     )
@@ -122,7 +99,7 @@ async fn nested_source_read_does_not_deadlock_plugin_call() {
         .await
         .expect("nested RPC must not deadlock")
         .expect("ping succeeds");
-    assert_eq!(result, Value::Binary(b"bcd".to_vec()));
+    assert_eq!(result, Value::from("INVALID_HANDLE"));
     plugin.await.expect("plugin task");
 }
 

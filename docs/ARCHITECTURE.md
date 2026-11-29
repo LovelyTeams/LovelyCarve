@@ -175,7 +175,7 @@ UBIFS 适配器 `filesystem::volumes::ubifs` 将裸分区、固件明文和 UBI 
 
 CramFS / Linux ROMFS 复用 vendor 的 lamfold Rust 读取器，适配器位于 `filesystem/volumes/rom_images.rs`。完整、流式与范围读取经同一文件内容路径，声明范围、CRC/校验和与循环目录明确校验；裸镜像用字节几何，真实分区保留原始 LBA，原容器字节不变。能力和限制见 [ROM_IMAGES](formats/ROM_IMAGES.md)。
 
-外部卷通过 `filesystem::external_volume::ExternalVolume` 提供只读 Volume 和关闭契约；插件 `RemoteVolume` 实现这个接口。未知分区的插件探测、源登记和卷安装由 `app/workflows/filesystem.rs` 编排。卸载（`remove_image_runtime`）先撤销 AppState 登记并递归卸载派生镜像，再取消该镜像的任务并等它们停下（`TaskManager::wait_image_stopped`，最多 5 秒，超时只记警告），之后才停止挂载、drain 外部卷并逐项关闭、移除源和其他缓存；持有调用句柄的线程释放前，provider backing 继续存活。字节读者本身不持有插件连接。`remove_image_runtime` 解构 `AppState` 的全部字段：新增字段不写明卸载时如何清理（或为何不涉及检材）就无法编译。
+卸载（`remove_image_runtime`）先撤销 AppState 登记并递归卸载派生镜像，再取消该镜像的任务并等它们停下（`TaskManager::wait_image_stopped`，最多 5 秒，超时只记警告），之后才停止挂载、移除其他缓存。字节读者本身不持有插件连接。`remove_image_runtime` 解构 `AppState` 的全部字段：新增字段不写明卸载时如何清理（或为何不涉及检材）就无法编译。
 
 `core/extensions/task_scheduler` 保留台账、状态机、派发、恢复、进度、看门狗和 post-action 契约。生产 `PluginTaskRunner` 位于 `app/workflows/scheduler.rs`，负责准备运行（`core/extensions/plugin/run_setup.rs`）、实例存活、执行、`records.db` 发布、时间线投影和结果清理；清理失败仍按原语义记录告警并完成任务删除。插件 SDK 保留 ABI、包描述、LPP 载荷与记录结构定义，`core/analysis/results/` 的 `record_store` / `record_query` 按结构保存与查询类型化记录，`result_read` 是桌面结果树与 CLI `results` 共用的读取契约（按记录类型合并已发布的运行，键集游标固定所读的运行），`models.rs` 是结果树、表格与详情的 IPC 投影；存储不依赖插件宿主，插件卸载后结果仍可读，读取已发布的结果也不需要案件锁或检材。
 
@@ -216,7 +216,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 - 卷/挂载：`fs_mount_supported`、`fs_mount_readonly`、`fs_unmount_readonly`、`fs_mounts`、`fs_share_mount` / `fs_unshare_mount`、挂载点建议和创建
 - 加密卷：`encrypted_volume_unlock` 统一解锁 BitLocker / LUKS / VeraCrypt / FileVault，`bitlocker_inspect` / `filevault_inspect` 读取无凭据元数据，`bitlocker_scan_memory` 在内存镜像中查找 VMK
 - 案件和快照：案件创建/打开/关闭、证据列表/移除、卷快照构建/列表/删除
-- 插件与任务调度：`plugin_list`/`plugin_restart`/`plugin_inspect`/`plugin_install`/`plugin_uninstall`/`plugin_readme`；
+- 插件与任务调度：`plugin_list`/`plugin_inspect`/`plugin_install`/`plugin_uninstall`/`plugin_readme`；
   插件市场 `plugin_market_list`/`download`/`release`/`index`；
   `sched_task_functions`、`sched_targets_list`、`sched_task_create`、`sched_task_batch_create`、
   `sched_task_cancel`/`start`/`restart`/`remove`、`sched_evidence_post_actions_set`；
@@ -600,7 +600,7 @@ core/extensions/task_scheduler.rs      模块入口
 落库（百分比变化即写、否则 1 s 节流），插件线程从不等待台账 → 运行返回后先把暂存运行发布到检材的
 `records.db`（替换同一作业的上一次结果、写入运行实际打开的文件并投影时间线），再 commit `success`/`failed`，实例随后退出
 → OnTaskFinish：PostActionWatcher 计数、成功时按画像事实创建后续任务（见下）。每次状态或进度变化都
-广播调度事件，任务中心把它转成 `task-entry`。文件系统插件的共享实例（Unknown 分区浏览）与任务实例互不影响。
+广播调度事件，任务中心把它转成 `task-entry`。
 
 **目标。** 目标作用域的任务在一个按 id 选定的目标上运行：识别出的系统，或插件探测器找到的目标
 （`params.systemId` 存它的 id）。目标来源（`set_targets_source`，生产实现在 `app/setup.rs`）给出
@@ -734,10 +734,8 @@ UUID 与卷标，`win_drive_letters` 读取盘符）；`identify::targets` 定�
 目标 id 是找到的目录在卷内的位置。运行准备（`run_setup.rs` 的 `place_target`）给系统目标打开系统视图，给探测器
 目标打开所在系统的视图（在整个检材里找到的用检材视图）并以它的目录为根：声明的输入在该目录下解析，`run.start`
 带上 `TargetInfo`（类型、id、显示名、`parent`、`root`）与可选的 `ViewInfo`，画像事实按检材、所在系统、目标本身
-逐级覆盖（`record_query::profile_facts`）。插件拿不到证据路径，只能经视图、文件句柄与 `SourceRegistry` 中的只读逻辑源读取。
+逐级覆盖（`record_query::profile_facts`）。插件拿不到证据路径，只能经视图、文件句柄与宿主服务读取。
 
-文件系统插件：Unknown 分区在首次展开时通过插件管理器的共享实例执行 `fs.probe` / `fs.open`，命中后安装
-`RemoteVolume`；其 children、stat、范围读取和流式读取继续复用原有 `Volume` / `FsSession` dispatch。
 
 插件的日志经 `lc-plugin-host` 写出的 stderr 行（`client/process.rs` 的 stderr 读取任务）进入原有 `tracing`
 （target `plugin`），同时交给 `log_file::PluginLogStore`：一个专用写线程按插件追加到

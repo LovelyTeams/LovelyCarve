@@ -45,9 +45,6 @@ pub struct AppState {
     /// detectors find (target runs and the analysis dialog). Purged per image
     /// on unload.
     pub targets: Arc<TargetCache>,
-    /// Serialises lazy Unknown-partition probe/open so concurrent directory
-    /// requests cannot create duplicate subprocess filesystem sessions.
-    pub plugin_open_lock: Arc<Mutex<()>>,
     pub tasks: TaskManager,
     /// 插件任务调度器。案件打开时绑定台账 `case.db` 的任务表,关闭时解绑;
     /// 未绑定时所有控制面返回“无案件”。
@@ -162,7 +159,6 @@ impl AppState {
             plugins,
             plugin_market: std::sync::OnceLock::new(),
             targets,
-            plugin_open_lock: Arc::default(),
             tasks: TaskManager::default(),
             scheduler,
             carve_scans: Arc::default(),

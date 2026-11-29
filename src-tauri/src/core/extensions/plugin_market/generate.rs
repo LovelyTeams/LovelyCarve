@@ -20,7 +20,9 @@ use super::{
     },
     MarketError, Result,
 };
-use crate::core::extensions::plugin::{describe_archive, ArchiveDescription, PACKAGE_EXTENSION};
+use crate::core::extensions::plugin::{
+    describe_archive, ArchiveDescription, PackageArchive, PACKAGE_EXTENSION,
+};
 
 /// What [`generate_index`] wrote.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -30,6 +32,9 @@ pub struct GeneratedIndex {
     pub packages: usize,
     pub versions: usize,
     pub files: usize,
+    /// Packages built before SDK 0.4 (`plugin.toml`) in the directory:
+    /// only the format 1 `index.json` lists them.
+    pub legacy: Vec<String>,
 }
 
 /// Writes `<directory>/index.json` (see the module docs).
@@ -73,12 +78,19 @@ pub fn generate_index(
         String,
         BTreeMap<semver::Version, Vec<(ArchiveDescription, String)>>,
     > = BTreeMap::new();
+    let mut legacy = Vec::new();
+    let mut listed_files = 0;
     for archive in &archives {
-        let description = describe_archive(archive).map_err(MarketError::Plugin)?;
         let file_name = archive
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if is_legacy_package(archive)? {
+            legacy.push(file_name);
+            continue;
+        }
+        listed_files += 1;
+        let description = describe_archive(archive).map_err(MarketError::Plugin)?;
         super::index::check_url(&file_name).map_err(|message| {
             MarketError::InvalidSource(format!("{file_name}: the file name {message}"))
         })?;
@@ -195,6 +207,24 @@ pub fn generate_index(
         index: index_path.to_string_lossy().into_owned(),
         packages: index.packages.len(),
         versions: version_count,
-        files: archives.len(),
+        files: listed_files,
+        legacy,
     })
 }
+
+/// A package built before SDK 0.4: a `plugin.toml` and no `plugin.json`.
+fn is_legacy_package(archive: &Path) -> Result<bool> {
+    use crate::core::extensions::plugin::{LEGACY_MANIFEST_FILE, MANIFEST_FILE};
+
+    let mut package = PackageArchive::open(archive).map_err(MarketError::Plugin)?;
+    let manifest = package
+        .read(MANIFEST_FILE, MAX_MANIFEST_PROBE)
+        .map_err(MarketError::Plugin)?;
+    let legacy = package
+        .read(LEGACY_MANIFEST_FILE, MAX_MANIFEST_PROBE)
+        .map_err(MarketError::Plugin)?;
+    Ok(manifest.is_none() && legacy.is_some())
+}
+
+/// Bytes read to tell a package's manifest is there.
+const MAX_MANIFEST_PROBE: u64 = 1024 * 1024;

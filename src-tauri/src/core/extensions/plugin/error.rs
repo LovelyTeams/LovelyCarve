@@ -26,8 +26,6 @@ pub enum PluginError {
     Timeout,
     #[error("plugin resource limit exceeded: {0}")]
     ResourceLimit(String),
-    #[error("synchronous plugin RPC was called from an async runtime worker")]
-    BlockingOnAsyncRuntime,
     /// A package archive that cannot be inspected or installed.
     #[error(transparent)]
     Package(#[from] PackageRejection),

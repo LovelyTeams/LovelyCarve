@@ -1,8 +1,11 @@
-//! The plugin index format (`index.json`, format 1): a market's title and
-//! the packages it offers, each version with one `.lcpkg` per platform and
-//! that file's size and SHA-256.
+//! The plugin index format (`index-v2.json`, format 2): a market's title
+//! and the packages it offers, each version with one `.lcpkg` per platform,
+//! or one for `any` platform (a declarative package has no library), and
+//! that file's size and SHA-256. Format 1 (`index.json`) listed the
+//! packages of earlier SDKs; it stays published for the clients that read
+//! it, and this build does not.
 //!
-//! The reader is strict. Unknown members, a `format` other than 1 or any
+//! The reader is strict. Unknown members, a `format` other than 2 or any
 //! broken rule rejects the whole index, naming the member that broke it:
 //! a bad index is a publisher's error, and dropping entries quietly would
 //! hide it. The SHA-256 is what installs: a downloaded package must have
@@ -18,9 +21,10 @@ use crate::core::extensions::plugin::{
 };
 
 /// The format this build reads and writes.
-pub const INDEX_FORMAT: u32 = 1;
+pub const INDEX_FORMAT: u32 = 2;
 /// The index file of a market directory.
-pub const INDEX_FILE: &str = "index.json";
+pub const INDEX_FILE: &str = "index-v2.json";
+pub use crate::core::extensions::plugin::ANY_PLATFORM;
 /// Largest index read.
 pub const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -213,9 +217,9 @@ impl IndexVersion {
 
 impl IndexArtifact {
     fn validate(&self, at: &str) -> Result<(), String> {
-        if !valid_platform(&self.platform) {
+        if self.platform != ANY_PLATFORM && !valid_platform(&self.platform) {
             return Err(format!(
-                "{at}.platform: must be <os>-<arch> such as windows-x86_64"
+                "{at}.platform: must be <os>-<arch> such as windows-x86_64, or any"
             ));
         }
         check_url(&self.url).map_err(|message| format!("{at}.url: {message}"))?;
@@ -313,7 +317,7 @@ mod tests {
 
     fn sample() -> serde_json::Value {
         serde_json::json!({
-            "format": 1,
+            "format": 2,
             "title": "示例市场",
             "packages": [{
                 "id": "org.example.demo",
@@ -355,7 +359,7 @@ mod tests {
     #[test]
     fn every_broken_rule_rejects_the_index_and_names_the_member() {
         let cases: Vec<(fn(&mut serde_json::Value), &str)> = vec![
-            (|index| index["format"] = 2.into(), "format"),
+            (|index| index["format"] = 1.into(), "format"),
             (|index| index["extra"] = true.into(), "unknown field"),
             (|index| index["title"] = "".into(), "title"),
             (

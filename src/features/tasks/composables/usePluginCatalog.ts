@@ -9,7 +9,6 @@ import {
   pluginInstall,
   pluginList,
   pluginReadme,
-  pluginRestart,
   pluginUninstall,
   type InstalledPluginPackage,
   type PackageInspection,
@@ -89,12 +88,7 @@ export function usePluginCatalog() {
     await reloadAll();
   }
 
-  async function restart(pluginId: string): Promise<void> {
-    await pluginRestart(pluginId);
-    await refresh();
-  }
-
-  return { packages, rejected, installDirectory, loading, error, refresh, text, iconOf, recordIconOf, inspect, install, readme, uninstall, restart, reloadAll };
+  return { packages, rejected, installDirectory, loading, error, refresh, text, iconOf, recordIconOf, inspect, install, readme, uninstall, reloadAll };
 }
 
 /** Forget the catalog (tests; the workspace keeps it for the session). */

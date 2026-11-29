@@ -80,12 +80,6 @@ use crate::core::filesystem::volumes::xfs::{open_xfs_source, parse_xfs_id};
 use crate::core::filesystem::volumes::yaffs2::parse_yaffs2_id;
 use crate::core::filesystem::volumes::zfs::{open_zfs_source, parse_zfs_id, ZfsPath};
 
-pub(crate) struct VolumeChildrenPage {
-    pub(crate) items: Vec<FsNode>,
-    pub(crate) next_cursor: Option<String>,
-    pub(crate) total: Option<usize>,
-}
-
 /// A [`Volume`] read asked for a data stream the file does not have: NTFS
 /// metadata files keep only named streams or indexes (`$Secure`,
 /// `$Extend\$ObjId`, ...), and an image captured mid-update can hold records
@@ -111,16 +105,6 @@ pub(crate) trait Volume {
         id: &str,
         opts: ChildrenOptions,
     ) -> Result<Vec<FsNode>>;
-    fn children_page(
-        &self,
-        _image: &Arc<EvidenceSession>,
-        _id: &str,
-        _opts: ChildrenOptions,
-        _cursor: Option<&str>,
-        _limit: usize,
-    ) -> Result<Option<VolumeChildrenPage>> {
-        Ok(None)
-    }
     fn read_file(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>>;
     /// Random-access read of `length` bytes at logical `offset`.
     /// `Ok(None)` means the filesystem has no seekable reader yet and the
@@ -223,9 +207,6 @@ pub(crate) fn dispatch<'a>(
 ) -> Result<Option<Box<dyn Volume + 'a>>> {
     let image = image.filesystem_session(id);
     image.require_source()?;
-    if let Some(volume) = image.external_volume(id) {
-        return Ok(Some(Box::new(volume)));
-    }
     for adapter in ADAPTERS {
         if let Some(volume) = adapter.open(image, id)? {
             tracing::trace!("fs_dispatch: {} claims {id}", adapter.name());
@@ -348,11 +329,6 @@ pub(crate) fn volume_root_key(id: &str) -> Option<String> {
     }
     if let Some((partition, _)) = parse_romfs_id(id) {
         return Some(format!("romfs:part:{partition}"));
-    }
-    if let Ok((plugin_id, session_id, _)) =
-        crate::core::filesystem::external_volume::decode_remote_node_id(id)
-    {
-        return Some(format!("plugin:{plugin_id}:{session_id}"));
     }
     if let Some((source, _)) = parse_ntfs_id(id) {
         return Some(ntfs_root_key(source));

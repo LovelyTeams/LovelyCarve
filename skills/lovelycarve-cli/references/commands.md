@@ -213,7 +213,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   从官方索引下载插件包，按索引校验大小与 SHA-256，检视后安装
   (asks first; `-y` in scripts)
 - `plugin market index <目录> --title <标题> [--description <说明>]`
-  为目录中的 .lcpkg 生成 index.json
+  为目录中的 .lcpkg 生成插件市场的 index-v2.json
 - `analyze ls [--evidence <别名>]`
   列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
 - `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`

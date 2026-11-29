@@ -23,7 +23,6 @@ use super::{
     package_archive::{self, digest_file},
     package_inspect::invalid_package,
     PackageRejection, PluginConnection, PluginDefinition, PluginError, PluginManager, Result,
-    SourceRegistry,
 };
 use crate::core::filesystem::tree::fs_tree_export::is_windows_device_name;
 
@@ -107,8 +106,6 @@ impl PluginManager {
             .into());
         }
         self.check_library(&definition).await?;
-        // The shared instance holds the old library open.
-        self.stop_shared(&plugin_id).await;
         let target = install_root.join(directory_name(&plugin_id));
         tokio::task::spawn_blocking({
             let package_directory = definition.directory.clone();
@@ -130,16 +127,14 @@ impl PluginManager {
     async fn check_library(&self, definition: &PluginDefinition) -> Result<()> {
         #[cfg(test)]
         if let Some(entry) = self.loopback_entry(definition.id()) {
-            let connection =
-                PluginConnection::loopback(entry, definition, SourceRegistry::default())
-                    .await
-                    .map_err(|error| PackageRejection::LibraryRejected(error.to_string()))?;
-            return finish_check(definition, connection).await;
-        }
-        let connection =
-            PluginConnection::open(definition, SourceRegistry::default(), self.log_store())
+            let connection = PluginConnection::loopback(entry, definition)
                 .await
                 .map_err(|error| PackageRejection::LibraryRejected(error.to_string()))?;
+            return finish_check(definition, connection).await;
+        }
+        let connection = PluginConnection::open(definition, self.log_store())
+            .await
+            .map_err(|error| PackageRejection::LibraryRejected(error.to_string()))?;
         finish_check(definition, connection).await
     }
 
@@ -152,7 +147,6 @@ impl PluginManager {
             }
             .into());
         }
-        self.stop_shared(plugin_id).await;
         let directory = definition.directory.clone();
         tokio::task::spawn_blocking(move || fs::remove_dir_all(&directory))
             .await

@@ -234,8 +234,7 @@ fn plugin_code(error: &PluginError) -> ErrorCode {
         PluginError::InvalidFrame(_)
         | PluginError::Serialization(_)
         | PluginError::Deserialization(_)
-        | PluginError::ConnectionClosed
-        | PluginError::BlockingOnAsyncRuntime => ErrorCode::Internal,
+        | PluginError::ConnectionClosed => ErrorCode::Internal,
     }
 }
 

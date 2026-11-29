@@ -41,16 +41,11 @@
           <div class="plugin-title"><strong :title="packageName(item)">{{ packageName(item) }}</strong><span>v{{ item.version }}</span></div>
           <span class="ui-badge">{{ item.removable ? tr("已安装") : tr("内置") }}</span>
           <span v-if="!item.libraryPresent" class="ui-badge danger">{{ tr("缺少库文件") }}</span>
-          <span v-else-if="item.filesystems.length" class="ui-badge" :class="stateClass(item)">{{ stateLabel(item) }}</span>
-          <button v-if="item.filesystems.length" class="ui-btn sm ghost" type="button" :disabled="loading || busy !== null" @click="restartPackage(item)">
-            <Loader2 v-if="busy === item.id" :size="13" class="spin" /><RotateCw v-else :size="13" aria-hidden="true" />{{ tr("重置") }}
-          </button>
           <button v-if="item.removable" class="ui-btn sm ghost" type="button" :disabled="loading || busy !== null" @click="uninstallPackage(item)">
             <Trash2 :size="13" aria-hidden="true" />{{ tr("卸载") }}
           </button>
         </div>
         <p v-if="item.description" class="plugin-description">{{ catalog.text(item.id, pluginTextKey.description(), item.description) }}</p>
-        <p v-if="item.error" class="ui-alert danger plugin-feedback" role="alert">{{ item.error }}</p>
         <details v-disclosure-motion class="ui-disclosure plugin-disclosure">
           <summary><ChevronRight :size="14" class="ui-chevron" aria-hidden="true" />{{ tr("详情") }}</summary>
           <div class="plugin-detail-content">
@@ -64,9 +59,8 @@
                 <span v-if="analyzer.unavailable" class="ui-badge sm danger" :title="analyzer.unavailable">{{ tr("不可用") }}</span>
               </li>
             </ul>
-            <div v-if="item.filesystems.length || item.detectors.length || item.requires.length || item.services.length" class="capability-list">
+            <div v-if="item.detectors.length || item.requires.length || item.services.length" class="capability-list">
               <span v-for="detector in item.detectors" :key="`${detector.kind}@${detector.on}`" class="ui-badge mono" :title="detector.on">{{ tr("探测") }} {{ detector.kind }}</span>
-              <span v-for="filesystem in item.filesystems" :key="filesystem" class="ui-badge">{{ tr("文件系统") }} {{ filesystem }}</span>
               <span v-for="required in item.requires" :key="required.id" class="ui-badge mono" :class="{ warn: !required.satisfied }"
                 :title="requirementState(required)">{{ tr("依赖") }} {{ required.id }} {{ required.version }}</span>
               <span v-for="service in item.services" :key="service" class="ui-badge mono">{{ tr("服务") }} {{ service }}</span>
@@ -113,7 +107,7 @@ import { onBeforeUnmount, reactive, ref, shallowRef } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { vDisclosureMotion } from '../../../composables/uiMotionDirectives';
 import {
-  ChevronRight, CircleAlert, Loader2, PackagePlus, Puzzle, RefreshCw, RotateCw, Table2, Trash2, TriangleAlert,
+  ChevronRight, CircleAlert, Loader2, PackagePlus, Puzzle, RefreshCw, Table2, Trash2, TriangleAlert,
 } from 'lucide-vue-next';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { confirm } from '../../../composables/useConfirm';
@@ -212,13 +206,6 @@ async function uninstallPackage(item: PluginPackageInfo) {
   }, tr("卸载失败"));
 }
 
-async function restartPackage(item: PluginPackageInfo) {
-  await run(item.id, async () => {
-    await catalog.restart(item.id);
-    return tr("插件已重置，将在下次使用时启动");
-  }, tr("重置失败"));
-}
-
 /** Reads a package's README the first time its disclosure opens. */
 async function onReadmeToggle(item: PluginPackageInfo, event: Event) {
   if (!(event.target as HTMLDetailsElement).open || readmes[item.id]) return;
@@ -244,21 +231,6 @@ function scopeLabel(scope: AnalyzerScope) {
   return labels[scope];
 }
 
-function stateLabel(item: PluginPackageInfo) {
-  const labels: Record<PluginPackageInfo['state'], string> = {
-    configured: tr("已就绪"),
-    starting: tr("启动中"),
-    running: tr("运行中"),
-    crashed: tr("异常退出"),
-  };
-  return labels[item.state];
-}
-
-function stateClass(item: PluginPackageInfo) {
-  if (item.state === 'crashed') return 'danger';
-  if (item.state === 'running') return 'success';
-  return 'info';
-}
 </script>
 
 <style scoped>

@@ -311,7 +311,7 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin install <插件包>` | 先检视，再安装同一份字节；需要确认（`-y`），暂存的库通过启动校验后才替换已安装的版本 |
 | `plugin market [ls] [--refresh]` | 插件发布页官方索引中的插件、最新版本与安装状态；`--refresh` 不用十分钟内读到的索引 |
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
-| `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出 `index.json` |
+| `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出插件市场的 `index-v2.json`；SDK 0.4 之前的插件包跳过并列在 `legacy` 中 |
 | `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出与读取的记录类型、选项，不能调度的带 `unavailable` 原因），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
 | `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
 | `analyze try <插件包目录> <分析器> [--target 目标ID] [--evidence 别名]` | 在临时案件里运行插件包目录（带 `plugin.json` 的插件包，或只有 `package.toml` 的[声明式插件包](PLUGIN_PROTOCOL.md#声明式插件包)）的一个分析器并列出各记录类型的记录，不建任务、不留结果，用于编写插件；省略 `--target` 时取分析器适用的第一个目标。读取其他分析器结果的分析器在这里读不到上游记录。有告警或补零的源字节时退出码为 `2` |

@@ -2,7 +2,7 @@
 //!
 //! The session holds its image for the lifetime of directory operations and
 //! owns lazy filesystem caches. Byte-only consumers borrow `disk_image()`;
-//! they do not acquire plugin handles or depend on filesystem implementations.
+//! they do not depend on filesystem implementations.
 
 use std::{
     collections::HashMap,
@@ -12,7 +12,6 @@ use std::{
 };
 
 use super::docker::host_docker::HostDocker;
-use super::external_volume::ExternalVolume;
 use super::volumes::ntfs::{NtfsDeletedSnapshot, NtfsSource};
 use crate::core::evidence::image::{BadRegion, DiskImage};
 use crate::core::evidence::partitions::SectorSource;
@@ -35,7 +34,6 @@ pub struct EvidenceSession {
     pub(crate) bcp_package: parking_lot::Mutex<Option<Arc<crate::core::analysis::bcp::BcpPackage>>>,
     #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
     pub(crate) bcp_import_lock: Arc<tokio::sync::Mutex<()>>,
-    external_volumes: Mutex<HashMap<String, Arc<dyn ExternalVolume>>>,
     ntfs_deleted: Mutex<HashMap<NtfsSource, Arc<NtfsDeletedSnapshot>>>,
 }
 
@@ -83,7 +81,6 @@ impl From<Arc<DiskImage>> for EvidenceSession {
             bcp_package: parking_lot::Mutex::new(None),
             #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
             bcp_import_lock: Arc::default(),
-            external_volumes: Mutex::new(HashMap::new()),
             ntfs_deleted: Mutex::new(HashMap::new()),
         }
     }
@@ -154,38 +151,6 @@ impl EvidenceSession {
 
     pub(crate) fn revoke_apfs_keys(&self) {
         self.apfs_keys.write().clear();
-    }
-
-    pub(crate) fn install_external_volume(&self, volume: impl ExternalVolume + 'static) {
-        if let Ok(mut volumes) = self.external_volumes.lock() {
-            volumes.insert(volume.host_root().to_owned(), Arc::new(volume));
-        }
-    }
-
-    pub(crate) fn external_volume(&self, node_id: &str) -> Option<Arc<dyn ExternalVolume>> {
-        self.external_volumes.lock().ok().and_then(|volumes| {
-            volumes
-                .values()
-                .find(|volume| volume.is_alive() && volume.owns_node(node_id))
-                .cloned()
-        })
-    }
-
-    pub(crate) fn take_external_volumes(&self) -> Vec<Arc<dyn ExternalVolume>> {
-        self.external_volumes
-            .lock()
-            .map(|mut volumes| volumes.drain().map(|(_, volume)| volume).collect())
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn remove_external_volume(
-        &self,
-        host_root: &str,
-    ) -> Option<Arc<dyn ExternalVolume>> {
-        self.external_volumes
-            .lock()
-            .ok()
-            .and_then(|mut volumes| volumes.remove(host_root))
     }
 
     /// Reuse the immutable deleted-record projection for exactly this source.

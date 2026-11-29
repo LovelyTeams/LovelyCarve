@@ -3,7 +3,6 @@
 pub mod deleted;
 pub mod docker;
 pub mod evidence_session;
-pub(crate) mod external_volume;
 pub mod fs_all;
 pub mod fs_dispatch;
 #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]

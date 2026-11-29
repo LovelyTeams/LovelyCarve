@@ -1,6 +1,6 @@
-//! Plugin → host calls: the `run.*`, `file.*` and `view.*` methods of a run
-//! (routed to its [`RunContext`] by the id they carry) and the frozen
-//! `source.*` methods filesystem plugins read raw bytes with.
+//! Plugin → host calls: the `run.*`, `records.*`, `file.*`, `view.*`
+//! and service methods of a run, routed to its [`RunContext`] by the id
+//! they carry.
 use lovelycarve_plugin::protocol::{
     self, method, BlobPut, EmitBatch, FileHandleId, FileRead, FileReadv, LeaseId, RunProgress,
     RunWarn, ViewFind, ViewList, ViewPath,
@@ -86,37 +86,6 @@ pub(super) fn dispatch_host_request(
             let request: ViewFind = decode(params)?;
             encode(&services.run(&request.view_id)?.view_find(&request)?)
         }
-        "source.info" => {
-            let source_id = string_param(&params, "source_id")?;
-            let info = services.sources.info(source_id)?;
-            Ok(Value::Map(vec![
-                (Value::from("source_id"), Value::from(info.source_id)),
-                (Value::from("size"), Value::from(info.size)),
-                (Value::from("sector_size"), Value::from(info.sector_size)),
-                (Value::from("read_only"), Value::from(info.read_only)),
-            ]))
-        }
-        "source.read" => {
-            let source_id = string_param(&params, "source_id")?;
-            let offset = u64_param(&params, "offset")?;
-            let length = usize::try_from(u64_param(&params, "length")?)
-                .map_err(|_| invalid_params("length does not fit this host"))?;
-            Ok(Value::Binary(
-                services.sources.read(source_id, offset, length)?,
-            ))
-        }
-        "source.readv" => {
-            let source_id = string_param(&params, "source_id")?;
-            let ranges = ranges_param(&params)?;
-            Ok(Value::Array(
-                services
-                    .sources
-                    .readv(source_id, &ranges)?
-                    .into_iter()
-                    .map(Value::Binary)
-                    .collect(),
-            ))
-        }
         _ => Err(PluginError::Rpc {
             code: "METHOD_NOT_FOUND".to_owned(),
             message: format!("host method {name} is not available"),
@@ -136,54 +105,6 @@ fn encode<T: serde::Serialize>(payload: &T) -> Result<Value> {
         code: "HOST_ERROR".to_owned(),
         message: error.message,
     })
-}
-
-fn map_param<'a>(params: &'a Value, name: &str) -> Result<&'a Value> {
-    let Value::Map(entries) = params else {
-        return Err(invalid_params("params must be a map"));
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| (key.as_str() == Some(name)).then_some(value))
-        .ok_or_else(|| invalid_params(&format!("missing {name}")))
-}
-
-fn string_param<'a>(params: &'a Value, name: &str) -> Result<&'a str> {
-    map_param(params, name)?
-        .as_str()
-        .ok_or_else(|| invalid_params(&format!("{name} must be a string")))
-}
-
-fn u64_param(params: &Value, name: &str) -> Result<u64> {
-    map_param(params, name)?
-        .as_u64()
-        .ok_or_else(|| invalid_params(&format!("{name} must be an unsigned integer")))
-}
-
-fn ranges_param(params: &Value) -> Result<Vec<(u64, usize)>> {
-    let Value::Array(values) = map_param(params, "ranges")? else {
-        return Err(invalid_params("ranges must be an array"));
-    };
-    values
-        .iter()
-        .map(|value| {
-            let Value::Array(range) = value else {
-                return Err(invalid_params("each range must be [offset, length]"));
-            };
-            if range.len() != 2 {
-                return Err(invalid_params("each range must contain two integers"));
-            }
-            let offset = range[0]
-                .as_u64()
-                .ok_or_else(|| invalid_params("range offset must be unsigned"))?;
-            let length = range[1]
-                .as_u64()
-                .ok_or_else(|| invalid_params("range length must be unsigned"))?;
-            let length = usize::try_from(length)
-                .map_err(|_| invalid_params("range length does not fit this host"))?;
-            Ok((offset, length))
-        })
-        .collect()
 }
 
 fn invalid_params(message: &str) -> PluginError {

@@ -76,7 +76,6 @@ impl PluginClient {
             pending,
             next_request_id: AtomicU64::new(2),
             alive,
-            runtime: tokio::runtime::Handle::current(),
             child: child.map(tokio::sync::Mutex::new),
             outbound_slots: Arc::new(Semaphore::new(MAX_OUTBOUND_REQUESTS)),
             _process_guard: process_guard,

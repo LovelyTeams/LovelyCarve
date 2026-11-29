@@ -26,9 +26,13 @@ pub struct ArchiveDescription {
     pub digest: FileDigest,
     pub manifest: PluginManifest,
     pub locales: Locales,
-    /// `<os>-<arch>` of every library the package carries, sorted.
+    /// `<os>-<arch>` of every library the package carries, sorted; `any`
+    /// for a declarative package.
     pub platforms: Vec<String>,
 }
+
+/// The platform of a package without a library.
+pub const ANY_PLATFORM: &str = "any";
 
 /// Reads `archive`'s manifest and locales (with the same checks as
 /// discovery) and the platforms of its libraries. Blocking; runs nothing.
@@ -36,6 +40,16 @@ pub fn describe_archive(archive: &Path) -> Result<ArchiveDescription> {
     let facts = super::package_inspect::read_archive(archive)?;
     let digest = facts.digest.clone();
     let manifest = facts.definition.manifest.clone();
+    // A declarative package has no library: the shared executor runs it on
+    // every platform.
+    if manifest.declarative {
+        return Ok(ArchiveDescription {
+            digest,
+            manifest,
+            locales: facts.definition.locales.as_ref().clone(),
+            platforms: vec![ANY_PLATFORM.to_owned()],
+        });
+    }
     let mut package = PackageArchive::open(archive)?;
     let mut platforms = Vec::new();
     for (os, file) in library_files(&manifest) {

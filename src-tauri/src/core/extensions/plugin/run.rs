@@ -96,8 +96,7 @@ impl PluginManager {
         let definition = self.definition(plugin_id)?;
         #[cfg(test)]
         if let Some(entry) = self.loopback_entry(plugin_id) {
-            let connection =
-                PluginConnection::loopback(entry, &definition, self.sources().clone()).await?;
+            let connection = PluginConnection::loopback(entry, &definition).await?;
             return Ok(TaskWorker {
                 plugin_id: plugin_id.to_owned(),
                 connection,
@@ -111,8 +110,7 @@ impl PluginManager {
     /// package being written, `analyze try`).
     pub async fn start_worker_for(&self, definition: PluginDefinition) -> Result<TaskWorker> {
         let plugin_id = definition.manifest.id.clone();
-        let connection =
-            PluginConnection::open(&definition, self.sources().clone(), self.log_store()).await?;
+        let connection = PluginConnection::open(&definition, self.log_store()).await?;
         // The process holds the library open now, so this is the file it
         // runs.
         let digest = tokio::task::spawn_blocking(move || definition.library_sha256())

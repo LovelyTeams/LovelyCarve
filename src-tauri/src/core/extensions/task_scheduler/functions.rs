@@ -334,7 +334,6 @@ pub(super) mod tests {
                     "target": "file",
                     "extensions": ["db"],
                 }],
-                "filesystems": [{ "id": "demo-fs" }],
             })),
         ]
     }

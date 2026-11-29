@@ -15,7 +15,7 @@ use rmpv::Value;
 use super::{
     client::{HostRpcServices, PluginClient, PluginCommand},
     run_context::RunContext,
-    PluginDefinition, PluginError, PluginLogStore, Result, SourceRegistry,
+    PluginDefinition, PluginError, PluginLogStore, Result,
 };
 
 const PLUGIN_HOST: &str = "lc-plugin-host";
@@ -30,7 +30,6 @@ impl PluginConnection {
     /// checks its `plugin.hello` against the package.
     pub(super) async fn open(
         definition: &PluginDefinition,
-        sources: SourceRegistry,
         logs: Option<Arc<PluginLogStore>>,
     ) -> Result<Self> {
         let library = definition.manifest.library_path(&definition.directory);
@@ -58,7 +57,7 @@ impl PluginConnection {
                 .declarative
                 .then(|| definition.directory.clone()),
         };
-        let client = PluginClient::spawn(command, HostRpcServices::new(sources), logs).await?;
+        let client = PluginClient::spawn(command, HostRpcServices::default(), logs).await?;
         let connection = Self { client };
         connection.verify(definition).await?;
         Ok(connection)
@@ -70,7 +69,6 @@ impl PluginConnection {
     pub(super) async fn loopback(
         entry: lovelycarve_plugin::abi::EntryFn,
         definition: &PluginDefinition,
-        sources: SourceRegistry,
     ) -> Result<Self> {
         use tokio_util::io::SyncIoBridge;
 
@@ -88,7 +86,7 @@ impl PluginConnection {
         let client = PluginClient::connect(
             Box::new(host_reader),
             Box::new(host_writer),
-            HostRpcServices::new(sources),
+            HostRpcServices::default(),
             None,
             None,
         )
@@ -96,12 +94,6 @@ impl PluginConnection {
         let connection = Self { client };
         connection.verify(definition).await?;
         Ok(connection)
-    }
-
-    /// Wraps a connected client (tests of the frozen filesystem methods).
-    #[cfg(test)]
-    pub(super) fn from_client(client: Arc<PluginClient>) -> Self {
-        Self { client }
     }
 
     async fn verify(&self, definition: &PluginDefinition) -> Result<()> {
@@ -131,18 +123,6 @@ impl PluginConnection {
         self.client
             .call_with_timeout(method, params, deadline)
             .await
-    }
-
-    /// Blocking call for the synchronous `Volume` bridge; never call it from
-    /// an async worker.
-    pub fn call_blocking_with_timeout(
-        &self,
-        method: &str,
-        params: Value,
-        deadline: Duration,
-    ) -> Result<Value> {
-        self.client
-            .call_blocking_with_timeout(method, params, deadline)
     }
 
     /// Makes a run's handles reachable from this plugin.

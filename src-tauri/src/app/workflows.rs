@@ -4,7 +4,6 @@ pub(crate) mod case_link;
 pub(crate) mod casework;
 pub(crate) mod docker;
 pub(crate) mod evidence;
-pub(crate) mod filesystem;
 pub(crate) mod identify;
 pub(crate) mod mount;
 pub(crate) mod plugin_try;

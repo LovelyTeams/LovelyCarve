@@ -120,7 +120,6 @@ pub struct PluginManifest {
     /// Rules that find targets on the evidence
     /// ([`super::detect`]).
     pub detectors: Vec<DetectorDescriptor>,
-    pub filesystems: Vec<FilesystemManifest>,
     /// Every record type the analyzers emit.
     pub records: Vec<RecordSchema>,
     /// [`Descriptor::compute_hash`] of the package's descriptor.
@@ -173,13 +172,6 @@ pub struct OptionManifest {
     pub label: String,
     pub choices: Vec<OptionChoice>,
     descriptor: OptionDescriptor,
-}
-
-/// A filesystem the library parses (frozen `fs.*` methods).
-#[derive(Clone, Debug, PartialEq)]
-pub struct FilesystemManifest {
-    pub id: String,
-    pub priority: i32,
 }
 
 impl PluginManifest {
@@ -289,14 +281,6 @@ impl PluginManifest {
             icon: descriptor.icon,
             analyzers,
             detectors: descriptor.detectors,
-            filesystems: descriptor
-                .filesystems
-                .into_iter()
-                .map(|filesystem| FilesystemManifest {
-                    id: filesystem.id,
-                    priority: filesystem.priority,
-                })
-                .collect(),
             records: descriptor.records,
         })
     }

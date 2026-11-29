@@ -108,7 +108,6 @@ pub struct PackageInspection {
     pub requires: Vec<RequiredPlugin>,
     /// Host services the package calls (`sqlite@1`, …).
     pub services: Vec<String>,
-    pub filesystems: Vec<String>,
     /// Record types the package's descriptor describes.
     pub record_types: usize,
     /// SDK the library was built with.
@@ -313,11 +312,6 @@ impl PluginManager {
                 .collect(),
             requires: self.required_plugins(manifest),
             services: manifest.requires_services.clone(),
-            filesystems: manifest
-                .filesystems
-                .iter()
-                .map(|filesystem| filesystem.id.clone())
-                .collect(),
             record_types: definition
                 .record_schemas()
                 .iter()

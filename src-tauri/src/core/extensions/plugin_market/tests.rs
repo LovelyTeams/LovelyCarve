@@ -283,3 +283,90 @@ async fn downloads_must_match_what_the_index_lists() {
         "rejected downloads are removed"
     );
 }
+
+/// A declarative package has no library: the index offers it once, for any
+/// platform, and this platform downloads and inspects it.
+#[tokio::test]
+async fn a_declarative_package_is_offered_for_any_platform() {
+    let data = tempfile::tempdir().expect("data");
+    let install = tempfile::tempdir().expect("install");
+    let directory = tempfile::tempdir().expect("market directory");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/declarative/examples/linux-groups");
+    let descriptor = lovelycarve_plugin::declarative::load(&source).expect("package");
+    let mut writer = zip::ZipWriter::new(
+        std::fs::File::create(directory.path().join("linuxgroups-1.0.0.lcpkg")).expect("package"),
+    );
+    writer
+        .start_file("plugin.json", zip::write::SimpleFileOptions::default())
+        .expect("entry");
+    writer
+        .write_all(&serde_json::to_vec(&descriptor).expect("descriptor"))
+        .expect("content");
+    writer.finish().expect("finish");
+    generate_index(directory.path(), "实验室", None).expect("index");
+    let index =
+        MarketIndex::parse(&std::fs::read(directory.path().join(INDEX_FILE)).expect("index"))
+            .expect("parse");
+    assert_eq!(index.format, 2);
+    assert_eq!(
+        index.packages[0].versions[0].packages[0].platform,
+        crate::core::extensions::plugin::ANY_PLATFORM
+    );
+    let location = SourceLocation::parse(&directory.path().to_string_lossy()).expect("location");
+    let market = PluginMarket::reading(data.path(), location);
+    let manager = PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
+    let listing = market.catalog(&manager, false).await.expect("catalog");
+    assert_eq!(listing.packages[0].latest.as_deref(), Some("1.0.0"));
+    let download = market
+        .download(&manager, &descriptor.id, "1.0.0")
+        .await
+        .expect("download");
+    assert_eq!(download.inspection.blocked, None);
+    assert_eq!(download.inspection.change, PackageChange::New);
+    market.release(&download.sha256).expect("release");
+}
+
+/// linuxinfo as a market directory lists it (`LOVELYCARVE_TEST_MARKET`: a
+/// directory with `index-v2.json` and its packages, such as the plugin site's
+/// `docs/`): it installs from the index into a scratch root and its library
+/// starts and matches its `plugin.json`. Needs the `lc-plugin-host` of a
+/// plugin build.
+#[tokio::test]
+async fn linuxinfo_installs_from_the_index_when_the_market_is_set() {
+    let Some(directory) = std::env::var_os("LOVELYCARVE_TEST_MARKET") else {
+        return;
+    };
+    let data = tempfile::tempdir().expect("data");
+    let install = tempfile::tempdir().expect("install");
+    let location = SourceLocation::parse(&std::path::PathBuf::from(directory).to_string_lossy())
+        .expect("location");
+    let market = PluginMarket::reading(data.path(), location);
+    let manager = PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
+    let listing = market.catalog(&manager, false).await.expect("catalog");
+    let linuxinfo = listing
+        .packages
+        .iter()
+        .find(|package| package.id == "org.lovelycarve.linuxinfo")
+        .expect("the index lists linuxinfo");
+    let version = linuxinfo
+        .latest
+        .clone()
+        .expect("a version for this platform");
+    let download = market
+        .download(&manager, "org.lovelycarve.linuxinfo", &version)
+        .await
+        .expect("download");
+    assert_eq!(download.inspection.blocked, None);
+    manager
+        .install(download.archive.clone().into(), &download.sha256)
+        .await
+        .expect("install");
+    market.release(&download.sha256).expect("release");
+    let worker = manager
+        .start_worker("org.lovelycarve.linuxinfo")
+        .await
+        .expect("the library starts and matches plugin.json");
+    assert_eq!(worker.hello().descriptor.version, version);
+    worker.shutdown().await.expect("shutdown");
+}

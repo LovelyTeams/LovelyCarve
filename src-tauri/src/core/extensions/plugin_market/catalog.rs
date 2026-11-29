@@ -110,10 +110,9 @@ fn listed(
         .iter()
         .filter_map(|version| {
             let parsed = semver::Version::parse(&version.version).ok()?;
-            let artifact = version
-                .packages
-                .iter()
-                .find(|artifact| artifact.platform == platform);
+            let artifact = version.packages.iter().find(|artifact| {
+                artifact.platform == platform || artifact.platform == super::index::ANY_PLATFORM
+            });
             Some((
                 parsed.clone(),
                 MarketVersion {
@@ -190,7 +189,7 @@ mod tests {
             .collect();
         MarketIndex::parse(
             &serde_json::to_vec(&serde_json::json!({
-                "format": 1,
+                "format": 2,
                 "title": "Market",
                 "packages": [{ "id": "org.example.demo", "name": "示例", "versions": versions }],
             }))

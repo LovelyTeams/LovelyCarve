@@ -1,12 +1,10 @@
-// 插件包 IPC:列出、重启共享实例、检视与安装(.lcpkg)、卸载、读取说明。安装
+// 插件包 IPC:列出、检视与安装(.lcpkg)、卸载、读取说明。安装
 // 分两步:先 `pluginInspect` 读出插件包是什么,再带上它报告的 SHA-256 调
 // `pluginInstall`。分析器不直接调用,一律经任务调度(`tasks.ts`)运行。
 import { invokeCmd } from './client';
 import type { RecordColumn, RecordPropertyLayout } from './analysisResults';
 
 export type PluginPermission = 'file_materialize' | 'network';
-/** 共享实例(文件系统浏览)的状态。 */
-export type PluginRuntimeState = 'configured' | 'starting' | 'running' | 'crashed';
 /** Rust `AnalyzerScope`:一次运行看的是按 id 选定的一个目标(识别出的系统、探测器找到的目标)、
  *  整个检材,还是选中的文件。 */
 export type AnalyzerScope = 'target' | 'evidence' | 'files';
@@ -71,8 +69,6 @@ export interface PluginPackageInfo {
   removable: boolean;
   memoryLimit: number;
   fingerprint: string;
-  state: PluginRuntimeState;
-  error: string | null;
   permissions: PluginPermission[];
   /** 构建库所用的 SDK 版本(来自 plugin.json)。 */
   sdk: string;
@@ -85,7 +81,6 @@ export interface PluginPackageInfo {
   services: string[];
   /** 插件包的探测器找到的目标类型。 */
   detectors: PluginDetectorInfo[];
-  filesystems: string[];
   records: PluginRecordTypeInfo[];
   locales: PluginLocales;
 }
@@ -169,7 +164,6 @@ export interface PackageInspection {
   requires: RequiredPlugin[];
   /** 插件包调用的宿主服务。 */
   services: string[];
-  filesystems: string[];
   recordTypes: number;
   sdk: string | null;
   schemaHash: string | null;
@@ -188,10 +182,6 @@ export const PLUGIN_PACKAGE_EXTENSION = 'lcpkg';
 
 export function pluginList(): Promise<PluginListResponse> {
   return invokeCmd<PluginListResponse>('plugin_list');
-}
-
-export function pluginRestart(pluginId: string): Promise<void> {
-  return invokeCmd<void>('plugin_restart', { pluginId });
 }
 
 /** 检视 `.lcpkg` 插件包:标识、声明、摘要与已安装版本的关系。 */

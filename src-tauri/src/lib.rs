@@ -184,7 +184,6 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::analysis::os_detect::os_detect,
             commands::analysis::autodetect::autodetect_evidence,
             commands::extensions::plugin::plugin_list,
-            commands::extensions::plugin::plugin_restart,
             commands::extensions::plugin::plugin_inspect,
             commands::extensions::plugin::plugin_install,
             commands::extensions::plugin::plugin_uninstall,

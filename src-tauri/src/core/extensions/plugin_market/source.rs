@@ -47,7 +47,7 @@ impl std::fmt::Display for PackageLocation {
 
 impl SourceLocation {
     /// Parses an index location. A directory, or an address ending in `/`,
-    /// means its `index.json`.
+    /// means its `index-v2.json`.
     pub fn parse(text: &str) -> Result<Self, MarketError> {
         let text = text.trim();
         let invalid = |message: &str| MarketError::InvalidSource(format!("{text}: {message}"));
@@ -334,7 +334,7 @@ mod tests {
             SourceLocation::parse("https://plugins.example.com/market/")
                 .expect("https")
                 .key(),
-            "https://plugins.example.com/market/index.json"
+            "https://plugins.example.com/market/index-v2.json"
         );
         assert_eq!(
             SourceLocation::parse("  https://plugins.example.com/index.json ")

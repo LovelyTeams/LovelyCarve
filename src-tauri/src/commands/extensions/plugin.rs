@@ -1,4 +1,4 @@
-//! 插件包 IPC:列出、重置共享实例、检视与安装(.lcpkg)、卸载、读取说明。
+//! 插件包 IPC:列出、检视与安装(.lcpkg)、卸载、读取说明。
 //!
 //! 安装分两步:`plugin_inspect` 只读出插件包是什么,`plugin_install` 带上检视
 //! 时的 SHA-256 才安装同一份字节。分析器不再直接调用:文件、系统与检材分析一律
@@ -15,7 +15,7 @@ use crate::{
         analysis::results::{models::RecordColumn, record_query},
         extensions::plugin::{
             AnalyzerScope, InstalledPackage, Locales, PackageInspection, PluginError,
-            PluginManager, PluginPermission, PluginState, RejectedPackage, TaskTrigger,
+            PluginManager, PluginPermission, RejectedPackage, TaskTrigger,
         },
     },
     state::AppState,
@@ -52,9 +52,6 @@ pub struct PluginPackageInfo {
     removable: bool,
     memory_limit: u64,
     fingerprint: String,
-    /// State of the shared instance (filesystem browsing).
-    state: String,
-    error: Option<String>,
     permissions: Vec<PluginPermission>,
     /// SDK the library was built with.
     sdk: String,
@@ -67,7 +64,6 @@ pub struct PluginPackageInfo {
     services: Vec<String>,
     /// The targets the package's detectors find.
     detectors: Vec<DetectorInfo>,
-    filesystems: Vec<String>,
     records: Vec<RecordTypeInfo>,
     /// Translations by locale and key (`record.linux.user`).
     locales: Locales,
@@ -128,10 +124,6 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
             .iter()
             .map(|definition| {
                 let manifest = &definition.manifest;
-                let plugin_state = manager
-                    .state(&manifest.id)
-                    .unwrap_or(PluginState::Configured);
-                let (state, error) = state_view(&plugin_state);
                 let library = manifest.library_path(&definition.directory);
                 PluginPackageInfo {
                     id: manifest.id.clone(),
@@ -148,8 +140,6 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                     removable: definition.removable,
                     memory_limit: manifest.memory_limit().unwrap_or_default(),
                     fingerprint: definition.fingerprint(),
-                    state,
-                    error,
                     permissions: manifest.permissions.clone(),
                     sdk: manifest.sdk.clone(),
                     schema_hash: manifest.hash.clone(),
@@ -189,11 +179,6 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                             on: detector.on.clone(),
                         })
                         .collect(),
-                    filesystems: manifest
-                        .filesystems
-                        .iter()
-                        .map(|filesystem| filesystem.id.clone())
-                        .collect(),
                     records: definition
                         .record_schemas()
                         .iter()
@@ -220,14 +205,6 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
     })
     .await
     .map_err(|err| AppError::task_panicked("plugin_list", err))
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn plugin_restart(state: State<'_, AppState>, plugin_id: String) -> Result<(), AppError> {
-    plugin_manager(&state)?
-        .restart(&plugin_id)
-        .await
-        .map_err(plugin_app_error)
 }
 
 /// What a package archive (`.lcpkg`) would install, read without running
@@ -292,15 +269,6 @@ pub(crate) fn plugin_manager(state: &AppState) -> Result<Arc<PluginManager>, App
         .read()
         .clone()
         .ok_or_else(|| AppError::not_found("插件运行时尚未初始化"))
-}
-
-fn state_view(state: &PluginState) -> (String, Option<String>) {
-    match state {
-        PluginState::Configured => ("configured".to_owned(), None),
-        PluginState::Starting => ("starting".to_owned(), None),
-        PluginState::Running => ("running".to_owned(), None),
-        PluginState::Crashed(error) => ("crashed".to_owned(), Some(error.clone())),
-    }
 }
 
 fn plugin_app_error(error: PluginError) -> AppError {

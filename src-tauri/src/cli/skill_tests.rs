@@ -2,7 +2,7 @@
 //! tree. Its command reference is rendered from the tree, so this test fails
 //! while the file is stale and `just update-cli-skill` rewrites it; the
 //! command lines and batch requests in the hand-written pages must parse.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Arg, CommandFactory};
 use serde_json::Value;
@@ -268,40 +268,71 @@ fn argv_words(request: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Parses every `lovelycarve-cli …` line and every batch request line of
+/// `text`; how many there were.
+fn parse_examples(page: &str, text: &str) -> usize {
+    let mut examples = 0;
+    for line in text
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("lovelycarve-cli "))
+    {
+        let mut words = shell::tokenize(line)
+            .unwrap_or_else(|error| panic!("{page}: {line}: {}", error.message));
+        // A redirection or a pipe ends the command.
+        if let Some(end) = words
+            .iter()
+            .position(|word| matches!(word.as_str(), ">" | ">>" | "2>" | "<" | "|"))
+        {
+            words.truncate(end);
+        }
+        if let Err(error) = super::runtime::parse(&words[1..]) {
+            panic!("{page}: {line}: {}", error.message);
+        }
+        examples += 1;
+    }
+    for line in text.lines().filter(|line| line.starts_with("{\"id\":")) {
+        let request: Value =
+            serde_json::from_str(line).unwrap_or_else(|error| panic!("{page}: {line}: {error}"));
+        if let Err(error) = super::runtime::parse(&argv_words(&request)) {
+            panic!("{page}: {line}: {}", error.message);
+        }
+        examples += 1;
+    }
+    examples
+}
+
 #[test]
 fn skill_examples_parse_as_commands() {
-    let mut examples = 0;
-    for page in PAGES {
-        let text = read(page);
-        for line in text
-            .lines()
-            .filter(|line| line.starts_with("lovelycarve-cli "))
-        {
-            let mut words = shell::tokenize(line)
-                .unwrap_or_else(|error| panic!("{page}: {line}: {}", error.message));
-            // A redirection or a pipe ends the command.
-            if let Some(end) = words
-                .iter()
-                .position(|word| matches!(word.as_str(), ">" | ">>" | "2>" | "<" | "|"))
-            {
-                words.truncate(end);
-            }
-            if let Err(error) = super::runtime::parse(&words[1..]) {
-                panic!("{page}: {line}: {}", error.message);
-            }
-            examples += 1;
-        }
-        for line in text.lines().filter(|line| line.starts_with("{\"id\":")) {
-            let request: Value = serde_json::from_str(line)
-                .unwrap_or_else(|error| panic!("{page}: {line}: {error}"));
-            if let Err(error) = super::runtime::parse(&argv_words(&request)) {
-                panic!("{page}: {line}: {}", error.message);
-            }
-            examples += 1;
-        }
-    }
+    let examples: usize = PAGES
+        .iter()
+        .map(|page| parse_examples(page, &read(page)))
+        .sum();
     assert!(
         examples > 0,
         "the skill must contain executable command examples"
+    );
+}
+
+/// The command lines the documentation shows parse as commands of this
+/// build.
+#[test]
+fn documentation_examples_parse_as_commands() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs");
+    let mut examples = 0;
+    for page in [
+        "CLI.md",
+        "PLUGIN_PROTOCOL.md",
+        "USAGE.md",
+        "LINUXINFO.md",
+        "DEVELOPMENT.md",
+    ] {
+        let text = std::fs::read_to_string(docs.join(page))
+            .unwrap_or_else(|error| panic!("{page}: {error}"));
+        examples += parse_examples(page, &text);
+    }
+    assert!(
+        examples > 0,
+        "the documentation must contain command examples"
     );
 }

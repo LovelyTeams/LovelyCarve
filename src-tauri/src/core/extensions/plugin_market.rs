@@ -39,7 +39,8 @@ const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 /// Downloads older than this were left by an install that never finished.
 const DOWNLOAD_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The index the market reads: the plugin release page's.
-pub const OFFICIAL_INDEX: &str = "https://lovelyteams.github.io/LovelyCarve-Plugin-Site/index.json";
+pub const OFFICIAL_INDEX: &str =
+    "https://lovelyteams.github.io/LovelyCarve-Plugin-Site/index-v2.json";
 
 /// Why a market request failed. [`MarketError::reason`] names the kind for
 /// the interface.
@@ -269,7 +270,9 @@ impl PluginMarket {
         let artifact = listed
             .packages
             .iter()
-            .find(|artifact| artifact.platform == platform)
+            .find(|artifact| {
+                artifact.platform == platform || artifact.platform == index::ANY_PLATFORM
+            })
             .ok_or_else(|| MarketError::NoPackageForPlatform {
                 plugin_id: plugin_id.to_owned(),
                 version: version.to_owned(),

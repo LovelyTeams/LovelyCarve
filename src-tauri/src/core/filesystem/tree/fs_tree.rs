@@ -20,8 +20,6 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::filesystem::fs_dispatch::Volume as _;
-
 use crate::core::evidence::image::{find_partition, PartitionKind};
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;

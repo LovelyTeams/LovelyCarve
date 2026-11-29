@@ -41,7 +41,7 @@ use super::{
     codec::{read_frame, write_frame},
     process_guard::ProcessGuard,
     run_context::RunContext,
-    LppMessage, PluginError, PluginPermission, Result, RpcError, SourceRegistry,
+    LppMessage, PluginError, PluginPermission, Result, RpcError,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -63,22 +63,14 @@ struct RouterContext {
     inbound_slots: Arc<Semaphore>,
 }
 
-/// What a connection's plugin may reach on the host: the registered byte
-/// sources (filesystem plugins) and the runs attached to it.
+/// What a connection's plugin may reach on the host: the runs attached to
+/// it.
 #[derive(Clone, Default)]
 pub(super) struct HostRpcServices {
-    sources: SourceRegistry,
     runs: Arc<RwLock<HashMap<String, Arc<RunContext>>>>,
 }
 
 impl HostRpcServices {
-    pub(super) fn new(sources: SourceRegistry) -> Self {
-        Self {
-            sources,
-            runs: Arc::default(),
-        }
-    }
-
     pub(super) fn attach(&self, run: Arc<RunContext>) {
         self.runs.write().insert(run.run_id().to_owned(), run);
     }
@@ -129,7 +121,6 @@ pub struct PluginClient {
     pending: PendingRequests,
     next_request_id: AtomicU64,
     alive: Arc<AtomicBool>,
-    runtime: tokio::runtime::Handle,
     child: Option<tokio::sync::Mutex<Child>>,
     outbound_slots: Arc<Semaphore>,
     _process_guard: Option<ProcessGuard>,
@@ -219,22 +210,6 @@ impl PluginClient {
         };
         DropGuard::dismiss(cancel_on_drop);
         outcome
-    }
-
-    /// Bridge the existing synchronous `Volume` trait to the async RPC loop.
-    /// Filesystem commands already perform blocking disk work on dedicated
-    /// worker threads; calling this from a Tokio worker is rejected explicitly.
-    pub fn call_blocking_with_timeout(
-        &self,
-        method: &str,
-        params: Value,
-        deadline: Duration,
-    ) -> Result<Value> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return Err(PluginError::BlockingOnAsyncRuntime);
-        }
-        self.runtime
-            .block_on(self.call_with_timeout(method, params, deadline))
     }
 
     pub fn is_alive(&self) -> bool {

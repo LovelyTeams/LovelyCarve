@@ -447,10 +447,6 @@ pub(super) fn children_for_image_with_options(
             }
             PartitionKind::Ntfs => ntfs_root_children(image, partition, options),
             PartitionKind::Refs => RefsVolume::open(Arc::clone(image), partition)?.root_children(),
-            PartitionKind::Unknown => match image.external_volume(parent_id) {
-                Some(volume) => volume.children(image, parent_id, options),
-                None => Ok(Vec::new()),
-            },
             _ => Ok(Vec::new()),
         };
         // Append a "$未分配簇" virtual file for the partition's unallocated
