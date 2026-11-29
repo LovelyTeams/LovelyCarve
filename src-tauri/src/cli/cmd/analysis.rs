@@ -14,7 +14,9 @@ use crate::{
         browsing::LastLink,
         exec::Exec,
         render,
-        types::{options_object, parse_address, parse_json_text, Address},
+        types::{
+            options_object, parse_address, parse_host_path, parse_json_text, Address, HostPath,
+        },
         CliError, Output,
     },
     core::{
@@ -45,6 +47,25 @@ pub enum AnalyzeCommand {
     Ls(EvidenceOption),
     /// 为一个插件在一个目标上的全部或部分分析器建一批任务
     Run(RunArgs),
+    /// 在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果
+    Try(TryArgs),
+}
+
+#[derive(Args, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TryArgs {
+    /// 插件包目录
+    #[arg(value_parser = parse_host_path, value_name = "插件包目录")]
+    pub package: HostPath,
+    /// 分析器 ID
+    #[arg(value_name = "分析器")]
+    pub analyzer: String,
+    /// 检材别名；只有一份检材时可省略
+    #[arg(long, value_name = "别名")]
+    pub evidence: Option<String>,
+    /// 目标 ID（analyze ls 列出）；省略时取分析器适用的第一个目标
+    #[arg(long, value_name = "目标ID")]
+    pub target: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
@@ -87,6 +108,7 @@ pub fn analyze_path(args: &AnalyzeArgs) -> &'static str {
     match args.command {
         AnalyzeCommand::Ls(_) => "analyze ls",
         AnalyzeCommand::Run(_) => "analyze run",
+        AnalyzeCommand::Try(_) => "analyze try",
     }
 }
 
@@ -256,7 +278,55 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
             error.details = Some(value);
             Err(error)
         }
+        AnalyzeCommand::Try(args) => try_package(exec, args).await,
     }
+}
+
+/// `analyze try`: the analyzer's records from a scratch case, addressed like
+/// `results rows`.
+async fn try_package(exec: &Exec, args: TryArgs) -> Result<Output, CliError> {
+    use super::results::source::{address_file_values, address_sources, file_fields};
+
+    let evidence = exec.resolve_default(args.evidence.as_deref()).await?;
+    let outcome = crate::app::workflows::plugin_try::try_analyzer(
+        &exec.state,
+        &evidence.image_id,
+        args.package.as_path(),
+        &args.analyzer,
+        args.target.as_deref(),
+    )
+    .await
+    .map_err(|error| operation("analyze try")(crate::app::error::AppError::from(error)))?;
+    let mut records = Vec::new();
+    for page in &outcome.pages {
+        let files = file_fields(&page.columns);
+        let mut value = serde_json::to_value(page)?;
+        if let Some(items) = value["items"].as_array_mut() {
+            for item in items {
+                address_sources(&mut item["sources"], &evidence.alias);
+                address_file_values(&mut item["values"], &files, &evidence.alias);
+            }
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.remove("runs");
+            object.remove("nextCursor");
+        }
+        records.push(value);
+    }
+    let audit = outcome.audit.as_ref();
+    Ok(Output::json(json!({
+        "plugin": outcome.plugin_id,
+        "analyzer": outcome.analyzer,
+        "evidence": evidence.alias,
+        "target": outcome.target,
+        "summary": outcome.summary,
+        "warningCount": audit.map_or(0, |audit| audit.warning_count),
+        "warnings": audit.map_or(json!([]), |audit| json!(audit.warnings)),
+        "syntheticBytes": audit.map_or(0, |audit| audit.synthetic_bytes),
+        "inputCount": audit.map_or(0, |audit| audit.input_count),
+        "records": records,
+        "truncated": outcome.truncated,
+    })))
 }
 
 /// Waits until every task of `batch` ended; returns them as they ended.
@@ -403,6 +473,72 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
                 ("条数", "recordCount"),
             ],
         )),
+        Command::Analyze(AnalyzeArgs {
+            command: AnalyzeCommand::Try(_),
+        }) => Some(render_try(value)),
         _ => None,
     }
+}
+
+/// `analyze try` as text: the run, then each record type as a table.
+fn render_try(value: &Value) -> String {
+    let target = value["target"]
+        .as_str()
+        .filter(|target| !target.is_empty())
+        .unwrap_or("整个检材");
+    let mut out = format!(
+        "{}/{} @ {target}\n",
+        render::cell(&value["plugin"]),
+        render::cell(&value["analyzer"])
+    );
+    if let Some(summary) = value["summary"].as_str() {
+        out.push_str(&format!("{summary}\n"));
+    }
+    for page in value["records"].as_array().map_or(&[][..], Vec::as_slice) {
+        out.push_str(&format!(
+            "\n== {}（{}）{} 条\n",
+            render::cell(&page["label"]),
+            render::cell(&page["recordType"]),
+            render::cell(&page["total"])
+        ));
+        let shown: Vec<(String, String)> = page["columns"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter(|column| column["hidden"] != Value::Bool(true))
+            .map(|column| (render::cell(&column["label"]), render::cell(&column["id"])))
+            .collect();
+        let rows: Vec<Value> = page["items"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|item| item["values"].clone())
+            .collect();
+        let headers: Vec<(&str, &str)> = shown
+            .iter()
+            .map(|(label, id)| (label.as_str(), id.as_str()))
+            .collect();
+        out.push_str(&render::table(&rows, &headers));
+    }
+    let warnings = value["warnings"].as_array().map_or(&[][..], Vec::as_slice);
+    if !warnings.is_empty() {
+        out.push_str(&format!(
+            "\n告警 {} 条\n",
+            render::cell(&value["warningCount"])
+        ));
+        for warning in warnings {
+            out.push_str(&format!(
+                "- {}：{}\n",
+                render::cell(&warning["code"]),
+                render::cell(&warning["message"])
+            ));
+        }
+    }
+    if value["truncated"] == Value::Bool(true) {
+        out.push_str(&format!(
+            "（每种记录只列出前 {} 条）\n",
+            crate::app::workflows::plugin_try::MAX_TRY_RECORDS
+        ));
+    }
+    out
 }

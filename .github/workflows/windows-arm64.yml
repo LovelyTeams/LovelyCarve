@@ -83,7 +83,7 @@ jobs:
           foreach ($directory in $installDir, $cliDir) {
             # Mounts load the ARM64 dokan2.dll that Dokany installs in System32.
             if (Test-Path -LiteralPath (Join-Path $directory 'dokan2.dll')) { throw 'ARM64 packages must not ship the x64 dokan2.dll' }
-            foreach ($file in 'lc-plugin-host.exe', 'lovelycarve_inference.dll', 'msvcp140.dll', 'vcruntime140.dll', 'plugins/linuxinfo/linuxinfo.dll') {
+            foreach ($file in 'lc-plugin-host.exe', 'lovelycarve_declarative.dll', 'lovelycarve_inference.dll', 'msvcp140.dll', 'vcruntime140.dll', 'plugins/linuxinfo/linuxinfo.dll') {
               $binaries += Join-Path $directory $file
             }
           }

@@ -218,6 +218,9 @@ Each entry is a command's synopsis and its description. Positional arguments com
   列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
 - `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`
   为一个插件在一个目标上的全部或部分分析器建一批任务
+- `analyze try <插件包目录> <分析器> [--evidence <别名>] [--target <目标ID>]`
+  在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果
+  (exit 2 when set: warningCount, syntheticBytes, truncated)
 - `results ls [--evidence <别名>] [--target <目标ID>]`
   列出结果（默认）：每行一个目标上的一种记录类型，带条数、已删除数、运行、告警数与是否过期
 - `results rows <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] [--limit <limit>] [--cursor <游标>] [--all] [--legacy] [--offset <offset>]`

@@ -627,7 +627,14 @@ core/extensions/task_scheduler.rs      模块入口
 `registry.*`，只服务包描述 `requires.services` 声明的服务。SQLite 经 `preview/sqlite/sqlite_reader_vfs.rs`
 的只读 VFS 按页读取检材（独占锁、关闭时不检查点，同目录的 `-wal` 一并读入），打开与解密与预览共用
 `sqlite_preview::open_service_conn`；文本用 `text_decode::detect`，注册表用 `RegistryHive::typed_key`。
-所有读取经 `RunContext::collect` 收集补零的坏区，服务打开的文件登记为运行的输入。`run.blob` 的上传由
+所有读取经 `RunContext::collect` 收集补零的坏区，服务打开的文件登记为运行的输入。
+
+**声明式插件包。** `plugin.json` 没有 `library`、分析器带引擎规则的包（`PluginManifest::declarative`）由
+共用执行库运行：`library_path` 指向与 `lc-plugin-host` 放在一起的 `lovelycarve_declarative`，`PluginConnection::open`
+在加载器的环境中写入 `LOVELYCARVE_PLUGIN_PACKAGE=<包目录>`；执行库（SDK 的 `declarative` 特性）读包目录的
+`plugin.json`，把引擎变成分析器代码，报告与 `plugin.json` 相同的描述，握手照常核对哈希。检视不要求声明式包带库，
+同版本的包以描述哈希判断是否同一构建。`app/workflows/plugin_try.rs`（CLI `analyze try`）用同样的 worker 与
+`prepare_run` 在临时案件目录里运行一个包目录的分析器，读回记录后删除临时目录。`run.blob` 的上传由
 `plugin/run_blobs.rs` 暂存为带 SHA-256 的临时文件，记录写入时由 `record_store` 存进该类型表的 `c<i>`
 （字节）、`m<i>`（MIME）、`h<i>`（SHA-256）列。
 

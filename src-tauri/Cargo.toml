@@ -167,7 +167,7 @@ littlefs-reader = { path = "vendor/littlefs-reader" }
 lovelycarve-component-abi = { path = "components/abi" }
 # DLL plugin C ABI, LPP wire types and the shared plugin-library loader
 # (plugins/sdk; the plugins and lc-plugin-host build in their own workspace).
-lovelycarve-plugin = { path = "../plugins/sdk", features = ["loader"] }
+lovelycarve-plugin = { path = "../plugins/sdk", features = ["declarative", "loader"] }
 lru = "0.18.5"
 luks = { path = "vendor/luks", package = "luks-core" }
 lzokay = { version = "2.0.1", default-features = false, features = ["decompress", "std"] }

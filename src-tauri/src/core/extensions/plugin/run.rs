@@ -12,7 +12,9 @@ use std::{mem::DropGuard, sync::Arc, time::Duration};
 
 use lovelycarve_plugin::protocol::{self, RunFinish, RunStart};
 
-use super::{run_context::RunContext, PluginConnection, PluginError, PluginManager, Result};
+use super::{
+    run_context::RunContext, PluginConnection, PluginDefinition, PluginError, PluginManager, Result,
+};
 
 /// Longest single run. Progress reports keep the scheduler's watchdog from
 /// declaring a long run stuck; this only bounds a plugin that hangs.
@@ -102,6 +104,13 @@ impl PluginManager {
                 library_sha256: None,
             });
         }
+        self.start_worker_for(definition).await
+    }
+
+    /// Starts a dedicated instance of `definition`, installed or not (a
+    /// package being written, `analyze try`).
+    pub async fn start_worker_for(&self, definition: PluginDefinition) -> Result<TaskWorker> {
+        let plugin_id = definition.manifest.id.clone();
         let connection =
             PluginConnection::open(&definition, self.sources().clone(), self.log_store()).await?;
         // The process holds the library open now, so this is the file it
@@ -117,7 +126,7 @@ impl PluginManager {
             }
         };
         Ok(TaskWorker {
-            plugin_id: plugin_id.to_owned(),
+            plugin_id,
             connection,
             library_sha256: Some(library_sha256),
         })

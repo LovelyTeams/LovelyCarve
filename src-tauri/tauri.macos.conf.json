@@ -16,7 +16,8 @@
       "hardenedRuntime": false,
       "files": {
         "MacOS/liblovelycarve_inference.dylib": "target/release/liblovelycarve_inference.dylib",
-        "MacOS/lc-plugin-host": "../plugins/target/release/lc-plugin-host"
+        "MacOS/lc-plugin-host": "../plugins/target/release/lc-plugin-host",
+        "MacOS/liblovelycarve_declarative.dylib": "../plugins/target/release/liblovelycarve_declarative.dylib"
       }
     }
   }

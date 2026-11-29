@@ -296,6 +296,7 @@ pub fn meta_of(path: &str) -> Meta {
         "results run" => Meta::QUERY.missing("找不到分析运行"),
         "results rows" => Meta::QUERY.incomplete(RESULT_RUNS),
         "results export" => Meta::ACTION.incomplete(RESULT_RUNS),
+        "analyze try" => Meta::ACTION.incomplete(&["warningCount", "syntheticBytes", "truncated"]),
         "tasks show" => Meta::QUERY.missing("找不到任务"),
         "case rm" => {
             Meta::destructive("这会删除该案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区。")

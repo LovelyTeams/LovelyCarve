@@ -160,8 +160,15 @@ pub(super) fn read_archive(archive: &Path) -> Result<ArchiveFacts> {
         }
     }
     let definition = PluginDefinition::load(scratch.path(), true).map_err(invalid_package)?;
-    let library = package_archive::archive_path(&definition.manifest.library_path(Path::new("")));
-    let library_sha256 = package.sha256(&library)?;
+    // A declarative package carries no library: the shared executor runs it.
+    let (library, library_sha256) = if definition.manifest.declarative {
+        (String::new(), None)
+    } else {
+        let library =
+            package_archive::archive_path(&definition.manifest.library_path(Path::new("")));
+        let library_sha256 = package.sha256(&library)?;
+        (library, library_sha256)
+    };
     Ok(ArchiveFacts {
         digest,
         definition,
@@ -217,11 +224,18 @@ impl PluginManager {
                 .map_err(|error| PluginError::Unavailable(error.to_string()))??
         };
         let manifest = &facts.definition.manifest;
+        // A declarative package is the same build when its descriptor is.
+        let mut same_declaration = false;
         let installed = match self.definition(&manifest.id).ok() {
             Some(installed) => {
-                let library = installed.manifest.library_path(&installed.directory);
+                same_declaration = installed.manifest.declarative
+                    && manifest.declarative
+                    && installed.manifest.hash == manifest.hash;
+                let library = (!installed.manifest.declarative)
+                    .then(|| installed.manifest.library_path(&installed.directory));
                 let library_sha256 = tokio::task::spawn_blocking(move || {
-                    digest_file(&library).ok().map(|digest| digest.sha256)
+                    library
+                        .and_then(|library| digest_file(&library).ok().map(|digest| digest.sha256))
                 })
                 .await
                 .map_err(|error| PluginError::Unavailable(error.to_string()))?;
@@ -242,8 +256,9 @@ impl PluginManager {
                     Some(std::cmp::Ordering::Greater) => PackageChange::Upgrade,
                     Some(std::cmp::Ordering::Less) => PackageChange::Downgrade,
                     Some(std::cmp::Ordering::Equal)
-                        if installed.library_sha256.is_some()
-                            && installed.library_sha256 == facts.library_sha256 =>
+                        if same_declaration
+                            || (installed.library_sha256.is_some()
+                                && installed.library_sha256 == facts.library_sha256) =>
                     {
                         PackageChange::Reinstall
                     }
@@ -260,7 +275,7 @@ impl PluginManager {
             Some(PackageRejection::Bundled {
                 plugin_id: manifest.id.clone(),
             })
-        } else if facts.library_sha256.is_none() {
+        } else if facts.library_sha256.is_none() && !manifest.declarative {
             Some(PackageRejection::NoLibrary {
                 library: facts.library.clone(),
             })

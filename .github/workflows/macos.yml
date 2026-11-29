@@ -105,11 +105,11 @@ jobs:
           bin="$app/Contents/MacOS"
           # Plugin packages hold data files, so the bundle keeps them in Resources.
           plugin="$app/Contents/Resources/plugins/linuxinfo"
-          for binary in "$bin/LovelyCarve" "$bin/lc-plugin-host" "$bin/liblovelycarve_inference.dylib" "$plugin/liblinuxinfo.dylib"; do
+          for binary in "$bin/LovelyCarve" "$bin/lc-plugin-host" "$bin/liblovelycarve_declarative.dylib" "$bin/liblovelycarve_inference.dylib" "$plugin/liblinuxinfo.dylib"; do
             test "$(lipo -archs "$binary")" = "$lipo_arch"
             otool -L "$binary"
           done
-          for file in "$app/Contents/Resources/LICENSE" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$plugin"/{plugin.toml,schema.json,locales/en.toml}; do
+          for file in "$app/Contents/Resources/LICENSE" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$plugin"/{plugin.json,locales/en.toml}; do
             test -s "$file"
           done
           codesign --verify --deep --strict "$app"
@@ -127,8 +127,8 @@ jobs:
           stage=$(mktemp -d)
           mkdir -p "$stage/$name/plugins/linuxinfo"
           cp src-tauri/target/release/{lovelycarve-cli,liblovelycarve_inference.dylib} \
-            plugins/target/release/lc-plugin-host LICENSE THIRD_PARTY_NOTICES.md "$stage/$name/"
-          cp -R plugins/linuxinfo/{liblinuxinfo.dylib,plugin.toml,schema.json,locales} "$stage/$name/plugins/linuxinfo/"
+            plugins/target/release/{lc-plugin-host,liblovelycarve_declarative.dylib} LICENSE THIRD_PARTY_NOTICES.md "$stage/$name/"
+          cp -R plugins/linuxinfo/{liblinuxinfo.dylib,plugin.json,locales} "$stage/$name/plugins/linuxinfo/"
           tar -czf "release-assets/$name.tar.gz" -C "$stage" "$name"
           unpacked=$(mktemp -d)
           tar -xzf "release-assets/$name.tar.gz" -C "$unpacked"

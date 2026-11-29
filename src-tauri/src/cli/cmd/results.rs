@@ -10,7 +10,7 @@
 //! while the desktop app or a case backend holds the case.
 
 mod export;
-mod source;
+pub(super) mod source;
 #[cfg(test)]
 mod tests;
 

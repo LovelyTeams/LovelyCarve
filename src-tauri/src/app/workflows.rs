@@ -7,6 +7,7 @@ pub(crate) mod evidence;
 pub(crate) mod filesystem;
 pub(crate) mod identify;
 pub(crate) mod mount;
+pub(crate) mod plugin_try;
 pub(crate) mod scheduler;
 pub(crate) mod snapshot;
 pub(crate) mod task_center;

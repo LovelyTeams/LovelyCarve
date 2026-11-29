@@ -451,6 +451,8 @@ fn remove_task_results(case_dir: &std::path::Path, task: &SchedTaskRecord) -> an
 }
 
 #[cfg(test)]
+mod declarative_tests;
+#[cfg(test)]
 mod dependency_tests;
 #[cfg(test)]
 mod service_tests;

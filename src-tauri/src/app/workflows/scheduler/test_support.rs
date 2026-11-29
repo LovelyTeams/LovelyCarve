@@ -59,7 +59,10 @@ impl Bench {
         let mut packages = Vec::new();
         for (index, plugin) in plugins.iter().enumerate() {
             let mut descriptor = (plugin.plugin)().descriptor(&PACKAGE);
-            descriptor.library = format!("plugin{index}");
+            // A declarative package runs on the shared executor: no library.
+            if !descriptor.is_declarative() {
+                descriptor.library = format!("plugin{index}");
+            }
             let path = directory.path().join(format!("package{index}"));
             write(
                 &path.join("plugin.json"),

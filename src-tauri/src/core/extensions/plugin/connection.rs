@@ -35,10 +35,16 @@ impl PluginConnection {
     ) -> Result<Self> {
         let library = definition.manifest.library_path(&definition.directory);
         if !library.is_file() {
-            return Err(PluginError::Unavailable(format!(
-                "plugin library {} does not exist",
-                library.display()
-            )));
+            return Err(PluginError::Unavailable(
+                if definition.manifest.declarative {
+                    format!(
+                        "{} was not found next to LovelyCarve (run `just build-plugins`)",
+                        library.display()
+                    )
+                } else {
+                    format!("plugin library {} does not exist", library.display())
+                },
+            ));
         }
         let command = PluginCommand {
             plugin_id: definition.manifest.id.clone(),
@@ -47,6 +53,10 @@ impl PluginConnection {
             working_directory: Some(definition.directory.clone()),
             memory_limit: definition.manifest.memory_limit()?,
             permissions: definition.manifest.permissions.clone(),
+            package_directory: definition
+                .manifest
+                .declarative
+                .then(|| definition.directory.clone()),
         };
         let client = PluginClient::spawn(command, HostRpcServices::new(sources), logs).await?;
         let connection = Self { client };
@@ -158,15 +168,14 @@ impl PluginConnection {
 /// `lc-plugin-host` next to the running executable, overridable with
 /// `LOVELYCARVE_PLUGIN_HOST`. Debug builds also use the plugin workspace's
 /// build output, so `tauri dev`, tests and examples find it.
-fn plugin_host_executable() -> Result<PathBuf> {
-    let file_name = format!("{PLUGIN_HOST}{EXE_SUFFIX}");
+/// Where a file the plugin build stages next to `lc-plugin-host` is
+/// looked for: beside the executable, and in development builds the plugin
+/// workspace's target directories.
+fn loader_candidates(file_name: &str) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(configured) = std::env::var_os("LOVELYCARVE_PLUGIN_HOST") {
-        candidates.push(PathBuf::from(configured));
-    }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(directory) = executable.parent() {
-            candidates.push(directory.join(&file_name));
+            candidates.push(directory.join(file_name));
         }
     }
     if cfg!(debug_assertions) {
@@ -174,9 +183,37 @@ fn plugin_host_executable() -> Result<PathBuf> {
             .join("..")
             .join("plugins")
             .join("target");
-        candidates.push(target.join("debug").join(&file_name));
-        candidates.push(target.join("release").join(&file_name));
+        candidates.push(target.join("debug").join(file_name));
+        candidates.push(target.join("release").join(file_name));
     }
+    candidates
+}
+
+/// The shared executor of declarative packages (`lovelycarve_declarative`),
+/// staged next to `lc-plugin-host`; the first candidate when none exists,
+/// so the error names where it belongs.
+pub(super) fn declarative_executor() -> PathBuf {
+    let file_name = format!(
+        "{}lovelycarve_declarative{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    let candidates = loader_candidates(&file_name);
+    candidates
+        .iter()
+        .find(|candidate| candidate.is_file())
+        .or(candidates.first())
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(file_name))
+}
+
+fn plugin_host_executable() -> Result<PathBuf> {
+    let file_name = format!("{PLUGIN_HOST}{EXE_SUFFIX}");
+    let mut candidates = Vec::new();
+    if let Some(configured) = std::env::var_os("LOVELYCARVE_PLUGIN_HOST") {
+        candidates.push(PathBuf::from(configured));
+    }
+    candidates.extend(loader_candidates(&file_name));
     candidates
         .into_iter()
         .find(|candidate| candidate.is_file())

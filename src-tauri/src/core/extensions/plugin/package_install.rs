@@ -516,6 +516,35 @@ mod tests {
         worker.shutdown().await.expect("shutdown");
     }
 
+    /// A declarative package is its `plugin.json` alone: inspection finds
+    /// no library to miss, and the shared executor will run it.
+    #[tokio::test]
+    async fn a_declarative_package_is_inspected_without_a_library() {
+        let install = tempfile::tempdir().expect("install root");
+        let sources = tempfile::tempdir().expect("archives");
+        let manager =
+            PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../plugins/declarative/examples/linux-groups");
+        let descriptor = lovelycarve_plugin::declarative::load(&package).expect("package");
+        let groups = sources.path().join("groups.lcpkg");
+        archive(
+            &groups,
+            &[(
+                "plugin.json",
+                serde_json::to_vec(&descriptor).expect("json").as_slice(),
+            )],
+        );
+        let inspection = manager.inspect(groups).await.expect("inspect");
+        assert_eq!(inspection.blocked, None);
+        assert_eq!(
+            (inspection.library.as_str(), inspection.library_sha256),
+            ("", None)
+        );
+        assert_eq!(inspection.change, PackageChange::New);
+        assert_eq!(inspection.services, ["text@1"]);
+    }
+
     #[tokio::test]
     async fn broken_archives_change_nothing() {
         let install = tempfile::tempdir().expect("install root");

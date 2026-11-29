@@ -3,6 +3,7 @@
   "bundle": {
     "resources": {
       "../plugins/target/release/lc-plugin-host.exe": "lc-plugin-host.exe",
+      "../plugins/target/release/lovelycarve_declarative.dll": "lovelycarve_declarative.dll",
       "../plugins/linuxinfo/plugin.json": "plugins/linuxinfo/plugin.json",
       "../plugins/linuxinfo/linuxinfo.dll": "plugins/linuxinfo/linuxinfo.dll",
       "../plugins/linuxinfo/locales/en.toml": "plugins/linuxinfo/locales/en.toml"

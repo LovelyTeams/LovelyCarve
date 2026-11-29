@@ -22,6 +22,9 @@ impl PluginClient {
         #[cfg(windows)]
         process.creation_flags(0x0800_0000);
         apply_restricted_environment(&mut process, &command.permissions);
+        if let Some(package) = &command.package_directory {
+            process.env(lovelycarve_plugin::declarative::PACKAGE_ENV, package);
+        }
         if let Some(working_directory) = &command.working_directory {
             process.current_dir(working_directory);
         }

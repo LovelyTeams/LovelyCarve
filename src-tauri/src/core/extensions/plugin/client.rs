@@ -117,6 +117,9 @@ pub struct PluginCommand {
     pub working_directory: Option<PathBuf>,
     pub memory_limit: u64,
     pub permissions: Vec<PluginPermission>,
+    /// The declarative package the shared executor runs
+    /// (`LOVELYCARVE_PLUGIN_PACKAGE`); `None` for a plugin library.
+    pub package_directory: Option<PathBuf>,
 }
 
 pub struct PluginClient {

@@ -1,11 +1,14 @@
-// Builds the plugin workspace (plugins/Cargo.toml): the lc-plugin-host loader
-// and every plugin library (a workspace member whose [lib] is a cdylib). Each
-// library is then copied into its crate directory under the platform file name
-// (linuxinfo → linuxinfo.dll / liblinuxinfo.so / liblinuxinfo.dylib), and
-// `lc-plugin-host --describe` writes the package descriptor the plugin declares
-// in code beside it as plugin.json. Development discovery of the repository
-// plugins/ directory, the release bundle and .lcpkg packages see the same
-// package layout.
+// Builds the plugin workspace (plugins/Cargo.toml): the lc-plugin-host loader,
+// the shared executor of declarative packages (lovelycarve_declarative, which
+// stays next to the loader) and every plugin library (a workspace member whose
+// [lib] is a cdylib). Each library is then copied into its crate directory
+// under the platform file name (linuxinfo → linuxinfo.dll / liblinuxinfo.so /
+// liblinuxinfo.dylib), and `lc-plugin-host --describe` writes the package
+// descriptor the plugin declares in code beside it as plugin.json. Every
+// declarative package (a directory with package.toml: a workspace member or an
+// example under one) gets the plugin.json `lc-plugin-host --declare` builds.
+// Development discovery of the repository plugins/ directory, the release
+// bundle and .lcpkg packages see the same package layout.
 //
 //   bun scripts/build-plugins.ts            # debug build
 //   bun scripts/build-plugins.ts --release  # release build (bundles, packs)
@@ -23,6 +26,9 @@ function fail(message: string): never {
 
 type CrateManifest = { package?: { name?: unknown }; lib?: { name?: unknown; 'crate-type'?: unknown } };
 
+/// The shared executor of declarative packages: a cdylib, but no plugin.
+const EXECUTOR_PACKAGE = 'lovelycarve-declarative';
+
 /// The plugin crates of the workspace: directory, Cargo package and library name.
 async function pluginCrates(workspace: string): Promise<{ directory: string; packageName: string; library: string }[]> {
   const crates = [];
@@ -30,6 +36,7 @@ async function pluginCrates(workspace: string): Promise<{ directory: string; pac
     const manifest = Bun.TOML.parse(await Bun.file(join(workspace, manifestFile)).text()) as CrateManifest;
     const types = manifest.lib?.['crate-type'];
     if (!Array.isArray(types) || !types.includes('cdylib')) continue;
+    if (manifest.package?.name === EXECUTOR_PACKAGE) continue;
     const library = manifest.lib?.name;
     const packageName = manifest.package?.name;
     if (typeof library !== 'string' || typeof packageName !== 'string') {
@@ -86,4 +93,22 @@ for (const crate of crates) {
   await rm(join(workspace, crate.directory, 'schema.json'), { force: true });
   staged += 1;
 }
-console.log(`[build-plugins] staged ${staged} plugin packages from ${output}`);
+let declared = 0;
+if (selected === null) {
+  const sources = [
+    ...await globFiles('*/package.toml', workspace),
+    ...await globFiles('*/examples/*/package.toml', workspace),
+  ];
+  for (const source of sources) {
+    const directory = join(workspace, source.slice(0, -'/package.toml'.length));
+    const described = Bun.spawnSync([loader, '--declare', directory], { stderr: 'pipe' });
+    if (!described.success) fail(`building ${directory} failed:\n${described.stderr.toString()}`);
+    const descriptor = JSON.parse(described.stdout.toString()) as { id?: unknown; library?: unknown };
+    if (typeof descriptor.id !== 'string' || descriptor.library !== undefined) {
+      fail(`${directory} built an unexpected descriptor`);
+    }
+    await Bun.write(join(directory, 'plugin.json'), described.stdout);
+    declared += 1;
+  }
+}
+console.log(`[build-plugins] staged ${staged} plugin packages and ${declared} declarative packages from ${output}`);

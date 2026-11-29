@@ -106,8 +106,12 @@ pub struct PluginManifest {
     pub requires_plugins: Vec<PluginRequirement>,
     /// Host services the package calls (`sqlite@1`, …).
     pub requires_services: Vec<String>,
-    /// The library inside the package directory (see [`Self::library_path`]).
+    /// The library inside the package directory (see [`Self::library_path`]);
+    /// empty for a declarative package.
     pub library: String,
+    /// A package without a library, run by the shared executor
+    /// (`lovelycarve_plugin::declarative`).
+    pub declarative: bool,
     pub memory: Option<String>,
     pub permissions: Vec<PluginPermission>,
     /// The plugin's icon, an SVG document compiled into its library.
@@ -238,7 +242,8 @@ impl PluginManifest {
                 descriptor.version
             )));
         }
-        if descriptor.library.trim().is_empty() {
+        let declarative = descriptor.is_declarative();
+        if !declarative && descriptor.library.trim().is_empty() {
             return Err(invalid("the descriptor names no library".to_owned()));
         }
         if descriptor.hash.is_empty() {
@@ -278,6 +283,7 @@ impl PluginManifest {
             requires_plugins: descriptor.requires.plugins,
             requires_services: descriptor.requires.services,
             library: descriptor.library,
+            declarative,
             memory: descriptor.memory,
             permissions: descriptor.permissions,
             icon: descriptor.icon,
@@ -319,8 +325,12 @@ impl PluginManifest {
             })
     }
 
-    /// The plugin library inside `plugin_directory`.
+    /// The plugin library inside `plugin_directory`; the shared executor for
+    /// a declarative package.
     pub fn library_path(&self, plugin_directory: &Path) -> PathBuf {
+        if self.declarative {
+            return super::connection::declarative_executor();
+        }
         let relative = Path::new(&self.library);
         let has_library_extension =
             relative

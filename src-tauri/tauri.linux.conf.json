@@ -12,6 +12,7 @@
         "files": {
           "/usr/bin/liblovelycarve_inference.so": "target/release/liblovelycarve_inference.so",
           "/usr/bin/lc-plugin-host": "../plugins/target/release/lc-plugin-host",
+          "/usr/bin/liblovelycarve_declarative.so": "../plugins/target/release/liblovelycarve_declarative.so",
           "/usr/bin/plugins/linuxinfo/liblinuxinfo.so": "../plugins/linuxinfo/liblinuxinfo.so",
           "/usr/bin/plugins/linuxinfo/plugin.json": "../plugins/linuxinfo/plugin.json",
           "/usr/bin/plugins/linuxinfo/locales/en.toml": "../plugins/linuxinfo/locales/en.toml"

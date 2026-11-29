@@ -109,10 +109,10 @@ jobs:
           (cd "$work" && "$appimage" --appimage-extract >/dev/null)
           bin="$work/squashfs-root/usr/bin"
           plugin="$bin/plugins/linuxinfo"
-          for binary in "$bin/LovelyCarve" "$bin/lc-plugin-host" "$bin/liblovelycarve_inference.so" "$plugin/liblinuxinfo.so"; do
+          for binary in "$bin/LovelyCarve" "$bin/lc-plugin-host" "$bin/liblovelycarve_declarative.so" "$bin/liblovelycarve_inference.so" "$plugin/liblinuxinfo.so"; do
             file -L "$binary" | tee /dev/stderr | grep -q "${{ matrix.elf }}"
           done
-          for file in "$plugin"/{plugin.toml,schema.json,locales/en.toml}; do
+          for file in "$plugin"/{plugin.json,locales/en.toml}; do
             test -s "$file"
           done
           "$bin/lc-plugin-host" --describe --library "$plugin/liblinuxinfo.so" | jq -e 'type == "object"'
@@ -125,8 +125,8 @@ jobs:
           stage=$(mktemp -d)
           mkdir -p "$stage/$name/plugins/linuxinfo"
           cp src-tauri/target/release/{lovelycarve-cli,liblovelycarve_inference.so} \
-            plugins/target/release/lc-plugin-host LICENSE THIRD_PARTY_NOTICES.md "$stage/$name/"
-          cp -R plugins/linuxinfo/{liblinuxinfo.so,plugin.toml,schema.json,locales} "$stage/$name/plugins/linuxinfo/"
+            plugins/target/release/{lc-plugin-host,liblovelycarve_declarative.so} LICENSE THIRD_PARTY_NOTICES.md "$stage/$name/"
+          cp -R plugins/linuxinfo/{liblinuxinfo.so,plugin.json,locales} "$stage/$name/plugins/linuxinfo/"
           tar -czf "release-assets/$name.tar.gz" -C "$stage" "$name"
           unpacked=$(mktemp -d)
           tar -xzf "release-assets/$name.tar.gz" -C "$unpacked"

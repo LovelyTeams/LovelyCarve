@@ -130,7 +130,7 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `requires.host` | 可选：对 LovelyCarve 版本的语义化版本要求，不满足时不加载 |
 | `requires.plugins` | 构建写入：读取限定了产出插件（`provided_by`）的插件包与版本要求，同一插件的多个要求以 `, ` 合并。缺少或版本不满足时照常安装，读取它的分析器不可用 |
 | `requires.services` | 调用的宿主服务（见[宿主服务](#宿主服务)）：`sqlite@1`、`text@1`、`plist@1`、`registry@1`，各写一次；调用未声明的服务以 `SERVICE_NOT_DECLARED` 失败 |
-| `library` | 构建写入：包目录内的相对路径；没有库扩展名时按平台补前后缀 |
+| `library` | 构建写入：包目录内的相对路径；没有库扩展名时按平台补前后缀。[声明式插件包](#声明式插件包)没有库，不写这一项 |
 | `memory` | `64MiB`–`64GiB`，缺省 `2GiB`，Windows 以 Job Object 强制 |
 | `permissions` | `file_materialize`：允许 `file.materialize`；`network`：向加载器声明联网意图（`LOVELYCARVE_NETWORK_PERMISSION`），不是操作系统防火墙 |
 | `icon` | 插件图标（见[图标](#图标)） |
@@ -145,6 +145,7 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `analyzers[].internal` | 默认任务列表中隐藏 |
 | `analyzers[].single_instance` | 缺省 `true`：同一作业最多一个未结束的任务 |
 | `analyzers[].options` | 运行前可选的选项，`type` 为 `multi`、`choice`、`flag` 或 `text`；`multi` / `choice` 必须有 `choices`，`default` 类型须与 `type` 一致；`multi` 不选即全部 |
+| `analyzers[].sqlite` / `lines` / `keyvalue` | 仅声明式插件包：分析器的引擎规则（见[声明式插件包](#声明式插件包)），三者取一 |
 | `detectors` | 找出目标的规则（见[探测器](#探测器)）；一个插件最多 64 个 |
 | `filesystems` | 库解析的文件系统（冻结的 `fs.*` 方法）与优先级 |
 | `records` | 全部记录结构（见[记录结构](#记录结构)），含 SDK 内置的画像事实类型 `profile.fact` |
@@ -543,7 +544,65 @@ export_plugin!(plugin);
 - 文件系统：实现 `FileSystemParser` 与 `Volume`，以 `Plugin::filesystem` 注册。
 - 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`harness.upstream(&产出方, &产出方的运行)` 把另一次测试运行的记录交给读取方，SQLite、文本与属性列表服务在本地夹具上照宿主的方式应答（注册表服务只在宿主中提供），`TestRun::blobs` 是运行上传的字节。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
-插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
+插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。SDK 的特性 `declarative` 提供声明式插件包的读取与执行（`lovelycarve_plugin::declarative`），插件库本身用不到它。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
+
+## 声明式插件包
+
+“打开一个库、跑一条查询、把列映射成字段”这类分析器不需要代码：插件包用一份 `package.toml` 描述，构建把它转成同样的 `plugin.json`，包里没有库文件。程序自带的通用执行库（`lovelycarve_declarative`，与 `lc-plugin-host` 放在一起）在插件进程里解释执行它：宿主启动 `lc-plugin-host --library <执行库>`，并在环境变量 `LOVELYCARVE_PLUGIN_PACKAGE` 中给出插件包目录，执行库读取其中的 `plugin.json`，把每个引擎变成分析器的代码。握手、视图、输入、暂存、发布与运行审计与插件库完全相同，宿主侧没有第二条执行路径。一个声明式插件包适用于全部平台，查询与规则对审查者可见。
+
+```toml
+id = "org.example.chrome"
+name = "Chrome"
+version = "1.0.0"
+icon = "icons/plugin.svg"
+
+[[detector]]
+kind = "app.chrome"
+on = "os.windows"
+roots = ["Users/*/AppData/Local/Google/Chrome/User Data/*"]
+marker = "History"
+label = "Chrome {1}/{2}"
+
+[[record]]
+id = "chrome.visit"
+label = "浏览记录"
+icon = "icons/visit.svg"
+web_visit = { url = "url", title = "title", time = "time" }
+fields = [
+  { id = "url",   label = "网址",     kind = "url",       key = true },
+  { id = "title", label = "标题",     kind = "text" },
+  { id = "time",  label = "访问时间", kind = "timestamp", timeline = "visited" },
+]
+
+[[analyzer]]
+id = "history"
+label = "浏览记录"
+target = "app.chrome"
+emits = "chrome.visit"
+
+[analyzer.sqlite]
+file = "History"
+query = "SELECT u.url, u.title, v.visit_time AS time FROM visits v JOIN urls u ON u.id = v.url"
+convert = { time = "webkit" }
+```
+
+- **包**：`id`、`name`、`version`、`icon` 必填，`description`、`publisher`、`license`、`memory`、`requires.host` 可选，含义同 `plugin.json`。图标是包内的 SVG 文件，构建时内联进 `plugin.json`。`[[detector]]` 是[探测器](#探测器)（`marker` 可写一个或一组）；`[[record]]` 是[记录结构](#记录结构)，`id` 为记录类型，`fields` 同 `plugin.json`，`properties`、`messages`、`media`、`group`、`deleted` 与 `account`、`contact`、`location`、`web_visit`、`call` 特征表同原生写法。
+- **分析器**：`id`、`label`、`target`、`emits`（一种记录类型）必填，`category`、`automatic`、`requires`、`internal`、`single_instance` 可选；不能是 `file` 目标，不提供画像事实，不读取其他分析器的记录，没有选项。每个分析器有且只有一个引擎表，引擎的 `file`（一个模式或一组）就是分析器的 `inputs`，由宿主在目标下解析，按路径顺序逐个处理。
+- **引擎**：
+
+| 引擎 | 键 | 一条记录 | 服务 |
+| --- | --- | --- | --- |
+| `sqlite` | `query`（只读语句） | 查询结果的一行；字段取同名列（大小写不敏感），可用 `AS` 改名 | `sqlite@1`（WAL 中的行可见） |
+| `lines` | `pattern`（正则，用 `^` / `$` 锚定整行）、`skip`（跳过的行，如注释）、`encoding`（缺省自动检测）、`source`（`line` 缺省：来源注明“第 N 行”；`file`：只记文件） | 匹配 `pattern` 的一行；字段取同名的命名分组，或在 `fields` 中写分组序号 | `text@1` |
+| `keyvalue` | `format`（`keyvalue` 缺省：整个文件一条记录；`ini`：每个 `[节]` 一条，字段 `from = "@section"` 取节名）、`separator`（缺省 `=`）、`encoding` | 一个文件或一个节；`#` / `;` 开头的行是注释，值去掉一对外围引号，同名键后者为准 | `text@1` |
+
+- **字段规则**：`fields` 把字段映射到列、分组或键：`gid = 2`、`name = "NAME"`，或完整写法 `members = { from = 3, collapse = true, max = 200, default = "无" }`——`collapse` 把连续空白合成一个空格并去掉两端，`max` 截到这么多字符（最后一个为省略号），`default` 代替缺失或空白的值。`convert` 把数字读作时间（UTC）：`unix`（秒）、`unix_ms`（毫秒）、`webkit`（自 1601 年起的微秒）、`filetime`（自 1601 年起的 100 纳秒）、`mac_absolute`（自 2001 年起的秒）；0 读作空。没有 `convert` 的时间字段读 RFC 3339 或本地时间文本。
+- **取值**：空白读作空；文本类字段保留原文，整数、浮点、大小、时长与布尔（`1`/`0`、`true`/`false`、`yes`/`no`）按字段类型解析，不符合字段类型的值（不是数字、不在枚举里、没有 scheme 的网址）读作空而不使记录失败；全部为空的记录不发出。引擎只填文本、数字、布尔、时间与 `path`、`hash`、`ip`、`enum`、`url` 字段，记录类型不能有其他类型的字段。读不出的输入（不是 SQLite 数据库、无法解码）记一条告警 `INPUT_UNREADABLE`，运行继续。
+- **构建**：`lc-plugin-host --declare <插件包目录>` 校验 `package.toml`（引擎规则、分组序号与字段类型）并打印 `plugin.json`；`just build-plugins` 为工作区里每个带 `package.toml` 的目录（成员或成员下的 `examples/*`）写出它，并把执行库放在 `lc-plugin-host` 旁边。引擎用到的服务自动写进 `requires.services`。
+- **编写**：`lovelycarve-cli analyze try <插件包目录> <分析器> [--target 目标ID]` 在临时案件中运行一个分析器并打印记录，不建任务、不留结果；目录可以只有 `package.toml`。
+- **不覆盖**：读取其他分析器的记录、自定义二进制格式与解密，这些用插件库。
+
+`plugins/declarative/examples/linux-groups` 用声明式插件包重写了 `linuxinfo` 的 `groups` 分析器，`linuxinfo` 的测试在同一份夹具上比较两者，记录与来源逐条相同。
 
 ## 插件市场
 
@@ -603,6 +662,7 @@ export_plugin!(plugin);
 | `plugin_restart` | `rpc plugin_restart` | 重启文件系统插件的共享实例 |
 | `sched_task_functions`、`sched_targets_list` | `analyze ls` | 可调度的分析器（目标、产出的记录类型、选项与画像事实），以及检材上的目标：识别出的系统及其挂载、探测器找到的目标 |
 | `sched_task_create` / `sched_task_batch_create` | `analyze run` | 创建一个插件任务 / 为一个插件在一个目标上的分析器建一批任务 |
+| — | `analyze try` | 在临时案件中运行插件包目录（已安装与否均可）的一个分析器并返回记录，不留下任务与结果 |
 | `sched_task_restart` / `sched_task_remove` | `tasks restart` / `tasks rm` | 重新运行、删除插件任务及其结果 |
 | `task_list` / `task_status` / `task_cancel` | `tasks ls` / `show` / `cancel` | 任务中心：插件任务与内置任务的统一列表 |
 | `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get` | `results ls`、`results rows` / `results export`、`results facets`、`results show`、`results run` | 结果树、按列排序、检索与按值筛选的分页记录、一列的去重值、记录详情、运行审计（含读过的上游运行与是否过期） |
@@ -621,9 +681,9 @@ CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进�
 
 ## 工作区插件
 
-`plugins/` 是独立的 Cargo 工作区（Git 子模块）：`sdk`、`sdk-derive`、`host`（`lc-plugin-host`）与 `linuxinfo`（随安装包附带的 Linux 系统分析，见 [LINUXINFO.md](LINUXINFO.md)）。
+`plugins/` 是独立的 Cargo 工作区（Git 子模块）：`sdk`、`sdk-derive`、`host`（`lc-plugin-host`）、`declarative`（声明式插件包的通用执行库，示例在 `declarative/examples/`）与 `linuxinfo`（随安装包附带的 Linux 系统分析，见 [LINUXINFO.md](LINUXINFO.md)）。
 
-- `just build-plugins [--release]`：构建工作区，把各插件库（`[lib]` 为 `cdylib` 的成员）复制到其 crate 目录，并写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
+- `just build-plugins [--release]`：构建工作区，把各插件库（`[lib]` 为 `cdylib` 的成员，执行库除外）复制到其 crate 目录并写出 `plugin.json`，为每个声明式插件包写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
 - `just pack-plugins`：为每个工作区插件生成可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出到 `dist-pack/`。
 - `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index.json`（见[插件市场](#插件市场)）。
 - `just test-plugins`、`just clippy-plugins`：测试与检查工作区。

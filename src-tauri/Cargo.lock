@@ -3718,11 +3718,14 @@ dependencies = [
  "libloading 0.9.0",
  "lovelycarve-plugin-derive",
  "quick-xml 0.42.0",
+ "regex",
  "rmp",
  "rmp-serde",
  "rmpv",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
