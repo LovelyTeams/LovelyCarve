@@ -535,6 +535,10 @@ notatin = { path = "vendor/notatin" }
 # Explicit example targets preserve just run-example and benchmark entry points.
 
 [[example]]
+name = "bench_docker"
+path = "examples/filesystem/bench_docker.rs"
+
+[[example]]
 name = "bench_global_search"
 path = "examples/search/bench_global_search.rs"
 

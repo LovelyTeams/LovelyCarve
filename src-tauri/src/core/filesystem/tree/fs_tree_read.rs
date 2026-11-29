@@ -219,6 +219,10 @@ impl FsSession<'_> {
         if let Some(id) = ad1_volume::parse_ad1_id(node_id) {
             return ad1_volume::read_range(self.image(), id, offset, length).map(Some);
         }
+        if let Some(path) = docker_volume::parse_docker_id(node_id) {
+            let image = self.image().filesystem_session(node_id);
+            return docker_volume::read_range(image, &path, offset, length).map(Some);
+        }
         if let Some((base, span_len)) = contiguous_image_span(node_id) {
             if offset >= span_len {
                 return Ok(Some(Vec::new()));

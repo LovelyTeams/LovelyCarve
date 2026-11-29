@@ -13,6 +13,7 @@ use crate::core::filesystem::tree::fs_tree::{FsDataRun, Mactb, NodeKind};
 const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 const EXT4_INLINE_DATA_FL: u32 = 0x1000_0000;
 const EXT4_EXTENT_MAGIC: u16 = 0xF30A;
+const XATTR_MAGIC: u32 = 0xEA02_0000;
 
 /// Parsed view over the 256-byte raw inode payload returned by
 /// [`ext4_view::Ext4::read_raw_inode`]. Keeps the exact field semantics
@@ -38,6 +39,9 @@ pub struct RawInode {
     /// `i_extra_isize`：128-byte 基础 inode 之后的扩展字段长度；内联 xattr
     /// 头紧跟在这段扩展字段之后。
     pub extra_isize: u16,
+    /// The in-inode extended attribute table is present: its magic follows the
+    /// extra fields (the same test ext4-view applies before parsing it).
+    pub inline_xattrs: bool,
     pub block: [u8; 60],
     pub uid: u32,
     pub gid: u32,
@@ -62,10 +66,13 @@ impl RawInode {
         let mut block = [0u8; 60];
         block.copy_from_slice(&bytes[40..100]);
 
-        let extra_end = 128 + usize::from(read_u16(bytes, 128).unwrap_or(0));
+        let extra_isize = read_u16(bytes, 128).unwrap_or(0);
+        let extra_end = 128 + usize::from(extra_isize);
         if extra_end > bytes.len() {
             anyhow::bail!(Failure::corrupt("invalid ext4 extra inode size"));
         }
+        let inline_xattrs =
+            extra_isize != 0 && read_u32(bytes, extra_end).is_ok_and(|magic| magic == XATTR_MAGIC);
         let extra = |offset: usize| {
             (offset + 4 <= extra_end)
                 .then(|| read_u32(bytes, offset).ok())
@@ -93,7 +100,8 @@ impl RawInode {
             blocks_lo: read_u32(bytes, 28).unwrap_or(0),
             file_acl: read_u32(bytes, 104).unwrap_or(0),
             file_acl_high: read_u16(bytes, 118).unwrap_or(0),
-            extra_isize: read_u16(bytes, 128).unwrap_or(0),
+            extra_isize,
+            inline_xattrs,
             block,
         })
     }
@@ -130,6 +138,13 @@ impl RawInode {
 
     pub fn xattr_block(&self) -> u64 {
         self.file_acl as u64 | ((self.file_acl_high as u64) << 32)
+    }
+
+    /// Whether the inode can carry extended attributes: an in-inode table or
+    /// an attribute block. `false` is definite, so callers can skip reading
+    /// attributes; `true` still needs the checked reader.
+    pub fn may_have_xattrs(&self) -> bool {
+        self.inline_xattrs || self.file_acl != 0 || self.file_acl_high != 0
     }
 }
 

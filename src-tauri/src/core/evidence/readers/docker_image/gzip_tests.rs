@@ -76,13 +76,21 @@ fn gzip_late_member_corruption_cannot_be_ignored_by_layer_composition() {
 
 #[test]
 fn gzip_layer_decoder_drains_independent_corpus_and_rejects_invalid_end() {
+    let decode_gzip = |raw: &[u8]| {
+        layer_data::decode(
+            raw,
+            layer_data::Compression::Gzip,
+            MAX_DECODED_LAYER,
+            layer_data::IN_MEMORY_LIMIT,
+        )
+    };
     let bytes = include_bytes!("../../../../../vendor/gzipf/tests/data/concatenated.gz");
     let output = decode_gzip(bytes).unwrap();
     let mut expected_bytes = b"LovelyCarve independent gzip fixture.\n".repeat(4096);
     for _ in 0..16 {
         expected_bytes.extend(0_u8..=255);
     }
-    assert_eq!(output, expected_bytes);
+    assert_eq!(output.slice(&[]).unwrap(), &expected_bytes[..]);
     let mut invalid = bytes.to_vec();
     invalid.extend([0]);
     assert!(decode_gzip(&invalid).is_err());

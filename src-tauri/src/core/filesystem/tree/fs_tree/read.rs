@@ -21,8 +21,11 @@ impl<'a> FsSession<'a> {
                 crate::core::filesystem::volumes::lvm::logical_volume_for_id(image, node_id)?;
             return volume.readable_layout()?.read(image.as_ref(), 0, max_bytes);
         }
+        // A host-Docker file is an overlay view of a file on the host volume:
+        // read the backing node through this session's cached volume.
         if let Some(id) = host_docker::parse_host_docker_id(node_id) {
-            return host_docker::read_file(image, &id, max_bytes);
+            let source_id = host_docker::source_file_id(image, &id)?;
+            return self.read_file_limited(&source_id, max_bytes);
         }
 
         if let Some(path) = docker_volume::parse_docker_id(node_id) {
@@ -89,7 +92,13 @@ impl<'a> FsSession<'a> {
             return crate::core::filesystem::volumes::lvm::logical_volume_stat(image, node_id);
         }
         if let Some(id) = host_docker::parse_host_docker_id(node_id) {
-            return host_docker::file_stat(image, &id, node_id);
+            if let Some(stat) = host_docker::directory_stat(&id, node_id) {
+                return Ok(stat);
+            }
+            let source_id = host_docker::source_file_id(image, &id)?;
+            let mut stat = self.file_stat(&source_id)?;
+            stat.node_id = node_id.to_string();
+            return Ok(stat);
         }
 
         if let Some(path) = docker_volume::parse_docker_id(node_id) {

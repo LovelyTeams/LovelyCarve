@@ -1,6 +1,6 @@
 # 后端探针与基准
 
-源码按职责分类；Cargo.toml 显式登记全部 46 个 example，目标名称保持稳定。
+源码按职责分类；Cargo.toml 显式登记全部 50 个 example，目标名称保持稳定。
 使用仓库根 Justfile：`just run-example <name> [args]`，编译验证使用 `just check-examples`。
 
 仅读取源字节、分区或 RAID 的探针使用 `evidence::image::DiskImage`；调用文件树、预览、索引、插件浏览或挂载的探针使用 `filesystem::evidence_session::EvidenceSession`。RAID 的成员仍为字节读者，选择或组装目标后再包装浏览会话。
@@ -15,7 +15,9 @@
 
 ## filesystem
 
-`fs_dispatch_smoke`, `probe_access_bitmap`, `probe_apfs`, `probe_btrfs`, `probe_cdfs`, `probe_docker`, `probe_docker_fs`, `probe_exfat`, `probe_ext4`, `probe_fat_deleted`, `probe_hfsplus`, `probe_lvm_active`, `probe_refs`, `probe_squashfs`, `probe_ufs`, `probe_xfs`, `probe_xfs_magic`, `probe_zfs`
+`bench_docker`, `fs_dispatch_smoke`, `probe_access_bitmap`, `probe_apfs`, `probe_btrfs`, `probe_cdfs`, `probe_docker`, `probe_docker_fs`, `probe_exfat`, `probe_ext4`, `probe_fat_deleted`, `probe_hfsplus`, `probe_lvm_active`, `probe_refs`, `probe_squashfs`, `probe_ufs`, `probe_xfs`, `probe_xfs_magic`, `probe_zfs`
+
+`just run-example-fast bench_docker <evidence> [--reads N] [--container 名称] [--no-index] [--dump 文件]` 计时 Docker 读取：含 Docker 数据根的磁盘镜像测容器探测、合层、遍历、索引构建、重新打开后恢复来源映射与文件读取；Docker / OCI 归档测打开（解压与合并）、遍历与文件读取。`--dump` 按路径写出每个节点的类型、大小与 inode，用于对比两个版本的合并结果。
 
 ## catalog
 

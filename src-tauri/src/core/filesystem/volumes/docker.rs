@@ -169,6 +169,24 @@ pub fn read_file(image: &Arc<DiskImage>, path: &str, max_bytes: usize) -> Result
     docker.read(path, max_bytes)
 }
 
+/// Random-access read of `[offset, offset + length)` (end-of-file truncated):
+/// image files are slices of the archive or of a decoded layer.
+pub fn read_range(
+    image: &Arc<DiskImage>,
+    path: &str,
+    offset: u64,
+    length: usize,
+) -> Result<Vec<u8>> {
+    let docker = image
+        .docker
+        .as_ref()
+        .ok_or_else(|| anyhow!("image is not a docker / OCI archive"))?;
+    if path.is_empty() {
+        bail!("docker root is a directory");
+    }
+    docker.read_range(path, offset, length)
+}
+
 pub fn file_stat(image: &Arc<DiskImage>, path: &str, node_id: &str) -> Result<FsStat> {
     let docker = image
         .docker

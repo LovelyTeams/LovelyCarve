@@ -13,7 +13,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const MAPPING_VERSION: u32 = 1;
+/// 2: whiteouts need device 0:0 in both device words, and the derived child
+/// index is no longer stored.
+const MAPPING_VERSION: u32 = 2;
+const WRITE_BUFFER: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Mapping<T> {
@@ -37,8 +40,10 @@ fn read_mapping(
     container_id: &str,
     fingerprint: &str,
 ) -> Result<MergedContainerFs> {
-    let decoder = zstd::stream::read::Decoder::new(BufReader::new(File::open(path)?))?;
-    let cached: Mapping<MergedContainerFs> = serde_json::from_reader(decoder)?;
+    // `serde_json::from_reader` pulls single bytes through the zstd stream;
+    // parsing the decoded buffer is an order of magnitude faster.
+    let json = zstd::stream::decode_all(BufReader::new(File::open(path)?))?;
+    let cached: Mapping<MergedContainerFs> = serde_json::from_slice(&json)?;
     ensure!(
         cached.version == MAPPING_VERSION
             && cached.image_id == image_id
@@ -81,10 +86,11 @@ pub(crate) fn save_mapping(
 ) -> Result<()> {
     std::fs::create_dir_all(directory)?;
     let mut temporary = NamedTempFile::new_in(directory)?;
-    let mut encoder =
-        zstd::stream::write::Encoder::new(BufWriter::new(temporary.as_file_mut()), 3)?;
+    let encoder = zstd::stream::write::Encoder::new(BufWriter::new(temporary.as_file_mut()), 3)?;
+    // serde_json writes token by token; batch them before the encoder.
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER, encoder);
     serde_json::to_writer(
-        &mut encoder,
+        &mut writer,
         &Mapping {
             version: MAPPING_VERSION,
             image_id: image_id.to_owned(),
@@ -93,7 +99,11 @@ pub(crate) fn save_mapping(
             tree,
         },
     )?;
-    encoder.finish()?.flush()?;
+    writer
+        .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?
+        .finish()?
+        .flush()?;
     temporary.as_file().sync_all()?;
     temporary.persist(mapping_path(directory, container_id))?;
     Ok(())
@@ -107,7 +117,7 @@ mod tests {
     fn mapping_is_bound_to_image_container_fingerprint_and_format_version() {
         let directory = tempfile::tempdir().expect("cache directory");
         let tree: MergedContainerFs = serde_json::from_value(serde_json::json!({
-            "entries": {}, "children": {}
+            "entries": {}
         }))
         .expect("empty container");
         save_mapping(directory.path(), "image", "container", "original", &tree).expect("save");

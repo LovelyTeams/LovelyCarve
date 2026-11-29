@@ -289,21 +289,39 @@ image index（最多 8 层）。当归档包含多个候选时，优先选择 bl
 CPU 架构的 manifest；同时存在 `index.json` 与 `manifest.json` 的混合归档在 OCI 图不完整时可回退旧式
 manifest。`.tar` 加载先建立一次普通 TAR 成员索引，确认容器标记后把同一个 mmap 和成员位置交给 Docker
 合层器；各层建索引通过 seek 跳过文件体，只读取 tar header，避免重复扫描外层归档或读穿层内文件内容。
+每层的解压与 header 索引在各自的 worker 上并行完成，只有合并按层序执行。解压后不超过 16 MiB 的层留在
+堆上，更大的层流式写入关闭即删的匿名临时文件后映射，多 GiB 的层既不需要一次性大分配，也不常驻内存。
+合并时非目录覆盖低层目录会连同其子树删除，目录覆盖目录保留低层子项；硬链接取目标的大小与数据；层 tar
+缺少父目录条目（部分构建工具只写改动的文件）时补出隐式目录，这些文件因此能从目录树到达。目录列举跳过
+子目录的子树，文件支持按偏移随机读取（`docker:` 节点的 `read_range_direct`）。
 
 `.tar.gz` / `.tgz`、Docker / OCI 的 GZIP 层与小米 `.bak` 中的 GZIP payload
-使用 vendored `gzipf` 完整消费拼接成员并校验所有 CRC / ISIZE。TAR / 备份
-解压到自动清理的临时文件，压缩层保留 8 GiB 解压上限；校验成功后才发布
+使用 vendored `gzipf` 完整消费拼接成员并校验所有 CRC / ISIZE。TAR / 备份与超过 16 MiB 的
+Docker / OCI 层解压到自动清理的临时文件，压缩层保留 8 GiB 解压上限；校验成功后才发布
 文件树或开始备份提取。原证据路径保留，损坏 tar.gz 沿用原始字节 RAW 探测
 回退。宿主接入、限额和验证边界见 [GZIP](formats/GZIP.md)。
 
 普通磁盘镜像中的 Docker Engine 数据由 `core::filesystem::docker::host_docker` 惰性探测：只检查 Ext4 分区与 LVM 内的
 Ext4 逻辑卷是否存在 `/var/lib/docker`，把发现的容器作为磁盘根下的“Docker 容器”合成节点。首次展开
-某个容器时，`core::filesystem::docker::host_docker_overlay` 才解析 overlay2 的 `lower` 链，并按从底层到 init/可写层的
+某个容器时，`core::filesystem::docker::host_docker_overlay` 才解析 overlay2 的 `lower` 链（containerd 镜像存储见下），并按从底层到 init/可写层的
 顺序组合目录；字符设备或扩展属性 whiteout 会删除低层路径，`overlay.opaque=y` 会遮蔽低层目录内容。
-合层节点保留实际 Ext4 inode 作为内容来源，因此现有读取、预览、哈希、导出和数据段定位无需新增 IPC。
+字符设备 whiteout 要求设备号为 0:0：Ext4 把设备号存在 `i_block[0]`，需要新编码时存在 `i_block[1]`，两者都为零才算。
+探测与合层对随宿主增长的共享目录（`image/overlay2/layerdb/mounts`、`overlay2`、`overlay2/l`）只读一次目录项，
+按名字查找时只读命中的 inode（`core::filesystem::docker::ext4_directory`）；合层时每个条目只读一次 inode，扩展
+属性只在原始 inode 带属性表或属性块时读取，删除低层子树按连续的键区间进行，不逐条扫描已合并的全部条目。
+合层节点保留实际 Ext4 inode 作为内容来源，因此现有读取、预览、哈希、导出和数据段定位无需新增 IPC；
+`FsSession` 内的读取、属性、范围读取与流式读取都先映射到底层节点，复用会话已打开的 Ext4 卷。
 探测与每个容器的合层索引在 `EvidenceSession` 内缓存，源镜像始终只读。文件列表通过 `fs_docker_prepare`
 先探测可复用状态；首次分析只准备点击的容器。`core::filesystem::docker::mapping_cache` 负责版本化、带检材指纹的来源映射，
-仍写入案件 `evidence/<uid>/cache/docker/*.zst`；文件树只返回自己的节点、父节点和路径。
+仍写入案件 `evidence/<uid>/cache/docker/*.zst`；格式版本 2 只保存条目，子项索引在加载时重建，读取时整段解压后
+再解析。文件树只返回自己的节点、父节点和路径。
+使用 containerd 镜像存储（Docker Engine 29 起新安装的默认值）的宿主没有 `image/overlay2/layerdb`，容器层是
+containerd overlayfs 快照器的快照。缺少 overlay2 元数据的容器才去读 `/var/lib/containerd` 或
+`/var/lib/docker/containerd/daemon` 下的 `io.containerd.snapshotter.v1.overlayfs/metadata.db`：
+`core::filesystem::docker::bolt` 只读解析这个 bbolt 文件（元页校验、分支/叶/溢出页、内联桶，页环与越界报损坏），
+`core::filesystem::docker::containerd` 在 `v1/snapshots` 中按 `<命名空间>/<序号>/<容器 ID>` 找到容器的可写快照，
+沿 `parent` 经 `<容器 ID>-init` 直到镜像底层，`snapshots/<id>/fs` 即各层目录，之后按同样的 whiteout 与 opaque
+规则合层。`config.v2.json`、运行时文件与持久化索引沿用 overlay2 容器的路径。
 `core::catalog::host_docker_index` 将这些节点编码为目录快照，并构建该容器的 SQLite `filedb` 索引，经 staging 发布到
 `evidence/<uid>/volumes/<卷名>/`。来源映射的格式、版本、指纹校验和原子替换保持原契约。
 物理卷的 `vol_id` 保持不变，容器根排在物理卷之后；枚举容器元数据不触发其他容器合层。

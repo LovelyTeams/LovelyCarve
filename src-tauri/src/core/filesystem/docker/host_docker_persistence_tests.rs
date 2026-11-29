@@ -39,10 +39,12 @@ fn image_with_containers(path: &Path, seed_mapping: bool) -> Arc<EvidenceSession
                 image_reference: None,
                 created: None,
                 source: Ext4Source::Partition(0),
-                docker_root_inode: 2,
-                mount_id: "missing-layer".into(),
-                init_id: None,
-                lower_references: vec![],
+                layers: ContainerLayers::Overlay2 {
+                    docker_root_inode: 2,
+                    mount_id: "missing-layer".into(),
+                    init_id: None,
+                    lower_references: vec![],
+                },
                 runtime_files: vec![],
                 merged: parking_lot::Mutex::new(
                     (seed_mapping && id == "selected").then(|| Arc::clone(&merged)),

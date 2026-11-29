@@ -3,8 +3,12 @@
 //! Unlike [`crate::core::evidence::readers::docker_image`], which opens a `docker save`/OCI tar as
 //! the evidence itself, this module finds `/var/lib/docker` on Ext4 volumes in
 //! an ordinary disk image. Container metadata is indexed cheaply; OverlayFS
-//! layers are composed only when a container node is expanded.
+//! layers are composed only when a container node is expanded. A container's
+//! layers come from Docker's overlay2 graph driver or, with the containerd
+//! image store, from containerd's overlayfs snapshotter
+//! ([`crate::core::filesystem::docker::containerd`]).
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +18,8 @@ use serde_json::Value;
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::PartitionKind;
+use crate::core::filesystem::docker::containerd::{SnapshotStore, OVERLAYFS_SNAPSHOTTER};
+use crate::core::filesystem::docker::ext4_directory::{self, Ext4Directory};
 use crate::core::filesystem::docker::host_docker_overlay::MergedContainerFs;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, FsStat, Mactb, NodeKind};
@@ -35,13 +41,29 @@ pub(crate) struct HostDockerContainer {
     pub(crate) image_reference: Option<String>,
     pub(crate) created: Option<String>,
     pub(crate) source: Ext4Source,
-    pub(crate) docker_root_inode: u64,
-    pub(crate) mount_id: String,
-    pub(crate) init_id: Option<String>,
-    pub(crate) lower_references: Vec<String>,
+    pub(crate) layers: ContainerLayers,
     pub(crate) runtime_files: Vec<(String, FsNode)>,
     pub(crate) merged: parking_lot::Mutex<Option<Arc<MergedContainerFs>>>,
     pub(crate) index_lock: parking_lot::Mutex<()>,
+}
+
+/// Where a container's layers live.
+pub(crate) enum ContainerLayers {
+    /// Docker's overlay2 graph driver: `image/overlay2/layerdb/mounts/<id>`
+    /// names the writable layer (`mount-id`) and its init layer, and the
+    /// writable layer's `lower` file lists the image layers.
+    Overlay2 {
+        docker_root_inode: u64,
+        mount_id: String,
+        init_id: Option<String>,
+        lower_references: Vec<String>,
+    },
+    /// containerd's overlayfs snapshotter: `snapshots/<id>/fs` below
+    /// `snapshots_inode`, bottom layer first.
+    Containerd {
+        snapshots_inode: u64,
+        snapshot_ids: Vec<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,24 +189,32 @@ pub fn read_file(
     session.read_file_limited(&source_id, max_bytes)
 }
 
+/// The stat of the container group or a container root: synthetic directories
+/// with no host-side node behind them. `None` for paths inside a container.
+pub(crate) fn directory_stat(id: &HostDockerNodeId, node_id: &str) -> Option<FsStat> {
+    let synthetic = match id {
+        HostDockerNodeId::Group => true,
+        HostDockerNodeId::Container { path, .. } => path.is_empty(),
+    };
+    synthetic.then(|| FsStat {
+        node_id: node_id.to_string(),
+        size: 0,
+        inode: None,
+        mode: Some(0o555),
+        mime: "inode/directory".to_string(),
+        magic_hex: None,
+        entropy: None,
+        data_runs: Vec::new(),
+    })
+}
+
 pub fn file_stat(
     image: &Arc<EvidenceSession>,
     id: &HostDockerNodeId,
     node_id: &str,
 ) -> Result<FsStat> {
-    if matches!(id, HostDockerNodeId::Group)
-        || matches!(id, HostDockerNodeId::Container { path, .. } if path.is_empty())
-    {
-        return Ok(FsStat {
-            node_id: node_id.to_string(),
-            size: 0,
-            inode: None,
-            mode: Some(0o555),
-            mime: "inode/directory".to_string(),
-            magic_hex: None,
-            entropy: None,
-            data_runs: Vec::new(),
-        });
+    if let Some(stat) = directory_stat(id, node_id) {
+        return Ok(stat);
     }
     let source_id = source_file_id(image, id)?;
     let mut session = FsSession::new(image);
@@ -293,7 +323,8 @@ fn discover(image: &Arc<EvidenceSession>) -> Result<Option<HostDocker>> {
                 continue;
             }
         };
-        let Some(docker_root) = find_node(&volume, EXT4_ROOT_INODE, &["var", "lib", "docker"])?
+        let Some(docker_root) =
+            ext4_directory::find_node(&volume, EXT4_ROOT_INODE, &["var", "lib", "docker"])?
         else {
             continue;
         };
@@ -354,23 +385,109 @@ fn ext4_sources(image: &Arc<EvidenceSession>) -> Vec<Ext4Source> {
     sources
 }
 
+/// The data-root directories every container refers into, each read once per
+/// volume instead of once per container lookup.
+struct SharedDirectories {
+    /// `image/overlay2/layerdb/mounts`: one directory per container.
+    mounts: Option<Ext4Directory>,
+    /// `overlay2`: one directory per layer.
+    layers: Option<Ext4Directory>,
+    /// containerd's overlayfs snapshotters, read when the first container
+    /// without overlay2 layers needs them.
+    containerd: OnceCell<Vec<SnapshotStore>>,
+}
+
+impl SharedDirectories {
+    fn read(
+        volume: &Ext4Volume,
+        docker_root_inode: u64,
+        docker_root: &Ext4Directory,
+    ) -> Result<Self> {
+        let mounts_path = ["image", "overlay2", "layerdb", "mounts"];
+        let mounts = ext4_directory::find_node(volume, docker_root_inode, &mounts_path)?
+            .filter(|node| node.kind == NodeKind::Dir)
+            .and_then(|node| node.inode)
+            .map(|inode| Ext4Directory::read(volume, inode))
+            .transpose()?;
+        let layers = docker_root
+            .directory(volume, "overlay2")
+            .map(|inode| Ext4Directory::read(volume, inode))
+            .transpose()?;
+        Ok(Self {
+            mounts,
+            layers,
+            containerd: OnceCell::new(),
+        })
+    }
+}
+
+/// The containerd roots Docker uses on Linux: the system containerd's and the
+/// one dockerd runs itself below its data root.
+fn containerd_stores(volume: &Ext4Volume, docker_root_inode: u64) -> Vec<SnapshotStore> {
+    let candidates: [(u64, &[&str]); 2] = [
+        (
+            EXT4_ROOT_INODE,
+            &["var", "lib", "containerd", OVERLAYFS_SNAPSHOTTER],
+        ),
+        (
+            docker_root_inode,
+            &["containerd", "daemon", OVERLAYFS_SNAPSHOTTER],
+        ),
+    ];
+    let mut stores = Vec::new();
+    for (start, path) in candidates {
+        let snapshotter = match ext4_directory::find_node(volume, start, path) {
+            Ok(node) => node
+                .filter(|node| node.kind == NodeKind::Dir)
+                .and_then(|node| node.inode),
+            Err(error) => {
+                tracing::warn!("skip containerd snapshotter {}: {error:#}", path.join("/"));
+                None
+            }
+        };
+        let Some(snapshotter) = snapshotter else {
+            continue;
+        };
+        match SnapshotStore::read(volume, snapshotter) {
+            Ok(Some(store)) => stores.push(store),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                "skip unreadable containerd snapshot metadata in {}: {error:#}",
+                path.join("/")
+            ),
+        }
+    }
+    stores
+}
+
 fn discover_volume_containers(
     volume: &Ext4Volume,
     source: Ext4Source,
     docker_root_inode: u64,
 ) -> Result<Vec<Arc<HostDockerContainer>>> {
-    let Some(containers_dir) = find_node(volume, docker_root_inode, &["containers"])? else {
+    let docker_root = Ext4Directory::read(volume, docker_root_inode)?;
+    let Some(containers_inode) = docker_root.directory(volume, "containers") else {
         return Ok(Vec::new());
     };
-    let Some(containers_inode) = containers_dir.inode else {
-        return Ok(Vec::new());
+    let shared = match SharedDirectories::read(volume, docker_root_inode, &docker_root) {
+        Ok(shared) => shared,
+        Err(error) => {
+            // overlay2 containers of this volume cannot be resolved; those of
+            // the containerd image store still can.
+            tracing::warn!("skip overlay2 layers with unreadable Docker metadata: {error:#}");
+            SharedDirectories {
+                mounts: None,
+                layers: None,
+                containerd: OnceCell::new(),
+            }
+        }
     };
     let mut containers = Vec::new();
     for directory in volume.children(containers_inode, false)? {
         if directory.deleted || directory.kind != NodeKind::Dir {
             continue;
         }
-        match discover_container(volume, source, docker_root_inode, &directory) {
+        match discover_container(volume, source, docker_root_inode, &shared, &directory) {
             Ok(Some(container)) => containers.push(Arc::new(container)),
             Ok(None) => {}
             Err(error) => tracing::warn!(
@@ -386,13 +503,15 @@ fn discover_container(
     volume: &Ext4Volume,
     source: Ext4Source,
     docker_root_inode: u64,
+    shared: &SharedDirectories,
     directory: &FsNode,
 ) -> Result<Option<HostDockerContainer>> {
     let container_id = directory.name.clone();
     let Some(container_dir_inode) = directory.inode else {
         return Ok(None);
     };
-    let Some(config_node) = find_node(volume, container_dir_inode, &["config.v2.json"])? else {
+    let container_dir = Ext4Directory::read(volume, container_dir_inode)?;
+    let Some(config_node) = container_dir.node(volume, "config.v2.json") else {
         return Ok(None);
     };
     let config_text = read_text(volume, &config_node, METADATA_LIMIT)
@@ -416,38 +535,76 @@ fn discover_container(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
 
-    let mount_path = [
-        "image",
-        "overlay2",
-        "layerdb",
-        "mounts",
-        container_id.as_str(),
-        "mount-id",
-    ];
-    let Some(mount_node) = find_node(volume, docker_root_inode, &mount_path)? else {
-        // Containers using another graph driver are intentionally not exposed
-        // as an inaccurate OverlayFS view.
+    let layers = match overlay2_layers(volume, docker_root_inode, shared, &container_id)? {
+        Some(layers) => layers,
+        None => match containerd_layers(volume, docker_root_inode, shared, &container_id)? {
+            Some(layers) => layers,
+            // Containers using another graph driver or snapshotter are
+            // intentionally not exposed as an inaccurate OverlayFS view.
+            None => return Ok(None),
+        },
+    };
+
+    let runtime_files = ["hostname", "hosts", "resolv.conf"]
+        .into_iter()
+        .filter_map(|name| {
+            container_dir
+                .node(volume, name)
+                .map(|node| (format!("/etc/{name}"), node))
+        })
+        .collect();
+
+    Ok(Some(HostDockerContainer {
+        id: container_id,
+        name,
+        image_reference,
+        created,
+        source,
+        layers,
+        runtime_files,
+        merged: parking_lot::Mutex::new(None),
+        index_lock: parking_lot::Mutex::new(()),
+    }))
+}
+
+/// The overlay2 graph-driver layers of a container, from its `layerdb` mount.
+fn overlay2_layers(
+    volume: &Ext4Volume,
+    docker_root_inode: u64,
+    shared: &SharedDirectories,
+    container_id: &str,
+) -> Result<Option<ContainerLayers>> {
+    let mount_dir = shared
+        .mounts
+        .as_ref()
+        .and_then(|mounts| mounts.directory(volume, container_id))
+        .map(|inode| Ext4Directory::read(volume, inode))
+        .transpose()?;
+    let Some(mount_node) = mount_dir
+        .as_ref()
+        .and_then(|directory| directory.node(volume, "mount-id"))
+    else {
         return Ok(None);
     };
     let mount_id = read_text(volume, &mount_node, 4096)?.trim().to_string();
     if mount_id.is_empty() {
         return Ok(None);
     }
-    let init_path = [
-        "image",
-        "overlay2",
-        "layerdb",
-        "mounts",
-        container_id.as_str(),
-        "init-id",
-    ];
-    let init_id = find_node(volume, docker_root_inode, &init_path)?
+    let init_id = mount_dir
+        .as_ref()
+        .and_then(|directory| directory.node(volume, "init-id"))
         .map(|node| read_text(volume, &node, 4096))
         .transpose()?
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    let lower_path = ["overlay2", mount_id.as_str(), "lower"];
-    let lower_references = find_node(volume, docker_root_inode, &lower_path)?
+    let lower_node = shared
+        .layers
+        .as_ref()
+        .and_then(|layers| layers.directory(volume, &mount_id))
+        .map(|inode| Ext4Directory::read(volume, inode))
+        .transpose()?
+        .and_then(|directory| directory.node(volume, "lower"));
+    let lower_references = lower_node
         .map(|node| read_text(volume, &node, METADATA_LIMIT))
         .transpose()?
         .unwrap_or_default()
@@ -456,28 +613,33 @@ fn discover_container(
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .collect();
-
-    let mut runtime_files = Vec::new();
-    for name in ["hostname", "hosts", "resolv.conf"] {
-        if let Some(node) = find_node(volume, container_dir_inode, &[name])? {
-            runtime_files.push((format!("/etc/{name}"), node));
-        }
-    }
-
-    Ok(Some(HostDockerContainer {
-        id: container_id,
-        name,
-        image_reference,
-        created,
-        source,
+    Ok(Some(ContainerLayers::Overlay2 {
         docker_root_inode,
         mount_id,
         init_id,
         lower_references,
-        runtime_files,
-        merged: parking_lot::Mutex::new(None),
-        index_lock: parking_lot::Mutex::new(()),
     }))
+}
+
+/// The containerd snapshot layers of a container (containerd image store).
+fn containerd_layers(
+    volume: &Ext4Volume,
+    docker_root_inode: u64,
+    shared: &SharedDirectories,
+    container_id: &str,
+) -> Result<Option<ContainerLayers>> {
+    let stores = shared
+        .containerd
+        .get_or_init(|| containerd_stores(volume, docker_root_inode));
+    for store in stores {
+        if let Some(snapshot_ids) = store.container_layers(container_id)? {
+            return Ok(Some(ContainerLayers::Containerd {
+                snapshots_inode: store.snapshots_inode(),
+                snapshot_ids,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 fn container_root_node(container: &HostDockerContainer) -> FsNode {
@@ -501,34 +663,6 @@ fn container_root_node(container: &HostDockerContainer) -> FsNode {
         link_target: None,
         has_snapshot: false,
     }
-}
-
-pub(crate) fn find_node(
-    volume: &Ext4Volume,
-    start_inode: u64,
-    components: &[&str],
-) -> Result<Option<FsNode>> {
-    let mut parent_inode = start_inode;
-    for (index, component) in components.iter().enumerate() {
-        let node = volume
-            .children(parent_inode, false)?
-            .into_iter()
-            .find(|node| !node.deleted && node.name == *component);
-        let Some(node) = node else {
-            return Ok(None);
-        };
-        if index + 1 == components.len() {
-            return Ok(Some(node));
-        }
-        if node.kind != NodeKind::Dir {
-            return Ok(None);
-        }
-        let Some(inode) = node.inode else {
-            return Ok(None);
-        };
-        parent_inode = inode;
-    }
-    Ok(None)
 }
 
 fn read_text(volume: &Ext4Volume, node: &FsNode, max_bytes: usize) -> Result<String> {
@@ -570,6 +704,64 @@ mod tests {
                 path: "/etc/passwd".to_string(),
             })
         );
+    }
+
+    /// A host whose Docker Engine uses the containerd image store, such as a
+    /// WSL distribution's `ext4.vhdx` (`LOVELYCARVE_DOCKER_CONTAINERD_TEST`).
+    #[test]
+    fn detects_containerd_store_containers_when_env_path_is_set() {
+        let Some(path) = std::env::var_os("LOVELYCARVE_DOCKER_CONTAINERD_TEST") else {
+            return;
+        };
+        let image = Arc::new(EvidenceSession::open(&path).expect("open Docker disk"));
+        let group = root_node(&image).expect("Docker group");
+        let containers =
+            children(&image, &parse_host_docker_id(&group.id).unwrap()).expect("container roots");
+        assert!(!containers.is_empty());
+        let catalog = catalog(&image).expect("catalog");
+        for container in &containers {
+            let id = parse_host_docker_id(&container.id).unwrap();
+            let HostDockerNodeId::Container { container_id, .. } = &id else {
+                panic!("container root id");
+            };
+            let ContainerLayers::Containerd { snapshot_ids, .. } =
+                &catalog.container(container_id).expect("container").layers
+            else {
+                panic!("{} does not use containerd snapshots", container.name);
+            };
+            // Image layers, the init layer and the writable layer.
+            assert!(snapshot_ids.len() >= 3, "{}", container.name);
+
+            let mut pending = children(&image, &id).expect("merged container root");
+            assert!(pending.iter().any(|node| node.name == "etc"));
+            let mut visited = 0usize;
+            let mut readable_file = None;
+            while let Some(node) = pending.pop() {
+                visited += 1;
+                assert!(
+                    visited <= 2_000_000,
+                    "container traversal exceeded safety cap"
+                );
+                if node.kind == NodeKind::Dir {
+                    let directory = parse_host_docker_id(&node.id).expect("virtual directory id");
+                    pending.extend(children(&image, &directory).expect("directory children"));
+                } else if readable_file.is_none() && node.kind == NodeKind::File && node.size > 0 {
+                    readable_file = Some(node);
+                }
+            }
+            assert!(
+                visited > 100,
+                "{} view is unexpectedly small",
+                container.name
+            );
+            let file = readable_file.expect("container has a non-empty regular file");
+            let file_id = parse_host_docker_id(&file.id).unwrap();
+            assert!(!read_file(&image, &file_id, 4096).unwrap().is_empty());
+            assert_eq!(
+                file_stat(&image, &file_id, &file.id).unwrap().node_id,
+                file.id
+            );
+        }
     }
 
     #[test]

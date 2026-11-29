@@ -102,6 +102,15 @@ pub fn open_ext4_source(image: &Arc<DiskImage>, source: Ext4Source) -> anyhow::R
     }
 }
 
+/// One live directory entry: its name, the child inode and the entry's file
+/// type byte (1 file, 2 directory, 7 symlink; other values defer to the inode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ext4DirEntry {
+    pub name: String,
+    pub inode: u64,
+    pub file_type: u8,
+}
+
 #[derive(Debug)]
 pub struct Ext4Volume {
     image: Arc<DiskImage>,
@@ -192,12 +201,50 @@ impl Ext4Volume {
 
         let mut out = Vec::new();
         let mut seen: HashSet<(u64, String)> = HashSet::new();
+        for entry in self.live_entries(inode_number, &mut seen)? {
+            if let Ok(child_meta) = self.read_inode(entry.inode) {
+                out.push(self.node_from_inode(
+                    inode_number,
+                    entry.inode,
+                    &entry.name,
+                    entry.file_type,
+                    &child_meta,
+                ));
+            }
+        }
 
+        if recover_deleted {
+            self.append_recovered_entries(inode_number, &parent_inode, &mut seen, &mut out)?;
+        }
+
+        // Directories first, then case-insensitive names; one lowercase key per
+        // node instead of two per comparison.
+        out.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
+        Ok(out)
+    }
+
+    /// The live entries of directory `inode_number` without reading the child
+    /// inodes, for lookups that need one name out of a large directory.
+    /// `.` / `..` and repeated `(inode, name)` pairs are skipped exactly like in
+    /// [`Self::children`]; a non-directory inode has no entries.
+    pub fn dir_entries(&self, inode_number: u64) -> anyhow::Result<Vec<Ext4DirEntry>> {
+        if self.read_inode(inode_number)?.kind() != NodeKind::Dir {
+            return Ok(Vec::new());
+        }
+        self.live_entries(inode_number, &mut HashSet::new())
+    }
+
+    fn live_entries(
+        &self,
+        inode_number: u64,
+        seen: &mut HashSet<(u64, String)>,
+    ) -> anyhow::Result<Vec<Ext4DirEntry>> {
         let inode_idx = inode_number_to_u32(inode_number)?;
         let read_dir = self
             .fs
             .read_dir_inode(inode_idx)
             .map_err(|err| anyhow::anyhow!("read_dir inode {inode_number}: {err}"))?;
+        let mut entries = Vec::new();
         for entry in read_dir {
             let entry =
                 entry.map_err(|err| anyhow::anyhow!("dir entry inode {inode_number}: {err}"))?;
@@ -218,28 +265,13 @@ impl Ext4Volume {
                     .file_type()
                     .map_err(|err| anyhow::anyhow!("file_type inode {child_inode}: {err}"))?,
             );
-            if let Ok(child_meta) = self.read_inode(child_inode) {
-                out.push(self.node_from_inode(
-                    inode_number,
-                    child_inode,
-                    &name,
-                    file_type,
-                    &child_meta,
-                ));
-            }
+            entries.push(Ext4DirEntry {
+                name,
+                inode: child_inode,
+                file_type,
+            });
         }
-
-        if recover_deleted {
-            self.append_recovered_entries(inode_number, &parent_inode, &mut seen, &mut out)?;
-        }
-
-        out.sort_by(|a, b| {
-            let ak = if a.kind == NodeKind::Dir { 0 } else { 1 };
-            let bk = if b.kind == NodeKind::Dir { 0 } else { 1 };
-            ak.cmp(&bk)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        Ok(out)
+        Ok(entries)
     }
 
     fn append_recovered_entries(
