@@ -1,0 +1,171 @@
+//! 任务批次:一次为一个插件在一个目标上的全部或部分分析器各建一条任务,
+//! 参数里带同一个批次号([`TaskParams::batch`])。批次只用于分组(任务中心
+//! 折叠显示、`analyze run --wait` 等待);调度、发布与重跑仍按单条任务,
+//! 一个分析器失败只影响它自己。
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::{
+    config::{SchedError, SchedResult},
+    control::manual_target,
+    functions::{function_name, SchedFunction},
+    model::{SchedTaskRecord, TaskParams},
+    scheduler::TaskScheduler,
+    store::InsertOutcome,
+};
+use crate::core::extensions::plugin::AnalyzerScope;
+
+/// A created batch.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedBatch {
+    /// The id every task created for the batch carries.
+    pub batch_id: String,
+    /// One task per analyzer, in analyzer order. An unfinished task of the
+    /// same job stands in for a new one (and keeps its own batch).
+    pub tasks: Vec<SchedTaskRecord>,
+    /// How many of `tasks` were created.
+    pub created: usize,
+}
+
+/// The scope of the target `params` names: a system, a file, or the whole
+/// evidence.
+fn target_scope(params: &TaskParams) -> AnalyzerScope {
+    if params.system_id.is_some() {
+        AnalyzerScope::System
+    } else if params.node_id.is_some() {
+        AnalyzerScope::Files
+    } else {
+        AnalyzerScope::Evidence
+    }
+}
+
+/// Whether a file analyzer takes a file of this name: no declared
+/// extensions and MIME types, or the name's extension among them.
+fn accepts_name(function: &SchedFunction, name: Option<&str>) -> bool {
+    if function.extensions.is_empty() && function.mime_types.is_empty() {
+        return true;
+    }
+    let extension = name
+        .and_then(|name| Path::new(name).extension())
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    extension.is_some_and(|extension| function.extensions.contains(&extension))
+}
+
+impl TaskScheduler {
+    /// 建一批任务:`analyzers` 为空时取插件里适用于该目标、非内部的全部
+    /// 分析器,否则取列出的分析器(各自按 [`Self::create_task`] 的规则校验)。
+    /// 目标由 `params` 给出:`system_id` 是识别出的系统,`node_id` 是文件,
+    /// 都没有是整个检材。每个选项只交给声明了它的分析器;没有分析器声明的
+    /// 选项报错。全部校验通过才开始建任务。阻塞,在阻塞线程上调用。
+    pub fn create_batch(
+        &self,
+        plugin_id: &str,
+        analyzers: &[String],
+        image_id: &str,
+        params: TaskParams,
+    ) -> SchedResult<SchedBatch> {
+        let bound = self.require_bound()?;
+        let registry = self.registry();
+        if !registry
+            .all()
+            .iter()
+            .any(|function| function.plugin_id == plugin_id)
+        {
+            return Err(SchedError::FunctionUnknown(plugin_id.to_owned()));
+        }
+        let scope = target_scope(&params);
+        let systems = if scope == AnalyzerScope::System {
+            self.systems_for(image_id)
+        } else {
+            Vec::new()
+        };
+        let chosen: Vec<&SchedFunction> = if analyzers.is_empty() {
+            let family = match &params.system_id {
+                Some(system_id) => Some(
+                    systems
+                        .iter()
+                        .find(|system| system.id == *system_id)
+                        .map(|system| system.family.clone())
+                        .ok_or_else(|| {
+                            SchedError::InvalidParams(format!("检材上没有识别出系统 {system_id}"))
+                        })?,
+                ),
+                None => None,
+            };
+            registry
+                .all()
+                .iter()
+                .filter(|function| {
+                    function.plugin_id == plugin_id
+                        && !function.internal
+                        && function.scope == scope
+                        && family
+                            .as_deref()
+                            .is_none_or(|family| function.applies_to_family(family))
+                        && (scope != AnalyzerScope::Files
+                            || accepts_name(function, params.file_name.as_deref()))
+                })
+                .collect()
+        } else {
+            analyzers
+                .iter()
+                .map(|analyzer| {
+                    let name = function_name(plugin_id, analyzer);
+                    registry.get(&name).ok_or(SchedError::FunctionUnknown(name))
+                })
+                .collect::<SchedResult<_>>()?
+        };
+        if chosen.is_empty() {
+            return Err(SchedError::InvalidParams(format!(
+                "插件 {plugin_id} 没有适用于该目标的分析器"
+            )));
+        }
+        if let Some(option) = params.options.keys().find(|option| {
+            !chosen.iter().any(|function| {
+                function
+                    .options
+                    .iter()
+                    .any(|declared| declared.id == **option)
+            })
+        }) {
+            return Err(SchedError::InvalidParams(format!(
+                "这批分析器都没有选项 {option}"
+            )));
+        }
+        let evidence_id = bound
+            .store
+            .evidence_id_for_image(image_id)?
+            .ok_or_else(|| SchedError::EvidenceUnknown(image_id.to_owned()))?;
+        let batch_id = format!("batch-{}", uuid::Uuid::new_v4().simple());
+        let mut targets = Vec::with_capacity(chosen.len());
+        for function in &chosen {
+            let mut own = params.clone();
+            own.options.retain(|option, _| {
+                function
+                    .options
+                    .iter()
+                    .any(|declared| declared.id == *option)
+            });
+            own.batch = Some(batch_id.clone());
+            targets.push(manual_target(function, evidence_id, own, &systems)?);
+        }
+        let mut tasks = Vec::with_capacity(targets.len());
+        let mut created = 0;
+        for (function, target) in chosen.iter().zip(&targets) {
+            let outcome = self.insert_manual(&bound, function, target)?;
+            if matches!(outcome, InsertOutcome::Created(_)) {
+                created += 1;
+            }
+            tasks.push(outcome.into_record());
+        }
+        Ok(SchedBatch {
+            batch_id,
+            tasks,
+            created,
+        })
+    }
+}

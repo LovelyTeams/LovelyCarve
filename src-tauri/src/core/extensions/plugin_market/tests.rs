@@ -7,19 +7,34 @@ use std::{io::Write as _, path::Path};
 
 use lovelycarve_plugin::{
     abi::{HostApiV1, PluginApiV1},
-    runtime, Plugin,
+    runtime, PackageInfo, Plugin,
 };
 
 use super::*;
 use crate::core::extensions::plugin::{digest_file, PackageChange};
 
 const PLUGIN_ID: &str = "org.test.market";
+/// The version the in-process library reports (the one the tests install).
+const SERVED_VERSION: &str = "1.0.0";
+
+fn market_plugin() -> Plugin {
+    Plugin::new(PLUGIN_ID)
+        .name("市场测试")
+        .description("测试")
+        .icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+}
 
 unsafe extern "C" fn market_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
     unsafe {
-        runtime::entry(host, plugin, || {
-            Plugin::new(PLUGIN_ID).icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
-        })
+        runtime::entry(
+            host,
+            plugin,
+            market_plugin,
+            PackageInfo {
+                version: SERVED_VERSION,
+                license: None,
+            },
+        )
     }
 }
 
@@ -58,11 +73,17 @@ fn write_package(path: &Path, version: &str) {
     let (library, bytes) = native_library();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).expect("package"));
     let options = zip::write::SimpleFileOptions::default();
-    let manifest = format!(
-        "id = \"{PLUGIN_ID}\"\nname = \"市场测试\"\nversion = \"{version}\"\ndescription = \"测试\"\nprotocol = 2\nlibrary = \"market\"\n"
-    );
+    let version: &'static str = Box::leak(version.to_owned().into_boxed_str());
+    let mut descriptor = market_plugin().descriptor(&PackageInfo {
+        version,
+        license: None,
+    });
+    descriptor.library = "market".to_owned();
     for (name, content) in [
-        ("plugin.toml".to_owned(), manifest.into_bytes()),
+        (
+            "plugin.json".to_owned(),
+            serde_json::to_vec(&descriptor).expect("descriptor"),
+        ),
         (library, bytes),
         (
             "locales/en.toml".to_owned(),

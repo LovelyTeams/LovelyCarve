@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use super::{
     config::{SchedError, SchedResult},
-    dependence::{self, TaskTarget},
+    dependence::{self, SystemTarget, TaskTarget},
+    functions::SchedFunction,
     model::{NewTask, SchedTaskRecord, SchedTaskStatus, TaskParams},
     scheduler::{BoundCase, TaskScheduler},
     store::{InsertOutcome, TaskFilter},
@@ -59,6 +60,45 @@ impl Control {
             Self::Start => task.status.can_start(),
         }
     }
+}
+
+/// A manual task's target, checked against its analyzer: the options, and
+/// for a system analyzer a system of `systems` it applies to (whose label
+/// the task keeps). Fields of the other scopes are dropped.
+pub(super) fn manual_target(
+    function: &SchedFunction,
+    evidence_id: i64,
+    mut params: TaskParams,
+    systems: &[SystemTarget],
+) -> SchedResult<TaskTarget> {
+    function.check_params(&params)?;
+    if function.scope == AnalyzerScope::System {
+        let system_id = params.system_id.clone().unwrap_or_default();
+        let system = systems
+            .iter()
+            .find(|system| system.id == system_id)
+            .ok_or_else(|| {
+                SchedError::InvalidParams(format!("检材上没有识别出系统 {system_id}"))
+            })?;
+        if !function.applies_to_family(&system.family) {
+            return Err(SchedError::InvalidParams(format!(
+                "{} 不适用于 {}",
+                function.display_name, system.label
+            )));
+        }
+        params.target_label = Some(system.label.clone());
+    }
+    if function.scope != AnalyzerScope::System {
+        params.system_id = None;
+    }
+    if function.scope != AnalyzerScope::Files {
+        params.node_id = None;
+        params.file_name = None;
+    }
+    Ok(TaskTarget {
+        evidence_id,
+        params,
+    })
 }
 
 impl TaskScheduler {
@@ -110,48 +150,35 @@ impl TaskScheduler {
         &self,
         function: &str,
         image_id: &str,
-        mut params: TaskParams,
+        params: TaskParams,
     ) -> SchedResult<InsertOutcome> {
         let bound = self.require_bound()?;
         let registry = self.registry();
         let function = registry
             .get(function)
             .ok_or_else(|| SchedError::FunctionUnknown(function.to_owned()))?;
-        function.check_params(&params)?;
-        if function.scope == AnalyzerScope::System {
-            let system_id = params.system_id.clone().unwrap_or_default();
-            let system = self
-                .systems_for(image_id)
-                .into_iter()
-                .find(|system| system.id == system_id)
-                .ok_or_else(|| {
-                    SchedError::InvalidParams(format!("检材上没有识别出系统 {system_id}"))
-                })?;
-            if !function.applies_to_family(&system.family) {
-                return Err(SchedError::InvalidParams(format!(
-                    "{} 不适用于 {}",
-                    function.display_name, system.label
-                )));
-            }
-            params.target_label = Some(system.label);
-        }
-        if function.scope != AnalyzerScope::System {
-            params.system_id = None;
-        }
-        if function.scope != AnalyzerScope::Files {
-            params.node_id = None;
-            params.file_name = None;
-        }
+        let systems = if function.scope == AnalyzerScope::System {
+            self.systems_for(image_id)
+        } else {
+            Vec::new()
+        };
         let evidence_id = bound
             .store
             .evidence_id_for_image(image_id)?
             .ok_or_else(|| SchedError::EvidenceUnknown(image_id.to_owned()))?;
-        let target = TaskTarget {
-            evidence_id,
-            params,
-        };
+        let target = manual_target(function, evidence_id, params, &systems)?;
+        self.insert_manual(&bound, function, &target)
+    }
+
+    /// Inserts a manual task [`manual_target`] checked and announces it.
+    pub(super) fn insert_manual(
+        &self,
+        bound: &BoundCase,
+        function: &SchedFunction,
+        target: &TaskTarget,
+    ) -> SchedResult<InsertOutcome> {
         let new_task =
-            dependence::new_task_for_function(function, &target, TaskTrigger::Manually, None);
+            dependence::new_task_for_function(function, target, TaskTrigger::Manually, None);
         let outcome = self.ordered(|| {
             let outcome = bound.store.insert_task(&new_task);
             if let Ok(InsertOutcome::Created(task)) = &outcome {

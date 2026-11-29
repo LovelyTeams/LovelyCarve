@@ -1,6 +1,6 @@
 # Package every workspace plugin as an installable .lcpkg: a ZIP of its package
-# directory (plugin.toml, library, schema.json, locales/) plus its guide,
-# license and build provenance. Generated output stays in dist-pack.
+# directory (plugin.json, library, locales/) plus its guide, license and build
+# provenance. Generated output stays in dist-pack.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -20,23 +20,19 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
 foreach ($package in $packages.Keys) {
     $directory = Join-Path $workspace $package
-    $manifestPath = Join-Path $directory 'plugin.toml'
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw
-    # Top-level keys come before the first [[analyzer]] table.
-    $header = ($manifest -split '(?m)^\s*\[')[0]
-    $field = {
-        param($name)
-        $match = [regex]::Match($header, "(?m)^\s*$name\s*=\s*""([^""]+)""")
-        if (-not $match.Success) { throw "$manifestPath has no top-level $name" }
-        $match.Groups[1].Value
+    # The descriptor the build exported from the library (lc-plugin-host --describe).
+    $manifestPath = Join-Path $directory 'plugin.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Missing build output: $manifestPath. Run just build-plugins --release." }
+    $descriptor = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    foreach ($name in 'id', 'version', 'library', 'format', 'sdk') {
+        if (-not $descriptor.$name) { throw "$manifestPath has no $name" }
     }
-    $id = & $field 'id'
-    $version = & $field 'version'
-    $library = & $field 'library'
+    $id = $descriptor.id
+    $version = $descriptor.version
+    $library = $descriptor.library
     $files = @(
         $manifestPath,
         (Join-Path $directory "$library.dll"),
-        (Join-Path $directory 'schema.json'),
         (Join-Path $repositoryRoot 'LICENSE'),
         (Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md')
     )
@@ -59,7 +55,8 @@ foreach ($package in $packages.Keys) {
     @{
         plugin = $id
         version = $version
-        protocol = 2
+        format = $descriptor.format
+        sdk = $descriptor.sdk
         sourceCommit = $commit
         sourceDirty = @($sourceStatus).Count -gt 0
         builtAt = [DateTimeOffset]::Now.ToString('o')
@@ -69,7 +66,7 @@ foreach ($package in $packages.Keys) {
         (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $relative
     }
     $hashes | Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8
-    # plugin.toml at the archive root; entry names use forward slashes.
+    # plugin.json at the archive root; entry names use forward slashes.
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
     Remove-Item -LiteralPath $stage -Recurse
     Write-Output $archive

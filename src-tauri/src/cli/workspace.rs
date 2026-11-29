@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Case settings that hold the aliases, keyed by the evidence path.
-const ALIAS_KEY: &str = "cli.alias.";
+pub(crate) const ALIAS_KEY: &str = "cli.alias.";
 const MAX_ALIAS: usize = 64;
 
 /// An alias this process holds for an image.
@@ -181,6 +181,37 @@ pub fn default_alias(path: &str) -> String {
     } else {
         slug
     }
+}
+
+/// The aliases of a case's evidence `(image id, path)` as a process that
+/// opens the case names them, without saving anything: the alias the case
+/// settings `stored` hold, else one derived from the path, assigned in path
+/// order. Returns `(alias, image id)` in the order given.
+pub fn case_aliases(
+    evidence: &[(ImageId, String)],
+    stored: &HashMap<String, String>,
+) -> Vec<(String, ImageId)> {
+    let mut aliases: Vec<String> = evidence
+        .iter()
+        .map(|(_, path)| stored.get(&alias_key(path)).cloned().unwrap_or_default())
+        .collect();
+    let mut unnamed: Vec<usize> = (0..evidence.len())
+        .filter(|index| aliases[*index].is_empty())
+        .collect();
+    unnamed.sort_by(|left, right| evidence[*left].1.cmp(&evidence[*right].1));
+    for index in unnamed {
+        let preferred = default_alias(&evidence[index].1);
+        let alias = unique(&preferred, &|candidate: &str| {
+            aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(candidate))
+        });
+        aliases[index] = alias;
+    }
+    aliases
+        .into_iter()
+        .zip(evidence.iter().map(|(image_id, _)| image_id.clone()))
+        .collect()
 }
 
 /// `preferred`, or `preferred-2`, `preferred-3`… when another evidence item

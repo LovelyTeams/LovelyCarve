@@ -1700,6 +1700,7 @@
   "重新分析": "Analyze again",
   "已提交 {0} 个分析任务，可在任务列表查看进度": "Submitted {0} analysis tasks. View progress in the task list.",
   "已重新排队 {0} 个任务": "Requeued {0} tasks",
+  "已结束 {0} / {1}": "{0} of {1} ended",
   "搜索插件或分析内容": "Search plugins or analysis contents",
   "全选匹配的插件": "Select all matching plugins",
   "全部收起": "Collapse all",

@@ -76,6 +76,7 @@ fn completion(faults: &ReadFaultReport) -> RunCompletion<'_> {
         summary: Some("done"),
         finished_at: "2026-10-19T00:00:05Z",
         read_faults: faults,
+        inputs: None,
     }
 }
 

@@ -8,6 +8,7 @@
 //! | 调度循环与任务派发 | `scheduler.rs` |
 //! | 插件执行、提交结果与进度广播 | `lifecycle.rs` + `executor.rs` |
 //! | 取消、启动、重启与删除任务 | `control.rs` |
+//! | 一个插件在一个目标上的一批任务 | `batch.rs` |
 //! | 离线/超时巡检与分流 | `watchdog.rs` + `lifecycle.rs::handle_offline` |
 //! | 检材上线首任务与画像事实触发的后续任务 | `dependence.rs` |
 //! | `PostActionWatcher` | `post_action.rs` |
@@ -18,6 +19,7 @@
 //! 进程);同一插件的多条任务并行,总数受 `LOVELYCARVE_TASK_MAX_RUNNING`
 //! 限制。任务不能暂停:取消即结束执行,重启从头再跑。
 
+mod batch;
 mod config;
 mod control;
 mod dependence;
@@ -34,6 +36,7 @@ mod watchdog;
 #[cfg(test)]
 mod scheduler_tests;
 
+pub use batch::SchedBatch;
 pub use config::{SchedError, SchedResult, SchedulerConfig};
 pub use control::EvidenceWithdrawal;
 pub use dependence::{SystemTarget, TaskTarget};

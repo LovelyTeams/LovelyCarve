@@ -1,6 +1,7 @@
 //! What the host keeps for one run while the plugin works: the run's view,
 //! the read-only file handles it issued, temporary copies, find cursors,
-//! the record writer and the read faults met on the way.
+//! the record writer and the read faults met on the way. Every file the
+//! run opens is listed in its audit ([`RunContext::opened_inputs`]).
 //!
 //! Every id the context issues starts with the run id (`<run>.f3`,
 //! `<run>.view`), so a plugin → host call reaches its run by id alone, and
@@ -32,7 +33,9 @@ use super::{
 };
 use crate::core::common::error::Failure;
 use crate::core::{
-    analysis::results::record_store::{RecordWriteError, RecordWriter},
+    analysis::results::record_store::{
+        OpenedInputs, RecordWriteError, RecordWriter, RunInput, MAX_LISTED_INPUTS,
+    },
     evidence::image::{BadRegion, ReadFaultReport},
     filesystem::{
         evidence_session::EvidenceSession,
@@ -74,6 +77,9 @@ pub struct RunContext {
     view: Option<Arc<HostView>>,
     permissions: HashSet<PluginPermission>,
     files: Mutex<HashMap<String, RegisteredFile>>,
+    /// The node ids opened so far, and the first files in the order they
+    /// were opened.
+    opened: Mutex<(HashSet<String>, Vec<RunInput>)>,
     next_id: AtomicU64,
     leases: Mutex<HashMap<String, LeaseEntry>>,
     materialized_bytes: AtomicU64,
@@ -104,6 +110,7 @@ impl RunContext {
             view,
             permissions: permissions.into_iter().collect(),
             files: Mutex::default(),
+            opened: Mutex::default(),
             next_id: AtomicU64::new(1),
             leases: Mutex::default(),
             materialized_bytes: AtomicU64::new(0),
@@ -134,6 +141,16 @@ impl RunContext {
     /// The faults the run's reads met.
     pub fn read_faults(&self) -> ReadFaultReport {
         ReadFaultReport::from_regions(self.faults.lock().clone())
+    }
+
+    /// The files the run opened (its declared inputs and what it opened
+    /// through its view), for the run audit.
+    pub fn opened_inputs(&self) -> OpenedInputs {
+        let opened = self.opened.lock();
+        OpenedInputs {
+            listed: opened.1.clone(),
+            count: opened.0.len() as u64,
+        }
     }
 
     /// Warns from the host side (for example an input that vanished).
@@ -214,6 +231,21 @@ impl RunContext {
                 node_id: node_id.to_owned(),
             },
         );
+        drop(files);
+        let mut opened = self.opened.lock();
+        if opened.0.insert(node_id.to_owned()) && opened.1.len() < MAX_LISTED_INPUTS {
+            opened.1.push(RunInput {
+                path: info
+                    .view_path
+                    .clone()
+                    .or_else(|| info.root_path.clone())
+                    .unwrap_or_else(|| info.name.clone()),
+                root: info.root.clone(),
+                root_path: info.root_path.clone(),
+                node_id: Some(node_id.to_owned()),
+                size: info.size,
+            });
+        }
         Ok(info)
     }
 

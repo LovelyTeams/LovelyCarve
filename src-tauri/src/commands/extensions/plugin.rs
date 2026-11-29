@@ -36,9 +36,8 @@ pub struct PluginListResponse {
 pub struct PluginPackageInfo {
     id: String,
     name: String,
-    /// The plugin's icon, an SVG document compiled into its library
-    /// (`schema.json`); `None` for a package without one.
-    icon: Option<String>,
+    /// The plugin's icon, an SVG document compiled into its library.
+    icon: String,
     version: String,
     description: Option<String>,
     publisher: Option<String>,
@@ -57,9 +56,10 @@ pub struct PluginPackageInfo {
     state: String,
     error: Option<String>,
     permissions: Vec<PluginPermission>,
-    /// SDK the library was built with (`schema.json`).
-    sdk: Option<String>,
-    schema_hash: Option<String>,
+    /// SDK the library was built with.
+    sdk: String,
+    /// The descriptor hash every handshake checks (`plugin.json`).
+    schema_hash: String,
     analyzers: Vec<AnalyzerInfo>,
     filesystems: Vec<String>,
     records: Vec<RecordTypeInfo>,
@@ -72,10 +72,14 @@ pub struct PluginPackageInfo {
 pub struct AnalyzerInfo {
     id: String,
     name: String,
+    /// The declared target (`os.linux`, `os.*`, `evidence`, `file`).
+    target: String,
     scope: AnalyzerScope,
     platforms: Vec<String>,
     category: String,
     trigger: TaskTrigger,
+    /// The record types the analyzer emits (profile facts left out).
+    emits: Vec<String>,
     provides: Vec<String>,
     requires: Vec<String>,
 }
@@ -109,7 +113,7 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                 PluginPackageInfo {
                     id: manifest.id.clone(),
                     name: manifest.name.clone(),
-                    icon: definition.icon().map(str::to_owned),
+                    icon: definition.icon().to_owned(),
                     version: manifest.version.clone(),
                     description: manifest.description.clone(),
                     publisher: manifest.publisher.clone(),
@@ -124,24 +128,20 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                     state,
                     error,
                     permissions: manifest.permissions.clone(),
-                    sdk: definition
-                        .described
-                        .as_ref()
-                        .map(|described| described.sdk.clone()),
-                    schema_hash: definition
-                        .described
-                        .as_ref()
-                        .map(|described| described.schema_hash.clone()),
+                    sdk: manifest.sdk.clone(),
+                    schema_hash: manifest.hash.clone(),
                     analyzers: manifest
                         .analyzers
                         .iter()
                         .map(|analyzer| AnalyzerInfo {
                             id: analyzer.id.clone(),
                             name: analyzer.name.clone(),
+                            target: analyzer.target.clone(),
                             scope: analyzer.scope,
                             platforms: analyzer.platforms.clone(),
                             category: analyzer.category.clone(),
                             trigger: analyzer.trigger,
+                            emits: analyzer.result_types().map(str::to_owned).collect(),
                             provides: analyzer.provides.clone(),
                             requires: analyzer.requires.clone(),
                         })

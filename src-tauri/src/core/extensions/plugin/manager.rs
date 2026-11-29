@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::{
-    package::MANIFEST_FILE, PluginConnection, PluginDefinition, PluginError, PluginLogStore,
+    package::is_package_directory, PluginConnection, PluginDefinition, PluginError, PluginLogStore,
     RemoteVolume, Result, SourceHandle, SourceRegistry,
 };
 
@@ -408,13 +408,15 @@ impl PluginManager {
 }
 
 /// Package directories under `root`: `root` itself when it holds a
-/// manifest, else its immediate subdirectories that do. Hidden directories
-/// (an interrupted installation's `.staging-*` / `.old-*`) are skipped.
+/// package, else its immediate subdirectories that do. Packages built
+/// before SDK 0.4 count too, so they are reported instead of skipped.
+/// Hidden directories (an interrupted installation's `.staging-*` /
+/// `.old-*`) are skipped.
 fn package_directories(root: &Path) -> Result<Vec<PathBuf>> {
     if !root.exists() {
         return Ok(Vec::new());
     }
-    if root.join(MANIFEST_FILE).is_file() {
+    if is_package_directory(root) {
         return Ok(vec![root.to_owned()]);
     }
     let mut directories = Vec::new();
@@ -423,7 +425,7 @@ fn package_directories(root: &Path) -> Result<Vec<PathBuf>> {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        if entry.file_type()?.is_dir() && entry.path().join(MANIFEST_FILE).is_file() {
+        if entry.file_type()?.is_dir() && is_package_directory(&entry.path()) {
             directories.push(entry.path());
         }
     }
@@ -433,17 +435,16 @@ fn package_directories(root: &Path) -> Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{manifest::test_descriptor, package::MANIFEST_FILE};
     use super::*;
 
     fn write_package(directory: &Path, id: &str) {
         fs::create_dir_all(directory).expect("package directory");
         fs::write(
             directory.join(MANIFEST_FILE),
-            format!(
-                "id = \"{id}\"\nname = \"Test\"\nversion = \"1.0.0\"\nprotocol = 2\nlibrary = \"test\"\n"
-            ),
+            test_descriptor(serde_json::json!({"id": id})),
         )
-        .expect("manifest");
+        .expect("descriptor");
     }
 
     #[test]
@@ -454,10 +455,10 @@ mod tests {
         let broken = temporary.path().join("broken");
         fs::create_dir(&broken).expect("broken");
         fs::write(
-            broken.join(MANIFEST_FILE),
-            "id = \"org.test.broken\"\nprotocol_min = 1\n",
+            broken.join("plugin.toml"),
+            "id = \"org.test.broken\"\nprotocol = 2\n",
         )
-        .expect("broken manifest");
+        .expect("old manifest");
         let manager =
             PluginManager::discover(&[temporary.path().to_owned()], None).expect("discover");
         assert_eq!(
@@ -472,7 +473,7 @@ mod tests {
         let rejected = manager.rejected();
         assert_eq!(rejected.len(), 1);
         assert!(
-            rejected[0].error.contains("LPP v1"),
+            rejected[0].error.contains("SDK 0.4"),
             "{}",
             rejected[0].error
         );

@@ -5,7 +5,10 @@ import { invokeCmd } from './client';
 import type { BadRegion } from './fs/export';
 import type { ImageId, NodeId } from './ids';
 
-export type AnalysisNodeKind = 'evidence' | 'class' | 'function' | 'result';
+/** 结果树:检材 → 目标(识别出的系统、分析的文件或整个检材)→ 分类 → 记录类型。
+ *  记录类型节点带着发布它的运行。`run` 不在后端的树里:界面把一次运行的记录类型
+ *  合成一个运行节点,用来查看运行审计。 */
+export type AnalysisNodeKind = 'evidence' | 'target' | 'class' | 'result' | 'run';
 
 /** Rust `FieldKind`:值的显示、排序与检索方式。 */
 export type RecordFieldKind =
@@ -51,6 +54,8 @@ export interface AnalysisResultNode {
   typeName: string;
   pluginId: string;
   analyzer: string;
+  /** 分析器的默认名称(结果节点)。 */
+  analyzerName?: string;
   /** `<plugin id>/<analyzer>`。 */
   function: string;
   /** 文件分析的输入文件节点。 */
@@ -59,11 +64,12 @@ export interface AnalysisResultNode {
   targetLabel: string;
   /** 结果项的记录类型。 */
   artifactType: string;
-  /** 结果项与功能节点所属的已发布运行。 */
+  /** 结果项所属的已发布运行。 */
   runId: string;
+  /** 结果项的运行发布的时间。 */
   completedAt: string;
   childCount: number;
-  /** 运行留下的告警数(功能节点)。 */
+  /** 结果项的运行留下的告警数。 */
   warningCount: number;
   legacy: boolean;
   /** 记录类型的图标(插件库内的 SVG 文档,结果节点)。 */

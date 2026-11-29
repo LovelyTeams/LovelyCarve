@@ -1,6 +1,7 @@
 import { sourceText, type Translator } from '../../../i18n/translate';
 import type { AnalysisResultNode, BcpRowGroup } from '../../../lib/ipc/analysisResults';
 import type { ImageId } from '../../../lib/ipc/ids';
+import { analysisRunNodes } from './analysisResultView';
 import { bcpApplication } from './bcpApplications';
 
 export const BCP_PLUGIN_ID = 'org.lovelycarve.bcp';
@@ -103,8 +104,8 @@ function buildDirectory(run: AnalysisResultNode, evidenceLabel: string, tr: Tran
 export function buildBcpDirectories(tree: AnalysisResultNode[], imageId: ImageId, tr: Translator = sourceText): BcpDirectory[] {
   const evidence = tree.find(node => node.kind === 'evidence' && node.imageId === imageId);
   if (!evidence) return [];
-  return evidence.children.flatMap(category => category.children)
-    .filter(run => run.kind === 'function' && run.pluginId === BCP_PLUGIN_ID && run.children.length > 0)
+  return analysisRunNodes([evidence], imageId)
+    .filter(run => run.pluginId === BCP_PLUGIN_ID && run.children.length > 0)
     .map(run => buildDirectory(run, evidence.label, tr));
 }
 

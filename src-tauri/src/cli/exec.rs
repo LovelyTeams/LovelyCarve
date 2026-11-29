@@ -114,7 +114,7 @@ pub struct Executed {
 }
 
 /// A lookup whose subject must exist fails instead of returning `null`.
-fn found(meta: &Meta, output: Output) -> Result<Output, CliError> {
+pub(super) fn found(meta: &Meta, output: Output) -> Result<Output, CliError> {
     match (meta.missing, &output) {
         (Some(message), Output::Json(json)) if json.is_null() => {
             Err(CliError::new("notFound", message))

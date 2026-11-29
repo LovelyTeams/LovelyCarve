@@ -194,10 +194,10 @@ mod tests {
 
     #[test]
     fn library_names_follow_each_platform() {
-        let manifest = PluginManifest::parse(
-            "id = \"org.test.lib\"\nname = \"L\"\nversion = \"1.0.0\"\nprotocol = 2\nlibrary = \"bin/demo\"\n",
-        )
-        .expect("manifest");
+        let manifest = crate::core::extensions::plugin::test_manifest(serde_json::json!({
+            "id": "org.test.lib",
+            "library": "bin/demo",
+        }));
         assert_eq!(
             library_files(&manifest),
             vec![
@@ -217,8 +217,14 @@ mod tests {
         use std::io::Write as _;
         for (name, content) in [
             (
-                "plugin.toml",
-                b"id = \"org.test.demo\"\nname = \"Demo\"\nversion = \"1.2.0\"\nprotocol = 2\nlibrary = \"demo\"\n".to_vec(),
+                "plugin.json",
+                crate::core::extensions::plugin::test_descriptor(serde_json::json!({
+                    "id": "org.test.demo",
+                    "name": "Demo",
+                    "version": "1.2.0",
+                    "library": "demo",
+                }))
+                .into_bytes(),
             ),
             ("demo.dll", pe(0x8664)),
             ("locales/en.toml", b"\"plugin.name\" = \"Demo\"\n".to_vec()),

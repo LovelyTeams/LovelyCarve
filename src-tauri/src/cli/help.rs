@@ -108,9 +108,23 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ]),
     ("raid detect", &[("raid detect", "识别并组装 mdadm / LVM；结果作为新检材出现")]),
     ("carve start", &[("carve start --scope unallocated --types jpeg,png,pdf --fs ntfs", "雕刻未分配空间并恢复 NTFS 记录")]),
-    ("analyze run", &[(
-        "analyze run org.lovelycarve.linuxinfo/linuxbaseinfo --system linux@part:2 --option items=[\"users\",\"logins\"]",
-        "在识别出的 Linux 系统上运行分析器",
+    ("analyze run", &[
+        (
+            "analyze run org.lovelycarve.linuxinfo --target linux@part:2 --wait",
+            "在识别出的 Linux 系统上运行插件的全部分析器，等它们结束",
+        ),
+        (
+            "analyze run org.lovelycarve.linuxinfo/users,logins --target linux@part:2",
+            "只运行其中两个分析器",
+        ),
+    ]),
+    ("results rows", &[
+        ("results rows linux.user --sort uid --desc", "读取一种记录：检材上产出它的全部运行"),
+        ("results rows linux.user --target linux@part:2 --limit 50", "只读一个目标；用返回的 nextCursor 接着读"),
+    ]),
+    ("results export", &[(
+        "results export linux.software -o software.csv --format csv",
+        "把一种记录导出到新文件",
     )]),
     ("batch", &[("batch --jobs 4 < requests.jsonl", "逐行执行 {\"id\":…,\"argv\":[…]} 请求")]),
     ("rpc", &[

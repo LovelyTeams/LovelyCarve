@@ -1,18 +1,27 @@
-//! Run one analyzer of a built plugin package on an image, through the same
+//! Run analyzers of a built plugin package on an image, through the same
 //! pipeline as a task (worker process, view, declared inputs, records.db),
-//! and save the published records and the run audit as JSON.
+//! and save the published records and the run audits as JSON.
 //!
-//! usage: probe_plugin <image> <plugin-id> <analyzer> <output-json>
-//!        [--system <system id> | --file <root id> <path>]
+//! usage: probe_plugin <image> <plugin-id> <analyzer>[,<analyzer>…] | '*'
+//!        <output-json> [--system <system id> | --file <root id> <path>]
+//!
+//! `*` runs every system and evidence analyzer of the package that applies
+//! to the evidence, one worker per analyzer, into one temporary case.
 use anyhow::Context;
 use lovelycarve_lib::core::{
-    analysis::identify::systems,
+    analysis::identify::systems::{self, DetectedSystem},
     analysis::results::{record_query, record_store},
-    extensions::plugin::{prepare_run, AnalyzerScope, PluginManager, RunPlan, RunTargetSpec},
+    extensions::plugin::{
+        prepare_run, AnalyzerManifest, AnalyzerScope, PluginDefinition, PluginManager, RunPlan,
+        RunTargetSpec,
+    },
     filesystem::evidence_session::EvidenceSession,
     filesystem::fs_source_location::source_chain,
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+const USAGE: &str = "usage: probe_plugin <image> <plugin-id> <analyzer>[,<analyzer>…] | '*' \
+                     <output-json> [--system <system id> | --file <root id> <path>]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,25 +29,99 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    anyhow::ensure!(
-        arguments.len() >= 4,
-        "usage: probe_plugin <image> <plugin-id> <analyzer> <output-json> \
-         [--system <system id> | --file <root id> <path>]"
-    );
+    anyhow::ensure!(arguments.len() >= 4, "{USAGE}");
     let image = Arc::new(EvidenceSession::open(&arguments[0])?);
     let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
     let manager = PluginManager::discover(&[plugins], None)?;
     let definition = manager.definition(&arguments[1])?;
-    let analyzer = definition
-        .manifest
-        .analyzer(&arguments[2])
-        .context("the package does not declare this analyzer")?
-        .clone();
     let detected = systems::discover(&image);
     for system in &detected {
         println!("system {} ({})", system.id, system.label);
     }
-    let target = match (analyzer.scope, arguments.get(4).map(String::as_str)) {
+    let flag = arguments.get(4).map(String::as_str);
+    let analyzers: Vec<AnalyzerManifest> = if arguments[2] == "*" {
+        definition
+            .manifest
+            .analyzers
+            .iter()
+            .filter(|analyzer| match analyzer.scope {
+                AnalyzerScope::System => detected
+                    .iter()
+                    .any(|system| analyzer.applies_to_family(&system.family)),
+                AnalyzerScope::Evidence => true,
+                AnalyzerScope::Files => false,
+            })
+            .cloned()
+            .collect()
+    } else {
+        arguments[2]
+            .split(',')
+            .map(|id| {
+                definition
+                    .manifest
+                    .analyzer(id)
+                    .cloned()
+                    .with_context(|| format!("the package does not declare analyzer {id}"))
+            })
+            .collect::<anyhow::Result<_>>()?
+    };
+    anyhow::ensure!(!analyzers.is_empty(), "no analyzer applies to the evidence");
+
+    // A temporary case, so the user's open case is never touched.
+    let case = tempfile::tempdir()?;
+    let label = image
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut runs = Vec::new();
+    let mut records = BTreeMap::new();
+    let mut counts = BTreeMap::new();
+    for analyzer in &analyzers {
+        let target = run_target(&image, analyzer, &detected, flag, &arguments)?;
+        let run_id = run_analyzer(
+            &manager,
+            &definition,
+            analyzer,
+            &target,
+            &image,
+            &detected,
+            &label,
+            case.path(),
+        )
+        .await
+        .with_context(|| format!("analyzer {}", analyzer.id))?;
+        let connection = record_query::open(case.path(), &image.id)?.context("records.db")?;
+        for record_type in record_query::run_record_types(&connection, &run_id)? {
+            let items = all_records(&connection, &run_id, &record_type.schema.record_type)?;
+            counts.insert(record_type.schema.record_type.clone(), items.len());
+            records.insert(record_type.schema.record_type.clone(), items);
+        }
+        runs.push(record_query::run_audit(&connection, &run_id)?);
+    }
+    manager.shutdown().await;
+
+    std::fs::write(
+        &arguments[3],
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "imageId": image.id,
+            "runs": runs,
+            "records": records,
+        }))?,
+    )?;
+    println!("counts={counts:?}");
+    Ok(())
+}
+
+/// The target `analyzer` runs on.
+fn run_target(
+    image: &Arc<EvidenceSession>,
+    analyzer: &AnalyzerManifest,
+    detected: &[DetectedSystem],
+    flag: Option<&str>,
+    arguments: &[String],
+) -> anyhow::Result<RunTargetSpec> {
+    Ok(match (analyzer.scope, flag) {
         (AnalyzerScope::System, Some("--system")) => RunTargetSpec::System {
             system_id: arguments.get(5).context("--system needs an id")?.clone(),
         },
@@ -54,7 +137,7 @@ async fn main() -> anyhow::Result<()> {
         (AnalyzerScope::Files, Some("--file")) => {
             let root = arguments.get(5).context("--file needs a root id")?;
             let path = arguments.get(6).context("--file needs a path")?;
-            let chain = source_chain(&image, root, path)?;
+            let chain = source_chain(image, root, path)?;
             let node = chain.last().context("input file was not located")?;
             RunTargetSpec::File {
                 node_id: node.id.clone(),
@@ -62,29 +145,34 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         (AnalyzerScope::Files, _) => anyhow::bail!("a files analyzer needs --file <root> <path>"),
-    };
+    })
+}
 
-    // A temporary case, so the user's open case is never touched.
-    let case = tempfile::tempdir()?;
-    let worker = manager.start_worker(&arguments[1]).await?;
+/// Runs one analyzer in its own worker and publishes the run.
+#[allow(clippy::too_many_arguments)]
+async fn run_analyzer(
+    manager: &PluginManager,
+    definition: &PluginDefinition,
+    analyzer: &AnalyzerManifest,
+    target: &RunTargetSpec,
+    image: &Arc<EvidenceSession>,
+    detected: &[DetectedSystem],
+    label: &str,
+    case_dir: &std::path::Path,
+) -> anyhow::Result<String> {
+    let worker = manager.start_worker(&definition.manifest.id).await?;
     let run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
-    let label = image
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let prepared = prepare_run(
         &RunPlan {
-            case_dir: case.path(),
-            image: &image,
-            definition: &definition,
-            analyzer: &analyzer,
-            target: &target,
+            case_dir,
+            image,
+            definition,
+            analyzer,
+            target,
             options: &serde_json::Map::new(),
-            systems: &detected,
-            hello: worker.hello(),
+            systems: detected,
             library_sha256: worker.library_sha256(),
-            evidence_label: &label,
+            evidence_label: label,
         },
         &run_id,
         Arc::new(|current, total| tracing::info!("progress {current}/{total:?}")),
@@ -100,60 +188,55 @@ async fn main() -> anyhow::Result<()> {
     let finish = finish.context("the run failed")?;
     let elapsed = started.elapsed();
     record_store::publish(
-        case.path(),
+        case_dir,
         &image.id,
         &run_id,
         &record_store::RunCompletion {
             summary: finish.summary.as_deref(),
             finished_at: &chrono::Utc::now().to_rfc3339(),
             read_faults: &prepared.context.read_faults(),
+            inputs: Some(&prepared.context.opened_inputs()),
         },
     )?
     .context("the run was not published")?;
-    manager.shutdown().await;
+    println!(
+        "{} {} elapsed={elapsed:?}",
+        analyzer.id,
+        finish.summary.as_deref().unwrap_or_default()
+    );
+    Ok(run_id)
+}
 
-    let connection = record_query::open(case.path(), &image.id)?.context("records.db")?;
-    let mut records = BTreeMap::new();
-    let mut counts = BTreeMap::new();
-    for record_type in record_query::run_record_types(&connection, &run_id)? {
-        let mut items = Vec::new();
-        let mut skip = 0;
-        loop {
-            let page = record_query::records_page(
-                &connection,
-                &record_query::RecordsQuery {
-                    run_id: &run_id,
-                    record_type: &record_type.schema.record_type,
-                    bcp_scope: None,
-                    group: None,
-                    keyword: None,
-                    filters: &[],
-                    sort: None,
-                    descending: false,
-                    skip,
-                    limit: record_query::MAX_PAGE_LIMIT,
-                },
-            )?;
-            let fetched = page.items.len() as i64;
-            items.extend(page.items);
-            skip += fetched;
-            if fetched == 0 || skip as u64 >= page.total {
-                break;
-            }
+/// Every record of one type of a run, page by page.
+fn all_records(
+    connection: &rusqlite::Connection,
+    run_id: &str,
+    record_type: &str,
+) -> anyhow::Result<Vec<record_query::StoredRecord>> {
+    let mut items = Vec::new();
+    let mut skip = 0;
+    loop {
+        let page = record_query::records_page(
+            connection,
+            &record_query::RecordsQuery {
+                run_id,
+                record_type,
+                bcp_scope: None,
+                group: None,
+                keyword: None,
+                filters: &[],
+                sort: None,
+                descending: false,
+                skip,
+                limit: record_query::MAX_PAGE_LIMIT,
+            },
+        )?;
+        let fetched = page.items.len() as i64;
+        items.extend(page.items);
+        skip += fetched;
+        if fetched == 0 || skip as u64 >= page.total {
+            break;
         }
-        counts.insert(record_type.schema.record_type.clone(), items.len());
-        records.insert(record_type.schema.record_type.clone(), items);
     }
-    let audit = record_query::run_audit(&connection, &run_id)?;
-    std::fs::write(
-        &arguments[3],
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "imageId": image.id,
-            "run": audit,
-            "records": records,
-        }))?,
-    )?;
-    println!("{}", finish.summary.as_deref().unwrap_or_default());
-    println!("counts={counts:?} elapsed={elapsed:?}");
-    Ok(())
+    Ok(items)
 }

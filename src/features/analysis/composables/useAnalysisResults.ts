@@ -1,9 +1,10 @@
 
 import { tr } from '../../../composables/useLocale';
-// 分析结果页状态层:树 检材→分类→分析器运行→记录类型。选中记录类型 → 服务端
-// 分页表格(列与字段类型来自插件声明,可按列排序),点行 → 右侧详情;选中运行
-// → 运行审计(输入、选项、画像事实、告警与读不出的源字节)。任务完成只"标脏",
-// 面板激活时整树重拉(WS 只发信号不搬数据,前端无状态视图)。
+// 分析结果页状态层:树 检材→目标→分类→记录类型,记录类型带着发布它的运行。选中
+// 记录类型 → 服务端分页表格(列与字段类型来自插件声明,可按列排序),点行 → 右侧
+// 详情;选中运行(由它的记录类型合成,`analysisRunNodes`)→ 运行审计(输入、选项、
+// 画像事实、告警与读不出的源字节)。任务完成只"标脏",面板激活时整树重拉(WS 只发
+// 信号不搬数据,前端无状态视图)。
 import { computed, effectScope, ref, shallowRef, watch, type EffectScope } from 'vue';
 
 import {
@@ -21,7 +22,7 @@ import {
   type RecordMessageLayout,
   type RecordPropertyLayout,
 } from '../../../lib/ipc/analysisResults';
-import { allGroupNodes, buildAnalysisGroups } from '../model/analysisResultView';
+import { allGroupNodes, analysisRunNodes, buildAnalysisGroups } from '../model/analysisResultView';
 import { bcpDirectoryResults, buildBcpDirectories } from '../model/bcpDirectory';
 import { analysisCaseDirectory, analysisCompletedRuns } from './analysisContext';
 import type { ImageId } from '../../../lib/ipc/ids';
@@ -51,7 +52,7 @@ const treeError = ref<string | null>(null);
 /** 任务事件置脏;激活/挂载时 `ensureFresh` 整树重拉。 */
 const dirty = ref(true);
 
-/** A record type (`result`, the table) or a run (`function`, its audit). */
+/** A record type (`result`, the table) or a run (`run`, its audit). */
 const selectedNode = shallowRef<AnalysisResultNode | null>(null);
 const records = shallowRef<AnalysisRecord[]>([]);
 const columns = shallowRef<RecordColumn[]>([]);
@@ -96,11 +97,6 @@ let requestedAnalyzer: string | null = null;
 export function focusAnalysisResult(analyzer: string): void {
   requestedAnalyzer = analyzer;
   dirty.value = true;
-}
-
-/** Results with records come first; an analyzer without any still opens its first item. */
-function firstPopulated(results: AnalysisResultNode[]): AnalysisResultNode | null {
-  return results.find(node => node.childCount > 0) ?? results[0] ?? null;
 }
 
 function closeDetail(): void {
@@ -167,7 +163,7 @@ function findNode(
 /** Loads what the selected node shows: its records or its run's audit. */
 async function loadSelection(): Promise<void> {
   const node = selectedNode.value;
-  if (node?.kind === 'function') await loadAudit();
+  if (node?.kind === 'run') await loadAudit();
   else await loadRecords();
 }
 
@@ -182,30 +178,37 @@ async function refreshTree(): Promise<void> {
     tree.value = next;
     dirty.value = false;
     if (requestedAnalyzer === analyzer) requestedAnalyzer = null;
-    const groups = currentImageId.value ? buildAnalysisGroups(next, currentImageId.value) : [];
-    const bcp = currentImageId.value ? buildBcpDirectories(next, currentImageId.value, tr) : [];
+    const imageId = currentImageId.value;
+    const groups = imageId ? buildAnalysisGroups(next, imageId) : [];
+    const runs = imageId ? analysisRunNodes(next, imageId) : analysisRunNodes(next);
+    const bcp = imageId ? buildBcpDirectories(next, imageId, tr) : [];
     const bcpResults = bcp.flatMap(bcpDirectoryResults);
     const representedRuns = new Set(bcp.map(directory => directory.run.runId));
-    const results = groups.filter(group => !group.run || !representedRuns.has(group.run.runId)).flatMap(group => group.results);
-    const focusedGroup = analyzer ? groups.find(group => group.run?.runId === analyzer || group.run?.function === analyzer) : undefined;
-    const focusedBcp = bcp.find(directory => directory.run.runId === focusedGroup?.run?.runId);
-    const focused = focusedBcp?.run ?? (focusedGroup ? firstPopulated(focusedGroup.results) ?? focusedGroup.run : null);
+    const results = groups.flatMap(group => group.results).filter(result => !representedRuns.has(result.runId));
+    const focusedRun = analyzer ? runs.find(run => run.runId === analyzer || run.function === analyzer) : undefined;
+    const focusedBcp = bcp.find(directory => directory.run.runId === focusedRun?.runId);
+    const focused = focusedBcp?.run
+      ?? (focusedRun ? focusedRun.children.find(node => node.childCount > 0) ?? focusedRun : null);
+    // Without records anywhere, the run that kept warnings explains why.
+    const populated = results.find(node => node.childCount > 0);
+    const explaining = results[0] ? runs.find(run => run.runId === results[0]?.runId) : undefined;
     const current = selectedNode.value;
     const again = current
       ? (findNode(next, current.nodeId)
         ?? bcpResults.find(node => node.nodeId === current.nodeId)
-        ?? allGroupNodes(next).find(node => node.nodeId === current.nodeId))
+        ?? allGroupNodes(next).find(node => node.nodeId === current.nodeId)
+        ?? runs.find(node => node.nodeId === current.nodeId))
       : null;
     if (focused) {
       clearSelection();
       selectedNode.value = focused;
       await loadSelection();
-    } else if (again && (!currentImageId.value || again.imageId === currentImageId.value)) {
+    } else if (again && (!imageId || again.imageId === imageId)) {
       selectedNode.value = again;
       await loadSelection();
     } else {
       clearSelection();
-      selectedNode.value = firstPopulated(results) ?? bcp[0]?.run ?? groups[0]?.run ?? null;
+      selectedNode.value = populated ?? bcp[0]?.run ?? explaining ?? runs[0] ?? null;
       if (selectedNode.value) await loadSelection();
     }
   } catch (error) {
@@ -257,7 +260,7 @@ async function loadRecords(): Promise<void> {
 
 async function loadAudit(): Promise<void> {
   const node = selectedNode.value;
-  if (!node || node.kind !== 'function') return;
+  if (!node || node.kind !== 'run') return;
   const requestId = ++auditRequestId;
   audit.value = null;
   auditError.value = null;
@@ -315,7 +318,7 @@ export function useAnalysisResults() {
 
   /** 选中记录类型 → 重置分页与排序加载表格;选中运行 → 读取运行审计。 */
   async function selectNode(node: AnalysisResultNode): Promise<void> {
-    if (node.kind !== 'result' && node.kind !== 'function') return;
+    if (node.kind !== 'result' && node.kind !== 'run') return;
     if (selectedNode.value?.nodeId === node.nodeId) return;
     clearSelection();
     selectedNode.value = node;

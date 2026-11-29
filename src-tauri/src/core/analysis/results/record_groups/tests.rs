@@ -81,6 +81,7 @@ fn publish_messages(case_dir: &Path, schema: RecordSchema, records: &[WireRecord
             summary: None,
             finished_at: "2026-11-28T00:00:01Z",
             read_faults: &ReadFaultReport::default(),
+            inputs: None,
         },
     )
     .expect("publish")

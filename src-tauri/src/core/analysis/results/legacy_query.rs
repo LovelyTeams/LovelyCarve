@@ -81,6 +81,7 @@ pub fn function_nodes(
             AnalysisTreeNode {
                 node_id: scope_id(image_id, &run),
                 kind: "function",
+                analyzer_name: label.clone(),
                 label,
                 image_id: image_id.to_owned(),
                 type_name: category,
@@ -131,6 +132,7 @@ fn result_nodes(
         type_name: String::new(),
         plugin_id: run.plugin_id.clone(),
         analyzer: run.analyzer.clone(),
+        analyzer_name: String::new(),
         function: format!("{}/{}", run.plugin_id, run.analyzer),
         source_node_id: (!run.node_id.is_empty()).then(|| run.node_id.clone()),
         target_label: String::new(),

@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick, ref, type App } from 'vue';
 import AnalysisResultsPanel from './AnalysisResultsPanel.vue';
-import type { AnalysisRecord, RecordColumn } from '../../../lib/ipc/analysisResults';
+import type { AnalysisRecord, AnalysisResultNode, RecordColumn } from '../../../lib/ipc/analysisResults';
+import { analysisRunNodes } from '../model/analysisResultView';
 
 const state = vi.hoisted(() => ({
   results: {} as Record<string, unknown>,
@@ -325,13 +326,17 @@ describe('analysis source actions', () => {
 });
 
 describe('analysis run overview', () => {
-  const resultNode = (nodeId: string, label: string, childCount: number) => ({
-    nodeId, kind: 'result', label, imageId: 'source-disk', typeName: 'baseinfo', pluginId: 'p', analyzer: 'linux', function: 'p/linux',
-    sourceNodeId: null, targetLabel: 'Ubuntu · part:2', artifactType: nodeId, runId: 'run-1', completedAt: '', childCount, warningCount: 0, legacy: false, children: [],
+  const resultNode = (nodeId: string, label: string, childCount: number): AnalysisResultNode => ({
+    nodeId, kind: 'result', label, imageId: 'source-disk', typeName: 'baseinfo', pluginId: 'p', analyzer: 'linux', analyzerName: 'Linux 基本信息', function: 'p/linux',
+    sourceNodeId: null, targetLabel: 'Ubuntu · part:2', artifactType: nodeId, runId: 'run-1', completedAt: '2026-10-19T13:30:32Z', childCount, warningCount: 1, legacy: false, children: [],
   });
   const users = resultNode('linux.user', '用户', 34);
   const usb = resultNode('linux.usb', 'USB 记录', 0);
-  const run = { ...users, nodeId: 'run', kind: 'function', label: 'Linux 基本信息', artifactType: '', completedAt: '2026-10-19T13:30:32Z', childCount: 2, warningCount: 1, children: [users, usb] };
+  const level = (nodeId: string, kind: AnalysisResultNode['kind'], label: string, children: AnalysisResultNode[]): AnalysisResultNode =>
+    ({ ...users, nodeId, kind, label, runId: '', artifactType: '', children });
+  const resultTree = [level('source-disk', 'evidence', 'disk.img', [level('target', 'target', 'Ubuntu · part:2', [level('class', 'class', 'baseinfo', [users, usb])])])];
+  /** The run node the page makes of the run's record types. */
+  const run = analysisRunNodes(resultTree)[0]!;
   const audit = {
     runId: 'run-1', state: 'published', pluginId: 'p', pluginVersion: '2.0.0', analyzer: 'linux', analyzerName: 'Linux 基本信息',
     target: { kind: 'system', id: 'sys', label: 'Ubuntu · part:2' }, options: { items: [] }, profile: { os: 'linux' },
@@ -341,7 +346,7 @@ describe('analysis run overview', () => {
     startedAt: '2026-10-19T13:30:21Z', finishedAt: '2026-10-19T13:30:32.5Z', publishedAt: '2026-10-19T13:30:32.5Z',
   };
   async function showRun(overrides: Record<string, unknown> = {}) {
-    Object.assign(state.results, { tree: ref([run]), selectedNode: ref(run), selectedRecordId: ref(null), audit: ref(audit), ...overrides });
+    Object.assign(state.results, { tree: ref(resultTree), selectedNode: ref(run), selectedRecordId: ref(null), audit: ref(audit), ...overrides });
     app.unmount();
     host.replaceChildren();
     app = createApp(AnalysisResultsPanel, { imageId: 'active-disk', locating: false, onOpenFile: openFile });

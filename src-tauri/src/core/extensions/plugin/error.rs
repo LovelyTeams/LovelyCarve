@@ -42,10 +42,11 @@ pub enum PackageRejection {
     #[error("there is no plugin install directory")]
     NoInstallRoot,
     /// Not a readable `.lcpkg`: a broken ZIP, entries that leave the
-    /// package, links, too many or too large entries, or no `plugin.toml`.
+    /// package, links, too many or too large entries, or no `plugin.json`.
     #[error("{0}")]
     InvalidArchive(String),
-    /// The manifest, `schema.json` or a locale file is invalid.
+    /// The descriptor `plugin.json` or a locale file is invalid, or the
+    /// package was built before SDK 0.4.
     #[error("{0}")]
     InvalidPackage(String),
     /// The package has no library for the running platform.

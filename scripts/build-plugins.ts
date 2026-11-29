@@ -1,9 +1,9 @@
 // Builds the plugin workspace (plugins/Cargo.toml): the lc-plugin-host loader
-// and every plugin library. Each library is then copied next to its
-// plugin.toml under the platform file name the manifest's `library` resolves
-// to (linuxinfo → linuxinfo.dll / liblinuxinfo.so / liblinuxinfo.dylib), and
-// `lc-plugin-host --describe` writes the library's analyzers and record
-// schemas beside it as schema.json. Development discovery of the repository
+// and every plugin library (a workspace member whose [lib] is a cdylib). Each
+// library is then copied into its crate directory under the platform file name
+// (linuxinfo → linuxinfo.dll / liblinuxinfo.so / liblinuxinfo.dylib), and
+// `lc-plugin-host --describe` writes the package descriptor the plugin declares
+// in code beside it as plugin.json. Development discovery of the repository
 // plugins/ directory, the release bundle and .lcpkg packages see the same
 // package layout.
 //
@@ -12,6 +12,7 @@
 //   bun scripts/build-plugins.ts --plugin linuxinfo # one library, keep an active host running
 //
 // Always build from the committed plugin lockfile.
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { globFiles } from './lib/files.ts';
 
@@ -20,21 +21,38 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+type CrateManifest = { package?: { name?: unknown }; lib?: { name?: unknown; 'crate-type'?: unknown } };
+
+/// The plugin crates of the workspace: directory, Cargo package and library name.
+async function pluginCrates(workspace: string): Promise<{ directory: string; packageName: string; library: string }[]> {
+  const crates = [];
+  for (const manifestFile of await globFiles('*/Cargo.toml', workspace)) {
+    const manifest = Bun.TOML.parse(await Bun.file(join(workspace, manifestFile)).text()) as CrateManifest;
+    const types = manifest.lib?.['crate-type'];
+    if (!Array.isArray(types) || !types.includes('cdylib')) continue;
+    const library = manifest.lib?.name;
+    const packageName = manifest.package?.name;
+    if (typeof library !== 'string' || typeof packageName !== 'string') {
+      fail(`${manifestFile}: a plugin crate needs a package name and [lib] name`);
+    }
+    crates.push({ directory: manifestFile.slice(0, -'/Cargo.toml'.length), packageName, library });
+  }
+  return crates;
+}
+
 const release = process.argv.includes('--release');
 const workspace = join(import.meta.dir, '..', 'plugins');
 if (!await Bun.file(join(workspace, 'Cargo.toml')).exists()) {
   fail('plugin submodule is missing; run just bootstrap or git submodule update --init --recursive');
 }
+const crates = await pluginCrates(workspace);
 const cargoArgs = ['build', '--locked', '--manifest-path', join(workspace, 'Cargo.toml')];
 const pluginIndex = process.argv.indexOf('--plugin');
 const selected = pluginIndex === -1 ? null : process.argv[pluginIndex + 1];
 if (selected !== null) {
-  if (!selected || !/^[a-z][a-z0-9-]*$/.test(selected) || !await Bun.file(join(workspace, selected, 'plugin.toml')).exists()) {
-    fail('--plugin requires a bundled plugin directory name');
-  }
-  const manifest = Bun.TOML.parse(await Bun.file(join(workspace, selected, 'Cargo.toml')).text()) as { package?: { name?: unknown } };
-  if (typeof manifest.package?.name !== 'string') fail('selected plugin has no Cargo package name');
-  cargoArgs.push('--package', manifest.package.name);
+  const crate = crates.find((candidate) => candidate.directory === selected);
+  if (!selected || crate === undefined) fail('--plugin requires a plugin crate directory name');
+  cargoArgs.push('--package', crate.packageName);
 }
 if (release) cargoArgs.push('--release');
 
@@ -50,25 +68,22 @@ const loader = join(output, process.platform === 'win32' ? 'lc-plugin-host.exe' 
 if (!await Bun.file(loader).exists()) fail(`${loader} is missing; build the whole workspace once without --plugin`);
 
 let staged = 0;
-for (const manifestFile of await globFiles('*/plugin.toml', workspace)) {
-  const directory = manifestFile.slice(0, -'/plugin.toml'.length);
-  if (selected !== null && directory !== selected) continue;
-  const manifestPath = join(workspace, manifestFile);
-  const manifest = Bun.TOML.parse(await Bun.file(manifestPath).text()) as { id?: unknown; library?: unknown };
-  const name = manifest.library;
-  if (typeof name !== 'string' || /[\\/]|\.(dll|so|dylib)$/i.test(name)) fail(`${manifestPath}: library must be the crate's library name`);
-  const fileName = `${prefix}${name}${suffix}`;
+for (const crate of crates) {
+  if (selected !== null && crate.directory !== selected) continue;
+  const fileName = `${prefix}${crate.library}${suffix}`;
   const built = join(output, fileName);
-  if (!await Bun.file(built).exists()) {
-    fail(`${built} was not built; is ${directory} a workspace member with [lib] name = "${name}"?`);
-  }
-  const library = join(workspace, directory, fileName);
+  if (!await Bun.file(built).exists()) fail(`${built} was not built`);
+  const library = join(workspace, crate.directory, fileName);
   await Bun.write(library, Bun.file(built));
   const described = Bun.spawnSync([loader, '--describe', '--library', library], { stderr: 'pipe' });
   if (!described.success) fail(`describing ${library} failed:\n${described.stderr.toString()}`);
-  const schema = JSON.parse(described.stdout.toString()) as { plugin?: unknown };
-  if (schema.plugin !== manifest.id) fail(`${library} reports plugin ${schema.plugin}, the manifest says ${manifest.id}`);
-  await Bun.write(join(workspace, directory, 'schema.json'), described.stdout);
+  const descriptor = JSON.parse(described.stdout.toString()) as { id?: unknown; library?: unknown };
+  if (typeof descriptor.id !== 'string' || descriptor.library !== crate.library) {
+    fail(`${library} reported an unexpected descriptor`);
+  }
+  await Bun.write(join(workspace, crate.directory, 'plugin.json'), described.stdout);
+  // Packages before SDK 0.4 kept the library's schemas in schema.json.
+  await rm(join(workspace, crate.directory, 'schema.json'), { force: true });
   staged += 1;
 }
 console.log(`[build-plugins] staged ${staged} plugin packages from ${output}`);

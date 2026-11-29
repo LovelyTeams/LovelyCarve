@@ -15,11 +15,15 @@ export type AnalyzerTrigger = 'auto' | 'manually';
 export interface PluginAnalyzerInfo {
   id: string;
   name: string;
+  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  target: string;
   scope: AnalyzerScope;
   /** 系统作用域适用的操作系统族;空 = 全部。 */
   platforms: string[];
   category: string;
   trigger: AnalyzerTrigger;
+  /** 产出的记录类型(不含画像事实)。 */
+  emits: string[];
   provides: string[];
   requires: string[];
 }
@@ -39,8 +43,8 @@ export type PluginLocales = Record<string, Record<string, string>>;
 export interface PluginPackageInfo {
   id: string;
   name: string;
-  /** 插件图标:编译进插件库的 SVG 文档(来自 schema.json);插件包没有时为 null。 */
-  icon: string | null;
+  /** 插件图标:编译进插件库的 SVG 文档(来自 plugin.json)。 */
+  icon: string;
   version: string;
   description: string | null;
   publisher: string | null;
@@ -58,9 +62,10 @@ export interface PluginPackageInfo {
   state: PluginRuntimeState;
   error: string | null;
   permissions: PluginPermission[];
-  /** 构建库所用的 SDK 版本(来自 schema.json)。 */
-  sdk: string | null;
-  schemaHash: string | null;
+  /** 构建库所用的 SDK 版本(来自 plugin.json)。 */
+  sdk: string;
+  /** 包描述的哈希;每次握手都核对库报告的描述与它一致。 */
+  schemaHash: string;
   analyzers: PluginAnalyzerInfo[];
   filesystems: string[];
   records: PluginRecordTypeInfo[];
@@ -105,6 +110,10 @@ export interface InspectedAnalyzer {
   id: string;
   name: string;
   scope: AnalyzerScope;
+  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  target: string;
+  /** 产出的记录类型(不含画像事实)。 */
+  emits: string[];
 }
 
 /** 检视出的插件包为何不能安装。 */
@@ -121,7 +130,7 @@ export interface PackageInspection {
   size: number;
   pluginId: string;
   name: string;
-  /** 插件包 schema.json 里的插件图标(SVG 文档)。 */
+  /** 插件包 plugin.json 里的插件图标(SVG 文档)。 */
   icon: string | null;
   version: string;
   description: string | null;

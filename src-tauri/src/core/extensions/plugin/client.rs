@@ -1,4 +1,4 @@
-//! The LPP v2 connection to one plugin instance: length-prefixed MessagePack
+//! The LPP connection to one plugin instance: length-prefixed MessagePack
 //! frames over the stdio of an `lc-plugin-host` process, or over in-memory
 //! pipes to a plugin entry point served by the SDK bridge (tests).
 //!
@@ -270,11 +270,11 @@ impl PluginClient {
             match timeout(Duration::from_secs(2), &mut task).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    tracing::warn!(plugin_id = %self.hello.plugin, "plugin stderr task failed: {error}");
+                    tracing::warn!(plugin_id = %self.hello.descriptor.id, "plugin stderr task failed: {error}");
                 }
                 Err(_) => {
                     task.abort();
-                    tracing::warn!(plugin_id = %self.hello.plugin, "plugin stderr drain timed out");
+                    tracing::warn!(plugin_id = %self.hello.descriptor.id, "plugin stderr drain timed out");
                 }
             }
         }
@@ -291,7 +291,7 @@ impl PluginClient {
         if let Some(child) = &self.child {
             let mut child = child.lock().await;
             if let Err(error) = child.kill().await {
-                tracing::debug!(plugin_id = %self.hello.plugin, "plugin process kill failed: {error}");
+                tracing::debug!(plugin_id = %self.hello.descriptor.id, "plugin process kill failed: {error}");
             }
         }
     }

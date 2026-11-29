@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{
-    package::{LOCALES_DIRECTORY, MANIFEST_FILE, README_FILE, SCHEMA_FILE},
+    manifest::LEGACY_MANIFEST_FILE,
+    package::{LOCALES_DIRECTORY, MANIFEST_FILE, README_FILE},
     package_archive::{self, digest_file, FileDigest, PackageArchive},
     AnalyzerScope, Locales, PackageRejection, PluginDefinition, PluginError, PluginManager,
     PluginPermission, Result,
@@ -53,6 +54,10 @@ pub struct InspectedAnalyzer {
     pub id: String,
     pub name: String,
     pub scope: AnalyzerScope,
+    /// `os.linux`, `os.*`, `evidence` or `file`.
+    pub target: String,
+    /// The record types it emits (profile facts left out).
+    pub emits: Vec<String>,
 }
 
 /// Why an inspected package cannot be installed.
@@ -74,7 +79,7 @@ pub struct PackageInspection {
     pub size: u64,
     pub plugin_id: String,
     pub name: String,
-    /// The plugin's icon from the package's `schema.json` (an SVG document).
+    /// The plugin's icon (an SVG document).
     pub icon: Option<String>,
     pub version: String,
     pub description: Option<String>,
@@ -84,10 +89,11 @@ pub struct PackageInspection {
     pub memory_limit: u64,
     pub analyzers: Vec<InspectedAnalyzer>,
     pub filesystems: Vec<String>,
-    /// Record types the package's `schema.json` describes.
+    /// Record types the package's descriptor describes.
     pub record_types: usize,
-    /// SDK the library was built with (`schema.json`).
+    /// SDK the library was built with.
     pub sdk: Option<String>,
+    /// The descriptor hash.
     pub schema_hash: Option<String>,
     pub locales: Locales,
     /// The library for this platform, relative to the package.
@@ -120,7 +126,7 @@ pub(super) fn read_archive(archive: &Path) -> Result<ArchiveFacts> {
     let scratch = tempfile::tempdir()?;
     let mut metadata = vec![
         MANIFEST_FILE.to_owned(),
-        SCHEMA_FILE.to_owned(),
+        LEGACY_MANIFEST_FILE.to_owned(),
         README_FILE.to_owned(),
     ];
     metadata.extend(package.files_in(LOCALES_DIRECTORY));
@@ -223,7 +229,7 @@ impl PluginManager {
             size: facts.digest.size,
             plugin_id: manifest.id.clone(),
             name: manifest.name.clone(),
-            icon: definition.icon().map(str::to_owned),
+            icon: Some(definition.icon().to_owned()),
             version: manifest.version.clone(),
             description: manifest.description.clone(),
             publisher: manifest.publisher.clone(),
@@ -237,6 +243,8 @@ impl PluginManager {
                     id: analyzer.id.clone(),
                     name: analyzer.name.clone(),
                     scope: analyzer.scope,
+                    target: analyzer.target.clone(),
+                    emits: analyzer.result_types().map(str::to_owned).collect(),
                 })
                 .collect(),
             filesystems: manifest
@@ -244,15 +252,13 @@ impl PluginManager {
                 .iter()
                 .map(|filesystem| filesystem.id.clone())
                 .collect(),
-            record_types: definition.record_schemas().len(),
-            sdk: definition
-                .described
-                .as_ref()
-                .map(|described| described.sdk.clone()),
-            schema_hash: definition
-                .described
-                .as_ref()
-                .map(|described| described.schema_hash.clone()),
+            record_types: definition
+                .record_schemas()
+                .iter()
+                .filter(|schema| schema.record_type != lovelycarve_plugin::record::PROFILE_FACT)
+                .count(),
+            sdk: Some(manifest.sdk.clone()),
+            schema_hash: Some(manifest.hash.clone()),
             locales: definition.locales.as_ref().clone(),
             library: facts.library.clone(),
             library_sha256: facts.library_sha256.clone(),

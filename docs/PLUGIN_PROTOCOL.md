@@ -1,20 +1,19 @@
-# LovelyCarve 插件协议（LPP）v2
+# LovelyCarve 插件协议（LPP）v3
 
-LovelyCarve 插件是原生动态库（`.dll` / `.so` / `.dylib`），连同清单、记录结构与语言包组成一个**插件包**。插件可以分析一个识别出的操作系统、整个检材或用户选中的文件，也可以解析文件系统。插件通过只读视图与文件句柄读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
+LovelyCarve 插件是原生动态库（`.dll` / `.so` / `.dylib`），连同包描述与语言包组成一个**插件包**。插件在代码中声明自己：身份、若干**分析器**，以及分析器产出的记录类型；构建把这份声明从库中导出为包内的 `plugin.json`。每个分析器在一个目标上运行——一个识别出的操作系统、整个检材或用户选中的文件，各自调度、发布与重跑；插件也可以解析文件系统。插件通过只读视图与文件句柄读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
 
-每个插件实例运行在独立的 `lc-plugin-host` 进程里，LovelyCarve 通过它的标准输入输出交换 LPP 帧。只支持 LPP v2：LPP v1 的插件包会被拒绝并提示重新构建；旧案件里 v1 插件写下的结果只读展示（见[旧版本数据](#旧版本数据)）。
+每个插件实例运行在独立的 `lc-plugin-host` 进程里，LovelyCarve 通过它的标准输入输出交换 LPP 帧。只加载 SDK 0.4 构建的插件包（描述格式 3、协议 3）：SDK 0.3 及更早的插件包（`plugin.toml`）会被拒绝并提示重新构建；它们写下的结果仍可读（见[旧版本数据](#旧版本数据)）。
 
 ## 插件包
 
 ```text
 org.example.demo/
-├── plugin.toml        # 清单：身份、版本、说明、库、内存上限、权限、分析器与选项
+├── plugin.json        # 包描述：构建时从库导出的身份、分析器、记录结构与图标
 ├── demo.dll           # 库（Linux 为 libdemo.so，macOS 为 libdemo.dylib）
-├── schema.json        # 构建时从库导出的分析器与记录结构
 ├── README.md          # 可选：说明文档，「设置 → 插件」的详情中显示
 └── locales/
     ├── en.toml        # 英文标签
-    └── zh-CN.toml     # 可选：清单无字段承载的中文名（如分类名）
+    └── zh-CN.toml     # 可选：描述无字段承载的中文名（如分类名）
 ```
 
 ### 发现
@@ -26,20 +25,20 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 3. 环境变量 `LOVELYCARVE_PLUGIN_DIR` 指定的目录；
 4. 开发构建另外扫描当前目录的 `plugins` 与仓库的 `plugins/`。
 
-同一插件 ID 以先扫描到的为准。清单、`schema.json` 或语言包无效的插件包不会加载，原因列在「设置 → 插件」；`schema.json` 缺少插件图标或记录类型图标（见[图标](#图标)）同样不加载；LPP v1 清单得到明确的“请用 SDK 0.3 重新构建”提示。
+同一插件 ID 以先扫描到的为准。`plugin.json` 或语言包无效的插件包不会加载，原因列在「设置 → 插件」：描述缺少插件图标或记录类型图标（见[图标](#图标)）、哈希与内容不符（被手工修改过）、`requires.host` 不满足当前版本时同样不加载；只有 `plugin.toml` 的插件包得到“请用 SDK 0.4 重新构建”的提示，描述格式更新的插件包提示需要更新的 LovelyCarve。
 
 发现即信任：没有审批或停用开关。插件目录的 SHA-256 指纹只用于展示，首次列出插件时计算（上限 10,000 个文件、512 MiB），不参与执行判断。已加载的库不会卸载，替换库文件需要重启应用或重新安装插件包。
 
 ### 安装与卸载
 
-`.lcpkg` 是插件包目录的 ZIP 压缩包：`plugin.toml` 位于压缩包根部，或位于唯一的顶层目录中。压缩包最多 4096 个条目、单个条目 512 MiB、压缩包与解压后总计各 2 GiB；条目路径必须是包内的普通相对路径（不含 `..`、绝对路径、链接、Windows 设备名、保留字符或结尾的点与空格），同一路径（不区分大小写）只能出现一次。
+`.lcpkg` 是插件包目录的 ZIP 压缩包：`plugin.json` 位于压缩包根部，或位于唯一的顶层目录中。压缩包最多 4096 个条目、单个条目 512 MiB、压缩包与解压后总计各 2 GiB；条目路径必须是包内的普通相对路径（不含 `..`、绝对路径、链接、Windows 设备名、保留字符或结尾的点与空格），同一路径（不区分大小写）只能出现一次。
 
 安装分两步，插件包中的代码在用户确认之前不会运行：
 
-1. **检视**（`plugin_inspect`）：只读出压缩包里的清单、`schema.json`、语言包与说明文档，按发现时的规则校验，并计算压缩包和当前平台库文件的 SHA-256。结果列出插件 ID、名称、版本、说明、发布者、许可证、权限、内存上限、分析器、文件系统、记录类型数、SDK 与两个摘要，以及与已安装版本的关系：`new`（未安装）、`upgrade` / `downgrade`（按语义化版本比较）、`reinstall`（同版本、同一个库）或 `rebuild`（同版本号、不同的库）。内置同 ID 插件、没有当前平台的库或没有安装目录时，检视结果带上不能安装的原因。
-2. **安装**（`plugin_install`）：必须带上检视报告的压缩包 SHA-256，字节不同就拒绝。宿主先解压到安装根目录下的 `.staging-*` 临时目录并再次校验，然后在 `lc-plugin-host` 中启动这份暂存的库一次，按每次运行相同的规则核对它的 `plugin.hello`（协议、插件 ID、分析器、文件系统与 `schema.json`），通过后才停止旧版本的共享实例，以 `<安装根目录>/<插件 ID>` 原子替换。任何一步失败，已安装的版本保持原样。
+1. **检视**（`plugin_inspect`）：只读出压缩包里的 `plugin.json`、语言包与说明文档，按发现时的规则校验，并计算压缩包和当前平台库文件的 SHA-256。结果列出插件 ID、名称、版本、说明、发布者、许可证、权限、内存上限、分析器（目标与产出的记录类型）、文件系统、记录类型数、SDK、描述哈希与两个摘要，以及与已安装版本的关系：`new`（未安装）、`upgrade` / `downgrade`（按语义化版本比较）、`reinstall`（同版本、同一个库）或 `rebuild`（同版本号、不同的库）。内置同 ID 插件、没有当前平台的库或没有安装目录时，检视结果带上不能安装的原因。
+2. **安装**（`plugin_install`）：必须带上检视报告的压缩包 SHA-256，字节不同就拒绝。宿主先解压到安装根目录下的 `.staging-*` 临时目录并再次校验，然后在 `lc-plugin-host` 中启动这份暂存的库一次，按每次运行相同的规则核对它的 `plugin.hello`（协议、插件 ID 与描述哈希），通过后才停止旧版本的共享实例，以 `<安装根目录>/<插件 ID>` 原子替换。任何一步失败，已安装的版本保持原样。
 
-不能检视或安装时，错误带一个原因（IPC 错误的 `context.reason`，界面据此给出说明，原始诊断一并显示）：`invalidArchive`（压缩包无效）、`invalidPackage`（清单、`schema.json` 或语言包无效）、`noLibrary`（没有当前平台的库）、`bundled`（内置插件不能替换）、`changed`（压缩包在检视后被修改）、`libraryRejected`（库未通过启动校验）、`inUse`（旧版本仍被运行中的任务占用）、`noInstallRoot`（没有安装目录）。
+不能检视或安装时，错误带一个原因（IPC 错误的 `context.reason`，界面据此给出说明，原始诊断一并显示）：`invalidArchive`（压缩包无效）、`invalidPackage`（`plugin.json` 或语言包无效）、`noLibrary`（没有当前平台的库）、`bundled`（内置插件不能替换）、`changed`（压缩包在检视后被修改）、`libraryRejected`（库未通过启动校验）、`inUse`（旧版本仍被运行中的任务占用）、`noInstallRoot`（没有安装目录）。
 
 内置插件不能被替换或卸载。卸载删除插件包目录；已发布的分析结果保留在案件里，结果树与列名继续使用存下的标签。中断的安装留下的 `.staging-*` / `.old-*` 目录在发现时跳过，满一小时后于下次启动时删除（更新的目录可能属于另一个正在安装的进程）。
 
@@ -47,69 +46,80 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 
 插件进程的 stderr 记入 LovelyCarve 日志（target `plugin`），同时写入程序目录下的 `logs/plugins/<插件 ID>.log`（8 MiB 轮转、保留一代）。SDK 的日志调用带 `ERROR` / `WARN` / `INFO` / `DEBUG` 前缀，加载器自身的诊断记为 `HOST`。
 
-## plugin.toml
+## plugin.json
 
-```toml
-id = "org.example.demo"
-name = "示例插件"
-version = "1.2.0"
-description = "示例系统的用户与登录记录"
-publisher = "Example Labs"
-license = "MIT"
-protocol = 2
-library = "demo"          # demo.dll / libdemo.so / libdemo.dylib
-memory = "1GiB"           # 插件进程内存上限，缺省 2GiB
-permissions = []          # file_materialize、network
+包描述不手写：插件在代码中声明自己（见 [Rust SDK](#rust-sdk)），插件构建（`just build-plugins`）运行 `lc-plugin-host --describe --library <库>`，把库报告的描述写成 `plugin.json` 并填上 `library`。发现、检视与插件市场只读这个文件。
 
-[[analyzer]]
-id = "base"
-name = "基本信息"
-scope = "system"          # system、evidence 或 files
-platforms = ["linux"]     # 仅 system：适用的系统族，缺省为全部
-trigger = "manual"        # manual（缺省）或 auto
-category = "baseinfo"     # 结果树分类，缺省 analysis
-provides = ["timezone"]   # 成功运行后发布的画像事实
-requires = []             # 自动运行等待的画像事实
-inputs = ["etc/passwd", "home/*/.bash_history"]
-
-[[analyzer.option]]
-id = "items"
-type = "multi"            # multi、choice、flag 或 text
-label = "子项"
-choices = [{ id = "users", label = "用户" }, { id = "groups", label = "用户组" }]
-default = []              # multi 为空 = 全部
-
-[[analyzer]]
-id = "mail"
-name = "邮件文件"
-scope = "files"
-extensions = ["eml", "msg"]
-mime_types = ["message/rfc822"]
-
-[[filesystem]]            # 文件系统解析（冻结的 fs.* 方法）
-id = "vendorfs"
-priority = 100
+```json
+{
+  "format": 3,
+  "id": "org.example.demo",
+  "name": "示例插件",
+  "version": "1.2.0",
+  "description": "示例系统的用户与登录记录",
+  "publisher": "Example Labs",
+  "license": "MIT",
+  "sdk": "0.4.0",
+  "requires": { "host": ">=1.7.0" },
+  "library": "demo",
+  "memory": "1GiB",
+  "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">…</svg>",
+  "analyzers": [
+    {
+      "id": "users",
+      "label": "用户列表",
+      "target": "os.linux",
+      "category": "baseinfo",
+      "emits": ["demo.user", "profile.fact"],
+      "provides": ["hostname"],
+      "inputs": ["etc/passwd", "home/*/.bash_history"],
+      "options": [
+        { "id": "items", "type": "multi", "label": "子项", "choices": [{ "id": "users", "label": "用户" }, { "id": "groups", "label": "用户组" }] }
+      ]
+    },
+    {
+      "id": "mail",
+      "label": "邮件文件",
+      "target": "file",
+      "emits": ["demo.mail"],
+      "extensions": ["eml", "msg"],
+      "mime_types": ["message/rfc822"]
+    }
+  ],
+  "filesystems": [{ "id": "vendorfs", "priority": 100 }],
+  "records": [{ "type": "demo.user", "label": "用户", "icon": "<svg …>", "fields": [{ "id": "name", "label": "用户名", "kind": "text", "key": true }] }],
+  "hash": "fnv1a64:3f0c…"
+}
 ```
 
 | 字段 | 说明 |
 | --- | --- |
+| `format` | 描述格式，必须为 `3` |
 | `id` | 1–128 个 ASCII 字母、数字、`.`、`-`、`_` |
-| `version` | 语义化版本（`1.2.0`、`2.0.0-rc.1`），用于比较已安装与待安装的版本 |
-| `description` / `publisher` / `license` | 可选：一行说明（最多 1024 个字符，`plugin.description` 键翻译）、发布者与许可证（SPDX 表达式，各最多 128 个字符） |
-| `protocol` | 必须为 `2` |
-| `library` | 包目录内的相对路径；没有库扩展名时按平台补前后缀 |
+| `name` | 中文名，1–256 个字符 |
+| `version` | 语义化版本（`1.2.0`、`2.0.0-rc.1`），取自插件 crate 的 `Cargo.toml`，用于比较已安装与待安装的版本 |
+| `description` / `publisher` / `license` | 可选：一行说明（最多 1024 个字符，`plugin.description` 键翻译）、发布者与许可证（SPDX 表达式，取自 crate 的 `license`；各最多 128 个字符） |
+| `sdk` | 构建库的 SDK 版本 |
+| `requires.host` | 可选：对 LovelyCarve 版本的语义化版本要求，不满足时不加载 |
+| `library` | 构建写入：包目录内的相对路径；没有库扩展名时按平台补前后缀 |
 | `memory` | `64MiB`–`64GiB`，缺省 `2GiB`，Windows 以 Job Object 强制 |
 | `permissions` | `file_materialize`：允许 `file.materialize`；`network`：向加载器声明联网意图（`LOVELYCARVE_NETWORK_PERMISSION`），不是操作系统防火墙 |
-| `analyzer.scope` | `system`：一个识别出的系统；`evidence`：检材的全部卷；`files`：用户选中的文件 |
-| `analyzer.platforms` | 仅 system 作用域，取值 `linux`、`windows`、`macos`、`esxi`、`mikrotik`、`openwrt`、`dingtalk`、`dji`（DJI 无人机系统） |
-| `analyzer.trigger` | `auto` 的分析器在检材上线或所需事实发布时自动建任务；files 作用域只能手动 |
-| `analyzer.inputs` | system / evidence 作用域的输入路径模式（最多 64 个），宿主在运行前解析成输入文件；evidence 作用域的模式在每个卷下匹配 |
-| `analyzer.extensions` / `mime_types` | 仅 files 作用域：接受的扩展名（小写、无点）与 MIME |
-| `analyzer.internal` | 默认任务列表中隐藏 |
-| `analyzer.single_instance` | 缺省 `true`：同一作业最多一个未结束的任务 |
-| `analyzer.option` | 运行前可选的选项；`multi` / `choice` 必须有 `choices`，`default` 类型须与 `type` 一致 |
+| `icon` | 插件图标（见[图标](#图标)） |
+| `analyzers[].target` | `os.<系统族>`：一个识别出的该族系统，系统族取值 `linux`、`windows`、`macos`、`ios`、`esxi`、`mikrotik`、`openwrt`、`dingtalk`、`dji`（DJI 无人机系统）；`os.*`：任一识别出的系统；`evidence`：检材的全部卷；`file`：用户选中的文件 |
+| `analyzers[].emits` | 分析器产出的记录类型，至少一种，都要在 `records` 中描述；发布画像事实的分析器另含 `profile.fact`。宿主只存这些类型 |
+| `analyzers[].category` | 结果树分类，缺省 `analysis` |
+| `analyzers[].trigger` | `auto` 的分析器在检材上线或所需事实发布时自动建任务；缺省 `manual`，`file` 目标只能手动 |
+| `analyzers[].provides` / `requires` | 成功运行后发布的画像事实 / 自动运行等待的画像事实（见[画像事实与自动任务](#画像事实与自动任务)） |
+| `analyzers[].inputs` | 系统与检材目标的输入路径模式（最多 64 个），宿主在运行前解析成输入文件；检材目标的模式在每个卷下匹配 |
+| `analyzers[].extensions` / `mime_types` | 仅 `file` 目标：接受的扩展名（小写、无点）与 MIME |
+| `analyzers[].internal` | 默认任务列表中隐藏 |
+| `analyzers[].single_instance` | 缺省 `true`：同一作业最多一个未结束的任务 |
+| `analyzers[].options` | 运行前可选的选项，`type` 为 `multi`、`choice`、`flag` 或 `text`；`multi` / `choice` 必须有 `choices`，`default` 类型须与 `type` 一致；`multi` 不选即全部 |
+| `filesystems` | 库解析的文件系统（冻结的 `fs.*` 方法）与优先级 |
+| `records` | 全部记录结构（见[记录结构](#记录结构)），含 SDK 内置的画像事实类型 `profile.fact` |
+| `hash` | 描述哈希：去掉 `library` 与 `hash` 后的 MessagePack 编码的 FNV-1a 64（`fnv1a64:` 前缀） |
 
-清单中的名称与标签是中文默认值；其他语言放在 `locales/` 中。
+一个插件最多 256 个分析器。描述中的名称与标签是中文默认值；其他语言放在 `locales/` 中。哈希覆盖 `library` 以外的全部内容，手工修改过的描述不能加载。
 
 ## 记录结构
 
@@ -139,15 +149,15 @@ priority = 100
 
 宿主为每种记录类型建一张类型化的表（时间戳另有排序列），按字段类型排序与检索；结构随结果一起保存，插件卸载后结果仍可读。
 
-### schema.json 与结构哈希
+### 展示角色
 
 记录结构可选 `properties` 指定纵向属性展示：`value` 是主值字段 id，`label`（可选）是属性名字段 id，
 `secondary`（可选）是属性名下方的辅助字段 id；没有 `label` 时使用主值字段的标签。所有可见字段
-必须且只能分配一个角色，不能引用隐藏字段。省略 `properties` 时默认横向表格；旧结构的序列化与哈希不变。
+必须且只能分配一个角色，不能引用隐藏字段。省略 `properties` 时默认横向表格。
 Rust SDK 使用 `schema.properties(PropertyLayout::new("value").label("name").secondary("key"))`；
 单字段时区可以写成 `schema.properties(PropertyLayout::new("timezone"))`。
 
-记录结构还可以声明三种展示角色，省略时序列化与哈希不变：
+记录结构还可以声明三种展示角色：
 
 | 角色 | 字段要求 | 效果 |
 | --- | --- | --- |
@@ -160,8 +170,6 @@ Rust SDK 写作 `schema.messages(MessageLayout::new("content").time("time").send
 展示声明随结构保存到结果库，插件卸载后仍可用。已安装插件的新展示声明只在旧结果的可见字段 id 与类型
 完全兼容时用于阅读，不重写已有记录。用户可以切换阅读方式；切换不会改变排序、检索、分页或导出内容。
 
-库在 `plugin.hello` 中报告自己实现的分析器、文件系统和记录结构，以及结构哈希 `schema_hash`（`fnv1a64:` 前缀）和插件图标 `icon`。插件构建（`just build-plugins`）运行 `lc-plugin-host --describe --library <库>`，把这份信息写成包内的 `schema.json`：界面在首次运行前就能显示记录类型、列与图标，每次握手也用它核对库——库的分析器与清单不符、结构或图标与 `schema.json` 不一致、哈希不匹配时，启动失败并提示重新构建插件包。
-
 ## 图标
 
 每个插件都必须有图标：插件自己一个，注册的每种记录类型各一个（SDK 内置的画像事实类型除外，它不在结果树中出现）。图标是 SVG 文档，编译进插件库，不作为插件包里的单独文件：
@@ -172,7 +180,7 @@ Plugin::new("org.example.demo")
     .schema(RecordSchema::new("demo.user", "用户").icon(include_str!("../icons/user.svg")) /* … */)
 ```
 
-`#[derive(Record)]` 写作 `#[record(id = "demo.user", label = "用户", icon = "icons/user.svg")]`，路径相对 crate 的 `Cargo.toml`，宏用 `include_str!` 把文件编进库。库在 `plugin.hello` 中报告插件图标（`icon`）与每个记录结构的图标，构建把它们写进 `schema.json`；记录类型的图标随结构保存到结果库，插件卸载后结果仍带图标。缺少插件图标或任一记录类型图标时，SDK 拒绝报告插件（`--describe` 与握手都失败），宿主也拒绝加载这样的 `schema.json`。
+`#[derive(Record)]` 写作 `#[record(id = "demo.user", label = "用户", icon = "icons/user.svg")]`，路径相对 crate 的 `Cargo.toml`，宏用 `include_str!` 把文件编进库。库在 `plugin.hello` 的描述中报告插件图标（`icon`）与每个记录结构的图标，构建把它们写进 `plugin.json`；记录类型的图标随结构保存到结果库，插件卸载后结果仍带图标。缺少插件图标或任一记录类型图标时，SDK 拒绝报告插件（`--describe` 与握手都失败），宿主也拒绝加载这样的 `plugin.json`。
 
 LovelyCarve 把图标当作图片显示（`data:` URL 的 `<img>`），从不把 SVG 插入页面：其中的脚本不会运行，外部引用不会加载。SDK 与宿主用同一组规则校验：
 
@@ -192,7 +200,7 @@ LovelyCarve 把图标当作图片显示（`data:` URL 的 `<img>`），从不把
 | `plugin.name` | 插件名 |
 | `plugin.description` | 插件说明 |
 | `analyzer.<分析器>` | 分析器名 |
-| `category.<分类>` | 分类名（清单没有分类名字段，中文名也放在 `zh-CN.toml`） |
+| `category.<分类>` | 分类名（描述没有分类名字段，中文名也放在 `zh-CN.toml`） |
 | `option.<分析器>.<选项>`、`option.<分析器>.<选项>.<选项值>` | 选项及其取值 |
 | `record.<记录类型>`、`field.<记录类型>.<字段>` | 记录类型与列 |
 | `choice.<记录类型>.<字段>.<取值>` | 枚举字段的取值 |
@@ -203,6 +211,7 @@ LovelyCarve 把图标当作图片显示（`data:` URL 的 `<img>`），从不把
 
 库导出 `lovelycarve_plugin_v1`。宿主传入自己的函数表（`call`、`free_buffer`、`log` 与不透明上下文），得到插件函数表（`describe`、`call`、`cancel`、`free_buffer`、`destroy` 与不透明实例）。每张表以 ABI 版本和结构体大小开头，版本不支持时握手失败。`plugins/sdk/include/lovelycarve_plugin.h` 为 C / C++ 声明布局，`plugins/sdk/src/abi.rs` 是参考定义。
 
+- `describe(instance, out)` 填 `plugin.hello` 的载荷：协议版本与包描述（`{protocol, descriptor}`，`descriptor` 即 `plugin.json` 的结构，`library` 为空）。
 - 插件调用 `call(instance, call_id, method, params, out)` 在调用线程上执行一个宿主 → 插件方法，`out` 填 MessagePack 结果（`LC_STATUS_OK`）或 `{code, message}` 错误（`LC_STATUS_ERROR`）；`call_id` 供 `cancel` 使用。
 - 宿主调用 `call(context, method, params, out)` 以同样方式服务一个插件 → 宿主方法。
 - 回复缓冲由被调方填充、调用方通过被调方的 `free_buffer` 释放，两侧可用不同分配器。
@@ -217,21 +226,21 @@ C / C++ 插件按本文手写载荷：载荷是以字段名为键的 MessagePack
 LovelyCarve 以 `lc-plugin-host --library <库>` 启动加载器（在程序目录查找；开发构建另查 `plugins/target/{debug,release}`；`LOVELYCARVE_PLUGIN_HOST` 可覆盖位置）。加载器把宿主请求转成工作线程上的插件调用，把插件的宿主调用转成发回 LovelyCarve 的请求：
 
 - stdin 是协议输入、stdout 是协议输出、stderr 是日志；
-- 每帧是 4 字节大端长度加 MessagePack，帧版本字段为 `2`，单帧上限 8 MiB；
+- 每帧是 4 字节大端长度加 MessagePack，帧版本字段为 `3`，单帧上限 8 MiB；
 - 宿主请求 ID 为偶数，加载器请求 ID 为奇数；二进制数据使用 MessagePack bin，不用 Base64；
 - 读写循环在等待回复期间保持运行，插件处理宿主请求时可以继续调用宿主；
 - 宿主最多 256 个待回复的出站请求，同时处理最多 16 个插件 → 宿主请求。版本、ID 奇偶、重复 ID、超大帧或意外消息会关闭连接并让待回复调用失败。超过帧上限的回复返回 `RESOURCE_LIMIT`。
 
-加载器的第一条消息是奇数 ID 的 `plugin.hello`（库的 `describe` 输出：协议版本、插件 ID、SDK 版本、分析器、文件系统、记录结构与结构哈希）。宿主核对清单与 `schema.json` 后回复 `{protocol: 2, host, version}`；协议不符、ID 不符、分析器或文件系统缺失、结构不一致都会结束启动。握手必须在 5 秒内完成。
+加载器的第一条消息是奇数 ID 的 `plugin.hello`（库的 `describe` 输出：协议版本与包描述）。宿主按 `plugin.json` 的规则校验这份描述，核对插件 ID 与描述哈希后回复 `{protocol: 3, host, version}`；协议不符、ID 不符、描述无效或哈希与 `plugin.json` 不符（库与描述不是同一次构建）都会结束启动，并提示重新构建插件包。握手必须在 5 秒内完成。
 
 ## 分析运行
 
-每个任务启动一个专属插件实例（独立的 `lc-plugin-host` 进程，带清单的内存上限）；同一插件的多个任务并行运行，停止一个任务只结束它自己的进程。宿主先准备运行，再发送 `run.start`：
+每个任务运行一个分析器：启动一个专属插件实例（独立的 `lc-plugin-host` 进程，带描述的内存上限）；同一插件的多个任务并行运行，停止一个任务只结束它自己的进程。宿主先准备运行，再发送 `run.start`：
 
-1. **目标与视图**：system 作用域打开所选系统的系统视图，evidence 作用域打开检材视图，files 作用域没有视图，输入就是选中的文件。
-2. **输入**：system / evidence 作用域按清单 `inputs` 在视图中查找文件（evidence 作用域的模式加上 `*/` 前缀，在每个卷下匹配），按路径排序，最多 100,000 个；打不开的输入记为告警。
-3. **选项与画像事实**：用户选项按清单校验，缺省值补齐；画像事实取整个检材与该目标已发布的事实。
-4. **暂存运行**：在 `records.db` 中写入一条暂存运行，记录插件版本、目标、选项、事实、输入清单、结构哈希，以及任务实例加载的库文件的 SHA-256（实例启动、库文件被占用后计算；版本号与结构哈希由插件自报，同版本号的不同构建靠它区分）。
+1. **目标与视图**：系统目标打开所选系统的系统视图，检材目标打开检材视图，文件目标没有视图，输入就是选中的文件。
+2. **输入**：系统与检材目标按描述的 `inputs` 在视图中查找文件（检材目标的模式加上 `*/` 前缀，在每个卷下匹配），按路径排序，最多 100,000 个；打不开的输入记为告警。
+3. **选项与画像事实**：用户选项按描述校验，缺省值补齐；画像事实取整个检材与该目标已发布的事实。
+4. **暂存运行**：在 `records.db` 中写入一条暂存运行，记录插件版本、目标、选项、事实、输入清单、描述哈希，以及任务实例加载的库文件的 SHA-256（实例启动、库文件被占用后计算；版本号与描述哈希由插件自报，同版本号的不同构建靠它区分），并登记分析器声明产出的每种记录类型（条数从 0 开始，没有产出的类型也能读到这次运行）。
 
 ```text
 run.start  → { run_id, analyzer, target, inputs: [FileInfo], options, profile, locale }
@@ -249,7 +258,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 | 方法 | 载荷 | 说明 |
 | --- | --- | --- |
-| `run.emit` | `{ run_id, records: [{ type, values, title?, severity?, sources? }] }` → `{ accepted }` | 一批最多 4096 条记录；`values` 按结构字段顺序；宿主写入后才回复，批次即背压 |
+| `run.emit` | `{ run_id, records: [{ type, values, title?, severity?, sources? }] }` → `{ accepted }` | 一批最多 4096 条记录；`values` 按结构字段顺序；只接受分析器 `emits` 声明的类型（SDK 先以 `UNDECLARED_RECORD_TYPE` 拒绝，宿主也只为声明的类型建表）；宿主写入后才回复，批次即背压 |
 | `run.warn` | `{ run_id, code, message, file_id? }` | 运行无法完成的部分，随结果保存，不使运行失败；每次运行最多保存 10,000 条 |
 | `run.progress` | `{ run_id, current, total?, message? }` | 任务进度 |
 | `file.read` / `file.readv` | `{ file_id, offset, length }` / `{ file_id, ranges }` | 单次读取最多 4 MiB；`readv` 最多 64 段、合计 8 MiB 减 4 KiB；读到文件末尾截断 |
@@ -260,7 +269,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 记录的 `sources` 是来源：`{ root, path, node_id?, offset?, length?, note? }`，`root` 是卷键、`path` 是卷内路径，`note` 说明记录在来源中的位置（如“第 12 行”）。每条记录最多 16 个来源。从视图或输入打开的文件，SDK 自动填写卷键、卷内路径与节点 ID；界面据此定位源文件。
 
-插件读取检材遇到坏扇区时，宿主按检材的容错规则以零填充并记录坏区，这些位置随运行保存（运行审计中的“读不出的源字节”）；完全读不出的位置返回错误。
+运行审计记下运行实际打开的文件：解析出的输入与经视图打开的文件，按首次打开的顺序列出前 10,000 个，计数包括全部。插件读取检材遇到坏扇区时，宿主按检材的容错规则以零填充并记录坏区，这些位置随运行保存（运行审计中的“读不出的源字节”）；完全读不出的位置返回错误。
 
 ### 视图
 
@@ -277,22 +286,32 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 ## 结果发布
 
-运行成功后，宿主在一个事务中把暂存运行发布为该**作业**的当前结果。作业是（分析器、检材、目标），目标是系统 ID、文件节点或整个检材：
+运行成功后，宿主在一个事务中把暂存运行发布为该**作业**的当前结果。作业是（插件、分析器、检材、目标），目标是系统 ID、文件节点或整个检材：
 
-- 同一作业的上一次已发布运行变为“已替换”：保留审计行，删除记录及其时间线投影；
+- 同一作业的上一次已发布运行变为“已替换”：保留审计行，删除记录及其时间线投影；每个分析器是自己的作业，重跑一个分析器不影响同一目标上其他分析器的结果；
 - 带时区偏移、声明了时间线角色的时间戳投影到案件时间线；
-- 写入运行摘要、记录数、告警数与读不出的源字节；
+- 写入运行摘要、各记录类型的条数、告警数、读不出的源字节与实际打开的文件；
 - 失败、取消或超时时丢弃暂存运行；暂存运行带应用实例的所有者标记，异常退出遗留的暂存运行在该检材下一次开始运行时清理。
 
-删除任务会删除它发布的运行及其时间线投影。结果树按检材 → 分类 → 分析器运行 → 记录类型组织，分页查询固定在结果树节点给出的运行上，翻页或导出期间不会混入新发布的结果。
+删除任务会删除它发布的运行及其时间线投影。桌面结果树按检材 → 目标 → 分类 → 记录类型组织：目标是识别出的系统、分析的文件或整个检材，分类取分析器的 `category`，每个记录类型节点对应发布它的运行，分页查询固定在这个运行上，翻页或导出期间不会混入新发布的结果。没有记录的类型只在运行留有告警时列出。
 
-### 画像事实与自动任务
+### 读取结果
 
-画像事实（`timezone`、`hostname`、`users` 等）是记录类型 `profile.fact` 的记录，按目标保存；Rust SDK 的 `run.provide(key, value)` 写入它们。分析器在清单 `provides` 中声明会发布的事实，在 `requires` 中声明自动运行前需要的事实：
+已发布的运行不再改变，读取只需要检材的 `records.db`，不需要案件锁或检材本身；CLI 的 `results` 命令因此能在桌面或案件后端占用案件时读取（见 [CLI](CLI.md)）。读取契约（`core/analysis/results/result_read.rs`）：
 
-- 检材上线时，为每个自动触发、无需事实的分析器建任务：evidence 作用域一个，system 作用域在每个适用的识别系统上各一个；
+- **寻址**：按记录类型读取一份检材的当前结果，可再按目标（`target.id`，整个检材为空串）、分析器（`插件/分析器` 或分析器 ID）缩小，或固定若干运行。
+- **合并**：多个运行产出同一类型（每个目标一个，或多个分析器都产出它）时读作一张表：列取最新运行的结构，旧结构的字段按 id 与类型对应，对不上的字段读作空值。
+- **分页**：键集游标，每页 1–500 条，超出范围报 `invalidInput`，不截断。游标带着首页解析出的运行与查询条件的摘要：所固定的运行被替换时以 `sourceChanged` 失败并指出现在的运行，换了查询条件的游标报 `invalidInput`。
+- **页头**：列出参与读取的运行，各带分析器、插件版本、目标、条数、告警数、读不出的源字节与是否过期（上游结果已被替换；在分析器读取其他分析器的结果之前恒为假）。
+- **未产出**：声明了该类型、但没有记录的运行读作零条并带上这次运行；没有已发布的运行声明该类型时为未产出，CLI 报 `notFound` 并列出能产出它的分析器及其最近的任务。
+
+## 画像事实与自动任务
+
+画像事实（`timezone`、`hostname`、`users` 等）是记录类型 `profile.fact` 的记录，按目标保存；Rust SDK 的 `run.provide(key, value)` 写入它们。分析器用 `provides` 声明会发布的事实（同时产出 `profile.fact`），用 `requires` 声明自动运行前需要的事实：
+
+- 检材上线时，为每个自动触发、无需事实的分析器建任务：检材目标一个，系统目标在每个适用的识别系统上各一个；
 - 任务成功后，等待它所发布事实的自动分析器在同一系统（或整个检材）上建任务；所需事实都要有成功的发布者；同一作业已有过任务时不再自动创建，自动链因此不会循环；
-- 失败或取消不创建后续任务；files 作用域只由用户发起。
+- 失败或取消不创建后续任务；文件目标只由用户发起。
 
 运行开始时，`run.start` 的 `profile` 带上整个检材与该目标已发布的事实，同名时目标自身的事实优先。
 
@@ -302,17 +321,18 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 - **状态**：`created → queued → running → success | failed | cancel`，`offline` 为可恢复的中间态。任务不能暂停：取消即结束执行，重新分析从头开始。旧案件里处于 `pause` 的任务行可以开始（从头再跑）或取消。
 - **作业唯一**：同一作业最多一个未结束的任务；`sched_task_create` 命中时返回已有任务（`created: false`）。整个检材的作业另有台账的部分唯一索引兜底。
+- **批次**：`sched_task_batch_create` 为一个插件在一个目标上的分析器各建一个任务（不列出分析器时取适用于该目标、非内部的全部分析器；文件目标另按文件名筛选），参数带同一个批次号 `batch`。每个选项只交给声明了它的分析器，没有分析器声明的选项报错；全部校验通过才开始建任务。批次只用于分组：调度、发布与重跑仍按单个任务，一个分析器失败不影响其他分析器；已有未结束任务的作业沿用那个任务（和它原来的批次）。
 - **并发**：派发循环按创建顺序领取 `created` 任务，排队与运行中的任务总数不超过 `LOVELYCARVE_TASK_MAX_RUNNING`（缺省 4，最多 32）。
 - **取消与重启**：取消运行中的任务会撤销其令牌并结束它的插件进程，同插件的其他任务继续；被替代的执行迟到的结果被丢弃。终态任务重启时创建新任务（`info.parentTid` 指向原任务），离线任务重新排队。只有终态任务可以删除。
 - **看门狗**：运行中的任务在更新超时（`LOVELYCARVE_TASK_UPDATE_TIMEOUT`，缺省 900 秒）内没有进度时判为失败（通知 `taskTimeout`）；插件进程消失超过离线超时（`LOVELYCARVE_TASK_OFFLINE_TIMEOUT`，缺省 60 秒）时判为离线（通知 `taskOffline`），自动任务重新排队、手动任务判失败。打开案件时，上次会话遗留的 `queued` / `running` 任务按同样规则处理。
 - **收尾动作**：检材的全部任务结束后去抖 5 秒，发出 `allTasksFinished` 通知并执行 `task_followup.actions` 中的动作。
-- **任务中心**：插件任务与内置任务一起由 `task_list` 列出（插件任务的 id 为 `plugin:<任务 id>`，条目带完整任务行），变更走 `task-entry` 事件：`{ kind: "changed", entry }`、`{ kind: "removed", id }` 或 `{ kind: "notice", notice }`；`task_cancel` 也接受 `plugin:<任务 id>`。
+- **任务中心**：插件任务与内置任务一起由 `task_list` 列出（插件任务的 id 为 `plugin:<任务 id>`，条目带完整任务行），同一批次的任务折叠为一行，显示已结束数与总数；变更走 `task-entry` 事件：`{ kind: "changed", entry }`、`{ kind: "removed", id }` 或 `{ kind: "notice", notice }`；`task_cancel` 也接受 `plugin:<任务 id>`。
 
-任务行的 `params` 是作业目标与选项（`nodeId` / `fileName`、`systemId` / `targetLabel`、`options`），`result` 是摘要、记录数、时间点数、告警数、读不出的源字节数与运行 ID。
+任务行的 `params` 是作业目标与选项（`nodeId` / `fileName`、`systemId` / `targetLabel`、`options`、`batch`），`result` 是摘要、记录数、时间点数、告警数、读不出的源字节数与运行 ID。
 
 ## 文件系统插件
 
-声明 `[[filesystem]]` 的插件包为浏览提供一个共享实例（与任务实例分开），沿用冻结的方法：
+声明文件系统的插件包为浏览提供一个共享实例（与任务实例分开），沿用冻结的方法：
 
 - `fs.probe`：识别逻辑源，返回文件系统、置信度与可选标签；置信度 0 表示不匹配。
 - `fs.open`：创建会话并返回不透明根节点；`fs.children`、`fs.children_page`（每页 1000 项，单目录上限 1,000,000 项）、`fs.stat`、`fs.read_range`（大范围按 4 MiB 分块）、`fs.close`。
@@ -322,16 +342,16 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 ## 进程边界与资源限制
 
-`lc-plugin-host` 以清空的环境变量启动（只保留定位系统库与临时目录所需的少数变量），Windows 上不带控制台窗口，并加入 Job Object：关闭即终止、单进程、清单声明的内存上限。所有平台都有 kill-on-drop、RPC / 帧 / 并发上限、超时、句柄归属与读取范围检查。非 Windows 构建尚无原生的进程树或内存沙箱，不受信任的插件应部署在操作系统沙箱中。
+`lc-plugin-host` 以清空的环境变量启动（只保留定位系统库与临时目录所需的少数变量），Windows 上不带控制台窗口，并加入 Job Object：关闭即终止、单进程、描述声明的内存上限。所有平台都有 kill-on-drop、RPC / 帧 / 并发上限、超时、句柄归属与读取范围检查。非 Windows 构建尚无原生的进程树或内存沙箱，不受信任的插件应部署在操作系统沙箱中。
 
 句柄（文件、视图、租约、查找游标）属于发起的运行；运行结束、任务取消、插件重启或检材卸载时全部失效。
 
 ## Rust SDK
 
-`plugins/sdk`（crate `lovelycarve-plugin`）实现 ABI 与协议，`plugins/sdk-derive` 提供 `#[derive(Record)]`：
+`plugins/sdk`（crate `lovelycarve-plugin`，0.4）实现 ABI 与协议，`plugins/sdk-derive` 提供 `#[derive(Record)]`：
 
 ```rust
-use lovelycarve_plugin::{export_plugin, Plugin, Record, Result, Run, Timestamp};
+use lovelycarve_plugin::{export_plugin, Analyzer, Plugin, Record, Result, Run, Timestamp};
 
 #[derive(Record)]
 #[record(id = "demo.user", label = "用户", title = "{name}", icon = "icons/user.svg")]
@@ -344,7 +364,7 @@ struct User {
     last_login: Option<Timestamp>,
 }
 
-fn base(run: &Run) -> Result<()> {
+fn users(run: &Run) -> Result<()> {
     let view = run.require_view()?;
     if let Some(passwd) = view.open("etc/passwd")? {
         for (index, line) in passwd.read_lines(1 << 20)?.iter().enumerate() {
@@ -367,23 +387,34 @@ fn base(run: &Run) -> Result<()> {
 
 fn plugin() -> Plugin {
     Plugin::new("org.example.demo")
+        .name("示例插件")
+        .description("示例系统的用户与登录记录")
+        .publisher("Example Labs")
         .icon(include_str!("../icons/plugin.svg"))
-        .record::<User>()
-        .analyzer("base", base)
+        .analyzer(
+            Analyzer::new("users", users)
+                .label("用户列表")
+                .target("os.linux")
+                .category("baseinfo")
+                .emits::<User>()
+                .provides(["hostname"]),
+        )
 }
 
 export_plugin!(plugin);
 ```
 
-- `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`Plugin::icon` 设置插件图标（必填）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。只在运行时才知道列的解析器使用 `DynamicRecord` 与 `Plugin::schema`。
+- `Plugin`：`new(id)`、`name`、`description`、`publisher`、`memory`、`permission`、`requires_host`、`icon`（必填）、`analyzer`、`filesystem`；`record` / `schema` 注册没有分析器用 `emits` 带出的类型（运行时才知道列的结构用 `DynamicRecord` 与 `Plugin::schema`）。版本与许可证由 `export_plugin!` 从插件 crate 的 `Cargo.toml` 读取。
+- `Analyzer::new(id, code)`：`label`、`target`（必填）、`category`、`automatic`、`emits::<R>()`（声明产出的类型并注册结构）/ `emits_type`（已注册在插件上的结构）、`provides` / `requires`、`inputs`、`extensions` / `mime_types`、`internal`、`multiple_instances`、`option(AnalyzerOption::multi|choice|flag|text(id, label).with_choice(id, label).default_value(…))`。每个分析器至少产出一种声明的类型；`Run` 只接受声明过的类型。
+- `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。
 - `Run`：`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
 - `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。
 - `Timestamp`：`from_unix`、`from_unix_millis`、`from_unix_nanos`、`with_offset`、`local`（时区未知的本地时间）、`parse`。
 - 文件系统：实现 `FileSystemParser` 与 `Volume`，以 `Plugin::filesystem` 注册。
-- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`），并按结构校验每条记录。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
+- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`）：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
-插件 crate 是 `cdylib`，`[lib] name` 与清单的 `library` 一致。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
+插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
 
 ## 插件市场
 
@@ -421,19 +452,19 @@ export_plugin!(plugin);
 读取规则是严格的：`format` 必须为 `1`，任何未知成员或违反下列规则的值都使整份索引被拒绝，错误指出出问题的成员（如 `packages[3].versions[0].packages[1].sha256`）。
 
 - `title` 与各插件的 `name` 是 1–256 个字符的一行文本；`description` 最多 1024 个字符，`publisher` / `license` 最多 128 个字符；`locales` 只能有 `plugin.name` 和 `plugin.description`。
-- 插件 `id` 遵循清单规则且在索引中唯一；每个插件 1–256 个版本，`version` 是语义化版本且不重复，`published` 是 RFC 3339 时间。
+- 插件 `id` 遵循包描述的规则且在索引中唯一；每个插件 1–256 个版本，`version` 是语义化版本且不重复，`published` 是 RFC 3339 时间。
 - 每个版本 1–16 个平台的插件包，`platform` 形如 `<系统>-<架构>`（Rust 的命名：`windows-x86_64`、`linux-aarch64`、`macos-aarch64`）且不重复；`size` 为 1 字节到 2 GiB；`sha256` 为 64 位小写十六进制。
 - `url` 是相对索引所在目录、只用 `/` 分隔且不离开该目录的路径，或绝对 `https://` URL（不带凭据与片段）。
 
-清单把每个插件与已安装版本比较：安装取当前平台可安装的最高正式版，没有正式版时取最高预发布版；状态为未安装、已安装、可更新、已安装更新版本、内置（不能替换）或当前平台不可用。安装一个版本时，宿主把插件包下载到用户数据目录的 `plugin-market/downloads/<SHA-256>.lcpkg`，大小或 SHA-256 与索引不符时丢弃；然后按[安装与卸载](#安装与卸载)检视它，插件包的 ID 与版本必须与索引列出的一致。用户在检视结果上确认后才安装，安装或放弃后删除下载；中断留下的下载满一天后于下次启动时删除。索引的名称、说明与权限是发布者的声明，实际安装的内容以插件包自己的清单为准。
+清单把每个插件与已安装版本比较：安装取当前平台可安装的最高正式版，没有正式版时取最高预发布版；状态为未安装、已安装、可更新、已安装更新版本、内置（不能替换）或当前平台不可用。安装一个版本时，宿主把插件包下载到用户数据目录的 `plugin-market/downloads/<SHA-256>.lcpkg`，大小或 SHA-256 与索引不符时丢弃；然后按[安装与卸载](#安装与卸载)检视它，插件包的 ID 与版本必须与索引列出的一致。用户在检视结果上确认后才安装，安装或放弃后删除下载；中断留下的下载满一天后于下次启动时删除。索引的名称、说明与权限是发布者的声明，实际安装的内容以插件包自己的 `plugin.json` 为准。
 
-`plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index.json`：每个插件包按安装时的规则读取清单与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
+`plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index.json`：每个插件包按安装时的规则读取 `plugin.json` 与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
 
 ## 应用接口
 
 | 命令 | CLI | 用途 |
 | --- | --- | --- |
-| `plugin_list` | `plugin ls` | 插件包、说明、发布者、许可证、分析器、记录类型、语言包、加载失败的包与安装目录 |
+| `plugin_list` | `plugin ls` | 插件包、说明、发布者、许可证、分析器（目标与产出的记录类型）、记录类型、语言包、加载失败的包与安装目录 |
 | `plugin_inspect` | `plugin inspect` | 检视 `.lcpkg`：标识、声明、摘要与已安装版本的关系，不安装 |
 | `plugin_install` / `plugin_uninstall` | `plugin install` / `plugin rm` | 安装检视过的 `.lcpkg`（带它的 SHA-256；CLI 内部先检视）、卸载已安装的插件包 |
 | `plugin_readme` | `plugin readme` | 插件包的 `README.md` |
@@ -441,19 +472,20 @@ export_plugin!(plugin);
 | `plugin_market_download` / `plugin_market_release` | `plugin market install` | 从官方索引下载并校验、检视一个版本；安装后或放弃时删除下载 |
 | `plugin_market_index` | `plugin market index` | 为目录中的 `.lcpkg` 生成 `index.json` |
 | `plugin_restart` | `rpc plugin_restart` | 重启文件系统插件的共享实例 |
-| `sched_task_functions`、`sched_systems_list` | `analyze ls` | 可调度的分析器（作用域、平台、选项与画像事实），以及检材上识别出的系统及其挂载 |
-| `sched_task_create` | `analyze run` | 创建插件任务 |
+| `sched_task_functions`、`sched_systems_list` | `analyze ls` | 可调度的分析器（目标、产出的记录类型、选项与画像事实），以及检材上识别出的系统及其挂载 |
+| `sched_task_create` / `sched_task_batch_create` | `analyze run` | 创建一个插件任务 / 为一个插件在一个目标上的分析器建一批任务 |
 | `sched_task_restart` / `sched_task_remove` | `tasks restart` / `tasks rm` | 重新运行、删除插件任务及其结果 |
 | `task_list` / `task_status` / `task_cancel` | `tasks ls` / `show` / `cancel` | 任务中心：插件任务与内置任务的统一列表 |
-| `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get` | `results ls`、`results rows`、`results facets`、`results show`、`results run` | 结果树、按列排序、检索与按值筛选的分页记录、一列的去重值、记录详情、运行审计 |
+| `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get` | `results ls`、`results rows` / `results export`、`results facets`、`results show`、`results run` | 结果树、按列排序、检索与按值筛选的分页记录、一列的去重值、记录详情、运行审计 |
 
-没有专门命令的调度接口（如 `sched_task_start`）经 `lovelycarve-cli rpc <命令名>` 调用。
+CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进程直接按[读取契约](#读取结果)读 `case.db` 与 `records.db`；`results schema` 列出一种记录类型的字段与类型。没有专门命令的调度接口（如 `sched_task_start`）经 `lovelycarve-cli rpc <命令名>` 调用。
 
-前端经 `src/lib/ipc/plugins.ts`、`pluginMarket.ts`、`tasks.ts`、`taskRuntime.ts`、`analysisResults.ts` 调用。界面：「设置 → 插件」检视后安装、卸载并查看插件包与说明文档；「设置 → 插件市场」浏览官方索引并安装插件；任务中心的「快速分析」按所选系统列出系统级与检材级分析器；文件列表右键「插件分析任务…」运行文件级分析器（有选项时先填写）；「分析结果」按分析器运行列出记录类型，表格列与排序来自记录结构，运行信息显示审计。
+前端经 `src/lib/ipc/plugins.ts`、`pluginMarket.ts`、`tasks.ts`、`taskRuntime.ts`、`analysisResults.ts` 调用。界面：「设置 → 插件」检视后安装、卸载并查看插件包与说明文档；「设置 → 插件市场」浏览官方索引并安装插件；任务中心的「快速分析」按所选系统列出系统级与检材级分析器，为每个插件在每个目标上建一批任务；文件列表右键「插件分析任务…」运行文件级分析器（有选项时先填写）；「分析结果」按检材、目标与分类列出记录类型，表格列与排序来自记录结构，运行信息显示审计。
 
 ## 旧版本数据
 
-- LPP v1 插件包（`protocol_min` / `[[capabilities]]` / `[task]` / `[library]` 表）不再加载，需用 SDK 0.3 重新构建。
+- SDK 0.3 及更早构建的插件包（`plugin.toml` 与 `schema.json`，LPP v1 / v2）不再加载，需用 SDK 0.4 重新构建。
+- 这些插件写进 `records.db` 的运行照常读取：结果树按它们的目标与分类列出，`results` 命令按记录类型读取。它们的作业与新版分析器不同，重新分析不会替换它们；删除旧任务即删除它的结果。
 - 旧案件中 v1 插件写进检材 `analysis.db` 的结果在结果树中以“旧版”标记只读展示：没有字段类型、排序只按文本、来源取自旧的 `source.*` 属性，也没有运行审计。新运行一律写入 `records.db`，旧结果不迁移、不改写。
 - 旧任务行中的平台与子项参数在读取时忽略；旧结果的 `artifactCount` 读作记录数。
 
@@ -461,11 +493,11 @@ export_plugin!(plugin);
 
 `plugins/` 是独立的 Cargo 工作区（Git 子模块）：`sdk`、`sdk-derive`、`host`（`lc-plugin-host`）与 `linuxinfo`（随安装包附带的 Linux 系统分析，见 [LINUXINFO.md](LINUXINFO.md)）。
 
-- `just build-plugins [--release]`：构建工作区，把各插件库复制到其 `plugin.toml` 旁，并写出 `schema.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
+- `just build-plugins [--release]`：构建工作区，把各插件库（`[lib]` 为 `cdylib` 的成员）复制到其 crate 目录，并写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
 - `just pack-plugins`：为每个工作区插件生成可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出到 `dist-pack/`。
 - `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index.json`（见[插件市场](#插件市场)）。
 - `just test-plugins`、`just clippy-plugins`：测试与检查工作区。
-- `just run-example probe_plugin <镜像路径> <插件 ID> <分析器> <输出 JSON> [--system <系统 ID> | --file <卷键> <路径>]`：在临时案件中走完整的任务流程（加载器、视图、输入、`records.db`），输出已发布的记录与运行审计。
+- `just run-example probe_plugin <镜像路径> <插件 ID> <分析器>[,<分析器>…]|'*' <输出 JSON> [--system <系统 ID> | --file <卷键> <路径>]`：在一个临时案件中为每个分析器走完整的任务流程（加载器、视图、输入、`records.db`），`*` 为插件的全部分析器；输出已发布的记录与每个运行的审计。
 - `just run-example probe_evidence_path <镜像路径> <卷键> <路径>...`：以插件看到的检材视图读取路径。
 
 可选的真实镜像测试：设置 `LOVELYCARVE_TEST_LINUX_IMAGE` 指向本地 Linux 镜像并运行 `just build-plugins` 后，执行 `just test linuxinfo_analyzes_every_linux_system_of_a_real_image -- --ignored --nocapture`；设置 `LOVELYCARVE_TEST_LCPKG` 指向 `just pack-plugins` 生成的插件包后，执行 `just test built_package_installs_and_starts` 检查它能否安装与启动。私有检材与生成的结果不进入版本库。

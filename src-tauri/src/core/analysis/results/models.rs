@@ -5,15 +5,16 @@
 pub use lovelycarve_plugin::schema::{MessageLayout, PropertyLayout};
 use serde::{Deserialize, Serialize};
 
-/// A node of the result tree: evidence → category → analyzer run → record
-/// type. Labels are the defaults the plugin declared; the UI translates
-/// them with the package's locale catalog.
+/// A node of the result tree: evidence → target → category → record type,
+/// each record type carrying the run that published it. Labels are the
+/// defaults the plugin declared; the UI translates them with the package's
+/// locale catalog.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisTreeNode {
     /// Stable id, composed level by level.
     pub node_id: String,
-    /// `evidence`, `class`, `function` or `result`.
+    /// `evidence`, `target`, `class` or `result`.
     pub kind: &'static str,
     pub label: String,
     pub image_id: String,
@@ -21,6 +22,9 @@ pub struct AnalysisTreeNode {
     pub type_name: String,
     pub plugin_id: String,
     pub analyzer: String,
+    /// The analyzer's default name (result nodes; the UI groups a run's
+    /// record types under it).
+    pub analyzer_name: String,
     /// `<plugin id>/<analyzer>`.
     pub function: String,
     /// The analyzed file of a file run.
@@ -30,12 +34,13 @@ pub struct AnalysisTreeNode {
     pub target_label: String,
     /// The record type of a result node.
     pub artifact_type: String,
-    /// The published run the node belongs to (function and result nodes).
+    /// The published run of a result node.
     pub run_id: String,
+    /// When the run of a result node was published.
     pub completed_at: String,
-    /// Result: records; class / function: children.
+    /// Result: records; evidence / target / class: children.
     pub child_count: u64,
-    /// Warnings the run kept (function nodes).
+    /// Warnings the run of a result node kept.
     pub warning_count: u64,
     /// A result of an earlier LovelyCarve version (`analysis.db`), shown
     /// read-only without schema or provenance.

@@ -1,9 +1,9 @@
-//! Plugin runtime (LPP v2).
+//! Plugin runtime.
 //!
-//! A plugin is a package directory: `plugin.toml`, a native library that
-//! exports the C ABI of `lovelycarve_plugin::abi`, the `schema.json` its
-//! build exports and translations in `locales/`. The library runs inside
-//! `lc-plugin-host`, which LovelyCarve drives with LPP v2 frames
+//! A plugin is a package directory: the descriptor `plugin.json` its build
+//! exports from the library, a native library that exports the C ABI of
+//! `lovelycarve_plugin::abi`, and translations in `locales/`. The library
+//! runs inside `lc-plugin-host`, which LovelyCarve drives with frames
 //! (length-prefixed MessagePack) over the child's stdin and stdout; plugin
 //! stdout is protocol-only and stderr carries diagnostics.
 //!
@@ -49,7 +49,9 @@ pub use manifest::{
     OptionKind, OptionManifest, PluginManifest, PluginPermission, TaskTrigger, MAX_ATTRIBUTION,
     MAX_DESCRIPTION, SYSTEM_FAMILIES,
 };
-pub use package::{Locales, PluginDefinition, README_FILE};
+#[cfg(test)]
+pub(crate) use manifest::{test_descriptor, test_manifest};
+pub use package::{is_package_directory, Locales, PluginDefinition, README_FILE};
 pub use package_archive::{digest_file, FileDigest, PackageArchive, MAX_PACKAGE_BYTES};
 pub use package_inspect::{
     InspectedAnalyzer, InstallBlock, InstalledVersion, PackageChange, PackageInspection,

@@ -1,4 +1,4 @@
-//! A live plugin instance: an `lc-plugin-host` process speaking LPP v2 on
+//! A live plugin instance: an `lc-plugin-host` process speaking LPP on
 //! its stdio, or (tests) a plugin entry point served by the SDK bridge over
 //! in-memory pipes. Both go through the same client and frames.
 

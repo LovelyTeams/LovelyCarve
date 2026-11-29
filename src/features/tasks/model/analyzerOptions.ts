@@ -73,3 +73,27 @@ export function functionOptions(values: Readonly<Record<string, unknown>>, fn: S
   }
   return Object.keys(options).length ? options : null;
 }
+
+/** Analyzers of one plugin that run as one batch, and the options it carries. */
+export interface AnalyzerBatch {
+  functions: SchedFunction[];
+  options: Record<string, unknown> | null;
+}
+
+/** How `functions` (one plugin's, on one target) are submitted: one batch,
+ *  whose options the backend hands each analyzer as far as it declares them;
+ *  or, when two analyzers got different values for the same option id, one
+ *  batch per analyzer. */
+export function analyzerBatches(values: Readonly<Record<string, unknown>>, functions: readonly SchedFunction[]): AnalyzerBatch[] {
+  const each = functions.map(fn => ({ fn, options: functionOptions(values, fn) }));
+  const merged: Record<string, unknown> = {};
+  for (const { options } of each) {
+    for (const [id, value] of Object.entries(options ?? {})) {
+      if (Object.hasOwn(merged, id) && JSON.stringify(merged[id]) !== JSON.stringify(value)) {
+        return each.map(({ fn, options: own }) => ({ functions: [fn], options: own }));
+      }
+      merged[id] = value;
+    }
+  }
+  return functions.length ? [{ functions: [...functions], options: Object.keys(merged).length ? merged : null }] : [];
+}

@@ -79,6 +79,58 @@ const SECTION_OF: Record<SchedTaskStatus, TaskSectionKey> = {
 export const TASK_SECTION_LABEL: Record<TaskSectionKey, string> = { active: '进行中', attention: '需要处理', finished: '已结束' };
 const SECTION_ORDER: TaskSectionKey[] = ['active', 'attention', 'finished'];
 
+/** The status a batch shows: live work first, then what needs attention,
+ *  then how it ended. */
+export function batchStatus(statuses: readonly SchedTaskStatus[]): SchedTaskStatus {
+  const order: SchedTaskStatus[] = ['running', 'queued', 'created', 'pause', 'failed', 'offline', 'success', 'cancel'];
+  return order.find(status => statuses.includes(status)) ?? 'success';
+}
+
+/** Tasks that ended (succeeded, failed or were cancelled). */
+export function endedCount(statuses: readonly SchedTaskStatus[]): number {
+  return statuses.filter(status => status === 'success' || status === 'failed' || status === 'cancel').length;
+}
+
+/** One line of the task list: a task, or the tasks of one batch. */
+export type TaskListItem<T> =
+  | { id: string; status: SchedTaskStatus; createdAtMs: number; entry: T; batch: null }
+  | { id: string; status: SchedTaskStatus; createdAtMs: number; entry: T; batch: { id: string; tasks: T[]; ended: number } };
+
+/** Folds the tasks of each batch (`batchOf` names a task's batch) into one
+ *  item when the batch has more than one task in `entries`; the others stay
+ *  single, in the order given. */
+export function foldBatches<T extends { id: string; status: SchedTaskStatus; createdAtMs: number }>(
+  entries: readonly T[],
+  batchOf: (entry: T) => string | null | undefined,
+): TaskListItem<T>[] {
+  const members = new Map<string, T[]>();
+  for (const entry of entries) {
+    const batch = batchOf(entry);
+    if (batch) members.set(batch, [...(members.get(batch) ?? []), entry]);
+  }
+  const items: TaskListItem<T>[] = [];
+  const placed = new Set<string>();
+  for (const entry of entries) {
+    const batch = batchOf(entry);
+    const tasks = batch ? members.get(batch) ?? [] : [];
+    if (!batch || tasks.length < 2) {
+      items.push({ id: entry.id, status: entry.status, createdAtMs: entry.createdAtMs, entry, batch: null });
+      continue;
+    }
+    if (placed.has(batch)) continue;
+    placed.add(batch);
+    const statuses = tasks.map(task => task.status);
+    items.push({
+      id: `batch:${batch}`,
+      status: batchStatus(statuses),
+      createdAtMs: Math.max(...tasks.map(task => task.createdAtMs)),
+      entry,
+      batch: { id: batch, tasks, ended: endedCount(statuses) },
+    });
+  }
+  return items;
+}
+
 /** Non-empty sections in display order; each list keeps the priority order. */
 export function groupTaskSections<T extends Ordered>(tasks: readonly T[]): { key: TaskSectionKey; label: string; tasks: T[] }[] {
   const sorted = [...tasks].sort(compareTaskPriority);

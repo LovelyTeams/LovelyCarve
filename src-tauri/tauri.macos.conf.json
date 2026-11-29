@@ -7,8 +7,7 @@
       "binaries/vcruntime140.dll": null,
       "binaries/vcruntime140_1.dll": null,
       "../plugins/linuxinfo/liblinuxinfo.dylib": "plugins/linuxinfo/liblinuxinfo.dylib",
-      "../plugins/linuxinfo/plugin.toml": "plugins/linuxinfo/plugin.toml",
-      "../plugins/linuxinfo/schema.json": "plugins/linuxinfo/schema.json",
+      "../plugins/linuxinfo/plugin.json": "plugins/linuxinfo/plugin.json",
       "../plugins/linuxinfo/locales/en.toml": "plugins/linuxinfo/locales/en.toml"
     },
     "macOS": {

@@ -177,7 +177,7 @@ CramFS / Linux ROMFS 复用 vendor 的 lamfold Rust 读取器，适配器位于 
 
 外部卷通过 `filesystem::external_volume::ExternalVolume` 提供只读 Volume 和关闭契约；插件 `RemoteVolume` 实现这个接口。未知分区的插件探测、源登记和卷安装由 `app/workflows/filesystem.rs` 编排。卸载（`remove_image_runtime`）先撤销 AppState 登记并递归卸载派生镜像，再取消该镜像的任务并等它们停下（`TaskManager::wait_image_stopped`，最多 5 秒，超时只记警告），之后才停止挂载、drain 外部卷并逐项关闭、移除源和其他缓存；持有调用句柄的线程释放前，provider backing 继续存活。字节读者本身不持有插件连接。`remove_image_runtime` 解构 `AppState` 的全部字段：新增字段不写明卸载时如何清理（或为何不涉及检材）就无法编译。
 
-`core/extensions/task_scheduler` 保留台账、状态机、派发、恢复、进度、看门狗和 post-action 契约。生产 `PluginTaskRunner` 位于 `app/workflows/scheduler.rs`，负责准备运行（`core/extensions/plugin/run_setup.rs`）、实例存活、执行、`records.db` 发布、时间线投影和结果清理；清理失败仍按原语义记录告警并完成任务删除。插件 SDK 保留 ABI、LPP 载荷与记录结构定义，`core/analysis/results/` 的 `record_store` / `record_query` 按结构保存与查询类型化记录，`models.rs` 是结果树、表格与详情的 IPC 投影；存储不依赖插件宿主，插件卸载后结果仍可读。
+`core/extensions/task_scheduler` 保留台账、状态机、派发、恢复、进度、看门狗和 post-action 契约。生产 `PluginTaskRunner` 位于 `app/workflows/scheduler.rs`，负责准备运行（`core/extensions/plugin/run_setup.rs`）、实例存活、执行、`records.db` 发布、时间线投影和结果清理；清理失败仍按原语义记录告警并完成任务删除。插件 SDK 保留 ABI、包描述、LPP 载荷与记录结构定义，`core/analysis/results/` 的 `record_store` / `record_query` 按结构保存与查询类型化记录，`result_read` 是桌面结果树与 CLI `results` 共用的读取契约（按记录类型合并已发布的运行，键集游标固定所读的运行），`models.rs` 是结果树、表格与详情的 IPC 投影；存储不依赖插件宿主，插件卸载后结果仍可读，读取已发布的结果也不需要案件锁或检材。
 
 LVM 标签/CRC/活动副本位于 `evidence/partitions/lvm2/header.rs`，有界文本 grammar 与 VG/PV/LV/segment/stripe 模型位于 `text.rs`，完整线性 LV 字节映射与 read/seek 位于 `layout.rs`；文件系统与 RAID 共用。活动 ring 回绕、远端备份和成员 UUID 按同一读取规则处理，不以历史文本扫描替代损坏的当前副本。原生 ext/XFS/Btrfs/NTFS 读者支持单 PV 碎片段，来源 runs 映射回原始镜像；完整线性 LV 由 RAID 检测消费：作为 md 成员，或注册为可选择的合成检材（单 PV 与跨 PV 一致），缺失成员不缩短为可读卷。文件系统层构造导航、原始 LV 文件与未使用 PE 投影，RAID 不反向调用导航实现。完整 libvslvm API 对照与限制见 [LVM2](formats/LVM.md)。
 
@@ -218,7 +218,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 - 案件和快照：案件创建/打开/关闭、证据列表/移除、卷快照构建/列表/删除
 - 插件与任务调度：`plugin_list`/`plugin_restart`/`plugin_inspect`/`plugin_install`/`plugin_uninstall`/`plugin_readme`；
   插件市场 `plugin_market_list`/`download`/`release`/`index`；
-  `sched_task_functions`、`sched_systems_list`、`sched_task_create`、
+  `sched_task_functions`、`sched_systems_list`、`sched_task_create`、`sched_task_batch_create`、
   `sched_task_cancel`/`start`/`restart`/`remove`、`sched_evidence_post_actions_set`；
   `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get`
 - 任务中心：`task_list`、`task_status`、`task_cancel`
@@ -567,10 +567,11 @@ core/extensions/task_scheduler.rs      模块入口
 ├── store.rs                台账 task 表（调度器自己的 WAL 连接）；store_evidence.rs 负责
 │                           检材主键映射、任务状态统计与 task_followup 收尾动作
 ├── functions.rs            Function 注册表：每个分析器 = 一个 function `<plugin id>/<analyzer>`，
-│                           作用域、平台、触发、选项与画像事实取自包清单
+│                           目标、产出的记录类型、触发、选项与画像事实取自包描述
 ├── scheduler.rs            绑定/崩溃恢复、调度循环、created→queued 派发、系统来源
 ├── lifecycle.rs            queued→running→发布→commit、OnTaskFinish、离线分流、进度回流
 ├── control.rs              创建（目标与选项校验）、取消、开始、重启、删除与证据上下线钩子
+├── batch.rs                任务批次：一个插件在一个目标上的分析器各一条任务，参数带同一批次号
 ├── executor.rs             TaskRunner trait（执行、发布、清理）
 ├── dependence.rs           检材上线的首任务与按画像事实创建的后续任务
 ├── post_action.rs          PostActionWatcher：防抖、幂等、initFromDB 恢复
@@ -578,26 +579,32 @@ core/extensions/task_scheduler.rs      模块入口
 ```
 
 **作业。** 一个作业是（function、检材、目标）：目标是识别出的系统 ID（系统级）、文件节点（文件级），
-或整个检材（检材级，空串）。同一作业同时最多一条未终结任务（`single_instance`，默认开），创建时在同一写事务里检查，
+或整个检材（检材级，空串）。每个分析器是自己的作业，发布只替换同一作业的上一次运行，重跑一个分析器不动其他分析器的结果。
+同一作业同时最多一条未终结任务（`single_instance`，默认开），创建时在同一写事务里检查，
 命中时返回已有任务（`created: false`）；整个检材的作业另有台账的部分唯一索引 `task_single_active` 兜底。
-任务参数 `params` 记录目标（`nodeId` / `fileName`、`systemId` / `targetLabel`）与按清单校验过的选项；
+任务参数 `params` 记录目标（`nodeId` / `fileName`、`systemId` / `targetLabel`）、按包描述校验过的选项与批次号 `batch`；
 旧案件任务行里的平台、子项字段读取时忽略。
 
-**生命周期。** `sched_task_create`（或证据上线、画像事实发布）写入 `created` 行 → 派发循环每 500 ms
+**批次。** `sched_task_batch_create`（`batch.rs`）为一个插件在一个目标上的分析器各建一条任务：不列出分析器时取
+适用于该目标、非内部的全部分析器（系统目标按系统族，文件目标按扩展名）；每个选项只交给声明了它的分析器，
+没有分析器声明的选项报错；全部目标校验通过才逐条插入，命中未终结任务的作业沿用那条任务。批次号只在 `params` 里，
+台账没有批次表：调度、发布与重跑仍按单条任务，批次只供任务中心折叠与 CLI `analyze run --wait` 等待。
+
+**生命周期。** `sched_task_create` / `sched_task_batch_create`（或证据上线、画像事实发布）写入 `created` 行 → 派发循环每 500 ms
 按创建顺序派发 `created` 任务（`queued`），同时处于 queued/running 的任务不超过
 `LOVELYCARVE_TASK_MAX_RUNNING`（默认 4，最大 32，不区分插件）→ 执行前置 `running`、写开始时间
 → `PluginTaskRunner`（`app/workflows/scheduler.rs`）为这次执行单独起一个插件实例（新的
-`lc-plugin-host` 进程，内存上限取自清单），按 `run_setup.rs` 准备运行（打开系统视图或检材视图、
-解析声明的输入、补齐选项与画像事实、写暂存运行）后发送 `run.start`，同一插件的多条任务因此并行
+`lc-plugin-host` 进程，内存上限取自包描述），按 `run_setup.rs` 准备运行（打开系统视图或检材视图、
+解析声明的输入、补齐选项与画像事实、写暂存运行并登记分析器 `emits` 的记录类型）后发送 `run.start`，同一插件的多条任务因此并行
 → `run.progress` 只回流到这次执行：回报只更新内存登记并立即刷新看门狗计时，派发循环把最新百分比
 落库（百分比变化即写、否则 1 s 节流），插件线程从不等待台账 → 运行返回后先把暂存运行发布到检材的
-`records.db`（替换同一作业的上一次结果并投影时间线），再 commit `success`/`failed`，实例随后退出
+`records.db`（替换同一作业的上一次结果、写入运行实际打开的文件并投影时间线），再 commit `success`/`failed`，实例随后退出
 → OnTaskFinish：PostActionWatcher 计数、成功时按画像事实创建后续任务（见下）。每次状态或进度变化都
 广播调度事件，任务中心把它转成 `task-entry`。文件系统插件的共享实例（Unknown 分区浏览）与任务实例互不影响。
 
 **自动任务。** 证据首次登记或重新上线时，系统来源（`state.systems`，按检材缓存的
 `identify::systems::discover` 结果）列出识别出的系统；每个自动触发、不等待事实（`requires` 为空）的
-分析器建首任务：检材级一条，系统级在每个适用平台的系统上各一条。任务成功后，等待它清单 `provides`
+分析器建首任务：检材级一条，系统级在每个适用平台的系统上各一条。任务成功后，等待它 `provides`
 中事实的自动分析器在同一系统（或整个检材）上建任务，所需事实都要有成功的发布者；同一作业已有任务时
 不再自动创建，自动链因此不会循环。失败或取消不建后续任务；文件级分析器只能手动。
 
@@ -630,23 +637,27 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
 前端：`src/lib/ipc/tasks.ts` 包装 `sched_*` 命令；任务行与通知来自任务中心（`useTaskEntries`，见「右上角任务中心
 面板」），`useTaskCenter` 取其中的插件任务，并提供分析器清单、建任务与插件任务控制；`usePluginCatalog` 缓存插件包目录与各包的语言包，供任务、
 快速分析、分析结果与设置页翻译插件声明的标签。右上角「任务中心」的任务页（`TaskCenterPanel.vue`）展示
-分段任务、进度/剩余时间、目标系统与选项、错误与结果计数、取消/开始/重新分析/删除操作与最近通知；
+分段任务、进度/剩余时间、目标系统与选项、错误与结果计数、取消/开始/重新分析/删除操作与最近通知，同一批次的多条任务
+（`params.batch`）由 `model/taskCenterView.ts` 的 `foldBatches` 折叠为一行（状态取 `batchStatus`，已结束数 / 总数），展开后列出各任务；
 文件列表右键「插件分析任务…」（`PluginTaskDialog.vue`）列出文件级分析器（扩展名匹配的在前），
 有选项时先用 `AnalyzerOptionsForm.vue` 填写再提交。
 
 **快速分析。** 「快速分析」页签（`QuickAnalysisPanel.vue`）先经 `sched_systems_list` 取检材上识别出的系统，
 按检材记忆上次选择；列出适用于所选系统的系统级功能与全部检材级功能，按插件归并，插件按收藏 / 分类 /
-耗时任务分组。所选插件声明了选项时，底栏上方用 `AnalyzerOptionsForm.vue` 编辑（`model/analyzerOptions.ts` 把同一插件各功能声明一致的选项合为一项，不一致的按功能分开）。确定时为所选插件的每个功能调用 `sched_task_create`（系统级带 `systemId`，只带该功能声明且不同于默认值的选项；
-逐个创建时不弹单条通知，结束后汇总一次）；所选插件在该目标上已有成功结果时先确认替换。「重新分析全部任务」
+耗时任务分组。所选插件声明了选项时，底栏上方用 `AnalyzerOptionsForm.vue` 编辑（`model/analyzerOptions.ts` 把同一插件各功能声明一致的选项合为一项，不一致的按功能分开）。确定时为每个所选插件在每个目标上调用一次 `sched_task_batch_create`（`useTaskCenter.createBatch`；系统级功能带 `systemId`，检材级功能另成一批；只带不同于默认值的选项，`analyzerBatches` 在同一选项 id 取值不同时改为每个功能一批；
+创建时不弹单条通知，结束后汇总一次）；所选插件在该目标上已有成功结果时先确认替换。「重新分析全部任务」
 确认后对检材的终态任务逐个 restart、对离线或旧版暂停的任务 start。组装逻辑（`preprocessFunctions` /
 `groupByPlugin` / `buildPluginGroups`）与勾选状态（`useQuickAnalysisSelection`，按插件 id）在
 `useQuickAnalysis.ts`；收藏与系统记忆经 `usePersistedRef` 落 localStorage。
 
 **分析结果页。** 侧边栏「分析结果」面板（`AnalysisResultsPanel.vue`）三段式呈现：
 
-- 左侧目录（`analysis_result_tree` → `core/analysis/results/analysis_query.rs`）：检材 → 分类 →
-  分析器运行（每个作业一份已发布运行，带目标与告警数）→ 记录类型，数字徽标显示记录数；节点名来自
-  插件声明，按插件语言包翻译。旧版本 `analysis.db` 的结果（`legacy_query.rs`）以「旧版」节点并列。
+- 左侧目录（`analysis_result_tree` → `core/analysis/results/analysis_query.rs`，取自与 CLI `results ls` 相同的
+  `result_read::published_types`）：检材 → 目标（识别出的系统、分析的文件或整个检材）→ 分类 → 记录类型；
+  每个记录类型节点对应发布它的运行（每个作业一份已发布运行，带运行 ID、分析器与告警数），数字徽标显示记录数，
+  没有记录的类型只在运行留有告警时列出。节点名来自插件声明，按插件语言包翻译。旧版本 `analysis.db` 的结果
+  （`legacy_query.rs`）以「旧版」节点并列，每个输入文件（或整个检材）成为一个目标。前端按运行 ID 合成 `run` 节点（`model/analysisResultView.ts`
+  的 `analysisRunNodes`），用于打开运行概览。
 - 中部记录表格（`analysis_records_page`）：按记录类型服务端分页（每页 100），列与字段类型来自记录结构，
   点击列头按列排序（时间戳按换算后的时刻），关键词检索标题与文本类列；分页固定结果树节点的 `runId`。
   列头的漏斗按值筛选（`AnalysisColumnFilterPopover.vue`）：清单来自 `analysis_record_values`，即该列在关键词与
@@ -656,27 +667,32 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
   提前读到空页时停止并提示重试。
 - 右侧详情（`analysis_record_detail`）：全部字段（含只在详情显示的字段）与来源，「定位源文件」按卷键与
   卷内路径（或节点）定位。
-- 运行概览（`analysis_run_get`）：选中运行时主区域显示关键数字、各记录类型的产出（来自结果树节点，旧版结果
-  没有审计也能显示）、告警、输入文件、选项、画像事实、读不出的源字节与技术标识。
+- 运行概览（`analysis_run_get`）：工具栏「运行信息」选中结果项所属运行的 `run` 节点时，主区域显示关键数字、
+  各记录类型的产出（来自结果树节点，旧版结果没有审计也能显示）、告警、运行实际打开的文件、选项、画像事实、
+  读不出的源字节与技术标识。
 - 任务完成只把树标脏（`useAnalysisResults` 监听 `useTaskCenter` 的新 runId），面板激活
   （KeepAlive `onActivated`）时整树重拉。
 
 ## 插件运行时
 
-插件运行时位于 `core::extensions::plugin`。插件包是 `plugin.toml`（`manifest.rs`）、导出 C ABI
-（`lovelycarve_plugin_v1`）的原生动态库、构建时导出的 `schema.json` 与 `locales/`（`package.rs`）；
+插件运行时位于 `core::extensions::plugin`。插件包是包描述 `plugin.json`（插件在代码中声明、构建时由
+`lc-plugin-host --describe` 从库导出；`manifest.rs` 按 SDK 的 `Descriptor::validate` 与宿主规则——识别的系统族、
+`requires.host`、语义化版本——校验）、导出 C ABI（`lovelycarve_plugin_v1`）的原生动态库与 `locales/`（`package.rs`）；
+只有 `plugin.toml` 的旧插件包被拒绝并提示用 SDK 0.4 重新构建。
 `manager.rs` 发现、登记与重新发现插件包；`.lcpkg` 由 `package_archive.rs` 逐条目校验后读取或解包，
-`package_inspect.rs` 只读出待安装的清单、摘要与和已安装版本的关系（不加载库），`package_install.rs` 校验检视时的
+`package_inspect.rs` 只读出待安装的描述、摘要与和已安装版本的关系（不加载库），`package_install.rs` 校验检视时的
 压缩包 SHA-256、解包到暂存目录、在 `lc-plugin-host` 中启动暂存的库核对 `plugin.hello`，通过后才原子替换；
 拒绝原因是 `PackageRejection`，经 `app/error.rs` 映射为错误码并以 `context.reason` 交给界面。
 `package_platforms.rs` 从库文件头判断插件包的平台（市场索引生成）。每个插件实例由随应用分发的
-`lc-plugin-host` 子进程加载，宿主经 4 字节大端长度前缀的 MessagePack stdio 帧（LPP v2）与之通信，
-独立 reader/writer loop 支持双向嵌套 RPC（`client.rs`）。握手时核对库的 `plugin.hello` 与清单、
-`schema.json`。插件 SDK、C ABI 定义、协议载荷、记录结构与 `lc-plugin-host` 在 `plugins/` Rust 工作区
+`lc-plugin-host` 子进程加载，宿主经 4 字节大端长度前缀的 MessagePack stdio 帧（协议 3）与之通信，
+独立 reader/writer loop 支持双向嵌套 RPC（`client.rs`）。握手时校验库在 `plugin.hello` 中报告的描述，并核对其哈希与
+`plugin.json` 的 `hash`（`PluginDefinition::verify_hello`）。插件 SDK、C ABI 定义、包描述、协议载荷、记录结构与 `lc-plugin-host` 在 `plugins/` Rust 工作区
 （`plugins/sdk` 同时是宿主依赖；`sdk::bridge` 把入口函数接到 LPP 帧上，加载器与宿主测试的回环连接共用）。
 
 分析运行（`run.rs`、`run_setup.rs`、`run_context.rs`）：每个任务一个专属实例；运行上下文持有这次运行的视图、
-文件句柄、查找游标与记录写入器，服务插件的 `run.*` / `file.*` / `view.*` 调用，并按运行收集读故障。
+文件句柄、查找游标与记录写入器，服务插件的 `run.*` / `file.*` / `view.*` 调用，并按运行收集读故障。记录写入器只为
+分析器 `emits` 声明的类型建表，其他类型的记录以 `UNKNOWN_RECORD_TYPE` 拒绝；运行上下文记下运行实际打开的文件
+（声明的输入与经视图打开的文件，按首次打开顺序列出前 `MAX_LISTED_INPUTS` = 10,000 个，计数为全部），发布时写入审计。
 `view.rs` 实现系统视图（系统卷在根部，fstab 与盘符挂载在挂载点）与检材视图（每个卷是以卷键命名的目录），
 符号链接按视图根解析；视图目录列表经有界缓存（`directory_cache.rs`，最多 4096 个目录、65536 个节点）。
 `identify::systems` 识别系统并组装挂载（`fstab.rs` 解析 fstab，`filesystem::volume_identity` 读取卷的
@@ -1376,7 +1392,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 `SidebarNav` 使用左侧大类栏与中间子类栏，选中大类由主壳的当前页面推导；镜像、工具、分析分别组织页面。BCP 运行显示在该检材的分析目录。
 主窗口没有全局底部状态栏；主题切换集中在设置中心的「界面」，当前会话日志在「日志」中搜索、筛选、复制和清空，软件版本与本地构建时间位于「关于」。通用版本读取和控制台捕获由 `src/composables/useAppVersion.ts` 与 `useConsoleCapture.ts` 提供；日志在启动时捕获，即使设置未打开也持续收集，最多保留 5,000 条。
 分析中间栏直接显示插件执行结果，不重复大类标题或「分析结果」菜单；目录保留自身搜索框，大类栏底部只有子类栏展开 / 收起，不提供过滤或添加检材入口。收起子类栏后点击分析大类或展开按钮即可重新展开。目录仅显示当前检材，省略重复的检材层级，
-以结果分类为小节标题（`sectionAnalysisGroups`），按分析器运行分组列出记录类型及记录数：运行标题两行显示分析器与运行目标（系统或文件）并带告警数，点击打开运行概览，左侧按钮单独折叠；记录类型挂在中性树形缩进线上，记录数是右对齐的等宽数字，没有记录的类型退为次要色；只有告警的运行也列出。概览、任务中心等处改变选中项时，目录展开所在运行并只滚动目录自身。目录支持搜索记录类型、分析器与目标。
+以目标为小节标题（`sectionAnalysisGroups`），每节按分类分组（`buildAnalysisGroups`）列出记录类型及记录数：组标题是插件图标与分类名，带告警数与「旧版」徽标，可单独折叠；记录类型挂在中性树形缩进线上，记录数是右对齐的等宽数字，没有记录的类型退为次要色；只有告警的运行也列出。运行概览从结果项工具栏的「运行信息」打开。概览、任务中心等处改变选中项时，目录展开所在分组并只滚动目录自身。目录支持搜索记录类型、分析器与目标。
 悬停或聚焦大类会显示对应子类，展开时在原中间栏预览，收起时浮出；离开导航或按 Esc 恢复当前页面的大类，并关闭收起状态的浮层。
 悬停不切换当前页面，点击子页面后通过主壳导航并结束预览。
 结果目录独立初始化当前检材与结果树，因此从其他页面悬停分析大类也能查看插件结果，点击结果再激活分析页。
@@ -1404,13 +1420,13 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 任务中心不占用侧边栏或主工作区，案件管理的检材行也不重复放置分析入口。
 面板收起时保留组件和选择状态，后台任务继续运行；切换案件时卸载面板并重置目标。
 
-任务页（`TaskCenterPanel.vue`）按状态分为「进行中」（运行、排队、待派发、暂停）、「需要处理」（失败、离线）和「已结束」（成功、取消）三张卡片，沿用镜像信息页的卡片样式：`ui-card` 标题行为主色图标、标题与 `ui-count` 计数，右侧按钮可折叠该段；卡片内每个任务一行，行间细分隔线，状态由所在分组与行内状态徽标表达。「已结束」超过 6 条时其余折叠为「显示其余 N 项」，搜索时显示全部匹配；调度器最近通知收在末尾一张默认折叠的卡片中。分组、排序与状态色（`TASK_STATUS_TONE`）在 `features/tasks/model/taskCenterView.ts`，条目的标题、对象、状态说明、进度与结果页在 `model/taskEntryView.ts`。
+任务页（`TaskCenterPanel.vue`）按状态分为「进行中」（运行、排队、待派发、暂停）、「需要处理」（失败、离线）和「已结束」（成功、取消）三张卡片，沿用镜像信息页的卡片样式：`ui-card` 标题行为主色图标、标题与 `ui-count` 计数，右侧按钮可折叠该段；卡片内每个任务一行，行间细分隔线，状态由所在分组与行内状态徽标表达。同一批次的多条任务折叠为一行（插件名、目标、「已结束 N / M」与进度条，状态取批次中最需要关注的一条），展开后在同一分隔线上缩进列出各任务。「已结束」超过 6 条时其余折叠为「显示其余 N 项」，搜索时显示全部匹配；调度器最近通知收在末尾一张默认折叠的卡片中。分组、排序与状态色（`TASK_STATUS_TONE`）在 `features/tasks/model/taskCenterView.ts`，条目的标题、对象、状态说明、进度与结果页在 `model/taskEntryView.ts`。
 任务行第一行是名称和状态徽标（`ui-badge` 按状态色着色，运行中显示进度百分比，成功不显示徽标），第二行是摘要和已用时间（插件提供时加剩余时间）、创建时间或开始时间；只有运行和暂停显示进度条，不定进度显示「处理中」；失败任务的摘要显示错误。
 每行右侧只放一个带文字的直接操作（`ui-btn sm`）：文件恢复扫描运行中暂停、已暂停继续；插件任务离线或旧版暂停时「开始」（从头重新分析）；排队或运行中取消；失败或取消后重新分析；成功后改为结果跳转：插件任务在产生分析结果后「查看分析结果」（打开分析结果页并定位该功能的结果，见 `focusAnalysisResult`），全局搜索、时间线、文件恢复（及其恢复文件导出）打开各自页面，Docker 与文件系统加载打开文件列表，平台识别、加密卷解锁与镜像哈希打开镜像信息页。内置任务在详情中始终提供前往所在页面的入口。可用的操作以条目的 `actions` 为准。
 点击任务行展开详情：完整错误（`ui-alert`）、对象、文件或系统、选项、开始（未开始则创建）时间、耗时、未完成时保留的进度、结果计数（记录、时间点、告警、读不出的源字节；字段行与采集记录同样式），以及靠右的取消、重新分析、前往结果和靠左的删除；技术标识（任务、检材、系统与运行 ID）再单独折叠。成功不显示进度，失败和取消保留最后进度，不伪装成已完成。重新分析和删除继续使用原确认流程。
 内部任务默认隐藏，有内部任务时工具栏显示「内部 N」开关；搜索匹配当前检材的任务名、文件名与系统名。插件任务名按插件语言包翻译。
 条目时间统一为 Unix 毫秒（插件任务行的 RFC 3339 时间由后端换算，旧任务行不带时区的 `YYYY-MM-DD HH:MM:SS` 按 UTC），列表时间按本地时区显示（当天只显示时分），插件任务与内置任务按同一时钟排序。
-快速分析（`QuickAnalysisPanel.vue`）按插件勾选：同一插件适用于所选系统的系统级功能与全部检材级功能合为一个格子，勾选即运行它们，分析器声明了选项时先在底栏上方填写（未改动的沿用默认值）；文件级功能需要目标文件，只能从文件列表右键提交，这里不列出。工具栏放系统选择（识别出多个系统时为下拉框，单一系统时只读显示，识别中、识别失败可重试、未识别出系统时分别提示）与搜索（插件名、插件 id 或任一功能名），其下一行是覆盖全部列出插件（搜索时为匹配项）的三态「全选」框与「全部展开 / 收起」。插件按收藏、分类（基本信息、系统记录、浏览器、应用程序、日志、数据库、文件分析……，插件自带的分类取其语言包中的名称）、耗时任务分组，分类标题行带自己的三态全选框、已选 / 总数并可折叠，滚动时停在顶部；插件以格子平铺，面板宽 440px 时每行两个，选中格子为浅底加主题色文字，收藏星标悬停时出现。格子右侧的图标是该插件在所选目标上最近任务的汇总状态（执行中、排队、暂停、离线、失败、取消、完成），悬停提示列出插件包含的功能和各自最近任务；任一功能的作业尚未结束时整块不能勾选，已勾选的插件因其他入口开始任务时自动取消勾选。底栏显示已选插件数和其中已有结果、成功后将被替换的插件数，「更多操作」中可重新分析全部任务；提交成功后自动切到任务页。
+快速分析（`QuickAnalysisPanel.vue`）按插件勾选：同一插件适用于所选系统的系统级功能与全部检材级功能合为一个格子，勾选即运行它们（每个目标一批任务），分析器声明了选项时先在底栏上方填写（未改动的沿用默认值）；文件级功能需要目标文件，只能从文件列表右键提交，这里不列出。工具栏放系统选择（识别出多个系统时为下拉框，单一系统时只读显示，识别中、识别失败可重试、未识别出系统时分别提示）与搜索（插件名、插件 id 或任一功能名），其下一行是覆盖全部列出插件（搜索时为匹配项）的三态「全选」框与「全部展开 / 收起」。插件按收藏、分类（基本信息、系统记录、浏览器、应用程序、日志、数据库、文件分析……，插件自带的分类取其语言包中的名称）、耗时任务分组，分类标题行带自己的三态全选框、已选 / 总数并可折叠，滚动时停在顶部；插件以格子平铺，面板宽 440px 时每行两个，选中格子为浅底加主题色文字，收藏星标悬停时出现。格子右侧的图标是该插件在所选目标上最近任务的汇总状态（执行中、排队、暂停、离线、失败、取消、完成），悬停提示列出插件包含的功能和各自最近任务；任一功能的作业尚未结束时整块不能勾选，已勾选的插件因其他入口开始任务时自动取消勾选。底栏显示已选插件数和其中已有结果、成功后将被替换的插件数，「更多操作」中可重新分析全部任务；提交成功后自动切到任务页。
 提交捕获发起时的检材 ID，批量部分失败时保留未完整提交的插件；切换检材会卸载旧组件并停止继续发起批量操作，已经启动的任务仍在原检材下执行。
 任务列表来自后端的统一列表：`useTaskEntries` 是模块级单例，按 `task_list` 拉取全部任务、按 `task-entry` 事件增量合并（刷新期间到达的事件优先于较旧的列表）、把调度通知转成 toast，切换案件时清空并重拉；`useUnifiedTaskCenter` 按当前检材过滤（打开检材的任务不属于任何检材，总会显示）并给出标题栏计数，把操作分派给 `task_cancel`、文件恢复的 `carve_scan_pause` / `carve_scan_resume` 与插件任务命令；插件任务命令的回复按与后端相同的映射（`pluginTaskEntry`）先行合并，随后的事件再覆盖。快速分析保持使用插件调度接口。
 

@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, mem::DropGuard, path::Path, sync::Arc};
 
 use anyhow::Context as _;
 use lovelycarve_plugin::{
-    protocol::{Hello, RunStart, Target},
+    protocol::{RunStart, Target},
     Value,
 };
 use tokio_util::sync::CancellationToken;
@@ -65,8 +65,6 @@ pub struct RunPlan<'a> {
     pub options: &'a serde_json::Map<String, serde_json::Value>,
     /// Systems of the evidence (system targets).
     pub systems: &'a [DetectedSystem],
-    /// The worker library's verified `plugin.hello`.
-    pub hello: &'a Hello,
     /// The SHA-256 of the library the worker loaded
     /// ([`super::TaskWorker::library_sha256`]).
     pub library_sha256: Option<&'a str>,
@@ -221,7 +219,7 @@ pub fn prepare_run(
             options: &serde_json::Value::Object(options.clone()),
             profile: &serde_json::Value::Object(facts.clone().into_iter().collect()),
             inputs: &run_inputs,
-            schema_hash: &plan.hello.schema_hash,
+            schema_hash: &manifest.hash,
             library_sha256: plan.library_sha256,
             started_at: &chrono::Utc::now().to_rfc3339(),
         },
@@ -232,7 +230,13 @@ pub fn prepare_run(
             tracing::warn!(run_id = %run_id, "staging run not discarded: {error:#}");
         }
     });
-    let writer = RecordWriter::open(plan.case_dir, &image_id, run_id, &plan.hello.records)?;
+    // Only the record types the analyzer declares are stored.
+    let writer = RecordWriter::open(
+        plan.case_dir,
+        &image_id,
+        run_id,
+        &manifest.emitted_schemas(plan.analyzer),
+    )?;
     let context = Arc::new(RunContext::new(
         run_id.to_owned(),
         Arc::clone(plan.image),

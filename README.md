@@ -124,7 +124,7 @@ python -m pip install lovelycarve
 
 在「设置 → 插件市场」浏览官方插件和版本，或下载 `.lcpkg` 后在桌面版检视并安装。[官方插件发布页](https://lovelyteams.github.io/LovelyCarve-Plugin-Site/)
 
-插件通过 LPP v2 读取检材，输出带来源的结构化记录，宿主可将其中的事件加入时间线。独立宿主进程用于隔离故障，插件以当前用户的权限运行。安装时可先核对发布者、权限和 SHA-256。SDK、宿主和 `linuxinfo` 源码由插件子模块维护。[LovelyCarve-Plugins](https://github.com/LovelyTeams/LovelyCarve-Plugins) · [插件协议与 SDK](docs/PLUGIN_PROTOCOL.md) · [linuxinfo 使用说明](docs/LINUXINFO.md)
+插件由若干分析器组成，每个分析器在识别出的系统、整个检材或选中的文件上运行，通过只读视图读取检材，输出带来源的结构化记录，宿主可将其中的事件加入时间线；分析结果也可以用命令行 `results` 按记录类型读取与导出。独立宿主进程用于隔离故障，插件以当前用户的权限运行。安装时可先核对发布者、权限和 SHA-256。SDK、宿主和 `linuxinfo` 源码由插件子模块维护。[LovelyCarve-Plugins](https://github.com/LovelyTeams/LovelyCarve-Plugins) · [插件协议与 SDK](docs/PLUGIN_PROTOCOL.md) · [linuxinfo 使用说明](docs/LINUXINFO.md)
 
 ## 从源码构建
 

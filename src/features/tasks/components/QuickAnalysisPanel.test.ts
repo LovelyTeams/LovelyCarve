@@ -5,13 +5,13 @@ import type { DetectedSystem, SchedFunction, SchedTaskRecord, SchedTaskStatus } 
 import QuickAnalysisPanel from './QuickAnalysisPanel.vue';
 
 const mocks = vi.hoisted(() => ({
-  refresh: vi.fn(), create: vi.fn(), restart: vi.fn(), start: vi.fn(), confirm: vi.fn(), notifyInfo: vi.fn(), submitted: vi.fn(), systems: vi.fn(),
+  refresh: vi.fn(), createBatch: vi.fn(), restart: vi.fn(), start: vi.fn(), confirm: vi.fn(), notifyInfo: vi.fn(), submitted: vi.fn(), systems: vi.fn(),
 }));
 const functions = ref<SchedFunction[]>([]);
 const tasks = ref<SchedTaskRecord[]>([]);
 vi.mock('../composables/useTaskCenter', async importOriginal => ({
   ...await importOriginal<typeof import('../composables/useTaskCenter')>(),
-  useTaskCenter: () => ({ functions, tasks, loading: ref(false), error: ref(null), refresh: mocks.refresh, create: mocks.create, restart: mocks.restart, start: mocks.start }),
+  useTaskCenter: () => ({ functions, tasks, loading: ref(false), error: ref(null), refresh: mocks.refresh, createBatch: mocks.createBatch, restart: mocks.restart, start: mocks.start }),
 }));
 vi.mock('../composables/usePluginCatalog', () => ({
   usePluginCatalog: () => ({ text: (_pluginId: string, _key: string, fallback: string) => fallback, iconOf: () => null }),
@@ -82,7 +82,10 @@ beforeEach(() => {
   localStorage.clear();
   mocks.confirm.mockResolvedValue(true);
   mocks.systems.mockResolvedValue([system(SYSTEM, 'windows', 'Windows 10 · part:2')]);
-  mocks.create.mockImplementation(async (args: { function: string }) => ({ id: 99, name: args.function }));
+  mocks.createBatch.mockImplementation(async (args: { pluginId: string; analyzers: string[] }) => ({
+    batchId: 'batch', created: args.analyzers.length,
+    tasks: args.analyzers.map((analyzer, index) => ({ id: 99 + index, name: `${args.pluginId}/${analyzer}` })),
+  }));
   functions.value = [
     fn('chat/messages', '聊天', '消息', 'baseinfo'),
     fn('chat/contacts', '聊天', '联系人', 'baseinfo'),
@@ -203,18 +206,17 @@ describe('quick analysis checklist', () => {
 });
 
 describe('quick analysis submission', () => {
-  it('confirms replacing published results, runs every function on its target and returns to the task list', async () => {
+  it('confirms replacing published results, runs each plugin as one batch on its target and returns to the task list', async () => {
     await mount();
     await tick(checkbox('日志'));
     await tick(checkbox('浏览器'));
     await tick(checkbox('汽车'));
     await click('开始分析');
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '已有分析结果', message: expect.stringContaining('日志') }));
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'log/system', imageId: 'disk-a', systemId: SYSTEM }, { quiet: true }],
-      [{ function: 'web/history', imageId: 'disk-a', systemId: SYSTEM }, { quiet: true }],
-      [{ function: 'web/downloads', imageId: 'disk-a', systemId: SYSTEM }, { quiet: true }],
-      [{ function: 'car/can', imageId: 'disk-a', systemId: null }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'log', analyzers: ['system'], imageId: 'disk-a', systemId: SYSTEM, options: null }],
+      [{ pluginId: 'web', analyzers: ['history', 'downloads'], imageId: 'disk-a', systemId: SYSTEM, options: null }],
+      [{ pluginId: 'car', analyzers: ['can'], imageId: 'disk-a', systemId: null, options: null }],
     ]);
     expect(mocks.notifyInfo).toHaveBeenCalledWith('快速分析', '已提交 4 个分析任务，可在任务列表查看进度');
     expect(mocks.submitted).toHaveBeenCalledOnce();
@@ -226,12 +228,12 @@ describe('quick analysis submission', () => {
     await mount();
     await tick(checkbox('日志'));
     await click('开始分析');
-    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.createBatch).not.toHaveBeenCalled();
     expect(checkbox('日志').checked).toBe(true);
   });
 
-  it('keeps a plugin selected when one of its tasks could not be created', async () => {
-    mocks.create.mockImplementation(async (args: { function: string }) => (args.function === 'web/downloads' ? null : { id: 99 }));
+  it('keeps a plugin selected when its batch could not be created', async () => {
+    mocks.createBatch.mockImplementation(async (args: { pluginId: string }) => (args.pluginId === 'web' ? null : { batchId: 'batch', created: 1, tasks: [{ id: 99 }] }));
     await mount();
     await tick(checkbox('浏览器'));
     await tick(checkbox('QQ'));
@@ -256,7 +258,7 @@ describe('quick analysis submission', () => {
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith(7);
   });
 
-  it('renders deduplicated plugin options and passes values only to analyzers declaring each option', async () => {
+  it('renders deduplicated plugin options and passes them once with the batch', async () => {
     functions.value = [
       ...functions.value,
       fn('hm/overview', 'HarmonyOS NEXT', '系统概览', 'baseinfo', {
@@ -283,10 +285,8 @@ describe('quick analysis submission', () => {
     pwInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'hm/overview', imageId: 'disk-a', systemId: null, options: { backup_password: 'P9x#rG1t6h' } }, { quiet: true }],
-      [{ function: 'hm/comm', imageId: 'disk-a', systemId: null, options: { backup_password: 'P9x#rG1t6h' } }, { quiet: true }],
-      [{ function: 'hm/plain', imageId: 'disk-a', systemId: null }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'hm', analyzers: ['overview', 'comm', 'plain'], imageId: 'disk-a', systemId: null, options: { backup_password: 'P9x#rG1t6h' } }],
     ]);
     expect(host.querySelector('.qa-options')).toBeNull();
   });
@@ -348,8 +348,8 @@ describe('quick analysis submission', () => {
     expect(host.querySelector('.qa-options')).not.toBeNull();
 
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'opt/run', imageId: 'disk-a', systemId: null, options: { deep: true, mode: 'full', scopes: ['chat'] } }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'opt', analyzers: ['run'], imageId: 'disk-a', systemId: null, options: { deep: true, mode: 'full', scopes: ['chat'] } }],
     ]);
   });
 
@@ -390,11 +390,11 @@ describe('quick analysis submission', () => {
     await tick(flag);
     await tick(flag);
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'opt/run', imageId: 'disk-a', systemId: null }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'opt', analyzers: ['run'], imageId: 'disk-a', systemId: null, options: null }],
     ]);
 
-    mocks.create.mockClear();
+    mocks.createBatch.mockClear();
     await tick(checkbox('参数插件'));
     const flagAgain = host.querySelector<HTMLInputElement>('.qa-options input[type="checkbox"].ui-switch')!;
     await tick(flagAgain);
@@ -402,8 +402,8 @@ describe('quick analysis submission', () => {
     expect(host.querySelector('.qa-options')).toBeNull();
     await tick(checkbox('参数插件'));
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'opt/run', imageId: 'disk-a', systemId: null }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'opt', analyzers: ['run'], imageId: 'disk-a', systemId: null, options: null }],
     ]);
   });
 
@@ -426,8 +426,8 @@ describe('quick analysis submission', () => {
     pwInput.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'hm/overview', imageId: 'disk-a', systemId: null }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'hm', analyzers: ['overview'], imageId: 'disk-a', systemId: null, options: null }],
     ]);
   });
 
@@ -459,9 +459,9 @@ describe('quick analysis submission', () => {
     await settle();
 
     await click('开始分析');
-    expect(mocks.create.mock.calls).toEqual([
-      [{ function: 'mix/fast', imageId: 'disk-a', systemId: null, options: { mode: true } }, { quiet: true }],
-      [{ function: 'mix/custom', imageId: 'disk-a', systemId: null, options: { mode: 'deep' } }, { quiet: true }],
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'mix', analyzers: ['fast'], imageId: 'disk-a', systemId: null, options: { mode: true } }],
+      [{ pluginId: 'mix', analyzers: ['custom'], imageId: 'disk-a', systemId: null, options: { mode: 'deep' } }],
     ]);
   });
 });

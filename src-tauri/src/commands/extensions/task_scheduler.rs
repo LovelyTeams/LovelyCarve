@@ -5,6 +5,7 @@
 //! | `sched_task_functions` | 列出可调度功能 |
 //! | `sched_systems_list` | 检材上识别出的操作系统(系统作用域任务的目标) |
 //! | `sched_task_create` | 创建任务 |
+//! | `sched_task_batch_create` | 为一个插件在一个目标上的多个分析器建一批任务 |
 //! | `sched_task_cancel` / `start` / `restart` / `remove` | 控制任务生命周期 |
 //! | `sched_evidence_post_actions_set` | 检材收尾动作写入 |
 //!
@@ -24,7 +25,8 @@ use crate::{
     core::{
         analysis::identify::systems::DetectedSystem,
         extensions::task_scheduler::{
-            InsertOutcome, SchedFunction, SchedResult, SchedTaskRecord, TaskParams, TaskScheduler,
+            InsertOutcome, SchedBatch, SchedFunction, SchedResult, SchedTaskRecord, TaskParams,
+            TaskScheduler,
         },
     },
     state::AppState,
@@ -72,18 +74,7 @@ pub async fn sched_task_create(
     system_id: Option<String>,
     options: Option<serde_json::Value>,
 ) -> Result<SchedTaskCreateResponse, AppError> {
-    let options = match options {
-        None | Some(serde_json::Value::Null) => serde_json::Map::new(),
-        Some(serde_json::Value::Object(options)) => options,
-        Some(_) => return Err(AppError::invalid_input("options 必须是对象")),
-    };
-    let params = TaskParams {
-        node_id: node_id.map(String::from),
-        file_name,
-        system_id,
-        target_label: None,
-        options,
-    };
+    let params = target_params(node_id, file_name, system_id, options)?;
     let outcome = on_blocking(&state, "sched_task_create", move |scheduler| {
         scheduler.create_task(&function, &image_id, params)
     })
@@ -92,6 +83,56 @@ pub async fn sched_task_create(
     Ok(SchedTaskCreateResponse {
         task: outcome.into_record(),
         created,
+    })
+}
+
+/// Creates a batch: one task per analyzer of `pluginId` on one target —
+/// `systemId`, `nodeId` (and `fileName`), or the whole evidence — either
+/// every analyzer that applies to it or the ones `analyzers` names. Each
+/// option goes to the analyzers that declare it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[allow(clippy::too_many_arguments)] // Flat IPC fields also generate the CLI options.
+pub async fn sched_task_batch_create(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    analyzers: Option<Vec<String>>,
+    image_id: ImageId,
+    node_id: Option<NodeId>,
+    file_name: Option<String>,
+    system_id: Option<String>,
+    options: Option<serde_json::Value>,
+) -> Result<SchedBatch, AppError> {
+    let params = target_params(node_id, file_name, system_id, options)?;
+    on_blocking(&state, "sched_task_batch_create", move |scheduler| {
+        scheduler.create_batch(
+            &plugin_id,
+            &analyzers.unwrap_or_default(),
+            &image_id,
+            params,
+        )
+    })
+    .await
+}
+
+/// The task parameters of an IPC target and its options.
+fn target_params(
+    node_id: Option<NodeId>,
+    file_name: Option<String>,
+    system_id: Option<String>,
+    options: Option<serde_json::Value>,
+) -> Result<TaskParams, AppError> {
+    let options = match options {
+        None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+        Some(serde_json::Value::Object(options)) => options,
+        Some(_) => return Err(AppError::invalid_input("options 必须是对象")),
+    };
+    Ok(TaskParams {
+        node_id: node_id.map(String::from),
+        file_name,
+        system_id,
+        target_label: None,
+        options,
+        batch: None,
     })
 }
 

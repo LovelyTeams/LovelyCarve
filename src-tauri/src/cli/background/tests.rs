@@ -99,6 +99,8 @@ fn a_task_that_outlives_its_command_fails_the_next_wait() {
             subject: vec!["part:0".into()],
             status: SchedTaskStatus::Failed,
             error: Some("walk failed".into()),
+            run_id: None,
+            record_count: None,
         }]
     );
     let error = report.clone().verdict(None).unwrap_err();
@@ -235,6 +237,8 @@ fn plugin_jobs_count_once_they_ran_here_and_offline_is_not_an_outcome() {
             subject: vec!["org.example/analyzer".into(), "linux@part:2".into()],
             status: Failed,
             error: Some("plugin crashed".into()),
+            run_id: None,
+            record_count: None,
         }]
     );
     // A job deleted after it failed is not reported.

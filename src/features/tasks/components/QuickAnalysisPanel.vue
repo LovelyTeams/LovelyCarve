@@ -151,14 +151,14 @@ import {
   type DetectedSystem, type SchedFunction, type SchedTaskRecord, type SchedTaskStatus,
 } from '../../../lib/ipc/tasks';
 import AnalyzerOptionsForm from './AnalyzerOptionsForm.vue';
-import { analyzerOptionFields, functionOptions } from '../model/analyzerOptions';
+import { analyzerBatches, analyzerOptionFields } from '../model/analyzerOptions';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 const props = defineProps<{ imageId: ImageId }>();
 
 const emit = defineEmits<{ submitted: [] }>();
 
-const { functions, tasks, loading, error, refresh, create, restart, start } = useTaskCenter();
+const { functions, tasks, loading, error, refresh, createBatch, restart, start } = useTaskCenter();
 const catalog = usePluginCatalog();
 const selection = useQuickAnalysisSelection();
 const systemMemory = useSystemMemory(props.imageId);
@@ -441,7 +441,8 @@ function familyIcon(family: string): LucideIcon {
   return icons[family] ?? Monitor;
 }
 
-/** 确定:已有结果时确认替换,再为每个插件的每个功能建任务(附带已编辑的参数,未填写则沿用默认选项)。 */
+/** 确定:已有结果时确认替换,再为每个插件在每个目标上建一批任务,每个分析器一条
+ *  (附带已编辑的参数,未填写则沿用默认选项)。 */
 async function onConfirm(): Promise<void> {
   const chosen = selectedPlugins.value;
   if (!chosen.length || submitting.value) return;
@@ -462,16 +463,25 @@ async function onConfirm(): Promise<void> {
     let completePlugins = 0;
     for (const plugin of chosen) {
       let complete = true;
+      // System analyzers run on the chosen system, evidence analyzers on the whole evidence.
+      const targets = new Map<string | null, SchedFunction[]>();
       for (const fn of plugin.functions) {
-        if (disposed) return;
         const systemId = fn.scope === 'system' ? targetSystemId : null;
-        const options = functionOptions(optionValues.value[plugin.id] ?? {}, fn);
-        const task = await create(
-          options ? { function: fn.function, imageId: targetImageId, systemId, options } : { function: fn.function, imageId: targetImageId, systemId },
-          { quiet: true },
-        );
-        if (task) createdTasks += 1;
-        else complete = false;
+        targets.set(systemId, [...(targets.get(systemId) ?? []), fn]);
+      }
+      for (const [systemId, fns] of targets) {
+        for (const part of analyzerBatches(optionValues.value[plugin.id] ?? {}, fns)) {
+          if (disposed) return;
+          const batch = await createBatch({
+            pluginId: plugin.id,
+            analyzers: part.functions.map(fn => fn.analyzer),
+            imageId: targetImageId,
+            systemId,
+            options: part.options,
+          });
+          if (batch) createdTasks += batch.tasks.length;
+          else complete = false;
+        }
       }
       if (complete) {
         completePlugins += 1;

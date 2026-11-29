@@ -64,6 +64,12 @@ pub struct Ended {
     pub status: SchedTaskStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A plugin task's published run (`results run`, `results rows --run`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The records that run published.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_count: Option<u64>,
 }
 
 impl Ended {
@@ -167,6 +173,17 @@ struct Job {
     name: String,
     #[serde(default)]
     params: JobParams,
+    #[serde(default)]
+    result: Option<JobResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JobResult {
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    record_count: u64,
 }
 
 #[derive(Default, Deserialize)]
@@ -224,14 +241,14 @@ struct Tracker {
 
 impl Tracker {
     fn observe(&mut self, entry: Entry) {
-        let (kind, subject, plugin) = match entry.source {
+        let (kind, subject, plugin, result) = match entry.source {
             Source::Builtin { kind, .. } if kind == SPECULATIVE_KIND => return,
-            Source::Builtin { kind, view } => (kind, view.subject, false),
+            Source::Builtin { kind, view } => (kind, view.subject, false, None),
             Source::Plugin { job } => {
                 let subject = std::iter::once(job.name)
                     .chain(job.params.target_label)
                     .collect();
-                ("plugin".to_owned(), subject, true)
+                ("plugin".to_owned(), subject, true, job.result)
             }
         };
         let phase = phase(entry.status, plugin);
@@ -242,6 +259,8 @@ impl Tracker {
             subject,
             status: entry.status,
             error: entry.error,
+            run_id: result.as_ref().and_then(|result| result.run_id.clone()),
+            record_count: result.map(|result| result.record_count),
         };
         match self.tasks.get_mut(&entry.id) {
             Some(tracked) => {

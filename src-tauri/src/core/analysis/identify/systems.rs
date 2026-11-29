@@ -169,7 +169,21 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
         .collect()
 }
 
-fn family_name(family: OsFamily) -> &'static str {
+/// Every family a detected system can have ([`DetectedSystem::family`]):
+/// the names plugin analyzers target as `os.<family>`.
+pub const SYSTEM_FAMILIES: [&str; 9] = [
+    family_name(OsFamily::Windows),
+    family_name(OsFamily::Linux),
+    family_name(OsFamily::MacOs),
+    family_name(OsFamily::Ios),
+    family_name(OsFamily::Esxi),
+    family_name(OsFamily::MikroTik),
+    family_name(OsFamily::OpenWrt),
+    family_name(OsFamily::DingTalk),
+    family_name(OsFamily::Dji),
+];
+
+const fn family_name(family: OsFamily) -> &'static str {
     match family {
         OsFamily::Windows => "windows",
         OsFamily::Linux => "linux",

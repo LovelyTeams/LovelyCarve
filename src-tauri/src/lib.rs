@@ -201,6 +201,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::extensions::task_scheduler::sched_task_functions,
             commands::extensions::task_scheduler::sched_systems_list,
             commands::extensions::task_scheduler::sched_task_create,
+            commands::extensions::task_scheduler::sched_task_batch_create,
             commands::extensions::task_scheduler::sched_task_cancel,
             commands::extensions::task_scheduler::sched_task_start,
             commands::extensions::task_scheduler::sched_task_restart,

@@ -40,6 +40,7 @@ import {
 } from './useAnalysisResults';
 
 import { registerAnalysisContext } from './analysisContext';
+import { runNodeId } from '../model/analysisResultView';
 
 // 按命令路由后端响应:useTaskCenter 首次接入时也会发 sched_* 引导调用,
 // 不能用一次性的 mockResolvedValueOnce 占位。
@@ -121,10 +122,11 @@ function resultNode(overrides: Partial<AnalysisResultNode> = {}): AnalysisResult
   });
 }
 
+/** The run node the page makes of a run's record types (`analysisRunNodes`). */
 function runNode(overrides: Partial<AnalysisResultNode> = {}): AnalysisResultNode {
   return treeNode({
-    nodeId: 'image-1::linuxinfo/linuxbaseinfo#linux@part:2',
-    kind: 'function',
+    nodeId: runNodeId('image-1', 'run-1'),
+    kind: 'run',
     label: 'Linux基本信息',
     typeName: 'baseinfo',
     pluginId: 'org.lovelycarve.linuxinfo',
@@ -140,6 +142,7 @@ function runNode(overrides: Partial<AnalysisResultNode> = {}): AnalysisResultNod
   });
 }
 
+/** Evidence → target → category → record types. */
 function sampleTree(): AnalysisResultNode[] {
   return [
     treeNode({
@@ -147,7 +150,9 @@ function sampleTree(): AnalysisResultNode[] {
       label: 'kali.vmdk',
       childCount: 1,
       children: [
-        treeNode({ nodeId: 'image-1::baseinfo', kind: 'class', label: 'baseinfo', typeName: 'baseinfo', childCount: 1, children: [runNode()] }),
+        treeNode({ nodeId: 'image-1::target::system:linux@part:2', kind: 'target', label: 'Kali · part:2', targetLabel: 'Kali · part:2', childCount: 1, children: [
+          treeNode({ nodeId: 'image-1::target::system:linux@part:2::baseinfo', kind: 'class', label: 'baseinfo', typeName: 'baseinfo', childCount: 1, children: [resultNode()] }),
+        ] }),
       ],
     }),
   ];
@@ -471,20 +476,18 @@ describe('analysis navigation and asynchronous state', () => {
   it('opens the run itself when it published only warnings', async () => {
     const results = useAnalysisResults();
     treeResponse = sampleTree();
-    treeResponse[0].children[0].children = [runNode({ children: [], childCount: 0 })];
+    treeResponse[0].children[0].children[0].children = [resultNode({ childCount: 0, warningCount: 1 })];
     auditResponse = auditOf('run-1');
     results.setImageId('image-1');
     results.ensureFresh();
     await vi.waitFor(() => expect(results.audit.value?.runId).toBe('run-1'));
-    expect(results.selectedNode.value?.kind).toBe('function');
+    expect(results.selectedNode.value?.kind).toBe('run');
   });
 
   it('focuses the exact input run and keeps page requests pinned to it', async () => {
     const results = useAnalysisResults();
     treeResponse = sampleTree();
-    const owner = treeResponse[0].children[0].children[0];
-    treeResponse[0].children[0].children.push({ ...owner, nodeId: 'file-two', sourceNodeId: 'file-two', runId: 'run-2',
-      children: [resultNode({ nodeId: 'file-two::users', runId: 'run-2', sourceNodeId: 'file-two' })] });
+    treeResponse[0].children[0].children[0].children.push(resultNode({ nodeId: 'file-two::users', runId: 'run-2', sourceNodeId: 'file-two' }));
     pageResponse = page(250, [record('1', 'root')]);
     results.setImageId('image-1');
     focusAnalysisResult('run-2');
@@ -497,10 +500,9 @@ describe('analysis navigation and asynchronous state', () => {
   it('opens the results of a requested analyzer once, then keeps the user selection', async () => {
     const results = useAnalysisResults();
     treeResponse = sampleTree();
-    treeResponse[0].children.push(treeNode({
+    treeResponse[0].children[0].children.push(treeNode({
       nodeId: 'image-1::web', kind: 'class', label: 'browserinfo', typeName: 'browserinfo',
-      children: [runNode({ nodeId: 'image-1::browser', label: '浏览器', pluginId: 'org.browser', analyzer: 'browser', function: 'org.browser/browser', targetLabel: '',
-        children: [resultNode({ nodeId: 'image-1::browser::history', label: '历史记录', pluginId: 'org.browser', analyzer: 'browser', function: 'org.browser/browser', artifactType: 'history' })] })],
+      children: [resultNode({ nodeId: 'image-1::browser::history', label: '历史记录', pluginId: 'org.browser', analyzer: 'browser', function: 'org.browser/browser', artifactType: 'history', runId: 'run-browser' })],
     }));
     pageResponse = page(1, [record('1', 'root')]);
     results.setImageId('image-1');
@@ -510,7 +512,7 @@ describe('analysis navigation and asynchronous state', () => {
     expect(results.dirty.value).toBe(true);
     results.ensureFresh();
     await vi.waitFor(() => expect(results.selectedNode.value?.label).toBe('历史记录'));
-    expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', expect.objectContaining({ runId: 'run-1', recordType: 'history' }));
+    expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', expect.objectContaining({ runId: 'run-browser', recordType: 'history' }));
     await results.selectNode(resultNode());
     results.reload();
     await vi.waitFor(() => expect(results.treeLoading.value).toBe(false));

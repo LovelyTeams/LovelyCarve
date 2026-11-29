@@ -1,91 +1,56 @@
-//! `plugin.toml` of an LPP v2 package: identity, the library, resource
-//! limits, permissions, analyzers and the frozen filesystem capability.
+//! The package descriptor `plugin.json` as the host reads it.
 //!
-//! The manifest says what the host may schedule: scope (`system`,
-//! `evidence` or `files`), trigger, platforms, declared inputs, options and
-//! the facts an analyzer provides or requires. What the library implements
-//! (analyzer ids, record schemas) comes from its own `plugin.hello` and is
-//! checked against the manifest at every handshake.
+//! A plugin declares itself in code; its build writes that declaration next
+//! to the library ([`lovelycarve_plugin::descriptor`]). The host validates
+//! it with the same rules as the SDK, adds what only the host knows (the
+//! operating-system families it detects, its own version, a semantic
+//! version) and keeps the descriptor hash, which every handshake compares
+//! with the descriptor the library reports.
 
 use std::{
-    collections::HashSet,
     env::consts::{DLL_PREFIX, DLL_SUFFIX},
     ffi::OsStr,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-use lovelycarve_plugin::{glob::Glob, schema::validate_identifier, wire::PROTOCOL_VERSION};
+use lovelycarve_plugin::{
+    descriptor::{
+        validate_plugin_id, AnalyzerDescriptor, Descriptor, OptionDescriptor, OptionValue,
+        TargetPattern, Trigger, FORMAT,
+    },
+    record::PROFILE_FACT,
+    schema::RecordSchema,
+};
 use serde::{Deserialize, Serialize};
+
+pub use crate::core::analysis::identify::systems::SYSTEM_FAMILIES;
+pub use lovelycarve_plugin::descriptor::{
+    OptionKind, Permission as PluginPermission, DEFAULT_MEMORY, MAX_ATTRIBUTION, MAX_DESCRIPTION,
+};
+pub use lovelycarve_plugin::schema::Choice as OptionChoice;
 
 use super::{PluginError, Result};
 
-/// OS families a system-scope analyzer may name (`SystemInfo::family`).
-pub const SYSTEM_FAMILIES: [&str; 8] = [
-    "linux", "windows", "macos", "esxi", "mikrotik", "openwrt", "dingtalk", "dji",
-];
-
-/// Smallest and largest memory limit a package may declare.
-const MIN_MEMORY: u64 = 64 * 1024 * 1024;
-const MAX_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
-/// Memory limit of a package that declares none.
-pub const DEFAULT_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
-
-/// Longest `description`, and longest `publisher` / `license`.
-pub const MAX_DESCRIPTION: usize = 1024;
-pub const MAX_ATTRIBUTION: usize = 128;
+/// The descriptor's file name.
+pub const MANIFEST_FILE: &str = lovelycarve_plugin::descriptor::FILE_NAME;
+/// The manifest of packages built before SDK 0.4.
+pub const LEGACY_MANIFEST_FILE: &str = "plugin.toml";
+/// Largest descriptor read.
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A plugin id: 1–128 ASCII letters, digits, `.`, `-` or `_`.
 pub fn is_valid_plugin_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    validate_plugin_id(id).is_ok()
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct PluginManifest {
-    pub id: String,
-    pub name: String,
-    /// A semantic version (`1.2.0`), which orders installed and offered
-    /// packages.
-    pub version: String,
-    /// One line on what the plugin does (Chinese default; `plugin.description`
-    /// in a locale file translates it).
-    #[serde(default)]
-    pub description: Option<String>,
-    /// Who publishes the package.
-    #[serde(default)]
-    pub publisher: Option<String>,
-    /// The package's license (an SPDX expression such as `GPL-3.0-only`).
-    #[serde(default)]
-    pub license: Option<String>,
-    /// LPP protocol version; must be 2.
-    pub protocol: u16,
-    /// Library path relative to the package directory. A name without a
-    /// library extension (`linuxinfo`) resolves to the platform file name:
-    /// `linuxinfo.dll`, `liblinuxinfo.so` or `liblinuxinfo.dylib`.
-    pub library: String,
-    /// Memory limit of the plugin process (`512MiB`, `1GiB`).
-    #[serde(default)]
-    pub memory: Option<String>,
-    #[serde(default)]
-    pub permissions: Vec<PluginPermission>,
-    #[serde(default, rename = "analyzer")]
-    pub analyzers: Vec<AnalyzerManifest>,
-    #[serde(default, rename = "filesystem")]
-    pub filesystems: Vec<FilesystemManifest>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginPermission {
-    /// `file.materialize`: host-owned temporary copies of input files.
-    FileMaterialize,
-    /// The plugin process may use the network (`LOVELYCARVE_NETWORK_PERMISSION`).
-    Network,
+/// Why a package built before SDK 0.4 is refused.
+pub fn legacy_package_message() -> String {
+    format!(
+        "this package was built with SDK 0.3 or earlier ({LEGACY_MANIFEST_FILE}); \
+         LovelyCarve reads {MANIFEST_FILE} packages only (rebuild the plugin with SDK 0.4, \
+         see docs/PLUGIN_PROTOCOL.md)"
+    )
 }
 
 /// How tasks of an analyzer are created: `auto` when evidence comes online
@@ -121,126 +86,97 @@ impl AnalyzerScope {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+/// A validated package descriptor (see the module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginManifest {
+    pub id: String,
+    pub name: String,
+    /// A semantic version, which orders installed and offered packages.
+    pub version: String,
+    pub description: Option<String>,
+    pub publisher: Option<String>,
+    pub license: Option<String>,
+    /// The SDK the library was built with.
+    pub sdk: String,
+    /// A semantic version requirement on LovelyCarve.
+    pub requires_host: Option<String>,
+    /// The library inside the package directory (see [`Self::library_path`]).
+    pub library: String,
+    pub memory: Option<String>,
+    pub permissions: Vec<PluginPermission>,
+    /// The plugin's icon, an SVG document compiled into its library.
+    pub icon: String,
+    pub analyzers: Vec<AnalyzerManifest>,
+    pub filesystems: Vec<FilesystemManifest>,
+    /// Every record type the analyzers emit.
+    pub records: Vec<RecordSchema>,
+    /// [`Descriptor::compute_hash`] of the package's descriptor.
+    pub hash: String,
+}
+
+/// One analyzer of a package.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnalyzerManifest {
     pub id: String,
     /// Default (Chinese) display name.
     pub name: String,
+    /// The declared target (`os.linux`, `os.*`, `evidence`, `file`).
+    pub target: String,
     pub scope: AnalyzerScope,
-    /// System scope: OS families the analyzer applies to; empty = all.
-    #[serde(default)]
+    /// System targets: the OS family the analyzer applies to; empty = all.
     pub platforms: Vec<String>,
-    #[serde(default)]
     pub trigger: TaskTrigger,
-    /// Result tree category (`baseinfo`, `vehicle`, …).
-    #[serde(default = "AnalyzerManifest::default_category")]
+    /// Result tree category (`baseinfo`, …).
     pub category: String,
+    /// The record types the analyzer emits (`profile.fact` included when it
+    /// provides facts).
+    pub emits: Vec<String>,
     /// Profile facts a successful run publishes.
-    #[serde(default)]
     pub provides: Vec<String>,
     /// Profile facts an automatic run waits for.
-    #[serde(default)]
     pub requires: Vec<String>,
     /// System / evidence scope: view path patterns the host resolves into
     /// the run's inputs (evidence scope: under every volume).
-    #[serde(default)]
     pub inputs: Vec<String>,
     /// Files scope: file name extensions the analyzer accepts.
-    #[serde(default)]
     pub extensions: Vec<String>,
     /// Files scope: MIME types the analyzer accepts.
-    #[serde(default)]
     pub mime_types: Vec<String>,
     /// Hidden from the default task list.
-    #[serde(default)]
     pub internal: bool,
     /// At most one unfinished task per target.
-    #[serde(default = "AnalyzerManifest::default_single_instance")]
     pub single_instance: bool,
-    #[serde(default, rename = "option")]
     pub options: Vec<OptionManifest>,
 }
 
-impl AnalyzerManifest {
-    fn default_category() -> String {
-        "analysis".to_owned()
-    }
-
-    fn default_single_instance() -> bool {
-        true
-    }
-
-    /// Whether this analyzer applies to an OS family.
-    pub fn applies_to_family(&self, family: &str) -> bool {
-        self.platforms.is_empty()
-            || self
-                .platforms
-                .iter()
-                .any(|platform| platform.eq_ignore_ascii_case(family))
-    }
-
-    /// Whether a files-scope analyzer accepts a file by name or MIME type.
-    pub fn accepts_file(&self, name: &str, mime: Option<&str>) -> bool {
-        if self.extensions.is_empty() && self.mime_types.is_empty() {
-            return true;
-        }
-        let extension = Path::new(name)
-            .extension()
-            .and_then(OsStr::to_str)
-            .map(str::to_ascii_lowercase);
-        extension.is_some_and(|extension| self.extensions.contains(&extension))
-            || mime.is_some_and(|mime| {
-                self.mime_types
-                    .iter()
-                    .any(|accepted| accepted.eq_ignore_ascii_case(mime))
-            })
-    }
-}
-
 /// An option shown before a run and passed in `run.start`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OptionManifest {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: OptionKind,
     pub label: String,
-    #[serde(default)]
     pub choices: Vec<OptionChoice>,
-    #[serde(default)]
-    pub default: Option<toml::Value>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionKind {
-    /// Any subset of the choices (empty = all).
-    Multi,
-    /// One of the choices.
-    Choice,
-    Flag,
-    Text,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct OptionChoice {
-    pub id: String,
-    pub label: String,
+    descriptor: OptionDescriptor,
 }
 
 /// A filesystem the library parses (frozen `fs.*` methods).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FilesystemManifest {
     pub id: String,
-    #[serde(default)]
     pub priority: i32,
 }
 
 impl PluginManifest {
+    /// Reads `plugin.json`.
     pub fn load(path: &Path) -> Result<Self> {
+        let metadata = fs::metadata(path)?;
+        if metadata.len() > MAX_MANIFEST_BYTES {
+            return Err(PluginError::Manifest(format!(
+                "{} is larger than {MAX_MANIFEST_BYTES} bytes",
+                path.display()
+            )));
+        }
         let text = fs::read_to_string(path)?;
         Self::parse(&text).map_err(|error| match error {
             PluginError::Manifest(message) => {
@@ -250,121 +186,94 @@ impl PluginManifest {
         })
     }
 
+    /// Parses a descriptor. Its format and LovelyCarve requirement are read
+    /// before the strict parse, so a package for a newer LovelyCarve says
+    /// so instead of failing on a member this build does not know.
     pub fn parse(text: &str) -> Result<Self> {
         // Windows editors and PowerShell often start UTF-8 files with a BOM.
-        let text = text.trim_prefix('\u{feff}');
-        let manifest: Self = toml::from_str(text).map_err(|error| {
-            let legacy = toml::from_str::<toml::Table>(text).is_ok_and(|table| {
-                ["protocol_min", "capabilities", "task", "process"]
-                    .iter()
-                    .any(|key| table.contains_key(*key))
-                    || table.get("library").is_some_and(toml::Value::is_table)
-            });
-            PluginError::Manifest(if legacy {
-                "this is an LPP v1 manifest; LovelyCarve loads LPP v2 packages only \
-                 (rebuild the plugin with SDK 0.3, see docs/PLUGIN_PROTOCOL.md)"
-                    .to_owned()
-            } else {
-                error.to_string()
-            })
-        })?;
-        manifest.validate()?;
-        Ok(manifest)
+        let text = text.trim_start_matches('\u{feff}');
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| PluginError::Manifest(error.to_string()))?;
+        match value.get("format").and_then(serde_json::Value::as_u64) {
+            Some(format) if format > u64::from(FORMAT) => {
+                return Err(PluginError::Manifest(format!(
+                    "this package (descriptor format {format}) needs a newer LovelyCarve"
+                )));
+            }
+            Some(format) if format < u64::from(FORMAT) => {
+                return Err(PluginError::Manifest(legacy_package_message()));
+            }
+            Some(_) | None => {}
+        }
+        if let Some(requirement) = value
+            .pointer("/requires/host")
+            .and_then(serde_json::Value::as_str)
+        {
+            check_host_requirement(requirement)?;
+        }
+        let descriptor: Descriptor = serde_json::from_value(value)
+            .map_err(|error| PluginError::Manifest(error.to_string()))?;
+        Self::from_descriptor(descriptor)
     }
 
-    pub fn validate(&self) -> Result<()> {
-        let invalid = |message: String| Err(PluginError::Manifest(message));
-        if !is_valid_plugin_id(&self.id) {
-            return invalid("id must be 1..=128 ASCII letters, digits, '.', '-' or '_'".to_owned());
-        }
-        if self.name.trim().is_empty() {
-            return invalid("name must not be empty".to_owned());
-        }
-        if let Err(error) = semver::Version::parse(&self.version) {
-            return invalid(format!(
+    /// Validates a descriptor (the SDK's rules plus the host's) and keeps
+    /// what the host needs of it.
+    pub fn from_descriptor(descriptor: Descriptor) -> Result<Self> {
+        let invalid = |message: String| PluginError::Manifest(message);
+        descriptor.validate().map_err(invalid)?;
+        if let Err(error) = semver::Version::parse(&descriptor.version) {
+            return Err(invalid(format!(
                 "version {:?} is not a semantic version such as 1.2.0: {error}",
-                self.version
+                descriptor.version
+            )));
+        }
+        if descriptor.library.trim().is_empty() {
+            return Err(invalid("the descriptor names no library".to_owned()));
+        }
+        if descriptor.hash.is_empty() {
+            return Err(invalid(
+                "the descriptor carries no hash; rebuild the package".to_owned(),
             ));
         }
-        for (field, value, limit) in [
-            ("description", &self.description, MAX_DESCRIPTION),
-            ("publisher", &self.publisher, MAX_ATTRIBUTION),
-            ("license", &self.license, MAX_ATTRIBUTION),
-        ] {
-            if let Some(value) = value {
-                if value.trim().is_empty()
-                    || value.chars().count() > limit
-                    || value.chars().any(char::is_control)
-                {
-                    return invalid(format!(
-                        "{field} must be one line of at most {limit} characters"
-                    ));
-                }
-            }
+        if let Some(requirement) = &descriptor.requires.host {
+            check_host_requirement(requirement)?;
         }
-        if self.protocol != PROTOCOL_VERSION {
-            return invalid(format!(
-                "plugin protocol {} is not supported; LovelyCarve speaks LPP {PROTOCOL_VERSION}",
-                self.protocol
-            ));
-        }
-        let library = Path::new(&self.library);
-        if self.library.trim().is_empty()
-            || library
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return invalid(
-                "library must be a relative path inside the package directory".to_owned(),
-            );
-        }
-        self.memory_limit()?;
-        let mut permissions = HashSet::new();
-        if let Some(permission) = self
-            .permissions
+        let analyzers = descriptor
+            .analyzers
             .iter()
-            .find(|permission| !permissions.insert(**permission))
-        {
-            return invalid(format!(
-                "permission {permission:?} is declared more than once"
-            ));
-        }
-        let mut analyzers = HashSet::new();
-        for analyzer in &self.analyzers {
-            if !analyzers.insert(analyzer.id.as_str()) {
-                return invalid(format!(
-                    "analyzer {} is declared more than once",
-                    analyzer.id
-                ));
-            }
-            analyzer.validate().map_err(|message| {
-                PluginError::Manifest(format!("analyzer {}: {message}", analyzer.id))
-            })?;
-        }
-        let mut filesystems = HashSet::new();
-        for filesystem in &self.filesystems {
-            if filesystem.id.is_empty()
-                || !filesystem.id.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'-' | b'_' | b'.')
+            .map(|analyzer| {
+                AnalyzerManifest::from_descriptor(analyzer)
+                    .map_err(|message| invalid(format!("analyzer {}: {message}", analyzer.id)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            hash: descriptor.hash.clone(),
+            id: descriptor.id,
+            name: descriptor.name,
+            version: descriptor.version,
+            description: descriptor.description,
+            publisher: descriptor.publisher,
+            license: descriptor.license,
+            sdk: descriptor.sdk,
+            requires_host: descriptor.requires.host,
+            library: descriptor.library,
+            memory: descriptor.memory,
+            permissions: descriptor.permissions,
+            icon: descriptor.icon,
+            analyzers,
+            filesystems: descriptor
+                .filesystems
+                .into_iter()
+                .map(|filesystem| FilesystemManifest {
+                    id: filesystem.id,
+                    priority: filesystem.priority,
                 })
-            {
-                return invalid(
-                    "filesystem ids must be non-empty lowercase ASCII identifiers".to_owned(),
-                );
-            }
-            if !filesystems.insert(filesystem.id.as_str()) {
-                return invalid(format!(
-                    "filesystem {} is declared more than once",
-                    filesystem.id
-                ));
-            }
-        }
-        Ok(())
+                .collect(),
+            records: descriptor.records,
+        })
     }
 
-    /// The version, parsed (manifests are validated when they load).
+    /// The version, parsed (descriptors are validated when they load).
     pub fn semantic_version(&self) -> Result<semver::Version> {
         semver::Version::parse(&self.version)
             .map_err(|error| PluginError::Manifest(format!("version {:?}: {error}", self.version)))
@@ -375,17 +284,17 @@ impl PluginManifest {
         let Some(text) = &self.memory else {
             return Ok(DEFAULT_MEMORY);
         };
-        let bytes = parse_size(text).ok_or_else(|| {
-            PluginError::Manifest(format!(
-                "memory {text:?} must be a size such as 512MiB or 2GiB"
-            ))
-        })?;
-        if !(MIN_MEMORY..=MAX_MEMORY).contains(&bytes) {
-            return Err(PluginError::Manifest(format!(
-                "memory {text:?} must be between 64MiB and 64GiB"
-            )));
-        }
-        Ok(bytes)
+        lovelycarve_plugin::descriptor::parse_size(text)
+            .filter(|bytes| {
+                (lovelycarve_plugin::descriptor::MIN_MEMORY
+                    ..=lovelycarve_plugin::descriptor::MAX_MEMORY)
+                    .contains(bytes)
+            })
+            .ok_or_else(|| {
+                PluginError::Manifest(format!(
+                    "memory {text:?} must be a size between 64MiB and 64GiB"
+                ))
+            })
     }
 
     /// The plugin library inside `plugin_directory`.
@@ -413,153 +322,150 @@ impl PluginManifest {
     pub fn analyzer(&self, id: &str) -> Option<&AnalyzerManifest> {
         self.analyzers.iter().find(|analyzer| analyzer.id == id)
     }
+
+    pub fn record(&self, record_type: &str) -> Option<&RecordSchema> {
+        self.records
+            .iter()
+            .find(|schema| schema.record_type == record_type)
+    }
+
+    /// The schemas of the record types `analyzer` emits, in its declared
+    /// order.
+    pub fn emitted_schemas(&self, analyzer: &AnalyzerManifest) -> Vec<RecordSchema> {
+        analyzer
+            .emits
+            .iter()
+            .filter_map(|record_type| self.record(record_type).cloned())
+            .collect()
+    }
+}
+
+/// `requirement` (a semantic version requirement) holds for this build.
+fn check_host_requirement(requirement: &str) -> Result<()> {
+    let parsed = semver::VersionReq::parse(requirement).map_err(|error| {
+        PluginError::Manifest(format!(
+            "requires.host {requirement:?} is not a version requirement: {error}"
+        ))
+    })?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|error| PluginError::Manifest(error.to_string()))?;
+    if parsed.matches(&current) {
+        Ok(())
+    } else {
+        Err(PluginError::Manifest(format!(
+            "this package needs LovelyCarve {requirement}; this is {current}"
+        )))
+    }
 }
 
 impl AnalyzerManifest {
-    fn validate(&self) -> std::result::Result<(), String> {
-        validate_identifier("analyzer id", &self.id)?;
-        if self.name.trim().is_empty() || self.name.len() > 256 {
-            return Err("name must be 1..=256 bytes".to_owned());
-        }
-        validate_identifier("category", &self.category)?;
-        for fact in self.provides.iter().chain(&self.requires) {
-            validate_identifier("fact", fact)?;
-        }
-        match self.scope {
-            AnalyzerScope::System => {
-                for platform in &self.platforms {
-                    if !SYSTEM_FAMILIES.contains(&platform.as_str()) {
-                        return Err(format!(
-                            "platform {platform:?} is not one of {}",
-                            SYSTEM_FAMILIES.join(", ")
-                        ));
-                    }
+    fn from_descriptor(analyzer: &AnalyzerDescriptor) -> std::result::Result<Self, String> {
+        let (scope, platforms) = match analyzer.target_pattern()? {
+            TargetPattern::Evidence => (AnalyzerScope::Evidence, Vec::new()),
+            TargetPattern::File => (AnalyzerScope::Files, Vec::new()),
+            TargetPattern::System { family: None } => (AnalyzerScope::System, Vec::new()),
+            TargetPattern::System {
+                family: Some(family),
+            } => {
+                if !SYSTEM_FAMILIES.contains(&family) {
+                    return Err(format!(
+                        "target os.{family} names no system family LovelyCarve detects ({})",
+                        SYSTEM_FAMILIES.join(", ")
+                    ));
                 }
+                (AnalyzerScope::System, vec![family.to_owned()])
             }
-            AnalyzerScope::Evidence | AnalyzerScope::Files if !self.platforms.is_empty() => {
-                return Err("platforms apply to system-scope analyzers only".to_owned());
-            }
-            AnalyzerScope::Evidence | AnalyzerScope::Files => {}
-        }
-        if self.scope == AnalyzerScope::Files {
-            if !self.inputs.is_empty() {
-                return Err("files-scope analyzers take the selected files, not inputs".to_owned());
-            }
-            if !self.requires.is_empty() {
-                return Err("files-scope analyzers cannot require facts".to_owned());
-            }
-        } else if !self.extensions.is_empty() || !self.mime_types.is_empty() {
-            return Err("extensions and mime_types apply to files-scope analyzers only".to_owned());
-        }
-        if self.scope == AnalyzerScope::Files && self.trigger == TaskTrigger::Auto {
-            return Err("files-scope analyzers run only when the user selects files".to_owned());
-        }
-        if self.inputs.len() > 64 {
-            return Err("an analyzer declares at most 64 input patterns".to_owned());
-        }
-        for pattern in &self.inputs {
-            Glob::new(pattern).map_err(|error| format!("input {pattern:?}: {error}"))?;
-        }
-        for extension in &self.extensions {
-            if extension.is_empty()
-                || !extension.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'-' | b'_')
+        };
+        Ok(Self {
+            id: analyzer.id.clone(),
+            name: analyzer.label.clone(),
+            target: analyzer.target.clone(),
+            scope,
+            platforms,
+            trigger: match analyzer.trigger {
+                Trigger::Manual => TaskTrigger::Manually,
+                Trigger::Auto => TaskTrigger::Auto,
+            },
+            category: analyzer.category.clone(),
+            emits: analyzer.emits.clone(),
+            provides: analyzer.provides.clone(),
+            requires: analyzer.requires.clone(),
+            inputs: analyzer.inputs.clone(),
+            extensions: analyzer.extensions.clone(),
+            mime_types: analyzer.mime_types.clone(),
+            internal: analyzer.internal,
+            single_instance: analyzer.single_instance,
+            options: analyzer
+                .options
+                .iter()
+                .map(|option| OptionManifest {
+                    id: option.id.clone(),
+                    kind: option.kind,
+                    label: option.label.clone(),
+                    choices: option.choices.clone(),
+                    descriptor: option.clone(),
                 })
-            {
-                return Err("extensions must be lowercase without a leading dot".to_owned());
-            }
+                .collect(),
+        })
+    }
+
+    /// Whether this analyzer applies to an OS family.
+    pub fn applies_to_family(&self, family: &str) -> bool {
+        self.platforms.is_empty()
+            || self
+                .platforms
+                .iter()
+                .any(|platform| platform.eq_ignore_ascii_case(family))
+    }
+
+    /// Whether a files-scope analyzer accepts a file by name or MIME type.
+    pub fn accepts_file(&self, name: &str, mime: Option<&str>) -> bool {
+        if self.extensions.is_empty() && self.mime_types.is_empty() {
+            return true;
         }
-        for mime in &self.mime_types {
-            if !mime.contains('/') || !mime.is_ascii() || mime.contains(char::is_whitespace) {
-                return Err("MIME types must be ASCII type/subtype values".to_owned());
-            }
-        }
-        let mut options = HashSet::new();
-        for option in &self.options {
-            if !options.insert(option.id.as_str()) {
-                return Err(format!("option {} is declared more than once", option.id));
-            }
-            option.validate()?;
-        }
-        Ok(())
+        let extension = Path::new(name)
+            .extension()
+            .and_then(OsStr::to_str)
+            .map(str::to_ascii_lowercase);
+        extension.is_some_and(|extension| self.extensions.contains(&extension))
+            || mime.is_some_and(|mime| {
+                self.mime_types
+                    .iter()
+                    .any(|accepted| accepted.eq_ignore_ascii_case(mime))
+            })
+    }
+
+    /// The record types the analyzer emits as results (profile facts left
+    /// out).
+    pub fn result_types(&self) -> impl Iterator<Item = &str> {
+        self.emits
+            .iter()
+            .map(String::as_str)
+            .filter(|record_type| *record_type != PROFILE_FACT)
     }
 }
 
 impl OptionManifest {
-    fn validate(&self) -> std::result::Result<(), String> {
-        validate_identifier("option id", &self.id)?;
-        if self.label.trim().is_empty() {
-            return Err(format!("option {} needs a label", self.id));
-        }
-        let mut choices = HashSet::new();
-        for choice in &self.choices {
-            validate_identifier("choice id", &choice.id)?;
-            if !choices.insert(choice.id.as_str()) {
-                return Err(format!("choice {} is declared more than once", choice.id));
-            }
-        }
-        match self.kind {
-            OptionKind::Multi | OptionKind::Choice if self.choices.is_empty() => {
-                return Err(format!("option {} needs choices", self.id));
-            }
-            OptionKind::Flag | OptionKind::Text if !self.choices.is_empty() => {
-                return Err(format!("option {} takes no choices", self.id));
-            }
-            OptionKind::Multi | OptionKind::Choice | OptionKind::Flag | OptionKind::Text => {}
-        }
-        if let Some(default) = &self.default {
-            let valid = match (self.kind, default) {
-                (OptionKind::Flag, toml::Value::Boolean(_)) => true,
-                (OptionKind::Text, toml::Value::String(_)) => true,
-                (OptionKind::Choice, toml::Value::String(choice)) => {
-                    choices.contains(choice.as_str())
-                }
-                (OptionKind::Multi, toml::Value::Array(items)) => items
-                    .iter()
-                    .all(|item| item.as_str().is_some_and(|choice| choices.contains(choice))),
-                _ => false,
-            };
-            if !valid {
-                return Err(format!(
-                    "option {} has a default of the wrong type",
-                    self.id
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// The default as JSON (empty selection, `false`, empty text when absent).
+    /// The value a run gets when the user picked none, as JSON.
     pub fn default_json(&self) -> serde_json::Value {
-        match (&self.default, self.kind) {
-            (Some(value), _) => toml_to_json(value),
-            (None, OptionKind::Multi) => serde_json::Value::Array(Vec::new()),
-            (None, OptionKind::Flag) => serde_json::Value::Bool(false),
-            (None, OptionKind::Choice) => self
-                .choices
-                .first()
-                .map_or(serde_json::Value::Null, |choice| {
-                    serde_json::Value::String(choice.id.clone())
-                }),
-            (None, OptionKind::Text) => serde_json::Value::String(String::new()),
-        }
+        option_json(&self.descriptor.default_value())
     }
 
     /// Checks a value the user picked.
     pub fn check(&self, value: &serde_json::Value) -> std::result::Result<(), String> {
-        let known = |choice: &str| self.choices.iter().any(|item| item.id == choice);
-        let valid = match (self.kind, value) {
-            (OptionKind::Flag, serde_json::Value::Bool(_)) => true,
-            (OptionKind::Text, serde_json::Value::String(text)) => text.len() <= 4096,
-            (OptionKind::Choice, serde_json::Value::String(choice)) => known(choice),
-            (OptionKind::Multi, serde_json::Value::Array(items)) => {
-                items.iter().all(|item| item.as_str().is_some_and(known))
-            }
-            _ => false,
+        let picked = match value {
+            serde_json::Value::Bool(flag) => Some(OptionValue::Flag(*flag)),
+            serde_json::Value::String(text) => Some(OptionValue::Text(text.clone())),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .map(OptionValue::List),
+            serde_json::Value::Null
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Object(_) => None,
         };
-        if valid {
+        if picked.is_some_and(|picked| self.descriptor.accepts(&picked)) {
             Ok(())
         } else {
             Err(format!("option {} has an invalid value", self.id))
@@ -567,45 +473,113 @@ impl OptionManifest {
     }
 }
 
-fn toml_to_json(value: &toml::Value) -> serde_json::Value {
+fn option_json(value: &OptionValue) -> serde_json::Value {
     match value {
-        toml::Value::String(text) => serde_json::Value::String(text.clone()),
-        toml::Value::Integer(number) => serde_json::Value::from(*number),
-        toml::Value::Float(number) => serde_json::Number::from_f64(*number)
-            .map_or(serde_json::Value::Null, serde_json::Value::Number),
-        toml::Value::Boolean(flag) => serde_json::Value::Bool(*flag),
-        toml::Value::Datetime(datetime) => serde_json::Value::String(datetime.to_string()),
-        toml::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(toml_to_json).collect())
-        }
-        toml::Value::Table(table) => serde_json::Value::Object(
-            table
+        OptionValue::Flag(flag) => serde_json::Value::Bool(*flag),
+        OptionValue::Text(text) => serde_json::Value::String(text.clone()),
+        OptionValue::List(items) => serde_json::Value::Array(
+            items
                 .iter()
-                .map(|(key, item)| (key.clone(), toml_to_json(item)))
+                .map(|item| serde_json::Value::String(item.clone()))
                 .collect(),
         ),
     }
 }
 
-/// `512MiB`, `1GiB`, `2048MB`, `1073741824`.
-fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let split = text
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let number: u64 = number.parse().ok()?;
-    let multiplier: u64 = match unit.trim().to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "kib" | "k" => 1 << 10,
-        "mib" | "m" => 1 << 20,
-        "gib" | "g" => 1 << 30,
-        "kb" => 1_000,
-        "mb" => 1_000_000,
-        "gb" => 1_000_000_000,
-        _ => return None,
+/// A complete descriptor for tests: `body` holds the members that matter
+/// (analyzers with `id`, `target` and whatever the test needs); the rest is
+/// filled in — labels, an emitted record type per analyzer that declares
+/// none, the records and icons those need, the hash.
+#[cfg(test)]
+pub(crate) fn test_descriptor(body: serde_json::Value) -> String {
+    try_test_descriptor(body).expect("test descriptor")
+}
+
+/// [`test_descriptor`], or why `body` does not make a descriptor.
+#[cfg(test)]
+pub(crate) fn try_test_descriptor(body: serde_json::Value) -> std::result::Result<String, String> {
+    use lovelycarve_plugin::{icon::EXAMPLE_ICON, schema::FieldKind, FieldSchema};
+
+    let mut body = body;
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| "a descriptor is an object".to_owned())?;
+    for (key, value) in [
+        ("format", serde_json::json!(FORMAT)),
+        ("id", serde_json::json!("org.test.plugin")),
+        ("version", serde_json::json!("1.0.0")),
+        ("sdk", serde_json::json!(lovelycarve_plugin::SDK_VERSION)),
+        ("library", serde_json::json!("test")),
+        ("icon", serde_json::json!(EXAMPLE_ICON)),
+    ] {
+        object.entry(key).or_insert(value);
+    }
+    let id = object["id"].as_str().unwrap_or_default().to_owned();
+    object.entry("name").or_insert(serde_json::json!(id));
+    let mut records: Vec<RecordSchema> = match object.get("records").cloned() {
+        Some(records) => serde_json::from_value(records).map_err(|error| error.to_string())?,
+        None => Vec::new(),
     };
-    number.checked_mul(multiplier)
+    if let Some(serde_json::Value::Array(analyzers)) = object.get_mut("analyzers") {
+        for analyzer in analyzers {
+            let analyzer = analyzer
+                .as_object_mut()
+                .ok_or_else(|| "an analyzer is an object".to_owned())?;
+            let analyzer_id = analyzer["id"].as_str().unwrap_or_default().to_owned();
+            analyzer
+                .entry("label")
+                .or_insert(serde_json::json!(analyzer_id));
+            let mut emits: Vec<String> = match analyzer.get("emits").cloned() {
+                Some(emits) => serde_json::from_value(emits).map_err(|error| error.to_string())?,
+                None => vec![format!(
+                    "test.{}",
+                    analyzer_id.to_ascii_lowercase().replace('-', "_")
+                )],
+            };
+            if analyzer
+                .get("provides")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|facts| !facts.is_empty())
+                && !emits.iter().any(|kind| kind == PROFILE_FACT)
+            {
+                emits.push(PROFILE_FACT.to_owned());
+            }
+            for record_type in &emits {
+                if records
+                    .iter()
+                    .any(|schema| schema.record_type == *record_type)
+                {
+                    continue;
+                }
+                records.push(if record_type == PROFILE_FACT {
+                    RecordSchema::new(PROFILE_FACT, "检材画像")
+                        .title("{key}")
+                        .field(FieldSchema::new("key", "键", FieldKind::Text).key())
+                        .field(FieldSchema::new("value", "值", FieldKind::Json))
+                        .field(FieldSchema::new("system", "系统", FieldKind::Text))
+                } else {
+                    RecordSchema::new(record_type.as_str(), "测试记录")
+                        .icon(EXAMPLE_ICON)
+                        .field(FieldSchema::new("name", "名称", FieldKind::Text).key())
+                });
+            }
+            analyzer.insert("emits".to_owned(), serde_json::json!(emits));
+        }
+    }
+    object.insert(
+        "records".to_owned(),
+        serde_json::to_value(&records).map_err(|error| error.to_string())?,
+    );
+    let mut descriptor: Descriptor =
+        serde_json::from_value(body).map_err(|error| error.to_string())?;
+    descriptor.hash = descriptor.compute_hash();
+    serde_json::to_string_pretty(&descriptor).map_err(|error| error.to_string())
+}
+
+/// [`test_descriptor`] parsed.
+#[cfg(test)]
+pub(crate) fn test_manifest(body: serde_json::Value) -> PluginManifest {
+    PluginManifest::parse(&test_descriptor(body)).expect("test manifest")
 }
 
 #[cfg(test)]

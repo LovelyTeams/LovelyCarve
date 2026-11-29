@@ -56,7 +56,7 @@ lovelycarve-cli --image "D:\evidence\disk.E01" cat /disk/part:0/Windows/System32
 | 案件与检材 | `case`（`status` / `new` / `open` / `close` / `ls` / `lock` / `unlock` / `link` / `rm`）、`evidence`（`ls` / `add` / `show` / `close` / `rm` / `hash` / `export` / `bad-regions`）、`volumes`、`encryption`、`unlock`、`raid`（`detect` / `assemble`）、`vss`（`ls` / `open`） |
 | 浏览与读取 | `ls`、`tree`、`stat`、`cat`、`text`、`strings`、`hash`、`identify`、`streams`、`export`、`bodyfile` |
 | 查找与解析 | `find`、`grep`、`journal`、`inspect`、`sqlite`（`tables` / `rows` / `query` / `deleted`）、`ocr`、`qr` |
-| 分析 | `search`（`ls` / `hits` / `export` / `rm`）、`timeline`（`status` / `build` / `ls` / `stats` / `export`）、`carve`（`ls` / `formats` / `start` / `status` / `results` / `cat` / `pause` / `resume` / `export` / `rm`）、`plugin`、`analyze`、`results`（`ls` / `rows` / `show` / `run` / `import`） |
+| 分析 | `search`（`ls` / `hits` / `export` / `rm`）、`timeline`（`status` / `build` / `ls` / `stats` / `export`）、`carve`（`ls` / `formats` / `start` / `status` / `results` / `cat` / `pause` / `resume` / `export` / `rm`）、`plugin`、`analyze`、`results`（`ls` / `rows` / `export` / `facets` / `schema` / `show` / `run` / `import`） |
 | 任务与主机 | `tasks`（`ls` / `show` / `wait` / `cancel` / `restart` / `rm`）、`index`（`ls` / `build` / `rm`）、`mount`、`umount`、`tz`（`set`）、`system`、`disks` |
 | 程序 | `shell`、`batch`、`rpc`、`schema`、`completion` |
 
@@ -106,7 +106,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `volumes [别名]` | 分区与卷：文件系统、加密状态与索引状态 |
 | `index ls` / `index build <卷>` / `index rm <卷>` | 卷索引的列表 / 构建（后台运行）/ 删除 |
 
-**后台进程。** `case open` 为案件启动一个后台 `lovelycarve-cli` 进程，它持有案件、检材句柄、读取缓存、解锁的卷、组装的阵列、雕刻扫描和挂载。之后指向该案件的命令（以及 `shell`、`batch`）都交给它执行，原始字节分块传回，进度和事件照常显示。同一个案件同一时间只由一个进程打开；后台进程运行时不要让桌面端打开同一案件。`case close` 等待正在运行和已在排队的命令结束，取消其余任务，释放检材后退出；关闭前已经失败、但还没有报告的后台任务在此时以 `tasksFailed` 报告。等待期间后台进程照常应答：之后到达的命令（包括 `case status`）和 `case open` 立即以 `caseBackendClosing` 失败。
+**后台进程。** `case open` 为案件启动一个后台 `lovelycarve-cli` 进程，它持有案件、检材句柄、读取缓存、解锁的卷、组装的阵列、雕刻扫描和挂载。之后指向该案件的命令（以及 `shell`、`batch`）都交给它执行，原始字节分块传回，进度和事件照常显示；一次性的 `results` 读取命令例外，直接读案件文件（见[插件与分析结果](#插件与分析结果)）。同一个案件同一时间只由一个进程打开；后台进程运行时不要让桌面端打开同一案件。`case close` 等待正在运行和已在排队的命令结束，取消其余任务，释放检材后退出；关闭前已经失败、但还没有报告的后台任务在此时以 `tasksFailed` 报告。等待期间后台进程照常应答：之后到达的命令（包括 `case status`）和 `case open` 立即以 `caseBackendClosing` 失败。
 
 多个客户端同时使用后台进程时，每条命令的进度和 `--events` 只包含它自己启动的任务，包括它打开检材的进度。只读查询以外的命令单独运行，它们还会收到不属于任何运行中命令的事件，例如 RAID 检测的进度和之前的命令留在后台的任务，`tasks wait` 因此显示它所等任务的进度；同时运行的只读查询收不到这类事件。客户端读取跟不上时，后台进程最多为它保留 256 条进度事件，更新的事件被丢弃，结果照常送达；一次写入 60 秒没有进展时，后台进程放弃这条连接。
 
@@ -312,23 +312,27 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin market [ls] [--refresh]` | 插件发布页官方索引中的插件、最新版本与安装状态；`--refresh` 不用十分钟内读到的索引 |
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
 | `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出 `index.json` |
-| `analyze ls [--evidence 别名]` | 分析器（作用域、平台与选项）及检材上识别出的系统（ID 如 `linux@part:2`） |
-| `analyze run <分析器> [--system 系统ID] [--file 地址] [--option 键=值]… [--options-json JSON]` | 创建插件任务：系统级给 `--system`，文件级给 `--file`，检材级都不给；选项值是 JSON 时保持类型，省略的取默认值 |
-| `results ls` | 结果树：检材 → 分类 → 分析器运行 → 记录类型，带 `runId`；记录类型带图标（`icon`，SVG），声明了删除标记的带 `deletedCount`，声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数） |
-| `results rows <运行ID> <记录类型> [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--offset] [--limit] [--legacy]` | 分页读取记录；同一次分页固定 runId，新任务完成不会切换。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录） |
+| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出的记录类型与选项）及检材上识别出的系统（ID 如 `linux@part:2`） |
+| `analyze run <插件[/分析器,…]> [--target 系统ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
+| `results ls [--evidence 别名] [--target 目标ID]` | 已发布的结果：每行是一个运行在一个目标上产出的一种记录类型，带 `recordType`、`target`、条数、已删除数、`runId`、分析器、告警数、补零的源字节、是否过期与发布时间；声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数），BCP 结果带 `bcpGroups` |
+| `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`） |
+| `results export <记录类型> -o <新文件> [--format jsonl\|csv] [与 rows 相同的范围与筛选]` | 流式导出全部匹配的记录；输出文件写完才出现，不覆盖已有文件 |
 | `results facets <运行ID> <记录类型> <列> [--keyword] [--filter 列=值]… [--group 值] [--limit]` | 一列的去重值与记录数（按数量降序，默认最多 200 个），在关键词、分组子项与其他列的筛选下统计 |
-| `results show <记录ID>` / `results run <运行ID>` | 单条记录 / 一次运行的输入、选项、画像事实、告警与补零的源字节 |
+| `results schema <记录类型>` | 记录类型的字段与类型：已发布过时取最新的结构，否则取已安装插件声明的结构 |
+| `results show <记录ID>` / `results run <运行ID>` | 单条记录 / 一次运行的审计：实际打开的文件、选项、画像事实、告警与补零的源字节 |
 | `results import [别名] [--replace]` | 把 BCP 数据包发布为分析结果 |
 
-同一分析器、检材与目标最多一个未结束的任务，重复创建返回已有任务。插件任务不能暂停：`tasks cancel plugin:<n>` 结束执行，`tasks restart plugin:<n>` 从头再跑，成功后新结果替换旧结果；`tasks rm plugin:<n>` 删除任务及其发布的结果。旧版本插件写下的结果在树中带 `legacy: true`，读取时加 `--legacy`。
+每个分析器是自己的作业：同一插件、分析器、检材与目标最多一个未结束的任务，重复创建返回已有任务；重跑一个分析器只替换它自己的结果。插件任务不能暂停：`tasks cancel plugin:<n>` 结束执行，`tasks restart plugin:<n>` 从头再跑，成功后新结果替换旧结果；`tasks rm plugin:<n>` 删除任务及其发布的结果。
+
+`results` 命令（`import` 除外）只读案件的 `case.db` 与检材的 `records.db`：一次性运行时不启动案件后台、不取案件锁、不打开检材，桌面端或案件后台占用着案件时照样读取，需要 `-C <案件目录>` 或在案件目录中运行。没有已发布的运行产出所读类型时以 `notFound` 失败，`details.producers` 列出能产出它的分析器及其最近的任务。读到的运行有告警、补零的源字节或已过期时结果不完整，退出码为 `2`。旧版本插件写下的结果在 `results ls` 中带 `legacy: true`，用 `results rows <记录类型> --legacy --run <运行ID> [--offset 条数]` 读取。
 
 ```powershell
-lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo/linuxbaseinfo --system linux@part:2 --option 'items=["users","logins"]'
-lovelycarve-cli -C "D:\cases\nas" tasks wait
-lovelycarve-cli -C "D:\cases\nas" results rows "<运行ID>" linux.user --sort uid --desc
+lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo/users,logins --target linux@part:2 --wait
+lovelycarve-cli -C "D:\cases\nas" results rows linux.user --target linux@part:2 --sort uid --desc
+lovelycarve-cli -C "D:\cases\nas" results export linux.login -o "D:\output\logins.csv" --format csv
 ```
 
-**BCP 数据包。** 把 BCP ZIP、已解包的 BCP 目录或只含一个 BCP ZIP 的外层目录作为检材登记进案件，再 `results import`：ZIP 根目录须有 `GAB_ZIP_INDEX.xml`，按索引顺序合并同表分片，无需解包或构建卷索引。在结果树「BCP 取证结果」下查看 `artifactType` 与记录数；记录的 `sources` 保留分片及源内位置。记录类型的 `bcpGroups` 列出原始应用编码、账号、总数和已删除数，`identifiedApplication` 为通过导出元数据识别的应用；`results rows --bcp-app <编码> --bcp-account <账号>` 按分组查询（空字符串匹配无账号的记录）。重复导入复用上一次发布的运行，`--replace` 重新读取源件并替换。
+**BCP 数据包。** 把 BCP ZIP、已解包的 BCP 目录或只含一个 BCP ZIP 的外层目录作为检材登记进案件，再 `results import`：ZIP 根目录须有 `GAB_ZIP_INDEX.xml`，按索引顺序合并同表分片，无需解包或构建卷索引。`results ls` 列出导入的记录类型与条数；记录的 `sources` 保留分片及源内位置。记录类型的 `bcpGroups` 列出原始应用编码、账号、总数和已删除数，`identifiedApplication` 为通过导出元数据识别的应用；`results rows <记录类型> --bcp-app <编码> --bcp-account <账号>` 按分组查询（空字符串匹配无账号的记录）。重复导入复用上一次发布的运行，`--replace` 重新读取源件并替换。
 
 ## 时间线
 

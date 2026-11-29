@@ -13,6 +13,7 @@ pub mod inspect;
 pub mod plugin;
 pub mod raid;
 pub mod read;
+pub mod results;
 pub mod search;
 pub mod system;
 pub mod tasks;
@@ -160,8 +161,8 @@ pub enum Command {
     Plugin(plugin::PluginArgs),
     /// 运行插件分析器
     Analyze(analysis::AnalyzeArgs),
-    /// 分析结果：结果树、记录、运行审计与 BCP 导入
-    Results(analysis::ResultsArgs),
+    /// 分析结果：按记录类型读取与导出、运行审计与 BCP 导入（只读，不占用案件）
+    Results(results::ResultsArgs),
     /// 后台任务
     Tasks(tasks::TasksArgs),
     /// 卷索引
@@ -260,6 +261,9 @@ impl Meta {
 }
 
 const READ_FAULTS: &[&str] = &["readFaultsDetected", "syntheticBytes"];
+/// A results read over runs that kept warnings, read zero-filled source
+/// bytes, or read upstream results replaced since.
+const RESULT_RUNS: &[&str] = &["runs.warningCount", "runs.syntheticBytes", "runs.stale"];
 
 /// Every command's metadata, by the path `Command::path` gives.
 pub fn meta_of(path: &str) -> Meta {
@@ -290,6 +294,8 @@ pub fn meta_of(path: &str) -> Meta {
         ]),
         "results show" => Meta::QUERY.missing("找不到分析记录"),
         "results run" => Meta::QUERY.missing("找不到分析运行"),
+        "results rows" => Meta::QUERY.incomplete(RESULT_RUNS),
+        "results export" => Meta::ACTION.incomplete(RESULT_RUNS),
         "tasks show" => Meta::QUERY.missing("找不到任务"),
         "case rm" => {
             Meta::destructive("这会删除该案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区。")
@@ -344,8 +350,8 @@ pub fn meta_of(path: &str) -> Meta {
         | "plugin market ls"
         | "analyze ls"
         | "results ls"
-        | "results rows"
         | "results facets"
+        | "results schema"
         | "tasks ls"
         | "index ls"
         | "tz"
@@ -393,7 +399,7 @@ impl Command {
             Self::Carve(args) => carve::path(args),
             Self::Plugin(args) => plugin::path(args),
             Self::Analyze(args) => analysis::analyze_path(args),
-            Self::Results(args) => analysis::results_path(args),
+            Self::Results(args) => results::path(args),
             Self::Tasks(args) => tasks::tasks_path(args),
             Self::Index(args) => tasks::index_path(args),
             Self::Mount(_) => "mount",
@@ -464,7 +470,7 @@ pub async fn run(
         Command::Carve(args) => carve::run(exec, args).await,
         Command::Plugin(args) => plugin::run(exec, args).await,
         Command::Analyze(args) => analysis::analyze(exec, args).await,
-        Command::Results(args) => analysis::results(exec, args).await,
+        Command::Results(args) => results::run(exec, args).await,
         Command::Tasks(args) => tasks::tasks(exec, args).await,
         Command::Index(args) => tasks::index(exec, args).await,
         Command::Mount(args) => tasks::mount(exec, args).await,
@@ -512,7 +518,8 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
         Command::Index(args) => tasks::render_index(args, value),
         Command::Carve(args) => carve::render(args, value),
         Command::Plugin(args) => plugin::render(args, value),
-        Command::Analyze(_) | Command::Results(_) => analysis::render(command, value),
+        Command::Analyze(_) => analysis::render(command, value),
+        Command::Results(args) => results::render(args, value),
         _ => None,
     }
 }

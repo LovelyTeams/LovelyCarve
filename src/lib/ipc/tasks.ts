@@ -36,6 +36,8 @@ export interface SchedTaskParams {
   targetLabel: string | null;
   /** 分析器选项,按选项 id。 */
   options: Record<string, unknown>;
+  /** 一次创建的一批任务共用的批次号;单独创建的任务没有。 */
+  batch?: string | null;
 }
 
 export interface SchedTaskInfo {
@@ -112,12 +114,16 @@ export interface SchedFunction {
   displayName: string;
   /** 结果树分类(`baseinfo`、`vehicle`……)。 */
   typeName: string;
+  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  target: string;
   scope: AnalyzerScope;
   /** 系统作用域适用的操作系统族;空 = 全部。 */
   platforms: string[];
   trigger: SchedTaskTrigger;
   internal: boolean;
   singleInstance: boolean;
+  /** 产出的记录类型(不含画像事实)。 */
+  emits: string[];
   /** 成功运行发布的画像事实。 */
   provides: string[];
   /** 自动运行等待的画像事实。 */
@@ -174,6 +180,15 @@ export interface SchedTaskCreateResponse {
   created: boolean;
 }
 
+/** Rust `SchedBatch`:一个插件在一个目标上的一批任务。 */
+export interface SchedBatch {
+  batchId: string;
+  /** 每个分析器一条;同一作业已有未结束的任务时是那条任务。 */
+  tasks: SchedTaskRecord[];
+  /** 其中新建的条数。 */
+  created: number;
+}
+
 export function schedTaskFunctions(): Promise<SchedFunction[]> {
   return invokeCmd<SchedFunction[]>('sched_task_functions');
 }
@@ -195,6 +210,29 @@ export function schedTaskCreate(args: {
 }): Promise<SchedTaskCreateResponse> {
   return invokeCmd<SchedTaskCreateResponse>('sched_task_create', {
     function: args.function,
+    imageId: args.imageId,
+    nodeId: args.nodeId ?? null,
+    fileName: args.fileName ?? null,
+    systemId: args.systemId ?? null,
+    options: args.options ?? null,
+  });
+}
+
+/** 建一批任务:`pluginId` 在一个目标上的全部适用分析器(`analyzers` 省略或为空)
+ *  或列出的分析器,各一条;目标同 {@link schedTaskCreate}。每个选项只交给声明了
+ *  它的分析器。 */
+export function schedTaskBatchCreate(args: {
+  pluginId: string;
+  analyzers?: string[] | null;
+  imageId: ImageId;
+  nodeId?: NodeId | null;
+  fileName?: string | null;
+  systemId?: string | null;
+  options?: Record<string, unknown> | null;
+}): Promise<SchedBatch> {
+  return invokeCmd<SchedBatch>('sched_task_batch_create', {
+    pluginId: args.pluginId,
+    analyzers: args.analyzers ?? null,
     imageId: args.imageId,
     nodeId: args.nodeId ?? null,
     fileName: args.fileName ?? null,

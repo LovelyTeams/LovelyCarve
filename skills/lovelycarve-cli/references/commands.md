@@ -215,19 +215,25 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `plugin market index <目录> --title <标题> [--description <说明>]`
   为目录中的 .lcpkg 生成 index.json
 - `analyze ls [--evidence <别名>]`
-  列出分析器，以及检材上识别出的系统
-- `analyze run <分析器> [--evidence <别名>] [--system <系统ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>]`
-  创建插件任务：系统级分析器给 --system，文件级分析器给 --file
-- `results ls`
-  分析结果树：检材 → 分类 → 分析器运行 → 记录类型（默认）
-- `results rows <运行ID> <记录类型> [--evidence <别名>] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--offset <offset>] [--limit <limit>] [--legacy] [--bcp-app <编码>…] [--bcp-account <账号>] [--group <值>]`
-  分页读取一次运行中某种记录
+  列出分析器（目标与产出的记录类型），以及检材上识别出的系统
+- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <系统ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`
+  为一个插件在一个目标上的全部或部分分析器建一批任务
+- `results ls [--evidence <别名>] [--target <目标ID>]`
+  列出结果（默认）：每行一个目标上的一种记录类型，带条数、已删除数、运行、告警数与是否过期
+- `results rows <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] [--limit <limit>] [--cursor <游标>] [--all] [--legacy] [--offset <offset>]`
+  分页读取一种记录：检材里产出它的全部已发布运行，可按目标、分析器或运行缩小
+  (exit 2 when set: runs.warningCount, runs.syntheticBytes, runs.stale)
+- `results export <记录类型> [--evidence <别名>] [--target <目标ID>] [--analyzer <分析器>] [--run <运行ID>…] [--keyword <文本>] [--filter <列=值>…] [--sort <列>] [--desc] [--group <值>] [--bcp-app <编码>…] [--bcp-account <账号>] -o|--output <文件> [--format <jsonl|csv>]`
+  把一种记录流式导出到新文件（JSONL 或 CSV）
+  (exit 2 when set: runs.warningCount, runs.syntheticBytes, runs.stale)
 - `results facets <运行ID> <记录类型> <列> [--evidence <别名>] [--keyword <文本>] [--filter <列=值>…] [--limit <limit>] [--legacy] [--bcp-app <编码>…] [--bcp-account <账号>] [--group <值>]`
   列出记录列的去重值与出现次数
 - `results show <记录ID> [--evidence <别名>]`
   一条记录的详情
 - `results run <运行ID> [--evidence <别名>]`
   一次运行的审计：输入、选项、画像事实、告警与补零的源字节
+- `results schema <记录类型> [--evidence <别名>]`
+  一种记录类型的字段与类型
 - `results import [别名] [--replace]`
   把 BCP 数据包（作为检材打开的 ZIP 或目录）发布为分析结果
 

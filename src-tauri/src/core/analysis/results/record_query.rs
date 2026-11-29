@@ -122,13 +122,32 @@ pub fn run_record_types(
     connection: &Connection,
     run_id: &str,
 ) -> anyhow::Result<Vec<RunRecordType>> {
+    record_types(connection, run_id, 1)
+}
+
+/// Every record type the run declared, those it emitted none of included
+/// (a run registers each declared type when it starts), profile facts
+/// excluded, in type order.
+pub fn declared_record_types(
+    connection: &Connection,
+    run_id: &str,
+) -> anyhow::Result<Vec<RunRecordType>> {
+    record_types(connection, run_id, 0)
+}
+
+/// The record types of a run with at least `at_least` records.
+fn record_types(
+    connection: &Connection,
+    run_id: &str,
+    at_least: i64,
+) -> anyhow::Result<Vec<RunRecordType>> {
     let mut statement = connection.prepare(
         "SELECT t.type_id, t.schema, u.record_count
          FROM run_type u JOIN record_type t ON t.type_id = u.type_id
-         WHERE u.run_id = ?1 AND u.record_count > 0 AND t.record_type <> ?2
+         WHERE u.run_id = ?1 AND u.record_count >= ?3 AND t.record_type <> ?2
          ORDER BY t.type_id",
     )?;
-    let rows = statement.query_map(rusqlite::params![run_id, PROFILE_FACT], |row| {
+    let rows = statement.query_map(rusqlite::params![run_id, PROFILE_FACT, at_least], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -328,14 +347,14 @@ fn registered_type(
 }
 
 /// What narrows the records of a page or a facet.
-struct Scope<'a> {
-    keyword: Option<&'a str>,
-    bcp_scope: Option<&'a BcpRecordScope>,
+pub(super) struct Scope<'a> {
+    pub(super) keyword: Option<&'a str>,
+    pub(super) bcp_scope: Option<&'a BcpRecordScope>,
     /// The selected sub-item of the group field.
-    group: Option<&'a str>,
-    filters: &'a [ColumnFilter],
+    pub(super) group: Option<&'a str>,
+    pub(super) filters: &'a [ColumnFilter],
     /// The column a facet lists, whose own filter does not apply.
-    except: Option<&'a str>,
+    pub(super) except: Option<&'a str>,
 }
 
 /// The `AND`-chained predicates after `r.type_id = ?2`: the keyword across
@@ -343,7 +362,7 @@ struct Scope<'a> {
 /// sub-item of the group field, then every column filter except
 /// `scope.except` (the facet query excludes its own column). Appends bound
 /// parameters in the exact SQLite placeholder order (`?3+`).
-fn record_filter(
+pub(super) fn record_filter(
     schema: &RecordSchema,
     scope: &Scope<'_>,
     parameters: &mut Vec<Box<dyn ToSql>>,

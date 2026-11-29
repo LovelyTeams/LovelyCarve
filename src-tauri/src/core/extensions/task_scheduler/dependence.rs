@@ -214,21 +214,16 @@ mod tests {
         let (_dir, store) = temp_store();
         let evidence_id = insert_evidence(&store, "image-1");
         let mut definitions = chain_definitions();
-        definitions.push(definition(
-            r#"
-id = "org.test.system"
-name = "System"
-version = "1.0.0"
-protocol = 2
-library = "test"
-[[analyzer]]
-id = "base"
-name = "Base"
-scope = "system"
-platforms = ["linux"]
-trigger = "auto"
-"#,
-        ));
+        definitions.push(definition(serde_json::json!({
+            "id": "org.test.system",
+            "name": "System",
+            "analyzers": [{
+                "id": "base",
+                "label": "Base",
+                "target": "os.linux",
+                "trigger": "auto",
+            }],
+        })));
         let registry = FunctionRegistry::from_definitions(&definitions);
         let systems = [
             SystemTarget {

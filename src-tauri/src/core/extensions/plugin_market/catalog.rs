@@ -170,7 +170,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::core::extensions::plugin::PluginManifest;
+    use crate::core::extensions::plugin::test_manifest;
 
     fn index(versions: &[(&str, &[&str])]) -> MarketIndex {
         let versions: Vec<serde_json::Value> = versions
@@ -202,10 +202,12 @@ mod tests {
     fn installed(version: &str, removable: bool) -> PluginDefinition {
         let mut definition = PluginDefinition::from_manifest(
             PathBuf::from("demo"),
-            PluginManifest::parse(&format!(
-                "id = \"org.example.demo\"\nname = \"示例\"\nversion = \"{version}\"\nprotocol = 2\nlibrary = \"demo\"\n"
-            ))
-            .expect("manifest"),
+            test_manifest(serde_json::json!({
+                "id": "org.example.demo",
+                "name": "示例",
+                "version": version,
+                "library": "demo",
+            })),
         );
         definition.removable = removable;
         definition

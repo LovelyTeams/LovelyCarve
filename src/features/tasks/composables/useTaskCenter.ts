@@ -5,12 +5,14 @@ import { tr } from '../../../composables/useLocale';
 // 随后的 `task-entry` 事件覆盖它。
 import { computed, shallowRef } from 'vue';
 import {
+  schedTaskBatchCreate,
   schedTaskCancel,
   schedTaskCreate,
   schedTaskFunctions,
   schedTaskRemove,
   schedTaskRestart,
   schedTaskStart,
+  type SchedBatch,
   type SchedFunction,
   type SchedTaskRecord,
 } from '../../../lib/ipc/tasks';
@@ -140,6 +142,31 @@ export function useTaskCenter() {
     }
   }
 
+  /** One batch: a task for each of `analyzers` of a plugin on one target
+   *  (every analyzer that applies when the list is empty). The caller
+   *  summarises it; failures are reported. */
+  async function createBatch(args: {
+    pluginId: string;
+    analyzers?: string[] | null;
+    imageId: ImageId;
+    nodeId?: NodeId | null;
+    fileName?: string | null;
+    systemId?: string | null;
+    options?: Record<string, unknown> | null;
+  }): Promise<SchedBatch | null> {
+    const directory = caseKey();
+    try {
+      const batch = await schedTaskBatchCreate(args);
+      if (directory === caseKey()) {
+        for (const task of batch.tasks) upsertTaskEntry(pluginTaskEntry(task));
+      }
+      return batch;
+    } catch (err) {
+      notifyError(tr("创建任务失败"), errorMessage(err));
+      return null;
+    }
+  }
+
   return {
     tasks,
     functions,
@@ -154,6 +181,7 @@ export function useTaskCenter() {
     restart,
     remove,
     create,
+    createBatch,
   };
 }
 

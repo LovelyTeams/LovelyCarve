@@ -82,7 +82,7 @@ impl RemoteVolume {
         source_id: String,
     ) -> Self {
         Self {
-            plugin_id: client.hello().plugin.clone(),
+            plugin_id: client.hello().descriptor.id.clone(),
             client,
             session_id,
             root_node,
@@ -399,15 +399,19 @@ mod tests {
 
     /// The `plugin.hello` of a filesystem-only test plugin.
     fn hello(plugin: &str) -> Value {
+        let mut descriptor = lovelycarve_plugin::Plugin::new(plugin)
+            .icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+            .descriptor(&lovelycarve_plugin::PackageInfo::TEST);
+        descriptor
+            .filesystems
+            .push(lovelycarve_plugin::descriptor::FilesystemDescriptor {
+                id: "test".to_owned(),
+                priority: 0,
+            });
+        descriptor.hash = descriptor.compute_hash();
         lovelycarve_plugin::protocol::to_value(&lovelycarve_plugin::protocol::Hello {
             protocol: lovelycarve_plugin::wire::PROTOCOL_VERSION,
-            plugin: plugin.to_owned(),
-            sdk: "0.3.0".to_owned(),
-            icon: lovelycarve_plugin::icon::EXAMPLE_ICON.to_owned(),
-            analyzers: Vec::new(),
-            filesystems: vec!["test".to_owned()],
-            records: Vec::new(),
-            schema_hash: lovelycarve_plugin::schema::schema_hash(&[]),
+            descriptor,
         })
         .expect("hello")
     }

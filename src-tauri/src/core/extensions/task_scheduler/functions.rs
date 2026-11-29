@@ -1,9 +1,9 @@
 //! 可调度功能(function)注册表。
 //!
 //! 每个插件包的每个分析器是一个 function,名字固定为 `<plugin id>/<analyzer>`;
-//! 作用域(系统 / 检材 / 文件)、触发方式、平台、内部标志、单实例、选项与
-//! 画像事实(provides / requires)都来自包清单。文件系统能力走懒探测路径,
-//! 不进入任务调度。
+//! 目标(系统 / 检材 / 文件)、触发方式、平台、内部标志、单实例、产出的记录类型、
+//! 选项与画像事实(provides / requires)都来自包描述 `plugin.json`。文件系统能力
+//! 走懒探测路径,不进入任务调度。
 
 use serde::Serialize;
 
@@ -23,12 +23,16 @@ pub struct SchedFunction {
     pub display_name: String,
     /// 结果树分类(`baseinfo`、`vehicle`……)。
     pub type_name: String,
+    /// 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。
+    pub target: String,
     pub scope: AnalyzerScope,
     /// 系统作用域适用的操作系统族;空 = 全部。
     pub platforms: Vec<String>,
     pub trigger: TaskTrigger,
     pub internal: bool,
     pub single_instance: bool,
+    /// 产出的记录类型(不含画像事实)。
+    pub emits: Vec<String>,
     /// 成功运行发布的画像事实。
     pub provides: Vec<String>,
     /// 自动运行等待的画像事实。
@@ -141,11 +145,13 @@ impl FunctionRegistry {
                     analyzer: analyzer.id.clone(),
                     display_name: analyzer.name.clone(),
                     type_name: analyzer.category.clone(),
+                    target: analyzer.target.clone(),
                     scope: analyzer.scope,
                     platforms: analyzer.platforms.clone(),
                     trigger: analyzer.trigger,
                     internal: analyzer.internal,
                     single_instance: analyzer.single_instance,
+                    emits: analyzer.result_types().map(str::to_owned).collect(),
                     provides: analyzer.provides.clone(),
                     requires: analyzer.requires.clone(),
                     extensions: analyzer.extensions.clone(),
@@ -218,14 +224,17 @@ impl FunctionRegistry {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::*;
-    use crate::core::extensions::plugin::PluginManifest;
+    use serde_json::json;
 
+    use super::*;
+    use crate::core::extensions::plugin::test_manifest;
+
+    /// A package from the members of its descriptor that matter
+    /// ([`crate::core::extensions::plugin::test_descriptor`]).
     pub(in crate::core::extensions::task_scheduler) fn definition(
-        toml_text: &str,
+        body: serde_json::Value,
     ) -> PluginDefinition {
-        let manifest = PluginManifest::parse(toml_text).expect("manifest");
-        PluginDefinition::from_manifest(std::path::PathBuf::from("."), manifest)
+        PluginDefinition::from_manifest(std::path::PathBuf::from("."), test_manifest(body))
     }
 
     /// `first` runs when evidence comes online and provides a fact that
@@ -233,54 +242,44 @@ pub(super) mod tests {
     pub(in crate::core::extensions::task_scheduler) fn chain_definitions() -> Vec<PluginDefinition>
     {
         vec![
-            definition(
-                r#"
-id = "org.test.first"
-name = "First"
-version = "1.0.0"
-protocol = 2
-library = "test"
-[[analyzer]]
-id = "stage_one"
-name = "First · stage_one"
-scope = "evidence"
-trigger = "auto"
-category = "filesystem"
-provides = ["stage_one_done"]
-"#,
-            ),
-            definition(
-                r#"
-id = "org.test.second"
-name = "Second"
-version = "2.0.0"
-protocol = 2
-library = "test"
-[[analyzer]]
-id = "stage_two"
-name = "Second · stage_two"
-scope = "evidence"
-trigger = "auto"
-internal = true
-requires = ["stage_one_done"]
-"#,
-            ),
-            definition(
-                r#"
-id = "org.test.manual"
-name = "Manual"
-version = "3.0.0"
-protocol = 2
-library = "test"
-[[analyzer]]
-id = "manual_scan"
-name = "Manual · manual_scan"
-scope = "files"
-extensions = ["db"]
-[[filesystem]]
-id = "demo-fs"
-"#,
-            ),
+            definition(json!({
+                "id": "org.test.first",
+                "name": "First",
+                "version": "1.0.0",
+                "analyzers": [{
+                    "id": "stage_one",
+                    "label": "First · stage_one",
+                    "target": "evidence",
+                    "trigger": "auto",
+                    "category": "filesystem",
+                    "provides": ["stage_one_done"],
+                }],
+            })),
+            definition(json!({
+                "id": "org.test.second",
+                "name": "Second",
+                "version": "2.0.0",
+                "analyzers": [{
+                    "id": "stage_two",
+                    "label": "Second · stage_two",
+                    "target": "evidence",
+                    "trigger": "auto",
+                    "internal": true,
+                    "requires": ["stage_one_done"],
+                }],
+            })),
+            definition(json!({
+                "id": "org.test.manual",
+                "name": "Manual",
+                "version": "3.0.0",
+                "analyzers": [{
+                    "id": "manual_scan",
+                    "label": "Manual · manual_scan",
+                    "target": "file",
+                    "extensions": ["db"],
+                }],
+                "filesystems": [{ "id": "demo-fs" }],
+            })),
         ]
     }
 
@@ -310,11 +309,13 @@ id = "demo-fs"
                 analyzer: "stage_one".to_owned(),
                 display_name: "First · stage_one".to_owned(),
                 type_name: "filesystem".to_owned(),
+                target: "evidence".to_owned(),
                 scope: AnalyzerScope::Evidence,
                 platforms: Vec::new(),
                 trigger: TaskTrigger::Auto,
                 internal: false,
                 single_instance: true,
+                emits: vec!["test.stage_one".to_owned()],
                 provides: vec!["stage_one_done".to_owned()],
                 requires: Vec::new(),
                 extensions: Vec::new(),
@@ -360,32 +361,34 @@ id = "demo-fs"
 
     #[test]
     fn system_analyzers_carry_platforms_and_option_defaults() {
-        let registry = FunctionRegistry::from_definitions(&[definition(
-            r#"
-id = "org.lovelycarve.linuxinfo"
-name = "Linux信息"
-version = "2.0.0"
-protocol = 2
-library = "linuxinfo"
-[[analyzer]]
-id = "linuxbaseinfo"
-name = "Linux基本信息"
-scope = "system"
-platforms = ["linux"]
-category = "baseinfo"
-[[analyzer.option]]
-id = "items"
-type = "multi"
-label = "子项"
-choices = [{ id = "users", label = "用户列表" }]
-"#,
-        )]);
+        let registry = FunctionRegistry::from_definitions(&[definition(json!({
+            "id": "org.lovelycarve.linuxinfo",
+            "name": "Linux信息",
+            "version": "3.0.0",
+            "analyzers": [{
+                "id": "users",
+                "label": "用户",
+                "target": "os.linux",
+                "category": "baseinfo",
+                "emits": ["linux.user"],
+                "options": [{
+                    "id": "sources",
+                    "type": "multi",
+                    "label": "来源",
+                    "choices": [{ "id": "passwd", "label": "passwd" }],
+                }],
+            }],
+        }))]);
         let function = registry
-            .get("org.lovelycarve.linuxinfo/linuxbaseinfo")
+            .get("org.lovelycarve.linuxinfo/users")
             .expect("function");
         assert!(function.applies_to_family("linux"));
         assert!(!function.applies_to_family("windows"));
-        assert_eq!(function.options[0].default, serde_json::json!([]));
+        assert_eq!(
+            (function.target.as_str(), function.emits.clone()),
+            ("os.linux", vec!["linux.user".to_owned()])
+        );
+        assert_eq!(function.options[0].default, json!([]));
         assert_eq!(function.trigger, TaskTrigger::Manually);
     }
 }

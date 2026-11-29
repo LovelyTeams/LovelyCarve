@@ -1,24 +1,31 @@
 import type { AnalysisResultNode } from '../../../lib/ipc/analysisResults';
 import type { ImageId, NodeId } from '../../../lib/ipc/ids';
 
-/** One analyzer run of the evidence and its record types. */
+/** The record types of one category on one target. */
 export interface AnalysisResultGroup {
+  /** The category node's id. */
   id: string;
+  /** The category's name. */
   label: string;
-  /** The result category's name. */
+  /** The category's name (searched with the record types). */
   category: string;
-  /** What the run looked at (system or file); empty for the whole evidence. */
+  /** What the runs looked at (a system or a file; the evidence itself for the whole evidence). */
   target: string;
-  /** The run node (its audit); results without one are grouped by analyzer. */
+  /** The target node's id: the section the group belongs to. */
+  targetId: string;
+  /** The run, when every record type of the group comes from one. */
   run: AnalysisResultNode | null;
+  /** Warnings of the group's runs. */
   warningCount: number;
   legacy: boolean;
   results: AnalysisResultNode[];
 }
 
-/** The runs of one result category, as the directory heads them. */
+/** The categories of one target, as the directory heads them. */
 export interface AnalysisResultSection {
-  category: string;
+  id: string;
+  /** The target's name. */
+  target: string;
   groups: AnalysisResultGroup[];
 }
 
@@ -70,77 +77,115 @@ export function allGroupNodes(tree: AnalysisResultNode[]): AnalysisResultNode[] 
   return nodes;
 }
 
-/** Flatten the evidence and category levels; each run keeps its record
- *  types, and a run with only warnings still appears. */
+/** The id of a run node ({@link analysisRunNodes}). */
+export function runNodeId(imageId: ImageId, runId: string): NodeId {
+  return JSON.stringify([imageId, 'run', runId]);
+}
+
+/** The published runs of the tree (of one evidence item when `imageId` is
+ *  given) as nodes for their audit: each named after its analyzer, its
+ *  record types as children, in tree order. */
+export function analysisRunNodes(tree: AnalysisResultNode[], imageId?: ImageId): AnalysisResultNode[] {
+  const runs = new Map<string, AnalysisResultNode>();
+  const visit = (nodes: AnalysisResultNode[]) => {
+    for (const node of nodes) {
+      if (node.kind !== 'result') {
+        visit(node.children);
+        continue;
+      }
+      if (imageId !== undefined && node.imageId !== imageId) continue;
+      const id = runNodeId(node.imageId, node.runId);
+      let run = runs.get(id);
+      if (!run) {
+        run = {
+          ...node,
+          nodeId: id,
+          kind: 'run',
+          label: node.analyzerName || node.analyzer,
+          artifactType: '',
+          childCount: 0,
+          icon: undefined,
+          deletedCount: undefined,
+          groups: undefined,
+          bcpGroups: undefined,
+          bcpScope: undefined,
+          bcpPath: undefined,
+          group: undefined,
+          children: [],
+        };
+        runs.set(id, run);
+      }
+      run.children.push(node);
+      run.childCount = run.children.length;
+    }
+  };
+  visit(tree);
+  return [...runs.values()];
+}
+
+/** The record types of the evidence by target and category: one group per
+ *  category of a target, keeping the record types (or their sub-items)
+ *  that match `query`. */
 export function buildAnalysisGroups(
   tree: AnalysisResultNode[],
   imageId: ImageId,
   query = '',
   labels: AnalysisNodeLabels = declaredNodeLabels,
 ): AnalysisResultGroup[] {
-  const groups = new Map<string, AnalysisResultGroup>();
   const search = query.trim().toLocaleLowerCase();
   const matches = (text: string) => !search || text.toLocaleLowerCase().includes(search);
-  function groupOf(owner: AnalysisResultNode | undefined, sample: AnalysisResultNode): AnalysisResultGroup {
-    const id = owner?.nodeId ?? `${imageId}::${sample.function || sample.analyzer}`;
-    let group = groups.get(id);
-    if (!group) {
-      const head = owner ?? sample;
-      group = {
-        id,
-        label: owner ? labels.node(owner) : sample.analyzer,
-        category: labels.category(head),
-        target: head.targetLabel,
-        run: owner ?? null,
-        warningCount: owner?.warningCount ?? 0,
-        legacy: head.legacy,
-        results: [],
-      };
-      groups.set(id, group);
-    }
-    return group;
-  }
-  function visit(nodes: AnalysisResultNode[], owner?: AnalysisResultNode) {
-    for (const node of nodes) {
-      if (node.imageId !== imageId) continue;
-      if (node.kind === 'function') {
-        const header = groupOf(node, node);
-        const headerMatches = matches(`${header.category} ${header.label} ${header.target}`);
-        for (const result of node.children) {
-          if (result.kind !== 'result') continue;
-          const found = headerMatches || matches(labels.node(result))
-            || analysisGroupNodes(result).some(group => matches(labels.group(group)));
-          if (found) header.results.push(result);
-        }
-        if (!header.results.length && !(headerMatches && node.children.length === 0)) groups.delete(header.id);
-      } else if (node.kind === 'result') {
-        const group = groupOf(owner, node);
-        if (matches(`${group.category} ${group.label} ${labels.node(node)}`)) group.results.push(node);
-        if (!group.results.length) groups.delete(group.id);
-      } else {
-        visit(node.children, owner);
+  const runs = analysisRunNodes(tree, imageId);
+  const groups: AnalysisResultGroup[] = [];
+  for (const evidence of tree) {
+    if (evidence.kind !== 'evidence' || evidence.imageId !== imageId) continue;
+    for (const target of evidence.children) {
+      for (const category of target.children) {
+        const results = category.children.filter(node => node.kind === 'result');
+        const sample = results[0];
+        if (!sample) continue;
+        const label = labels.category({ ...category, pluginId: sample.pluginId });
+        const headerMatches = matches(`${label} ${target.label}`);
+        const shown = results.filter(result => headerMatches
+          || matches(labels.node(result))
+          || matches(result.analyzerName ?? '')
+          || analysisGroupNodes(result).some(group => matches(labels.group(group))));
+        if (!shown.length) continue;
+        const groupRuns = runs.filter(run => results.some(result => result.runId === run.runId));
+        groups.push({
+          id: category.nodeId,
+          label,
+          category: label,
+          target: target.label,
+          targetId: target.nodeId,
+          run: groupRuns.length === 1 ? groupRuns[0]! : null,
+          warningCount: groupRuns.reduce((sum, run) => sum + run.warningCount, 0),
+          legacy: results.some(result => result.legacy),
+          results: shown,
+        });
       }
     }
   }
-  visit(tree);
-  return [...groups.values()];
+  return groups;
 }
 
-/** Head the runs by result category, in the order the categories first appear. */
+/** Head the categories by target, in the order the targets first appear. */
 export function sectionAnalysisGroups(groups: AnalysisResultGroup[]): AnalysisResultSection[] {
   const sections = new Map<string, AnalysisResultSection>();
   for (const group of groups) {
-    const section = sections.get(group.category);
+    const section = sections.get(group.targetId);
     if (section) section.groups.push(group);
-    else sections.set(group.category, { category: group.category, groups: [group] });
+    else sections.set(group.targetId, { id: group.targetId, target: group.target, groups: [group] });
   }
   return [...sections.values()];
 }
 
-/** The run group that holds `node`: the run itself, one of its record types
- *  or a sub-item of one. */
+/** The group that holds `node`: a record type, a sub-item of one, or a run
+ *  of one of its record types. */
 export function groupOfNode(groups: AnalysisResultGroup[], node: AnalysisResultNode | null): AnalysisResultGroup | null {
   if (!node) return null;
+  if (node.kind === 'run') {
+    return groups.find(group => group.results.some(result => result.runId === node.runId)) ?? null;
+  }
   const owner = node.group?.resultNodeId ?? node.nodeId;
-  return groups.find(group => group.run?.nodeId === node.nodeId || group.results.some(result => result.nodeId === owner)) ?? null;
+  return groups.find(group => group.results.some(result => result.nodeId === owner)) ?? null;
 }

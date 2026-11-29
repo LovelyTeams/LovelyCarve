@@ -50,6 +50,8 @@ struct FinishedRun {
     summary: Option<String>,
     finished_at: String,
     read_faults: ReadFaultReport,
+    /// The files the run opened.
+    inputs: record_store::OpenedInputs,
 }
 
 type StagedRuns = Arc<Mutex<HashMap<(i64, u64), StagedRun>>>;
@@ -185,7 +187,6 @@ impl Execution {
             let systems = Arc::clone(&self.systems);
             let case_dir = self.case_dir.clone();
             let options = task.params.options.clone();
-            let hello = worker.hello().clone();
             let library_sha256 = worker.library_sha256().map(str::to_owned);
             let run_id = run_id.clone();
             let token = token.clone();
@@ -210,7 +211,6 @@ impl Execution {
                         target: &target,
                         options: &options,
                         systems: &systems,
-                        hello: &hello,
                         library_sha256: library_sha256.as_deref(),
                         evidence_label: &evidence_label,
                     },
@@ -255,6 +255,7 @@ impl Execution {
                     summary: finish.summary,
                     finished_at: chrono::Utc::now().to_rfc3339(),
                     read_faults,
+                    inputs: prepared.context.opened_inputs(),
                 });
             }
             None => return Err("任务已取消".to_owned()),
@@ -354,6 +355,7 @@ impl TaskRunner for PluginTaskRunner {
                 summary: finished.summary.as_deref(),
                 finished_at: &finished.finished_at,
                 read_faults: &finished.read_faults,
+                inputs: Some(&finished.inputs),
             },
         )?
         .ok_or_else(|| anyhow::anyhow!("run {} was discarded before publication", staged.run_id))?;

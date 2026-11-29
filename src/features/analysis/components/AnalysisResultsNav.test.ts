@@ -34,15 +34,25 @@ let host: HTMLElement;
 const imageId = ref('one');
 function result(nodeId: string, imageId: string, label: string): AnalysisResultNode {
   return {
-    nodeId, imageId, label, kind: 'result', pluginId: 'p', analyzer: 'linuxinfo', function: 'p/linuxinfo', artifactType: nodeId, typeName: 'baseinfo',
-    sourceNodeId: null, targetLabel: 'Kali · part:2', runId: 'run', completedAt: '', childCount: 3, warningCount: 0, legacy: false, children: [],
+    nodeId, imageId, label, kind: 'result', pluginId: 'p', analyzer: 'linuxinfo', analyzerName: 'Linux 系统信息', function: 'p/linuxinfo', artifactType: nodeId, typeName: 'baseinfo',
+    sourceNodeId: null, targetLabel: 'Kali · part:2', runId: 'run', completedAt: '', childCount: 3, warningCount: 2, legacy: false, children: [],
+  };
+}
+/** The tree around `results`: evidence → target → category. */
+function place(results: AnalysisResultNode[], image = 'one', target = 'Kali · part:2', evidence = 'kali.vmdk'): AnalysisResultNode {
+  const base = { ...result(`${image}::node`, image, ''), artifactType: '', analyzerName: '', runId: '', childCount: 0, warningCount: 0 };
+  return {
+    ...base, nodeId: image, kind: 'evidence', label: evidence,
+    children: [{
+      ...base, nodeId: `${image}::target::${target}`, kind: 'target', label: target, targetLabel: target,
+      children: [{ ...base, nodeId: `${image}::target::${target}::baseinfo`, kind: 'class', label: 'baseinfo', children: results }],
+    }],
   };
 }
 const users = result('users', 'one', '用户列表');
 const logins = result('logins', 'one', '登录记录');
-const run = { ...users, nodeId: 'linuxinfo', kind: 'function' as const, label: 'Linux 系统信息', warningCount: 2, children: [users, logins] };
 beforeEach(() => {
-  tree.value = [run, result('other', 'two', '其他检材结果')];
+  tree.value = [place([users, logins]), place([result('other', 'two', '其他检材结果')], 'two')];
   selectedNode.value = users;
   treeLoading.value = false;
   treeError.value = null;
@@ -61,6 +71,7 @@ describe('AnalysisResultsNav', () => {
       ...result('messages', 'one', '群聊消息'),
       artifactType: 'bcp.group_messages',
       pluginId: 'org.lovelycarve.bcp',
+      analyzerName: 'BCP 取证结果',
       childCount: 18,
       bcpGroups: [
         { application: '1030036', account: 'owner', accountLabel: '测试账号', total: 3, deleted: 1 },
@@ -70,11 +81,7 @@ describe('AnalysisResultsNav', () => {
         { application: '1039999', account: 'unknown', accountLabel: null, total: 2, deleted: 0 },
       ],
     };
-    const bcpRun = { ...run, label: 'BCP 取证结果', pluginId: messages.pluginId, children: [messages] };
-    tree.value = [{
-      ...bcpRun, nodeId: 'evidence', kind: 'evidence', label: '采集结果.zip',
-      children: [{ ...bcpRun, nodeId: 'category', kind: 'class', children: [bcpRun] }],
-    }];
+    tree.value = [place([messages], 'one', '采集结果.zip', '采集结果.zip')];
     selectedNode.value = null;
     await nextTick();
     const button = (label: string) =>
@@ -120,7 +127,7 @@ describe('AnalysisResultsNav', () => {
         { value: null, filter: '', count: 2, deleted: 0 },
       ] },
     };
-    tree.value = [{ ...run, children: [history, logins] }];
+    tree.value = [place([history, logins])];
     selectedNode.value = null;
     await nextTick();
     expect(host.querySelector('.run-open img')?.getAttribute('src')).toBe(svgImageSource(PLUGIN_ICON));
@@ -161,18 +168,18 @@ describe('AnalysisResultsNav', () => {
     expect(state.selectNode).toHaveBeenCalledWith(logins);
     expect(state.openPage).toHaveBeenCalledOnce();
   });
-  it('heads runs by category, names the run target, counts its warnings and opens its overview', () => {
-    expect([...host.querySelectorAll('.section-label')].map(label => label.textContent)).toEqual(['baseinfo']);
+  it('heads categories by their target and counts the warnings of their runs', async () => {
+    expect([...host.querySelectorAll('.section-label')].map(label => label.textContent)).toEqual(['Kali · part:2']);
     const heading = host.querySelector<HTMLButtonElement>('.run-open')!;
-    expect(heading.querySelector('.run-name')?.textContent).toBe('Linux 系统信息');
-    expect(heading.querySelector('.run-target')?.textContent).toBe('Kali · part:2');
+    expect(heading.querySelector('.run-name')?.textContent).toBe('baseinfo');
     expect(heading.querySelector('.ui-badge.warn')?.textContent).toBe('2');
     expect(heading.getAttribute('aria-current')).toBeNull();
     heading.click();
-    expect(state.selectNode).toHaveBeenCalledWith(run);
-    expect(state.openPage).toHaveBeenCalledOnce();
+    await nextTick();
+    expect(heading.getAttribute('aria-expanded')).toBe('false');
+    expect(state.selectNode).not.toHaveBeenCalled();
   });
-  it('collapses a run from its chevron and reopens it when a selection lands inside', async () => {
+  it('collapses a category from its chevron and reopens it when a selection lands inside', async () => {
     const toggle = host.querySelector<HTMLButtonElement>('.run-toggle')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     toggle.click();
@@ -187,13 +194,17 @@ describe('AnalysisResultsNav', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('.result-item[aria-current="true"] .result-name')?.textContent).toBe('登录记录');
   });
-  it('marks record types without records and the overview of the selected run', async () => {
-    tree.value = [{ ...run, children: [users, { ...logins, childCount: 0 }] }];
-    selectedNode.value = tree.value[0];
+  it('marks record types without records and opens the category of a selected run', async () => {
+    tree.value = [place([users, { ...logins, childCount: 0 }])];
+    const toggle = host.querySelector<HTMLButtonElement>('.run-toggle')!;
+    toggle.click();
+    await nextTick();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    selectedNode.value = { ...users, nodeId: 'run-node', kind: 'run', children: [users, logins] };
+    await nextTick();
     await nextTick();
     expect([...host.querySelectorAll('.result-item')].map(item => item.classList.contains('empty'))).toEqual([false, true]);
-    expect(host.querySelector('.run-open')?.getAttribute('aria-current')).toBe('true');
-    expect(host.querySelector('.run-row')?.classList.contains('selected')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
   it('loads results independently of the right panel and refreshes the context when evidence changes', async () => {
     expect(state.setImageId).toHaveBeenCalledWith('one');

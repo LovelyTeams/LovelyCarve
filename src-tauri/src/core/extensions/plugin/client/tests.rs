@@ -35,13 +35,9 @@ fn map(entries: &[(&str, Value)]) -> Value {
 pub(in crate::core::extensions::plugin) fn hello(plugin: &str) -> Value {
     protocol::to_value(&Hello {
         protocol: PROTOCOL_VERSION,
-        plugin: plugin.to_owned(),
-        sdk: "0.3.0".to_owned(),
-        icon: lovelycarve_plugin::icon::EXAMPLE_ICON.to_owned(),
-        analyzers: Vec::new(),
-        filesystems: Vec::new(),
-        records: Vec::new(),
-        schema_hash: lovelycarve_plugin::schema::schema_hash(&[]),
+        descriptor: lovelycarve_plugin::Plugin::new(plugin)
+            .icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+            .descriptor(&lovelycarve_plugin::PackageInfo::TEST),
     })
     .expect("hello")
 }
@@ -121,7 +117,7 @@ async fn nested_source_read_does_not_deadlock_plugin_call() {
     )
     .await
     .expect("connect plugin");
-    assert_eq!(client.hello().plugin, "org.lovelycarve.echo");
+    assert_eq!(client.hello().descriptor.id, "org.lovelycarve.echo");
     let result = timeout(Duration::from_secs(1), client.call("ping", Value::Nil))
         .await
         .expect("nested RPC must not deadlock")

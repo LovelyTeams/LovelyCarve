@@ -1,5 +1,5 @@
 //! Reading a `.lcpkg` archive: a ZIP of one package directory, with
-//! `plugin.toml` at the archive root or inside its single top-level
+//! `plugin.json` at the archive root or inside its single top-level
 //! directory.
 //!
 //! Every entry is checked before anything is read or written: at most
@@ -18,7 +18,10 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{package::MANIFEST_FILE, PackageRejection, Result};
+use super::{
+    manifest::{LEGACY_MANIFEST_FILE, MANIFEST_FILE},
+    PackageRejection, Result,
+};
 use crate::core::filesystem::tree::fs_tree_export::is_windows_device_name;
 
 /// Most entries one archive holds.
@@ -315,12 +318,19 @@ fn entry_path(raw: &str) -> std::result::Result<String, &'static str> {
     Ok(parts.join("/"))
 }
 
-/// `""` when `plugin.toml` is at the archive root, else `"<directory>/"`
+/// Whether `path` names a package descriptor: `plugin.json`, or the
+/// `plugin.toml` of a package built before SDK 0.4 (which loading then
+/// explains).
+fn is_manifest(path: &str) -> bool {
+    path == MANIFEST_FILE || path == LEGACY_MANIFEST_FILE
+}
+
+/// `""` when the descriptor is at the archive root, else `"<directory>/"`
 /// for the single top-level directory that holds it.
 fn package_root(entries: &[(String, bool, usize)]) -> Option<String> {
     if entries
         .iter()
-        .any(|(path, is_directory, _)| !is_directory && path == MANIFEST_FILE)
+        .any(|(path, is_directory, _)| !is_directory && is_manifest(path))
     {
         return Some(String::new());
     }
@@ -337,10 +347,15 @@ fn package_root(entries: &[(String, bool, usize)]) -> Option<String> {
     let [only] = top_level.as_slice() else {
         return None;
     };
-    let manifest = format!("{only}/{MANIFEST_FILE}");
     entries
         .iter()
-        .any(|(path, is_directory, _)| !is_directory && *path == manifest)
+        .any(|(path, is_directory, _)| {
+            !is_directory
+                && path
+                    .strip_prefix(*only)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(is_manifest)
+        })
         .then(|| format!("{only}/"))
 }
 
@@ -415,7 +430,7 @@ mod tests {
             &nested,
             &[
                 ("demo/", b""),
-                ("demo/plugin.toml", b"id"),
+                ("demo/plugin.json", b"id"),
                 ("demo/locales/en.toml", b"x"),
                 ("demo/README.md", b"# Demo"),
             ],
@@ -430,15 +445,21 @@ mod tests {
         assert!(archive.read("README.md", 2).is_err(), "size limit");
 
         let two = directory.path().join("two.lcpkg");
-        write_archive(&two, &[("a/plugin.toml", b"id"), ("b/plugin.toml", b"id")]);
+        write_archive(&two, &[("a/plugin.json", b"id"), ("b/plugin.json", b"id")]);
         assert!(PackageArchive::open(&two).is_err());
 
         let duplicate = directory.path().join("duplicate.lcpkg");
         write_archive(
             &duplicate,
-            &[("plugin.toml", b"id"), ("PLUGIN.toml", b"id")],
+            &[("plugin.json", b"id"), ("PLUGIN.json", b"id")],
         );
         assert!(PackageArchive::open(&duplicate).is_err());
+
+        // A package built before SDK 0.4 still opens, so loading can say
+        // why it is refused.
+        let legacy = directory.path().join("legacy.lcpkg");
+        write_archive(&legacy, &[("old/plugin.toml", b"id")]);
+        assert!(PackageArchive::open(&legacy).is_ok());
     }
 
     #[test]
@@ -447,7 +468,7 @@ mod tests {
         let path = directory.path().join("demo.lcpkg");
         write_archive(
             &path,
-            &[("plugin.toml", b"id"), ("bin/demo.dll", b"library")],
+            &[("plugin.json", b"id"), ("bin/demo.dll", b"library")],
         );
         let mut archive = PackageArchive::open(&path).expect("archive");
         assert_eq!(
@@ -462,7 +483,7 @@ mod tests {
             b"library"
         );
         assert_eq!(
-            digest_file(&target.join("plugin.toml")).expect("digest"),
+            digest_file(&target.join("plugin.json")).expect("digest"),
             FileDigest {
                 sha256: hex::encode(Sha256::digest(b"id")),
                 size: 2,

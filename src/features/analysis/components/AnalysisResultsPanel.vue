@@ -35,7 +35,7 @@
       :action-label="tree.length ? undefined : tr('快速分析')" :action-icon="Zap" role="status" @action="emit('quickAnalysis')">
       <template #toolbar><button class="ui-btn ghost" :disabled="treeLoading" @click="reload"><RefreshCw :size="14" />{{ tr("刷新") }}</button></template>
     </WorkspaceStartState>
-    <div v-else-if="selectedNode.kind === 'function'" class="results-body">
+    <div v-else-if="selectedNode.kind === 'run'" class="results-body">
       <AnalysisRunOverview :node="selectedNode" :audit="audit" :loading="auditLoading" :error="auditError" :locating="locating" @open-file="target => emit('openFile', target)" @open-result="selectNode" @retry="retryAudit" />
     </div>
     <div v-else class="results-body">
@@ -180,6 +180,7 @@ import { saveTextWithDialog } from '../../../composables/export';
 import { notifyError, notifyInfo, pushPersistentToast } from '../../../composables/useToast';
 import { recordsToCsv, sanitizeExportFilename } from '../../../utils/exportFormat';
 import type { AnalysisRecord, AnalysisResultNode, RecordColumn, RecordFieldKind } from '../../../lib/ipc/analysisResults';
+import { analysisRunNodes } from '../model/analysisResultView';
 import { columnWidth, FLEXIBLE_COLUMN_WIDTH } from '../model/analysisPresentation';
 import { analysisSources } from '../model/analysisSource';
 import { isEmptyValue, recordCsvValue, recordValueText, severityLabel, severityTone, truncateText } from '../model/analysisValue';
@@ -282,22 +283,14 @@ function columnStyle(column: RecordColumn) {
 /** The run the selected record type belongs to (its audit). */
 const runNode = computed(() => {
   const node = selectedNode.value;
-  if (!node) return null;
-  const find = (nodes: AnalysisResultNode[]): AnalysisResultNode | null => {
-    for (const item of nodes) {
-      if (item.kind === 'function' && item.runId === node.runId && item.imageId === node.imageId) return item;
-      const found = find(item.children);
-      if (found) return found;
-    }
-    return null;
-  };
-  return find(tree.value);
+  if (!node || node.kind !== 'result') return null;
+  return analysisRunNodes(tree.value, node.imageId).find(run => run.runId === node.runId) ?? null;
 });
 
 const statusText = computed(() => {
   const node = selectedNode.value;
   if (treeError.value || recordsError.value || !node) return '';
-  if (node.kind === 'function') return auditLoading.value ? tr("正在读取运行信息…") : nodeLabel(node);
+  if (node.kind === 'run') return auditLoading.value ? tr("正在读取运行信息…") : nodeLabel(node);
   if (recordsLoading.value) return tr("正在读取记录…");
   return tr("{0}，共 {1} 条{2}，第 {3} 页", { 0: scopeLabel(node), 1: recordsTotal.value.toLocaleString(), 2: keyword.value || filtersActive.value ? tr("匹配记录") : tr("记录"), 3: pageIndex.value + 1 });
 });
@@ -421,11 +414,12 @@ const selectedCrumb = computed<string[]>(() => {
   const node = selectedNode.value;
   if (!node) return [];
   if (node.bcpPath) return [...node.bcpPath, nodeLabel(node)];
-  // A sub-item hangs below its record type; categories are named through the selected node's plugin.
-  const target = node.group?.resultNodeId ?? node.nodeId;
+  // A sub-item hangs below its record type, a run below the target of its first
+  // record type; categories are named through the selected node's plugin.
+  const target = node.group?.resultNodeId ?? (node.kind === 'run' ? node.children[0]?.nodeId : node.nodeId);
   const label = (item: AnalysisResultNode) => {
     if (item.kind === 'class') return nodeLabels.category({ ...item, pluginId: node.pluginId });
-    return item.kind === 'function' && item.targetLabel ? `${nodeLabel(item)} (${item.targetLabel})` : nodeLabel(item);
+    return node.kind === 'run' && item.kind === 'result' ? nodeLabel(node) : nodeLabel(item);
   };
   const crumb: string[] = [];
   const walk = (nodes: AnalysisResultNode[]): boolean => {
@@ -441,7 +435,7 @@ const selectedCrumb = computed<string[]>(() => {
   return crumb;
 });
 
-/** 状态栏的结果路径：检材 › 分类 › 分析器 › 记录类型。 */
+/** 状态栏的结果路径：检材 › 目标 › 分类 › 记录类型（运行信息以分析器名结尾）。 */
 const crumbLabel = computed(() => selectedCrumb.value.join(' › ') || (selectedNode.value ? nodeLabel(selectedNode.value) : ''));
 const { locale } = useLocale();
 const completedLabel = computed(() => {

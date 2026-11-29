@@ -106,9 +106,13 @@ pub struct TaskParams {
     /// 目标的展示名(系统名或文件名)。
     #[serde(default)]
     pub target_label: Option<String>,
-    /// 分析器选项(按清单 `[[analyzer.option]]` 校验)。
+    /// 分析器选项(按包描述里分析器声明的选项校验)。
     #[serde(default)]
     pub options: serde_json::Map<String, serde_json::Value>,
+    /// 一次创建的一批任务(一个插件在一个目标上的多个分析器)共用的批次号;
+    /// 任务中心按它折叠显示。单独创建的任务没有。
+    #[serde(default)]
+    pub batch: Option<String>,
 }
 
 impl TaskParams {

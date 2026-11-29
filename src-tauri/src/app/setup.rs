@@ -23,7 +23,11 @@ use crate::{
     state::AppState,
     task_manager::TaskKind,
 };
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
 /// Prepare `state` for commands: create the preview scratch directory,
@@ -123,11 +127,30 @@ fn emit(host: &AppHandle, event: &str, payload: &impl serde::Serialize) {
 }
 
 fn discover_plugins(state: &AppState, host: &AppHandle) {
+    let (plugin_roots, install_root) = plugin_locations(host.app_data_dir());
+    match PluginManager::discover(&plugin_roots, install_root) {
+        Ok(manager) => {
+            tracing::info!(
+                plugins = manager.definitions().len(),
+                rejected = manager.rejected().len(),
+                "plugin discovery complete"
+            );
+            match crate::core::extensions::plugin::PluginLogStore::beside_executable() {
+                Ok(store) => manager.set_log_store(store),
+                Err(err) => tracing::warn!("plugin log files are unavailable: {err}"),
+            }
+            *state.plugins.write() = Some(Arc::new(manager));
+        }
+        Err(err) => tracing::warn!("LPP plugin discovery failed: {err}"),
+    }
+}
+
+/// Where plugin packages are found: the bundled roots and the per-user
+/// install directory under `app_data_dir`, where installed packages go.
+pub(crate) fn plugin_locations(app_data_dir: Option<&Path>) -> (Vec<PathBuf>, Option<PathBuf>) {
     // Installed packages go to the per-user directory; bundled ones sit next
     // to the executable.
-    let install_root = host
-        .app_data_dir()
-        .map(|directory| directory.join("plugins"));
+    let install_root = app_data_dir.map(|directory| directory.join("plugins"));
     let mut plugin_roots = Vec::new();
     if let Ok(executable) = std::env::current_exe() {
         if let Some(directory) = executable.parent() {
@@ -162,21 +185,7 @@ fn discover_plugins(state: &AppState, host: &AppHandle) {
             }
         }
     }
-    match PluginManager::discover(&plugin_roots, install_root) {
-        Ok(manager) => {
-            tracing::info!(
-                plugins = manager.definitions().len(),
-                rejected = manager.rejected().len(),
-                "plugin discovery complete"
-            );
-            match crate::core::extensions::plugin::PluginLogStore::beside_executable() {
-                Ok(store) => manager.set_log_store(store),
-                Err(err) => tracing::warn!("plugin log files are unavailable: {err}"),
-            }
-            *state.plugins.write() = Some(Arc::new(manager));
-        }
-        Err(err) => tracing::warn!("LPP plugin discovery failed: {err}"),
-    }
+    (plugin_roots, install_root)
 }
 
 /// Desktop setup hook: register the host handle for commands, let the asset

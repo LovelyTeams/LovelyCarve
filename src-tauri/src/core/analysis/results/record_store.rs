@@ -1,4 +1,4 @@
-//! 插件记录库 `records.db`(LPP v2):运行、记录类型、按类型分表的记录、
+//! 插件记录库 `records.db`:运行、记录类型、按类型分表的记录、
 //! 时间点与运行告警,存在检材目录下。
 //!
 //! 写入流程:
@@ -139,7 +139,7 @@ pub(crate) const SCHEMA: StoreSchema = StoreSchema {
 /// Most warnings kept per run; later ones are only counted.
 const MAX_STORED_WARNINGS: u64 = 10_000;
 /// Most inputs listed in a run's audit; the count covers all of them.
-const MAX_LISTED_INPUTS: usize = 10_000;
+pub const MAX_LISTED_INPUTS: usize = 10_000;
 /// Most sources one record cites.
 const MAX_SOURCES: usize = 16;
 /// Longest text of one source field.
@@ -197,11 +197,22 @@ pub struct NewRun<'a> {
     pub started_at: &'a str,
 }
 
+/// The files a run opened: the first [`MAX_LISTED_INPUTS`] of them, and how
+/// many it opened in all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OpenedInputs {
+    pub listed: Vec<RunInput>,
+    pub count: u64,
+}
+
 /// How a finished run ended, stored when it is published.
 pub struct RunCompletion<'a> {
     pub summary: Option<&'a str>,
     pub finished_at: &'a str,
     pub read_faults: &'a ReadFaultReport,
+    /// The files the run opened, which replace the inputs listed when it
+    /// began; `None` keeps those.
+    pub inputs: Option<&'a OpenedInputs>,
 }
 
 /// A publication that took place.
@@ -328,6 +339,17 @@ pub fn publish(
             i64::try_from(completion.read_faults.synthetic_bytes).unwrap_or(i64::MAX),
         ],
     )?;
+    if let Some(inputs) = completion.inputs {
+        let listed = &inputs.listed[..inputs.listed.len().min(MAX_LISTED_INPUTS)];
+        transaction.execute(
+            "UPDATE run SET inputs = ?2, input_count = ?3 WHERE run_id = ?1",
+            params![
+                run_id,
+                serde_json::to_string(listed)?,
+                i64::try_from(inputs.count).unwrap_or(i64::MAX)
+            ],
+        )?;
+    }
     transaction.commit()?;
     Ok(Some(Published {
         published_at,
@@ -371,7 +393,9 @@ pub struct RecordWriter {
 }
 
 impl RecordWriter {
-    /// Opens the writer of `run_id` and registers the plugin's record types.
+    /// Opens the writer of `run_id` and registers the record types it may
+    /// store. Each gets a `run_type` row up front, so a declared type the
+    /// run found nothing of reads as an empty result, not a missing one.
     pub fn open(
         case_dir: &Path,
         image_id: &str,
@@ -382,10 +406,13 @@ impl RecordWriter {
         let transaction = evidence_db::write_transaction(&connection)?;
         let mut types = HashMap::new();
         for schema in schemas {
-            types.insert(
-                schema.record_type.clone(),
-                TypeTable::register(&transaction, schema)?,
-            );
+            let table = TypeTable::register(&transaction, schema)?;
+            transaction.execute(
+                "INSERT INTO run_type (run_id, type_id, record_count) VALUES (?1, ?2, 0)
+                 ON CONFLICT (run_id, type_id) DO NOTHING",
+                params![run_id, table.type_id],
+            )?;
+            types.insert(schema.record_type.clone(), table);
         }
         transaction.commit()?;
         Ok(Self {

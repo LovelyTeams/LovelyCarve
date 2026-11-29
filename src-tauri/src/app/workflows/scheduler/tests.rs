@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use lovelycarve_plugin::{
     abi::{HostApiV1, PluginApiV1},
-    runtime, Error, Plugin, Record, Run, Timestamp,
+    runtime, Analyzer, Error, PackageInfo, Plugin, Record, Run, Timestamp,
 };
 use parking_lot::RwLock;
 
@@ -114,45 +114,49 @@ fn bulk(run: &Run) -> lovelycarve_plugin::Result<()> {
 fn e2e_plugin() -> Plugin {
     let icon = lovelycarve_plugin::icon::EXAMPLE_ICON;
     Plugin::new(PLUGIN_ID)
+        .name("端到端")
         .icon(icon)
         .schema(User::schema().icon(icon))
         .schema(HostFile::schema().icon(icon))
         .schema(Line::schema().icon(icon))
-        .analyzer("users", users)
-        .analyzer("hosts", host_files)
-        .analyzer("bulk", bulk)
+        .analyzer(
+            Analyzer::new("users", users)
+                .label("用户")
+                .target("os.linux")
+                .category("baseinfo")
+                .emits_type(User::TYPE)
+                .provides(["hostname"]),
+        )
+        .analyzer(
+            Analyzer::new("hosts", host_files)
+                .label("主机名文件")
+                .target("evidence")
+                .emits_type(HostFile::TYPE)
+                .inputs(["**/hostname"]),
+        )
+        .analyzer(
+            Analyzer::new("bulk", bulk)
+                .label("批量")
+                .target("evidence")
+                .emits_type(Line::TYPE),
+        )
 }
+
+const PACKAGE: PackageInfo = PackageInfo {
+    version: "1.0.0",
+    license: None,
+};
 
 unsafe extern "C" fn e2e_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
-    unsafe { runtime::entry(host, plugin, e2e_plugin) }
+    unsafe { runtime::entry(host, plugin, e2e_plugin, PACKAGE) }
 }
 
-const MANIFEST: &str = r#"
-id = "org.test.e2e"
-name = "端到端"
-version = "1.0.0"
-protocol = 2
-library = "e2e"
-
-[[analyzer]]
-id = "users"
-name = "用户"
-scope = "system"
-platforms = ["linux"]
-category = "baseinfo"
-provides = ["hostname"]
-
-[[analyzer]]
-id = "hosts"
-name = "主机名文件"
-scope = "evidence"
-inputs = ["**/hostname"]
-
-[[analyzer]]
-id = "bulk"
-name = "批量"
-scope = "evidence"
-"#;
+/// The `plugin.json` the build writes next to the library.
+fn manifest() -> String {
+    let mut descriptor = e2e_plugin().descriptor(&PACKAGE);
+    descriptor.library = "e2e".to_owned();
+    serde_json::to_string_pretty(&descriptor).expect("descriptor")
+}
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -176,7 +180,7 @@ impl Fixture {
         );
         write(&root.join("etc/hostname"), "forensic-box\n");
         let package = directory.path().join("package");
-        write(&package.join("plugin.toml"), MANIFEST);
+        write(&package.join("plugin.json"), &manifest());
         let image = Arc::new(EvidenceSession::open(&evidence).expect("folder evidence"));
 
         let manager = Arc::new(PluginManager::discover(&[package], None).expect("discover"));
@@ -326,26 +330,27 @@ async fn system_runs_publish_typed_records_with_provenance_and_facts() {
         }],
     )
     .expect("tree");
-    let class = &tree[0].children[0];
-    assert_eq!(class.type_name, "baseinfo");
-    let function = &class.children[0];
+    let target = &tree[0].children[0];
     assert_eq!(
-        (
-            function.run_id.as_str(),
-            function.warning_count,
-            function.legacy
-        ),
-        (run_id.as_str(), 1, false)
+        (target.kind, target.label.as_str()),
+        ("target", systems[0].label.as_str())
     );
-    assert_eq!(function.target_label, systems[0].label);
+    let class = &target.children[0];
+    assert_eq!(class.type_name, "baseinfo");
     assert_eq!(
-        function
+        class
             .children
             .iter()
-            .map(|node| (node.artifact_type.as_str(), node.child_count))
+            .map(|node| (
+                node.artifact_type.as_str(),
+                node.child_count,
+                node.run_id.as_str(),
+                node.warning_count,
+                node.legacy
+            ))
             .collect::<Vec<_>>(),
-        vec![("e2e.user", 2)],
-        "profile facts are not a result item"
+        vec![("e2e.user", 2, run_id.as_str(), 1, false)],
+        "record types carry their run; profile facts are not a result item"
     );
 
     let page = analysis_query::records_page(
@@ -401,6 +406,17 @@ async fn system_runs_publish_typed_records_with_provenance_and_facts() {
     assert_eq!(audit.warnings[0].code, "MALFORMED_LINE");
     assert_eq!(audit.warnings[0].path.as_deref(), Some("etc/passwd"));
     assert_eq!(audit.target.id, fixture.system_id());
+    let mut opened: Vec<&str> = audit
+        .inputs
+        .iter()
+        .map(|input| input.path.as_str())
+        .collect();
+    opened.sort_unstable();
+    assert_eq!(
+        (opened, audit.input_count),
+        (vec!["etc/hostname", "etc/passwd"], 2),
+        "the audit lists the files the run opened"
+    );
 
     let connection = record_query::open(&case_dir, &fixture.image.id)
         .expect("records")
@@ -441,6 +457,65 @@ async fn system_runs_publish_typed_records_with_provenance_and_facts() {
         .is_empty());
     fixture.scheduler.unbind_case().await;
     fixture.manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rerunning_one_analyzer_leaves_the_others_results_alone() {
+    let fixture = Fixture::new().await;
+    let on_system = || TaskParams {
+        system_id: Some(fixture.system_id()),
+        ..TaskParams::default()
+    };
+    let run_of = |task: SchedTaskRecord| task.result.and_then(|result| result.run_id);
+    let users = fixture.create("org.test.e2e/users", on_system()).await;
+    let first_users = run_of(fixture.finish(&users).await).expect("users run");
+    let hosts = fixture
+        .create("org.test.e2e/hosts", TaskParams::default())
+        .await;
+    let hosts = run_of(fixture.finish(&hosts).await).expect("hosts run");
+
+    let again = fixture.create("org.test.e2e/users", on_system()).await;
+    let second_users = run_of(fixture.finish(&again).await).expect("users rerun");
+
+    let connection = record_query::open(&fixture.case_dir(), &fixture.image.id)
+        .expect("records")
+        .expect("records.db");
+    let mut published: Vec<String> = record_query::published_runs(&connection)
+        .expect("runs")
+        .into_iter()
+        .map(|run| run.run_id)
+        .collect();
+    published.sort_unstable();
+    let mut expected = vec![hosts.clone(), second_users];
+    expected.sort_unstable();
+    assert_eq!(published, expected);
+    assert_eq!(
+        record_query::run_audit(&connection, &first_users)
+            .expect("audit")
+            .expect("run")
+            .state,
+        "superseded"
+    );
+    let page = analysis_query::records_page(
+        &fixture.case_dir(),
+        &AnalysisRecordsQuery {
+            image_id: &fixture.image.id,
+            run_id: &hosts,
+            record_type: "e2e.hostfile",
+            legacy: false,
+            keyword: None,
+            filters: Vec::new(),
+            bcp_scope: None,
+            group: None,
+            sort: None,
+            descending: false,
+            skip: 0,
+            limit: 10,
+        },
+    )
+    .expect("page");
+    assert_eq!(page.total, 1, "the other analyzer keeps its records");
+    fixture.scheduler.unbind_case().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -622,28 +697,39 @@ async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {
         .bind_case(&dir.path().join("case.db"), dir.path().to_owned())
         .await
         .expect("bind case");
+    let functions: Vec<String> = manager
+        .definition("org.lovelycarve.linuxinfo")
+        .expect("linuxinfo package")
+        .manifest
+        .analyzers
+        .iter()
+        .map(|analyzer| format!("org.lovelycarve.linuxinfo/{}", analyzer.id))
+        .collect();
     let started = std::time::Instant::now();
     let mut tasks = Vec::new();
     for system in detected.iter().filter(|system| system.family == "linux") {
-        let scheduler = scheduler.clone();
-        let image_id = image.id.clone();
-        let system_id = system.id.clone();
-        tasks.push(
-            tokio::task::spawn_blocking(move || {
-                scheduler.create_task(
-                    "org.lovelycarve.linuxinfo/linuxbaseinfo",
-                    &image_id,
-                    TaskParams {
-                        system_id: Some(system_id),
-                        ..TaskParams::default()
-                    },
-                )
-            })
-            .await
-            .expect("thread")
-            .expect("create")
-            .into_record(),
-        );
+        for function in &functions {
+            let scheduler = scheduler.clone();
+            let image_id = image.id.clone();
+            let system_id = system.id.clone();
+            let function = function.clone();
+            tasks.push(
+                tokio::task::spawn_blocking(move || {
+                    scheduler.create_task(
+                        &function,
+                        &image_id,
+                        TaskParams {
+                            system_id: Some(system_id),
+                            ..TaskParams::default()
+                        },
+                    )
+                })
+                .await
+                .expect("thread")
+                .expect("create")
+                .into_record(),
+            );
+        }
     }
     assert!(!tasks.is_empty(), "no Linux system was detected");
     let deadline = started + Duration::from_secs(600);

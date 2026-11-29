@@ -26,7 +26,23 @@
             <button type="button" class="ui-icon-btn sm card-toggle" :aria-expanded="!collapsed.has(section.key)" :aria-label="`${collapsed.has(section.key) ? tr('展开') : tr('收起')}${tr(section.label)}`" :title="collapsed.has(section.key) ? tr('展开') : tr('收起')" @click="toggleSection(section.key)"><ChevronDown :size="14" /></button>
           </header>
           <UiTransition><div v-if="!collapsed.has(section.key)" class="task-list">
-            <article v-for="row in section.rows" :key="row.entry.id" class="task-row" :class="{ expanded: expandedIds.has(row.entry.id) }" :style="{ '--tone': TASK_STATUS_TONE[row.entry.status] }" :aria-label="row.name">
+            <template v-for="row in section.rows" :key="row.kind === 'batch' ? row.id : row.entry.id">
+            <!-- A batch: one plugin's analyzers on one target; its tasks fold out below it. -->
+            <article v-if="row.kind === 'batch'" class="task-row batch-row" :class="{ expanded: expandedIds.has(row.id) }" :style="{ '--tone': TASK_STATUS_TONE[row.status] }" :aria-label="row.name">
+              <div class="task-main">
+                <button class="task-open" :aria-expanded="expandedIds.has(row.id)" :aria-label="tr('{0} {1} 详情', { 0: expandedIds.has(row.id) ? tr('收起') : tr('展开'), 1: row.name })" @click="toggleDetail(row.id)">
+                  <span class="task-line">
+                    <ChevronDown :size="13" class="batch-chevron" :class="{ open: expandedIds.has(row.id) }" aria-hidden="true" />
+                    <strong class="task-name" :title="row.name">{{ row.name }}</strong>
+                    <span class="ui-count">{{ row.total }}</span>
+                    <span v-if="row.badge" class="ui-badge sm tone task-badge"><Loader2 v-if="row.status === 'running'" :size="11" class="spin" />{{ row.badge }}</span>
+                  </span>
+                  <span class="task-line task-sub"><span class="task-summary" :title="row.summary">{{ row.summary }}</span><span class="task-meta mono">{{ row.meta }}</span></span>
+                  <span v-if="row.active" class="ui-progress task-progress" role="progressbar" :aria-label="tr('{0}进度', { 0: row.name })" :aria-valuenow="row.percent" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: `${row.percent}%` }" /></span>
+                </button>
+              </div>
+            </article>
+            <article v-else class="task-row" :class="{ expanded: expandedIds.has(row.entry.id), nested: row.nested }" :style="{ '--tone': TASK_STATUS_TONE[row.entry.status] }" :aria-label="row.name">
               <div class="task-main">
                 <button class="task-open" :aria-expanded="expandedIds.has(row.entry.id)" :aria-controls="detailId(row.entry)" :aria-label="tr('{0} {1} 详情', { 0: expandedIds.has(row.entry.id) ? tr('收起') : tr('展开'), 1: row.name })" @click="toggleDetail(row.entry.id)">
                   <span class="task-line">
@@ -52,6 +68,7 @@
                 <details v-disclosure-motion class="card-disclosure technical-details"><summary><ChevronDown :size="14" />{{ tr("技术信息") }}</summary><dl class="detail-list"><div v-for="field in row.technical" :key="field.label" class="detail-row"><dt>{{ field.label }}</dt><dd :class="{ mono: field.mono }">{{ field.value }}</dd></div></dl></details>
               </div></UiTransition>
             </article>
+            </template>
             <button v-if="section.hidden" type="button" class="card-more" @click="showAllFinished = true"><ChevronDown :size="14" />{{ tr("显示其余") }} {{ section.hidden }} {{ tr("项") }}</button>
           </div></UiTransition>
         </section>
@@ -104,10 +121,13 @@ import { confirm } from '../../../composables/useConfirm';
 import {
   TASK_RESULT_LABEL,
   TASK_STATUS_TONE,
+  compareTaskPriority,
+  foldBatches,
   formatTaskClock,
   formatTaskDateTime,
   formatTaskDuration,
   groupTaskSections,
+  type TaskListItem,
   type TaskResultPanel,
   type TaskSectionKey,
 } from '../model/taskCenterView';
@@ -359,14 +379,67 @@ function rowView(entry: TaskEntry) {
   };
 }
 
-const sections = computed(() => groupTaskSections(visibleTasks.value).map(section => {
-  const limit = section.key === 'finished' && !showAllFinished.value && !search.value.trim() ? FINISHED_PREVIEW : section.tasks.length;
+type TaskRowView = ReturnType<typeof rowView>;
+interface BatchRowView {
+  kind: 'batch';
+  id: string;
+  name: string;
+  summary: string;
+  meta: string;
+  badge: string | null;
+  status: SchedTaskStatus;
+  /** Ended tasks of the batch, as a share of all. */
+  percent: number;
+  active: boolean;
+  total: number;
+}
+type ListRow = ({ kind: 'task'; nested: boolean } & TaskRowView) | BatchRowView;
+
+/** A batch's head row: the plugin, its target and how many of its tasks ended. */
+function batchRow(item: TaskListItem<TaskEntry>, tasks: TaskEntry[], ended: number): BatchRowView {
+  const first = tasks[0];
+  const job = first?.source === 'plugin' ? first.job : null;
+  const pluginId = job?.info.pluginId ?? '';
+  const declared = functions.value.find(fn => fn.pluginId === pluginId)?.pluginName ?? pluginId;
+  const active = item.status === 'running' || item.status === 'queued' || item.status === 'created' || item.status === 'pause';
   return {
-    ...section,
-    hidden: Math.max(0, section.tasks.length - limit),
-    rows: section.tasks.slice(0, limit).map(rowView),
+    kind: 'batch',
+    id: item.id,
+    name: catalog.text(pluginId, pluginTextKey.plugin(), declared),
+    summary: job?.params.fileName ?? job?.params.targetLabel ?? tr("整个检材"),
+    meta: tr("已结束 {0} / {1}", { 0: ended, 1: tasks.length }),
+    badge: item.status === 'success' ? null : tr(TASK_STATUS_LABEL[item.status]),
+    status: item.status,
+    percent: tasks.length ? Math.round(ended / tasks.length * 100) : 0,
+    active,
+    total: tasks.length,
   };
-}));
+}
+
+const sections = computed(() => {
+  const items = foldBatches(visibleTasks.value, entry => entry.source === 'plugin' ? entry.job.params.batch : null);
+  return groupTaskSections(items).map(section => {
+    const limit = section.key === 'finished' && !showAllFinished.value && !search.value.trim() ? FINISHED_PREVIEW : section.tasks.length;
+    const rows: ListRow[] = [];
+    for (const item of section.tasks.slice(0, limit)) {
+      if (!item.batch) {
+        rows.push({ kind: 'task', nested: false, ...rowView(item.entry) });
+        continue;
+      }
+      rows.push(batchRow(item, item.batch.tasks, item.batch.ended));
+      if (expandedIds.value.has(item.id)) {
+        for (const member of [...item.batch.tasks].sort(compareTaskPriority)) {
+          rows.push({ kind: 'task', nested: true, ...rowView(member) });
+        }
+      }
+    }
+    return {
+      ...section,
+      hidden: Math.max(0, section.tasks.length - limit),
+      rows,
+    };
+  });
+});
 
 function openResult(entry: TaskEntry) {
   const target = taskEntryResultPanel(entry);
@@ -432,6 +505,10 @@ const NOTICE_LABEL: Record<SchedNoticeKind, string> = {
 .attention .task-summary { color: var(--sev-critical-fg); }
 .task-meta { flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; }
 .task-progress { margin-top: 5px; }
+/* A batch heads its tasks: they fold out below it, indented on the same hairlines. */
+.batch-chevron { flex-shrink: 0; color: var(--text-secondary); transform: rotate(-90deg); transition: transform var(--transition-fast); }
+.batch-chevron.open { transform: none; }
+.task-row.nested .task-main, .task-row.nested .task-detail { padding-left: 37px; }
 .task-progress > span { background: var(--tone); }
 .task-action { min-width: 64px; }
 

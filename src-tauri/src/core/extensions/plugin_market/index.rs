@@ -48,7 +48,7 @@ pub struct MarketIndex {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IndexPackage {
     pub id: String,
-    /// The Chinese default name, as in `plugin.toml`.
+    /// The Chinese default name, as in `plugin.json`.
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -65,7 +65,7 @@ pub struct IndexPackage {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IndexVersion {
-    /// A semantic version, the package's `plugin.toml` version.
+    /// A semantic version, the package's `plugin.json` version.
     pub version: String,
     /// When it was published (RFC 3339).
     pub published: String,

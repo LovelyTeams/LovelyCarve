@@ -548,11 +548,9 @@ def test_analysis(cli, root):
         imported = cli.json(*scope, "results", "import", alias)
         assert imported["recordCount"] == 105 and not imported["reused"], imported
         assert cli.json(*scope, "results", "import", alias) == {**imported, "reused": True}
-        tree = cli.json(*scope, "results", "ls")
-        level = [leaf for item in tree for category in item["children"] for analyzer in category["children"]
-                 if analyzer["runId"] == imported["runId"] for leaf in analyzer["children"]]
-        by_type = {leaf["artifactType"]: leaf for leaf in level}
-        assert {kind: leaf["childCount"] for kind, leaf in by_type.items()} == {
+        listed = cli.json(*scope, "results", "ls", "--evidence", alias)["items"]
+        by_type = {row["recordType"]: row for row in listed if row["runId"] == imported["runId"]}
+        assert {kind: row["count"] for kind, row in by_type.items()} == {
             "bcp.group_messages": 101, "bcp.messaging_accounts": 2, "bcp.direct_messages": 2}, by_type
         for kind in ("bcp.messaging_accounts", "bcp.direct_messages"):
             assert [(group["application"], group["account"], group.get("identifiedApplication"))
@@ -561,19 +559,23 @@ def test_analysis(cli, root):
         assert [(group["application"], group["account"], group["total"], group["deleted"])
                 for group in by_type["bcp.group_messages"]["bcpGroups"]] == [
             ("1030036", "owner", 1, 1), ("1030063", "owner", 100, 0)]
-        rows_args = [*scope, "results", "rows", imported["runId"], "bcp.group_messages", "--evidence", alias]
-        assert cli.json(*rows_args)["total"] == 101
+        rows_args = [*scope, "results", "rows", "bcp.group_messages", "--evidence", alias]
+        first = cli.json(*rows_args)
+        assert (first["total"], [run["runId"] for run in first["runs"]]) == (101, [imported["runId"]]), first
         page = cli.json(*rows_args, "--keyword", "结尾", "--bcp-app", "1030036", "--bcp-account", "owner")
         assert page["total"] == 1, page
         record = page["items"][0]
         assert record["values"] == {"group_name": "群组", "content": "结尾", "contact_account_type": "1030036",
                                     "account_id": "owner", "delete_status": "1"}, record
         origin = record["sources"][0]
+        assert origin["address"] == f"/{alias}/{origin['root']}/{origin['path']}", origin
         if package == bcp_zip:
-            assert origin == {"root": "root", "path": "two.bcp", "offset": 0, "length": len(last_record.encode())}, origin
+            assert {key: value for key, value in origin.items() if key != "address"} == {
+                "root": "root", "path": "two.bcp", "offset": 0, "length": len(last_record.encode())}, origin
         else:
             assert origin["path"] == bcp_zip.name and "two.bcp" in origin["note"], origin
-        assert cli.json(*scope, "results", "show", record["recordId"], "--evidence", alias)["record"] == record
+        shown = cli.json(*scope, "results", "show", record["recordId"], "--evidence", alias)["record"]
+        assert {key: shown[key] for key in record} == record, shown
         # Column filters: values of one column are alternatives, columns combine.
         assert cli.json(*rows_args, "--filter", "contact_account_type=1030036")["total"] == 1
         assert cli.json(*rows_args, "--filter", "contact_account_type=1030036",

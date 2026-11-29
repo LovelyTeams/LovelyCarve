@@ -33,35 +33,42 @@ use crate::core::extensions::plugin::TaskTrigger;
 const NEVER: Duration = Duration::from_secs(3600);
 const LONG: Duration = Duration::from_secs(30);
 
-type DefinitionToml = &'static str;
+/// The members of an extra package's descriptor (see
+/// [`crate::core::extensions::plugin::test_descriptor`]).
+type DefinitionBody = fn() -> serde_json::Value;
 
 /// A Linux system analyzer that starts on its own and publishes a fact.
-const SYSTEM_BASE: DefinitionToml = r#"
-id = "org.test.system"
-name = "System"
-version = "1.0.0"
-protocol = 2
-library = "test"
-[[analyzer]]
-id = "base"
-name = "System base"
-scope = "system"
-platforms = ["linux"]
-trigger = "auto"
-provides = ["timezone"]
-[[analyzer]]
-id = "logs"
-name = "System logs"
-scope = "system"
-platforms = ["linux"]
-trigger = "auto"
-requires = ["timezone"]
-[[analyzer.option]]
-id = "items"
-type = "multi"
-label = "子项"
-choices = [{ id = "auth", label = "认证日志" }, { id = "dpkg", label = "dpkg" }]
-"#;
+fn system_base() -> serde_json::Value {
+    serde_json::json!({
+        "id": "org.test.system",
+        "name": "System",
+        "analyzers": [
+            {
+                "id": "base",
+                "label": "System base",
+                "target": "os.linux",
+                "trigger": "auto",
+                "provides": ["timezone"],
+            },
+            {
+                "id": "logs",
+                "label": "System logs",
+                "target": "os.linux",
+                "trigger": "auto",
+                "requires": ["timezone"],
+                "options": [{
+                    "id": "items",
+                    "type": "multi",
+                    "label": "子项",
+                    "choices": [
+                        { "id": "auth", "label": "认证日志" },
+                        { "id": "dpkg", "label": "dpkg" },
+                    ],
+                }],
+            },
+        ],
+    })
+}
 
 #[derive(Clone)]
 struct Script {
@@ -332,9 +339,9 @@ fn seeded_ledger(dir: &std::path::Path, image_ids: &[&str]) -> std::path::PathBu
     ledger_path
 }
 
-fn build_registry(extra: &[DefinitionToml]) -> FunctionRegistry {
+fn build_registry(extra: &[DefinitionBody]) -> FunctionRegistry {
     let mut definitions = chain_definitions();
-    definitions.extend(extra.iter().map(|toml| definition(toml)));
+    definitions.extend(extra.iter().map(|body| definition(body())));
     FunctionRegistry::from_definitions(&definitions)
 }
 
@@ -368,7 +375,7 @@ async fn wait_for(mut probe: impl FnMut() -> bool) -> bool {
 
 fn new_scheduler(
     config: SchedulerConfig,
-    extra: Vec<DefinitionToml>,
+    extra: Vec<DefinitionBody>,
     runner: &Arc<ScriptedRunner>,
 ) -> TaskScheduler {
     let runner_for_factory = Arc::clone(runner);
@@ -379,7 +386,7 @@ fn new_scheduler(
     )
 }
 
-async fn harness_with(config: SchedulerConfig, extra: Vec<DefinitionToml>) -> Harness {
+async fn harness_with(config: SchedulerConfig, extra: Vec<DefinitionBody>) -> Harness {
     let dir = tempfile::tempdir().expect("tempdir");
     let ledger_path = seeded_ledger(dir.path(), &["image-1"]);
 
@@ -623,7 +630,7 @@ async fn paused_tasks_of_old_cases_start_from_scratch() {
 
 #[tokio::test]
 async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
-    let harness = harness_with(paused_config(), vec![SYSTEM_BASE]).await;
+    let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
     harness.scheduler.set_systems_source(|image_id| {
         if image_id == "image-1" {
             vec![
@@ -703,6 +710,102 @@ async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
             .create_task("org.test.system/logs", "image-1", TaskParams::default()),
         Err(super::SchedError::InvalidParams(_))
     ));
+}
+
+#[tokio::test]
+async fn batches_create_one_task_per_analyzer_under_one_batch_id() {
+    let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
+    harness.scheduler.set_systems_source(|image_id| {
+        if image_id == "image-1" {
+            vec![linux_system()]
+        } else {
+            Vec::new()
+        }
+    });
+    let on_linux = |options: serde_json::Value| TaskParams {
+        system_id: Some("linux@part:2".to_owned()),
+        options: options.as_object().cloned().unwrap_or_default(),
+        ..TaskParams::default()
+    };
+    let batch = harness
+        .scheduler
+        .create_batch(
+            "org.test.system",
+            &[],
+            "image-1",
+            on_linux(serde_json::json!({ "items": ["auth"] })),
+        )
+        .expect("batch");
+    assert_eq!(
+        batch
+            .tasks
+            .iter()
+            .map(|task| (
+                task.name.as_str(),
+                task.params.batch.as_deref(),
+                task.params.options.get("items").cloned(),
+                task.params.target_label.as_deref(),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "org.test.system/base",
+                Some(batch.batch_id.as_str()),
+                None,
+                Some("Kali · part:2")
+            ),
+            (
+                "org.test.system/logs",
+                Some(batch.batch_id.as_str()),
+                Some(serde_json::json!(["auth"])),
+                Some("Kali · part:2")
+            ),
+        ],
+        "each analyzer gets only the options it declares"
+    );
+    assert_eq!(batch.created, 2);
+
+    // The same jobs again: the unfinished tasks stand in for new ones.
+    let again = harness
+        .scheduler
+        .create_batch(
+            "org.test.system",
+            &["logs".to_owned()],
+            "image-1",
+            on_linux(serde_json::json!({})),
+        )
+        .expect("again");
+    assert_eq!((again.created, again.tasks[0].id), (0, batch.tasks[1].id));
+
+    for (plugin, analyzers, options) in [
+        ("org.test.system", vec![], serde_json::json!({ "level": 3 })),
+        (
+            "org.test.system",
+            vec!["missing".to_owned()],
+            serde_json::json!({}),
+        ),
+        ("org.test.absent", vec![], serde_json::json!({})),
+    ] {
+        assert!(
+            harness
+                .scheduler
+                .create_batch(plugin, &analyzers, "image-1", on_linux(options.clone()))
+                .is_err(),
+            "{plugin} {analyzers:?} {options}"
+        );
+    }
+    // A system analyzer has no task on the whole evidence.
+    assert!(matches!(
+        harness
+            .scheduler
+            .create_batch("org.test.system", &[], "image-1", TaskParams::default()),
+        Err(super::SchedError::InvalidParams(_))
+    ));
+    let tasks = harness
+        .scheduler
+        .list_for_image(Some("image-1"), true)
+        .expect("tasks");
+    assert_eq!(tasks.len(), 2, "a refused batch creates nothing");
 }
 
 #[tokio::test]

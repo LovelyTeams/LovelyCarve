@@ -241,11 +241,39 @@ mod tests {
 
     use lovelycarve_plugin::{
         abi::{HostApiV1, PluginApiV1},
-        runtime, Plugin,
+        runtime, PackageInfo, Plugin,
     };
 
     use super::*;
     use crate::core::extensions::plugin::PackageChange;
+
+    fn installed_plugin() -> Plugin {
+        Plugin::new("org.test.installed")
+            .name("Installed")
+            .icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
+    }
+
+    /// The entry point of `installed_plugin` built as `$version`.
+    macro_rules! installed_entry {
+        ($name:ident, $version:literal) => {
+            unsafe extern "C" fn $name(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
+                unsafe {
+                    runtime::entry(
+                        host,
+                        plugin,
+                        installed_plugin,
+                        PackageInfo {
+                            version: $version,
+                            license: None,
+                        },
+                    )
+                }
+            }
+        };
+    }
+
+    installed_entry!(installed_v1, "1.0.0");
+    installed_entry!(installed_v2, "2.0.0");
 
     fn archive(path: &Path, entries: &[(&str, &[u8])]) {
         let mut writer = zip::ZipWriter::new(fs::File::create(path).expect("archive"));
@@ -257,26 +285,29 @@ mod tests {
         writer.finish().expect("finish");
     }
 
+    /// The `plugin.json` the build would write for `installed_plugin` at
+    /// `version`.
     fn manifest(version: &str) -> Vec<u8> {
-        format!(
-            "id = \"org.test.installed\"\nname = \"Installed\"\nversion = \"{version}\"\nprotocol = 2\nlibrary = \"plugin.dll\"\n"
-        )
-        .into_bytes()
-    }
-
-    unsafe extern "C" fn installed_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
-        unsafe {
-            runtime::entry(host, plugin, || {
-                Plugin::new("org.test.installed").icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
-            })
-        }
+        let version: &'static str = Box::leak(version.to_owned().into_boxed_str());
+        let mut descriptor = installed_plugin().descriptor(&PackageInfo {
+            version,
+            license: None,
+        });
+        descriptor.library = "plugin.dll".to_owned();
+        serde_json::to_vec(&descriptor).expect("descriptor")
     }
 
     unsafe extern "C" fn impostor_entry(host: *const HostApiV1, plugin: *mut PluginApiV1) -> i32 {
         unsafe {
-            runtime::entry(host, plugin, || {
-                Plugin::new("org.test.impostor").icon(lovelycarve_plugin::icon::EXAMPLE_ICON)
-            })
+            runtime::entry(
+                host,
+                plugin,
+                || Plugin::new("org.test.impostor").icon(lovelycarve_plugin::icon::EXAMPLE_ICON),
+                PackageInfo {
+                    version: "2.0.0",
+                    license: None,
+                },
+            )
         }
     }
 
@@ -290,13 +321,13 @@ mod tests {
         let sources = tempfile::tempdir().expect("archives");
         let manager =
             PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
-        manager.serve_in_process("org.test.installed", installed_entry);
+        manager.serve_in_process("org.test.installed", installed_v1);
 
         let first = sources.path().join("first.lcpkg");
         archive(
             &first,
             &[
-                ("demo/plugin.toml", &manifest("1.0.0")),
+                ("demo/plugin.json", &manifest("1.0.0")),
                 ("demo/plugin.dll", b"library"),
                 ("demo/locales/en.toml", b"\"plugin.name\" = \"Installed\"\n"),
             ],
@@ -330,7 +361,7 @@ mod tests {
         archive(
             &second,
             &[
-                ("plugin.toml", &manifest("2.0.0")),
+                ("plugin.json", &manifest("2.0.0")),
                 ("plugin.dll", b"library v2"),
             ],
         );
@@ -340,6 +371,7 @@ mod tests {
             inspection.installed.map(|installed| installed.version),
             Some("1.0.0".to_owned())
         );
+        manager.serve_in_process("org.test.installed", installed_v2);
         let replaced = manager
             .install(second.clone(), &inspection.sha256)
             .await
@@ -367,7 +399,7 @@ mod tests {
         archive(
             &rebuilt,
             &[
-                ("plugin.toml", &manifest("2.0.0")),
+                ("plugin.json", &manifest("2.0.0")),
                 ("plugin.dll", b"library v2, rebuilt"),
             ],
         );
@@ -378,7 +410,7 @@ mod tests {
         let older = sources.path().join("older.lcpkg");
         archive(
             &older,
-            &[("plugin.toml", &manifest("1.5.0")), ("plugin.dll", b"old")],
+            &[("plugin.json", &manifest("1.5.0")), ("plugin.dll", b"old")],
         );
         assert_eq!(
             manager.inspect(older).await.expect("older").change,
@@ -398,11 +430,11 @@ mod tests {
         let sources = tempfile::tempdir().expect("archives");
         let manager =
             PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
-        manager.serve_in_process("org.test.installed", installed_entry);
+        manager.serve_in_process("org.test.installed", installed_v1);
         let first = sources.path().join("first.lcpkg");
         archive(
             &first,
-            &[("plugin.toml", &manifest("1.0.0")), ("plugin.dll", b"v1")],
+            &[("plugin.json", &manifest("1.0.0")), ("plugin.dll", b"v1")],
         );
         manager
             .install(first.clone(), &sha256(&first))
@@ -414,7 +446,7 @@ mod tests {
         let second = sources.path().join("second.lcpkg");
         archive(
             &second,
-            &[("plugin.toml", &manifest("2.0.0")), ("plugin.dll", b"v2")],
+            &[("plugin.json", &manifest("2.0.0")), ("plugin.dll", b"v2")],
         );
         let error = manager
             .install(second.clone(), &sha256(&second))
@@ -453,7 +485,7 @@ mod tests {
 
     /// A package `just pack-plugins` built (`LOVELYCARVE_TEST_LCPKG`) installs
     /// into a scratch root, and its library starts and matches the package's
-    /// `schema.json`. Needs the `lc-plugin-host` of a plugin build.
+    /// `plugin.json`. Needs the `lc-plugin-host` of a plugin build.
     #[tokio::test]
     async fn built_package_installs_and_starts_when_env_path_is_set() {
         let Some(archive) = std::env::var_os("LOVELYCARVE_TEST_LCPKG") else {
@@ -473,14 +505,14 @@ mod tests {
         assert!(definition.removable);
         assert!(
             !definition.record_schemas().is_empty(),
-            "schema.json is packed"
+            "plugin.json is packed"
         );
         assert!(definition.locales.contains_key("en"), "locales are packed");
         let worker = manager
             .start_worker(&installed.plugin_id)
             .await
-            .expect("the library starts and matches schema.json");
-        assert_eq!(worker.hello().plugin, installed.plugin_id);
+            .expect("the library starts and matches plugin.json");
+        assert_eq!(worker.hello().descriptor.id, installed.plugin_id);
         worker.shutdown().await.expect("shutdown");
     }
 
@@ -490,22 +522,22 @@ mod tests {
         let sources = tempfile::tempdir().expect("archives");
         let manager =
             PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
-        manager.serve_in_process("org.test.installed", installed_entry);
+        manager.serve_in_process("org.test.installed", installed_v1);
         for (name, entries, reason) in [
             (
                 "escape.lcpkg",
-                vec![("../plugin.toml", manifest("1.0.0").as_slice())],
+                vec![("../plugin.json", manifest("1.0.0").as_slice())],
                 "invalidArchive",
             ),
             (
                 "nolib.lcpkg",
-                vec![("plugin.toml", manifest("1.0.0").as_slice())],
+                vec![("plugin.json", manifest("1.0.0").as_slice())],
                 "noLibrary",
             ),
             (
                 "version.lcpkg",
                 vec![
-                    ("plugin.toml", manifest("1").as_slice()),
+                    ("plugin.json", manifest("1").as_slice()),
                     ("plugin.dll", b"library".as_slice()),
                 ],
                 "invalidPackage",

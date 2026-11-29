@@ -1,8 +1,9 @@
 //! 分析结果查询:结果树、分页记录、单条详情与运行审计。
 //!
-//! 树层级:检材 → 分类 → 分析器运行(每个作业一份已发布运行;旧版结果每个
-//! (插件, 功能, 输入文件) 的最新运行)→ 记录类型。新版运行来自
-//! `records.db`([`record_query`]),旧版结果来自 `analysis.db`
+//! 树层级:检材 → 目标(识别出的系统、分析的文件或整个检材)→ 分类 → 记录
+//! 类型;记录类型节点带着发布它的运行(每个作业一份已发布运行;旧版结果每个
+//! (插件, 功能, 输入文件) 的最新运行)。新版运行来自 `records.db`
+//! ([`result_read`]、[`record_query`]),旧版结果来自 `analysis.db`
 //! ([`legacy_query`],只读)。节点名与列定义都来自插件声明。
 
 use std::path::Path;
@@ -18,6 +19,7 @@ use crate::core::analysis::results::{
         self, ColumnFilter, ColumnValues, ColumnValuesQuery, PublishedRun, RecordsQuery, RunAudit,
         RunRecordType, StoredRecord,
     },
+    result_read,
 };
 
 /// An evidence item of the case, as the tree shows it.
@@ -26,99 +28,136 @@ pub struct AnalysisTreeEvidence {
     pub label: String,
 }
 
-/// The whole result tree. Evidence without results is left out.
+/// The whole result tree (see [`AnalysisTreeNode`]): per evidence item its
+/// targets, under each the categories, under those the record types with
+/// records, each carrying the run that published it. Built from the same
+/// listing as the CLI's `results ls` ([`result_read::published_types`]).
+/// Evidence without results is left out.
 pub fn analysis_tree(
     case_dir: &Path,
     evidence: &[AnalysisTreeEvidence],
 ) -> anyhow::Result<Vec<AnalysisTreeNode>> {
     let mut tree = Vec::new();
     for item in evidence {
-        let mut functions: Vec<(String, AnalysisTreeNode)> = Vec::new();
+        let mut targets: Vec<AnalysisTreeNode> = Vec::new();
         if let Some(connection) = record_query::open(case_dir, &item.image_id)? {
-            for run in record_query::published_runs(&connection)? {
-                let types = record_query::run_record_types(&connection, &run.run_id)?;
-                if types.is_empty() && run.warning_count == 0 {
+            let mut by_run: Vec<(PublishedRun, Vec<AnalysisTreeNode>)> = Vec::new();
+            for found in result_read::published_types(&connection)? {
+                // A run that found nothing still shows when it kept warnings.
+                if found.stored.record_count == 0 && found.run.warning_count == 0 {
                     continue;
                 }
+                let (run, stored) = (&found.run, &found.stored);
                 let is_bcp = run.plugin_id == crate::core::analysis::bcp::import::BCP_PLUGIN_ID;
-                let mut children = types
-                    .iter()
-                    .map(|record_type| -> anyhow::Result<_> {
-                        let mut result = result_node(&item.image_id, &run, record_type);
-                        result.deleted_count =
-                            record_groups::deleted_count(&connection, &run.run_id, record_type)?;
-                        result.groups =
-                            record_groups::groups(&connection, &run.run_id, record_type)?;
-                        if is_bcp {
-                            result.bcp_groups =
-                                bcp_groups::groups(&connection, &run.run_id, record_type)?;
-                        }
-                        Ok(result)
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let mut result = result_node(&item.image_id, run, stored);
+                result.deleted_count =
+                    record_groups::deleted_count(&connection, &run.run_id, stored)?;
+                result.groups = record_groups::groups(&connection, &run.run_id, stored)?;
                 if is_bcp {
-                    bcp_groups::identify_messaging_groups(&mut children);
+                    result.bcp_groups = bcp_groups::groups(&connection, &run.run_id, stored)?;
                 }
-                functions.push((
-                    run.category.clone(),
-                    function_node(&item.image_id, &run, children),
-                ));
+                match by_run
+                    .iter_mut()
+                    .find(|(known, _)| known.run_id == run.run_id)
+                {
+                    Some((_, results)) => results.push(result),
+                    None => by_run.push((run.clone(), vec![result])),
+                }
+            }
+            for (run, mut results) in by_run {
+                if run.plugin_id == crate::core::analysis::bcp::import::BCP_PLUGIN_ID {
+                    bcp_groups::identify_messaging_groups(&mut results);
+                }
+                let target = target_entry(&mut targets, &item.image_id, &target_of(&run, item));
+                for result in results {
+                    class_entry(target, &item.image_id, &run.category)
+                        .children
+                        .push(result);
+                }
             }
         }
-        functions.extend(legacy_query::function_nodes(case_dir, &item.image_id)?);
-        if functions.is_empty() {
+        for (category, function) in legacy_query::function_nodes(case_dir, &item.image_id)? {
+            let label = if function.target_label.is_empty() {
+                item.label.clone()
+            } else {
+                function.target_label.clone()
+            };
+            let target = target_entry(
+                &mut targets,
+                &item.image_id,
+                &TreeTarget {
+                    key: format!(
+                        "legacy:{}",
+                        function.source_node_id.as_deref().unwrap_or_default()
+                    ),
+                    label,
+                    source_node_id: function.source_node_id.clone(),
+                },
+            );
+            let class = class_entry(target, &item.image_id, &category);
+            for mut result in function.children {
+                result.type_name = category.clone();
+                result.target_label = function.target_label.clone();
+                result.completed_at = function.completed_at.clone();
+                result.analyzer_name = function.label.clone();
+                class.children.push(result);
+            }
+        }
+        if targets.is_empty() {
             continue;
         }
-        let mut classes: Vec<AnalysisTreeNode> = Vec::new();
-        for (category, function) in functions {
-            let position = match classes.iter().position(|class| class.type_name == category) {
-                Some(position) => position,
-                None => {
-                    classes.push(class_node(&item.image_id, &category));
-                    classes.len() - 1
-                }
-            };
-            classes[position].children.push(function);
-        }
-        for class in &mut classes {
-            class.child_count = class.children.len() as u64;
+        for target in &mut targets {
+            for class in &mut target.children {
+                class.child_count = class.children.len() as u64;
+            }
+            target.child_count = target.children.len() as u64;
         }
         tree.push(AnalysisTreeNode {
-            node_id: item.image_id.clone(),
-            kind: "evidence",
-            label: item.label.clone(),
-            image_id: item.image_id.clone(),
-            type_name: String::new(),
-            plugin_id: String::new(),
-            analyzer: String::new(),
-            function: String::new(),
-            source_node_id: None,
-            target_label: String::new(),
-            artifact_type: String::new(),
-            run_id: String::new(),
-            completed_at: String::new(),
-            child_count: classes.len() as u64,
-            warning_count: 0,
-            legacy: false,
-            icon: None,
-            deleted_count: None,
-            groups: None,
-            bcp_groups: None,
-            children: classes,
+            child_count: targets.len() as u64,
+            children: targets,
+            ..node(
+                item.image_id.clone(),
+                "evidence",
+                item.label.clone(),
+                &item.image_id,
+            )
         });
     }
     Ok(tree)
 }
 
-fn class_node(image_id: &str, category: &str) -> AnalysisTreeNode {
+/// What a target node of the tree stands for.
+struct TreeTarget {
+    /// Unique within the evidence.
+    key: String,
+    label: String,
+    source_node_id: Option<String>,
+}
+
+fn target_of(run: &PublishedRun, evidence: &AnalysisTreeEvidence) -> TreeTarget {
+    TreeTarget {
+        key: format!("{}:{}", run.target.kind, run.target.id),
+        label: if run.target.label.is_empty() || run.target.kind == "evidence" {
+            evidence.label.clone()
+        } else {
+            run.target.label.clone()
+        },
+        source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
+            .then(|| run.target.id.clone()),
+    }
+}
+
+/// A node with only its identity and label set.
+fn node(node_id: String, kind: &'static str, label: String, image_id: &str) -> AnalysisTreeNode {
     AnalysisTreeNode {
-        node_id: format!("{image_id}::{category}"),
-        kind: "class",
-        label: category.to_owned(),
+        node_id,
+        kind,
+        label,
         image_id: image_id.to_owned(),
-        type_name: category.to_owned(),
+        type_name: String::new(),
         plugin_id: String::new(),
         analyzer: String::new(),
+        analyzer_name: String::new(),
         function: String::new(),
         source_node_id: None,
         target_label: String::new(),
@@ -136,62 +175,77 @@ fn class_node(image_id: &str, category: &str) -> AnalysisTreeNode {
     }
 }
 
-fn function_node(
+/// The target node for `target`, added in first-seen order.
+fn target_entry<'a>(
+    targets: &'a mut Vec<AnalysisTreeNode>,
     image_id: &str,
-    run: &PublishedRun,
-    children: Vec<AnalysisTreeNode>,
-) -> AnalysisTreeNode {
-    AnalysisTreeNode {
-        node_id: format!("{image_id}::{}", run.job_key),
-        kind: "function",
-        label: run.analyzer_name.clone(),
-        image_id: image_id.to_owned(),
-        type_name: run.category.clone(),
-        plugin_id: run.plugin_id.clone(),
-        analyzer: run.analyzer.clone(),
-        function: format!("{}/{}", run.plugin_id, run.analyzer),
-        source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
-            .then(|| run.target.id.clone()),
-        target_label: run.target.label.clone(),
-        artifact_type: String::new(),
-        run_id: run.run_id.clone(),
-        completed_at: run.published_at.clone(),
-        child_count: children.len() as u64,
-        warning_count: run.warning_count,
-        legacy: false,
-        icon: None,
-        deleted_count: None,
-        groups: None,
-        bcp_groups: None,
-        children,
-    }
+    target: &TreeTarget,
+) -> &'a mut AnalysisTreeNode {
+    let node_id = format!("{image_id}::target::{}", target.key);
+    let position = match targets.iter().position(|known| known.node_id == node_id) {
+        Some(position) => position,
+        None => {
+            targets.push(AnalysisTreeNode {
+                target_label: target.label.clone(),
+                source_node_id: target.source_node_id.clone(),
+                ..node(node_id, "target", target.label.clone(), image_id)
+            });
+            targets.len() - 1
+        }
+    };
+    &mut targets[position]
 }
 
+/// The category node `category` under a target, added in first-seen order.
+fn class_entry<'a>(
+    target: &'a mut AnalysisTreeNode,
+    image_id: &str,
+    category: &str,
+) -> &'a mut AnalysisTreeNode {
+    let node_id = format!("{}::{category}", target.node_id);
+    let position = match target
+        .children
+        .iter()
+        .position(|known| known.node_id == node_id)
+    {
+        Some(position) => position,
+        None => {
+            target.children.push(AnalysisTreeNode {
+                type_name: category.to_owned(),
+                target_label: target.target_label.clone(),
+                ..node(node_id, "class", category.to_owned(), image_id)
+            });
+            target.children.len() - 1
+        }
+    };
+    &mut target.children[position]
+}
+
+/// A record type of a published run, with the run's identity, warnings and
+/// publication time.
 fn result_node(image_id: &str, run: &PublishedRun, stored: &RunRecordType) -> AnalysisTreeNode {
     let record_type = &stored.schema.record_type;
     AnalysisTreeNode {
-        node_id: format!("{image_id}::{}::{record_type}", run.job_key),
-        kind: "result",
-        label: stored.schema.label.clone(),
-        image_id: image_id.to_owned(),
         type_name: run.category.clone(),
         plugin_id: run.plugin_id.clone(),
         analyzer: run.analyzer.clone(),
+        analyzer_name: run.analyzer_name.clone(),
         function: format!("{}/{}", run.plugin_id, run.analyzer),
         source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
             .then(|| run.target.id.clone()),
         target_label: run.target.label.clone(),
         artifact_type: record_type.clone(),
         run_id: run.run_id.clone(),
-        completed_at: String::new(),
+        completed_at: run.published_at.clone(),
         child_count: stored.record_count,
-        warning_count: 0,
-        legacy: false,
+        warning_count: run.warning_count,
         icon: stored.schema.icon.clone(),
-        deleted_count: None,
-        groups: None,
-        bcp_groups: None,
-        children: Vec::new(),
+        ..node(
+            format!("{image_id}::{}::{record_type}", run.job_key),
+            "result",
+            stored.schema.label.clone(),
+            image_id,
+        )
     }
 }
 

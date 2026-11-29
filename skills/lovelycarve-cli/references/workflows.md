@@ -110,7 +110,7 @@ lovelycarve-cli --dry-run ls /nas/part:0 --limit 20
 
 - `--json=<fields>` keeps only those fields of each list entry: `--json=name,path,kind,size,timestamps.modified`. Dot paths keep nesting. It applies to list results; on raw content (`cat`) it is refused before anything runs. Include identity (`path`, `id`) and the fields you need; include `timestampsOriginal` when comparing converted and source times.
 - `--jq <expression>` works with one-shot commands, including calls through a case backend. It implies JSON mode and runs after `--json=<fields>` when both are present. Each result is printed with a newline, with strings printed directly. Keep `nextCursor` when filtering a page, and check stderr and the exit code for incomplete results. The expression is compiled before the command runs; `halt`, `halt_error`, `debug`, `stderr`, `input`, `inputs`, imports and `@csv` / `@tsv` are not available.
-- `ls` pages hold `--limit` entries (1–5000, default 200). Follow `nextCursor` with `--cursor` until it is null, or read every page with `--all`. Text follows `nextOffset` with `--offset`. `find` pages each volume with `--offset` / `--limit`; `search hits`, `results rows` and `timeline ls` use `--offset` / `--limit`; `sqlite query` returns `nextOffset`. Keep the scope, filters and order unchanged while paging.
+- `ls` pages hold `--limit` entries (1–5000, default 200). Follow `nextCursor` with `--cursor` until it is null, or read every page with `--all`; `results rows` pages the same way (`--limit` 1–500). Text follows `nextOffset` with `--offset`. `find` pages each volume with `--offset` / `--limit`; `search hits` and `timeline ls` use `--offset` / `--limit`; `sqlite query` returns `nextOffset`. Keep the scope, filters and order unchanged while paging.
 - `tree` walks at most `--depth` levels (≤ 128) and inspects at most `--limit` entries; `truncated: true` means the walk stopped early, not that a cursor follows. Narrow the subtree instead.
 - Prefer native filters (`ls --ext`, `ls --deleted`, `find --type`, `find --min-size`) over filtering a large page afterwards. A filtered page shows only that page: continue with `nextCursor` even when it filtered down to nothing. Report a deliberately bounded sample as a sample.
 
@@ -224,11 +224,11 @@ Add the BCP ZIP, its extracted directory, or a directory holding only that ZIP t
 ```text
 lovelycarve-cli -C "<case-dir>" evidence add "<absolute-bcp-zip-or-directory>" --as bcp
 lovelycarve-cli -C "<case-dir>" results import bcp
-lovelycarve-cli -C "<case-dir>" results ls
-lovelycarve-cli -C "<case-dir>" results rows "<run-id>" bcp.group_messages --evidence bcp --limit 100
+lovelycarve-cli -C "<case-dir>" results ls --evidence bcp
+lovelycarve-cli -C "<case-dir>" results rows bcp.group_messages --evidence bcp --limit 100
 ```
 
-Take `runId` and `artifactType` from `results ls`. `--keyword`, `--bcp-app` and `--bcp-account` narrow the records; keep each record's `sources` as provenance. Importing again reuses the published run; `--replace` rereads the package and replaces it.
+Take `recordType` from `results ls`. `--keyword`, `--bcp-app` and `--bcp-account` narrow the records; keep each record's `sources` as provenance. Importing again reuses the published run; `--replace` rereads the package and replaces it.
 
 ## Addresses and node IDs
 
@@ -411,20 +411,20 @@ Check completion and coverage before exporting. For deleted file system records,
 
 ## Plugin analysis
 
-- `analyze ls` lists the analyzers (scope, platforms, options) and the systems found on the evidence (IDs such as `linux@part:2`).
-- `analyze run <analyzer>` creates a plugin task: system analyzers take `--system <id>`, file analyzers `--file <address>`, evidence analyzers neither. Options are `--option key=value` (JSON values keep their type) or `--options-json @<file>`; omitted options take their defaults. A task already running for the same analyzer and target is returned instead of a new one.
-- Plugin tasks cannot pause: `tasks cancel plugin:<n>` stops one and `tasks restart plugin:<n>` runs it again; a successful run replaces the previous results.
-- Results live in the case: `results ls` lists them by evidence, category, run and record type with each `runId`; `results rows <run> <type>` pages records (`--keyword`, `--sort`, `--desc`); `results show <record>` shows one; `results run <run>` shows inputs, options, warnings and zero-filled source bytes. Results of older plugin versions are marked `legacy: true` and read with `--legacy`.
+- `analyze ls` lists the analyzers (`function`, the `target` they run on, the record types they `emit`, options) and the systems found on the evidence (IDs such as `linux@part:2`).
+- `analyze run <plugin>[/<analyzer>,…]` creates one batch: a task for each analyzer of the plugin on one target — all that apply to it, or the listed ones. `--target <system-id>` names a system, `--file <address>` a file; without either the target is the whole evidence. Options are `--option key=value` (JSON values keep their type) or `--options-json @<file>`; each goes to the analyzers that declare it, omitted ones take their defaults. A task still unfinished for the same analyzer and target is returned instead of a new one. `--wait` waits for the batch and returns each task's status, `runId` and record counts by type; it fails with `tasksFailed` when one did not succeed, after the others published.
+- Plugin tasks cannot pause: `tasks cancel plugin:<n>` stops one and `tasks restart plugin:<n>` runs it again; a successful run replaces only the previous results of the same analyzer on the same target.
+- Results live in the case and are read without the case backend, the evidence or the case lock, also while the desktop app has the case open. `results ls` lists one row per target and record type (`recordType`, `count`, `deleted`, `runId`, `warningCount`, `stale`). `results rows <type>` reads every published run of that type on the evidence as one table (`--target`, `--analyzer` or `--run` narrow it; `--keyword`, `--filter`, `--sort`, `--desc`), follow `nextCursor` with `--cursor` or read it all with `--all`; `results export <type> -o <new-file> [--format csv]` streams it into a new file. A run replaced while paging fails with `sourceChanged`: start again without the cursor. A type no published run produced fails with `notFound`, naming the analyzers that emit it and their latest tasks. Pages over runs with warnings or zero-filled source bytes exit with status 2. `results show <record>` shows one record, `results run <run>` the run's inputs (the files it opened), options, warnings and zero-filled source bytes, `results schema <type>` the fields. Results of older plugin versions are marked `legacy: true` and read with `--legacy --run <run>`.
 
 ```text
 lovelycarve-cli -C "<case-dir>" analyze ls --evidence nas
-lovelycarve-cli -C "<case-dir>" analyze run "<returned-analyzer>" --system "<returned-system-id>" --evidence nas
-lovelycarve-cli -C "<case-dir>" tasks wait
-lovelycarve-cli -C "<case-dir>" results ls
-lovelycarve-cli -C "<case-dir>" results rows "<run-id>" "<returned-record-type>" --evidence nas --limit 50
+lovelycarve-cli -C "<case-dir>" analyze run "<returned-plugin>" --target "<returned-system-id>" --evidence nas --wait
+lovelycarve-cli -C "<case-dir>" results ls --evidence nas
+lovelycarve-cli -C "<case-dir>" results rows "<returned-record-type>" --evidence nas --limit 50
+lovelycarve-cli -C "<case-dir>" results rows "<returned-record-type>" --evidence nas --limit 50 --cursor "<returned-next-cursor>"
 ```
 
-For the bundled Linux basic-info analyzer, `--option 'items=["users","logins"]'` limits what it collects; use each analyzer's own declared options. Read a run's warnings before treating an empty page as a finding.
+Read a run's warnings before treating an empty page as a finding: a type its analyzer declared but found nothing for reads as `total: 0` with the run in `runs`.
 
 ## Timelines
 

@@ -101,6 +101,21 @@ fn main(args: &[String]) -> Result<i32, CliError> {
         secret.resolve(name, !interactive::is_non_interactive_or_ci())?;
     }
     let case = case_dir(&globals, &command)?;
+    // Published results are read straight from the case files: no case
+    // backend, no case process lock, no evidence.
+    if cmd::results::reads_only(&command) {
+        let dir = case.as_deref().ok_or_else(|| {
+            CliError::new(
+                "usage",
+                "分析结果在案件里：用 -C <案件目录>，或在案件目录中运行",
+            )
+        })?;
+        let output = super::exec::found(
+            &command.meta(),
+            cmd::results::read_only(Path::new(dir), &command)?,
+        )?;
+        return present(&command, output, &globals);
+    }
     let options = RequestOptions {
         tz: globals.tz.clone(),
         yes: globals.yes,
