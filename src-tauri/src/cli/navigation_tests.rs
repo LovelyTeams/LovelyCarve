@@ -218,7 +218,10 @@ fn assembled_btrfs_device_set_is_listed_indexed_and_found_once() {
                     .iter()
                     .map(|row| row["memberOf"].clone())
                     .collect();
-                assert_eq!(members, vec![Value::Null, json!(format!("{address}/part:0"))]);
+                assert_eq!(
+                    members,
+                    vec![Value::Null, json!(format!("{address}/part:0"))]
+                );
 
                 let alias = address.trim_start_matches('/');
                 let indexes = run(&exec, &["index", "ls"]).await;
@@ -232,7 +235,10 @@ fn assembled_btrfs_device_set_is_listed_indexed_and_found_once() {
                 assert_eq!(indexed, vec![json!("part:0")], "{indexes}");
                 let found = run(&exec, &["find", "hello.txt", "--under", &address]).await;
                 assert_eq!(found["total"], 1, "{found}");
-                assert_eq!(found["items"][0]["path"], format!("{address}/part:0/hello.txt"));
+                assert_eq!(
+                    found["items"][0]["path"],
+                    format!("{address}/part:0/hello.txt")
+                );
                 exec.background.wait(&state).await.unwrap();
             });
         })
