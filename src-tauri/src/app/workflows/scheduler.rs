@@ -18,13 +18,14 @@ use crate::core::extensions::task_scheduler::{
 };
 use crate::core::{
     analysis::{
-        identify::systems::SystemCache,
+        identify::targets::{EvidenceTargets, TargetCache},
         results::{legacy_store, record_store},
     },
     common::ids::ImageId,
     evidence::image::ReadFaultReport,
     extensions::plugin::{
-        prepare_run, AnalyzerScope, PluginManager, ProgressSink, RunPlan, RunTargetSpec, TaskWorker,
+        evidence_targets, prepare_run, AnalyzerScope, PluginManager, ProgressSink, RunPlan,
+        RunTargetSpec, TaskWorker,
     },
     filesystem::evidence_session::EvidenceSession,
     timeline::{timeline_project, timeline_store},
@@ -60,7 +61,7 @@ type StagedRuns = Arc<Mutex<HashMap<(i64, u64), StagedRun>>>;
 pub struct PluginTaskRunner {
     images: Arc<tokio::sync::Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>>,
-    systems: Arc<SystemCache>,
+    targets: Arc<TargetCache>,
     case_dir: PathBuf,
     workers: WorkerSlots,
     staged: StagedRuns,
@@ -70,13 +71,13 @@ impl PluginTaskRunner {
     pub fn new(
         images: Arc<tokio::sync::Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
         plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>>,
-        systems: Arc<SystemCache>,
+        targets: Arc<TargetCache>,
         case_dir: PathBuf,
     ) -> Self {
         Self {
             images,
             plugins,
-            systems,
+            targets,
             case_dir,
             workers: WorkerSlots::default(),
             staged: Arc::default(),
@@ -92,7 +93,7 @@ impl PluginTaskRunner {
 struct Execution {
     images: Arc<tokio::sync::Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     manager: Arc<PluginManager>,
-    systems: Arc<SystemCache>,
+    targets: Arc<TargetCache>,
     case_dir: PathBuf,
     workers: WorkerSlots,
     staged: StagedRuns,
@@ -141,12 +142,12 @@ impl Execution {
             .cloned()
             .ok_or_else(|| format!("插件不再提供分析器 {}", task.info.analyzer))?;
         let target = match analyzer.scope {
-            AnalyzerScope::System => RunTargetSpec::System {
-                system_id: task
+            AnalyzerScope::Target => RunTargetSpec::Target {
+                target_id: task
                     .params
                     .system_id
                     .clone()
-                    .ok_or_else(|| "任务缺少目标系统".to_owned())?,
+                    .ok_or_else(|| "任务缺少目标".to_owned())?,
             },
             AnalyzerScope::Evidence => RunTargetSpec::Evidence,
             AnalyzerScope::Files => {
@@ -184,7 +185,8 @@ impl Execution {
         );
         let prepared = {
             let image = Arc::clone(&image);
-            let systems = Arc::clone(&self.systems);
+            let targets = Arc::clone(&self.targets);
+            let definitions = self.manager.definitions();
             let case_dir = self.case_dir.clone();
             let options = task.params.options.clone();
             let library_sha256 = worker.library_sha256().map(str::to_owned);
@@ -192,10 +194,10 @@ impl Execution {
             let token = token.clone();
             let progress: ProgressSink = Arc::new(move |current, total| progress(current, total));
             tokio::task::spawn_blocking(move || {
-                let systems = if analyzer.scope == AnalyzerScope::System {
-                    systems.get_or_discover(&image)
+                let targets = if analyzer.scope == AnalyzerScope::Target {
+                    evidence_targets(&targets, &image, &definitions)
                 } else {
-                    Arc::default()
+                    EvidenceTargets::default()
                 };
                 let evidence_label = image
                     .path
@@ -210,7 +212,7 @@ impl Execution {
                         analyzer: &analyzer,
                         target: &target,
                         options: &options,
-                        systems: &systems,
+                        targets: &targets,
                         library_sha256: library_sha256.as_deref(),
                         evidence_label: &evidence_label,
                     },
@@ -325,7 +327,7 @@ impl TaskRunner for PluginTaskRunner {
         let execution_state = Execution {
             images: Arc::clone(&self.images),
             manager,
-            systems: Arc::clone(&self.systems),
+            targets: Arc::clone(&self.targets),
             case_dir: self.case_dir.clone(),
             workers: Arc::clone(&self.workers),
             staged: Arc::clone(&self.staged),

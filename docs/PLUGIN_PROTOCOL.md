@@ -1,6 +1,6 @@
 # LovelyCarve 插件协议（LPP）v3
 
-LovelyCarve 插件是原生动态库（`.dll` / `.so` / `.dylib`），连同包描述与语言包组成一个**插件包**。插件在代码中声明自己：身份、若干**分析器**，以及分析器产出的记录类型；构建把这份声明从库中导出为包内的 `plugin.json`。每个分析器在一个目标上运行——一个识别出的操作系统、整个检材或用户选中的文件，各自调度、发布与重跑；插件也可以解析文件系统。插件通过只读视图与文件句柄读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
+LovelyCarve 插件是原生动态库（`.dll` / `.so` / `.dylib`），连同包描述与语言包组成一个**插件包**。插件在代码中声明自己：身份、若干**分析器**、找出目标的**探测器**，以及分析器产出的记录类型；构建把这份声明从库中导出为包内的 `plugin.json`。每个分析器在一个目标上运行——一个识别出的操作系统、探测器在检材上找到的目标（如一个浏览器配置目录）、整个检材或用户选中的文件，各自调度、发布与重跑；插件也可以解析文件系统。插件通过只读视图与文件句柄读取检材，拿不到检材路径；分析结果是带类型的**记录**，按插件声明的记录结构存进检材的 `records.db`。
 
 每个插件实例运行在独立的 `lc-plugin-host` 进程里，LovelyCarve 通过它的标准输入输出交换 LPP 帧。只加载 SDK 0.4 构建的插件包（描述格式 3、协议 3）：SDK 0.3 及更早的插件包（`plugin.toml`）会被拒绝并提示重新构建；它们写下的结果仍可读（见[旧版本数据](#旧版本数据)）。
 
@@ -78,12 +78,28 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
       ]
     },
     {
+      "id": "history",
+      "label": "浏览历史",
+      "target": "app.chrome",
+      "emits": ["demo.visit"],
+      "inputs": ["History"]
+    },
+    {
       "id": "mail",
       "label": "邮件文件",
       "target": "file",
       "emits": ["demo.mail"],
       "extensions": ["eml", "msg"],
       "mime_types": ["message/rfc822"]
+    }
+  ],
+  "detectors": [
+    {
+      "kind": "app.chrome",
+      "on": "os.windows",
+      "roots": ["Users/*/AppData/Local/Google/Chrome/User Data/*"],
+      "markers": ["History"],
+      "label": "Chrome {1}/{2}"
     }
   ],
   "filesystems": [{ "id": "vendorfs", "priority": 100 }],
@@ -105,21 +121,59 @@ LovelyCarve 启动时扫描以下根目录，每个根目录本身可以是插�
 | `memory` | `64MiB`–`64GiB`，缺省 `2GiB`，Windows 以 Job Object 强制 |
 | `permissions` | `file_materialize`：允许 `file.materialize`；`network`：向加载器声明联网意图（`LOVELYCARVE_NETWORK_PERMISSION`），不是操作系统防火墙 |
 | `icon` | 插件图标（见[图标](#图标)） |
-| `analyzers[].target` | `os.<系统族>`：一个识别出的该族系统，系统族取值 `linux`、`windows`、`macos`、`ios`、`esxi`、`mikrotik`、`openwrt`、`dingtalk`、`dji`（DJI 无人机系统）；`os.*`：任一识别出的系统；`evidence`：检材的全部卷；`file`：用户选中的文件 |
+| `analyzers[].target` | 目标类型（见[目标与探测器](#目标与探测器)）：`os.<系统族>` 是一个识别出的该族系统（识别给出 `linux`、`windows`、`macos`、`ios`、`esxi`、`mikrotik`、`openwrt`、`dingtalk`、`dji`），`os.*` 是任一识别出的系统；`<命名空间>.<类型>`（`app.chrome`）是探测器找到的目标，`<命名空间>.*` 是该命名空间的全部类型；`evidence` 是检材的全部卷，`file` 是用户选中的文件。没有系统或探测器产出的类型照样接受，只是没有目标 |
 | `analyzers[].emits` | 分析器产出的记录类型，至少一种，都要在 `records` 中描述；发布画像事实的分析器另含 `profile.fact`。宿主只存这些类型 |
 | `analyzers[].category` | 结果树分类，缺省 `analysis` |
 | `analyzers[].trigger` | `auto` 的分析器在检材上线或所需事实发布时自动建任务；缺省 `manual`，`file` 目标只能手动 |
 | `analyzers[].provides` / `requires` | 成功运行后发布的画像事实 / 自动运行等待的画像事实（见[画像事实与自动任务](#画像事实与自动任务)） |
-| `analyzers[].inputs` | 系统与检材目标的输入路径模式（最多 64 个），宿主在运行前解析成输入文件；检材目标的模式在每个卷下匹配 |
+| `analyzers[].inputs` | 系统、探测器目标与检材目标的输入路径模式（最多 64 个），宿主在运行前解析成输入文件；探测器目标的模式在它的目录下匹配，检材目标的模式在每个卷下匹配 |
 | `analyzers[].extensions` / `mime_types` | 仅 `file` 目标：接受的扩展名（小写、无点）与 MIME |
 | `analyzers[].internal` | 默认任务列表中隐藏 |
 | `analyzers[].single_instance` | 缺省 `true`：同一作业最多一个未结束的任务 |
 | `analyzers[].options` | 运行前可选的选项，`type` 为 `multi`、`choice`、`flag` 或 `text`；`multi` / `choice` 必须有 `choices`，`default` 类型须与 `type` 一致；`multi` 不选即全部 |
+| `detectors` | 找出目标的规则（见[探测器](#探测器)）；一个插件最多 64 个 |
 | `filesystems` | 库解析的文件系统（冻结的 `fs.*` 方法）与优先级 |
 | `records` | 全部记录结构（见[记录结构](#记录结构)），含 SDK 内置的画像事实类型 `profile.fact` |
 | `hash` | 描述哈希：去掉 `library` 与 `hash` 后的 MessagePack 编码的 FNV-1a 64（`fnv1a64:` 前缀） |
 
 一个插件最多 256 个分析器。描述中的名称与标签是中文默认值；其他语言放在 `locales/` 中。哈希覆盖 `library` 以外的全部内容，手工修改过的描述不能加载。
+
+## 目标与探测器
+
+分析器只声明它要的目标类型；目标由宿主在检材上找出来。一个目标有类型、检材内稳定的 ID、显示名、找到它的上级目标，以及它在所读视图里的目录：
+
+| 目标 | 类型 | ID | 视图与目录 |
+| --- | --- | --- | --- |
+| 识别出的系统 | `os.<系统族>` | `<系统族>@<位置>`：`linux@part:2`、`linux@part:3/@`、`ios@root/iphone` | 系统视图，目录为视图根 |
+| 探测器找到的目标 | 探测器的 `kind`（`app.chrome`） | `<类型>@<卷键>/<卷内路径>`：`app.chrome@part:3/Users/alice/AppData/Local/Google/Chrome/User Data/Default` | 所在系统的系统视图（在整个检材里找到的用检材视图），目录为找到的目录 |
+| 整个检材 | `evidence` | 空 | 检材视图 |
+| 选中的文件 | `file` | 文件节点 ID | 无视图 |
+
+系统族只在系统识别中定义，分析器的目标不按清单校验；系统的 ID 来自识别，与此前相同。探测器目标的 ID 取它在卷内的位置，与系统怎样挂载这个卷无关；同一个目录经两个上级找到时（两个系统挂载同一个 `/home`），只保留第一个。
+
+### 探测器
+
+探测器是声明式规则，由宿主求值，不运行插件代码：
+
+```rust
+Detector::new("app.chrome")
+    .on("os.windows")
+    .roots(["Users/*/AppData/Local/Google/Chrome/User Data/*"])
+    .marker("History")
+    .label("Chrome {1}/{2}")
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `kind` | 找到的目标类型：一个 `<命名空间>.<类型>`，不能用 `os` 命名空间，也不能带 `*` |
+| `on` | 在哪里找：`evidence`（检材视图，顶层是卷键）、`os.*` 或 `os.<系统族>`（每个这样的系统的系统视图） |
+| `roots` | 1–16 个目录模式，是上级视图里的路径；`*`、`?` 只在一级名称内匹配，字母按 ASCII 大小写不敏感，不允许 `**` |
+| `markers` | 最多 16 个相对路径，匹配的目录必须都含有（`History`）；不带通配符 |
+| `label` | 目标的显示名；`{n}` 是第 n 个带通配符的路径段匹配到的名称，必须是每个模式都有的段 |
+
+匹配模式且含有全部标记的目录各成为一个目标，按路径排序。一个探测器在一个上级目标上最多找到 1024 个目标、列出 4096 个目录，到上限即停下并记一条警告；只看现存的目录，读不出的目录跳过。SDK 与宿主用同一套规则（`DetectorDescriptor::find`），测试工具 `Harness::detect` 在本地目录上得到与宿主相同的结果。
+
+探测在列出检材的目标时进行（`sched_targets_list`、建目标任务、检材上线建自动任务），结果按检材缓存在内存中；已安装插件的探测器变化后再次列出时重新探测，卸载检材时随 `remove_image_runtime` 清除。
 
 ## 记录结构
 
@@ -237,22 +291,20 @@ LovelyCarve 以 `lc-plugin-host --library <库>` 启动加载器（在程序目�
 
 每个任务运行一个分析器：启动一个专属插件实例（独立的 `lc-plugin-host` 进程，带描述的内存上限）；同一插件的多个任务并行运行，停止一个任务只结束它自己的进程。宿主先准备运行，再发送 `run.start`：
 
-1. **目标与视图**：系统目标打开所选系统的系统视图，检材目标打开检材视图，文件目标没有视图，输入就是选中的文件。
-2. **输入**：系统与检材目标按描述的 `inputs` 在视图中查找文件（检材目标的模式加上 `*/` 前缀，在每个卷下匹配），按路径排序，最多 100,000 个；打不开的输入记为告警。
-3. **选项与画像事实**：用户选项按描述校验，缺省值补齐；画像事实取整个检材与该目标已发布的事实。
+1. **目标与视图**：系统目标打开所选系统的系统视图；探测器找到的目标打开所在系统的系统视图（在整个检材里找到的打开检材视图），目标的 `root` 是它的目录；检材目标打开检材视图；文件目标没有视图，输入就是选中的文件。
+2. **输入**：系统、探测器目标与检材目标按描述的 `inputs` 在视图中查找文件（探测器目标的模式加上它的目录前缀，检材目标的模式加上 `*/` 前缀、在每个卷下匹配），按路径排序，最多 100,000 个；打不开的输入记为告警。
+3. **选项与画像事实**：用户选项按描述校验，缺省值补齐；画像事实取整个检材、所在系统（探测器找到的目标）与该目标已发布的事实，越近的越优先。
 4. **暂存运行**：在 `records.db` 中写入一条暂存运行，记录插件版本、目标、选项、事实、输入清单、描述哈希，以及任务实例加载的库文件的 SHA-256（实例启动、库文件被占用后计算；版本号与描述哈希由插件自报，同版本号的不同构建靠它区分），并登记分析器声明产出的每种记录类型（条数从 0 开始，没有产出的类型也能读到这次运行）。
 
 ```text
-run.start  → { run_id, analyzer, target, inputs: [FileInfo], options, profile, locale }
+run.start  → { run_id, analyzer, target: TargetInfo, view?: ViewInfo, inputs: [FileInfo], options, profile, locale }
            ← { summary? }
-target     = { kind: "files" }
-           | { kind: "system",   view: ViewInfo }
-           | { kind: "evidence", view: ViewInfo }
+TargetInfo = { kind, id, label, parent?, root? }     # os.linux / app.chrome / evidence / file
 ViewInfo   = { view_id, label, system?: { id, family, product, version?, root }, mounts: [{ path, root, source }] }
 FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_id?, deleted, timestamps }
 ```
 
-`locale` 是界面语言，供插件自己生成的文字使用。单次运行最长 24 小时；进度上报让调度器的看门狗知道运行仍在进行。
+`target` 是运行的目标（见[目标与探测器](#目标与探测器)）：`parent` 是探测器目标所在的系统，`root` 是它在视图里的目录；文件运行没有 `view`。`locale` 是界面语言，供插件自己生成的文字使用。单次运行最长 24 小时；进度上报让调度器的看门狗知道运行仍在进行。
 
 运行期间插件可以调用：
 
@@ -286,14 +338,14 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 ## 结果发布
 
-运行成功后，宿主在一个事务中把暂存运行发布为该**作业**的当前结果。作业是（插件、分析器、检材、目标），目标是系统 ID、文件节点或整个检材：
+运行成功后，宿主在一个事务中把暂存运行发布为该**作业**的当前结果。作业是（插件、分析器、检材、目标），目标是系统或探测器目标的 ID、文件节点或整个检材；运行记下目标的类型（`os.linux`、`app.chrome`、`evidence`、`file`）、ID 与显示名：
 
 - 同一作业的上一次已发布运行变为“已替换”：保留审计行，删除记录及其时间线投影；每个分析器是自己的作业，重跑一个分析器不影响同一目标上其他分析器的结果；
 - 带时区偏移、声明了时间线角色的时间戳投影到案件时间线；
 - 写入运行摘要、各记录类型的条数、告警数、读不出的源字节与实际打开的文件；
 - 失败、取消或超时时丢弃暂存运行；暂存运行带应用实例的所有者标记，异常退出遗留的暂存运行在该检材下一次开始运行时清理。
 
-删除任务会删除它发布的运行及其时间线投影。桌面结果树按检材 → 目标 → 分类 → 记录类型组织：目标是识别出的系统、分析的文件或整个检材，分类取分析器的 `category`，每个记录类型节点对应发布它的运行，分页查询固定在这个运行上，翻页或导出期间不会混入新发布的结果。没有记录的类型只在运行留有告警时列出。
+删除任务会删除它发布的运行及其时间线投影。桌面结果树按检材 → 目标 → 分类 → 记录类型组织：目标是识别出的系统、探测器找到的目标、分析的文件或整个检材，按目标 ID 归并（较早的运行把系统记作 `system`、文件记作 `files`，与新运行归在同一目标下），分类取分析器的 `category`，每个记录类型节点对应发布它的运行，分页查询固定在这个运行上，翻页或导出期间不会混入新发布的结果。没有记录的类型只在运行留有告警时列出。
 
 ### 读取结果
 
@@ -309,11 +361,11 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 画像事实（`timezone`、`hostname`、`users` 等）是记录类型 `profile.fact` 的记录，按目标保存；Rust SDK 的 `run.provide(key, value)` 写入它们。分析器用 `provides` 声明会发布的事实（同时产出 `profile.fact`），用 `requires` 声明自动运行前需要的事实：
 
-- 检材上线时，为每个自动触发、无需事实的分析器建任务：检材目标一个，系统目标在每个适用的识别系统上各一个；
-- 任务成功后，等待它所发布事实的自动分析器在同一系统（或整个检材）上建任务；所需事实都要有成功的发布者；同一作业已有过任务时不再自动创建，自动链因此不会循环；
+- 检材上线时，为每个自动触发、无需事实的分析器建任务：检材目标一个，其他目标类型在每个适用的目标（识别出的系统、探测器找到的目标）上各一个；
+- 任务成功后，等待它所发布事实的自动分析器在同一目标（或整个检材）上建任务；所需事实都要有成功的发布者；同一作业已有过任务时不再自动创建，自动链因此不会循环；
 - 失败或取消不创建后续任务；文件目标只由用户发起。
 
-运行开始时，`run.start` 的 `profile` 带上整个检材与该目标已发布的事实，同名时目标自身的事实优先。
+运行开始时，`run.start` 的 `profile` 带上整个检材、所在系统（探测器找到的目标）与该目标已发布的事实，同名时越近的优先。
 
 ## 任务调度
 
@@ -328,7 +380,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 - **收尾动作**：检材的全部任务结束后去抖 5 秒，发出 `allTasksFinished` 通知并执行 `task_followup.actions` 中的动作。
 - **任务中心**：插件任务与内置任务一起由 `task_list` 列出（插件任务的 id 为 `plugin:<任务 id>`，条目带完整任务行），同一批次的任务折叠为一行，显示已结束数与总数；变更走 `task-entry` 事件：`{ kind: "changed", entry }`、`{ kind: "removed", id }` 或 `{ kind: "notice", notice }`；`task_cancel` 也接受 `plugin:<任务 id>`。
 
-任务行的 `params` 是作业目标与选项（`nodeId` / `fileName`、`systemId` / `targetLabel`、`options`、`batch`），`result` 是摘要、记录数、时间点数、告警数、读不出的源字节数与运行 ID。
+任务行的 `params` 是作业目标与选项（`nodeId` / `fileName`，`systemId` 存系统或探测器目标的 ID、`targetLabel`，`options`，`batch`），`result` 是摘要、记录数、时间点数、告警数、读不出的源字节数与运行 ID。
 
 ## 文件系统插件
 
@@ -404,15 +456,15 @@ fn plugin() -> Plugin {
 export_plugin!(plugin);
 ```
 
-- `Plugin`：`new(id)`、`name`、`description`、`publisher`、`memory`、`permission`、`requires_host`、`icon`（必填）、`analyzer`、`filesystem`；`record` / `schema` 注册没有分析器用 `emits` 带出的类型（运行时才知道列的结构用 `DynamicRecord` 与 `Plugin::schema`）。版本与许可证由 `export_plugin!` 从插件 crate 的 `Cargo.toml` 读取。
+- `Plugin`：`new(id)`、`name`、`description`、`publisher`、`memory`、`permission`、`requires_host`、`icon`（必填）、`analyzer`、`detector`（`Detector::new(kind).on(…).roots([…]).marker(…).label(…)`，见[探测器](#探测器)）、`filesystem`；`record` / `schema` 注册没有分析器用 `emits` 带出的类型（运行时才知道列的结构用 `DynamicRecord` 与 `Plugin::schema`）。版本与许可证由 `export_plugin!` 从插件 crate 的 `Cargo.toml` 读取。
 - `Analyzer::new(id, code)`：`label`、`target`（必填）、`category`、`automatic`、`emits::<R>()`（声明产出的类型并注册结构）/ `emits_type`（已注册在插件上的结构）、`provides` / `requires`、`inputs`、`extensions` / `mime_types`、`internal`、`multiple_instances`、`option(AnalyzerOption::multi|choice|flag|text(id, label).with_choice(id, label).default_value(…))`。每个分析器至少产出一种声明的类型；`Run` 只接受声明过的类型。
 - `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。
-- `Run`：`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
+- `Run`：`target`（类型、ID、显示名、所在系统与目录）、`target_path`（目标目录下的相对路径）、`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
 - `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。
 - `Timestamp`：`from_unix`、`from_unix_millis`、`from_unix_nanos`、`with_offset`、`local`（时区未知的本地时间）、`parse`。
 - 文件系统：实现 `FileSystemParser` 与 `Volume`，以 `Plugin::filesystem` 注册。
-- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`）：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
+- 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
 插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
 
@@ -472,7 +524,7 @@ export_plugin!(plugin);
 | `plugin_market_download` / `plugin_market_release` | `plugin market install` | 从官方索引下载并校验、检视一个版本；安装后或放弃时删除下载 |
 | `plugin_market_index` | `plugin market index` | 为目录中的 `.lcpkg` 生成 `index.json` |
 | `plugin_restart` | `rpc plugin_restart` | 重启文件系统插件的共享实例 |
-| `sched_task_functions`、`sched_systems_list` | `analyze ls` | 可调度的分析器（目标、产出的记录类型、选项与画像事实），以及检材上识别出的系统及其挂载 |
+| `sched_task_functions`、`sched_targets_list` | `analyze ls` | 可调度的分析器（目标、产出的记录类型、选项与画像事实），以及检材上的目标：识别出的系统及其挂载、探测器找到的目标 |
 | `sched_task_create` / `sched_task_batch_create` | `analyze run` | 创建一个插件任务 / 为一个插件在一个目标上的分析器建一批任务 |
 | `sched_task_restart` / `sched_task_remove` | `tasks restart` / `tasks rm` | 重新运行、删除插件任务及其结果 |
 | `task_list` / `task_status` / `task_cancel` | `tasks ls` / `show` / `cancel` | 任务中心：插件任务与内置任务的统一列表 |
@@ -480,7 +532,7 @@ export_plugin!(plugin);
 
 CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进程直接按[读取契约](#读取结果)读 `case.db` 与 `records.db`；`results schema` 列出一种记录类型的字段与类型。没有专门命令的调度接口（如 `sched_task_start`）经 `lovelycarve-cli rpc <命令名>` 调用。
 
-前端经 `src/lib/ipc/plugins.ts`、`pluginMarket.ts`、`tasks.ts`、`taskRuntime.ts`、`analysisResults.ts` 调用。界面：「设置 → 插件」检视后安装、卸载并查看插件包与说明文档；「设置 → 插件市场」浏览官方索引并安装插件；任务中心的「快速分析」按所选系统列出系统级与检材级分析器，为每个插件在每个目标上建一批任务；文件列表右键「插件分析任务…」运行文件级分析器（有选项时先填写）；「分析结果」按检材、目标与分类列出记录类型，表格列与排序来自记录结构，运行信息显示审计。
+前端经 `src/lib/ipc/plugins.ts`、`pluginMarket.ts`、`tasks.ts`、`taskRuntime.ts`、`analysisResults.ts` 调用。界面：「设置 → 插件」检视后安装、卸载并查看插件包与说明文档；「设置 → 插件市场」浏览官方索引并安装插件；任务中心的「快速分析」按所选系统列出适用于它、在它里面与整个检材里找到的目标的分析器以及检材级分析器，为每个插件在每个目标上建一批任务；文件列表右键「插件分析任务…」运行文件级分析器（有选项时先填写）；「分析结果」按检材、目标与分类列出记录类型，表格列与排序来自记录结构，运行信息显示审计。
 
 ## 旧版本数据
 
@@ -497,7 +549,7 @@ CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进�
 - `just pack-plugins`：为每个工作区插件生成可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出到 `dist-pack/`。
 - `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index.json`（见[插件市场](#插件市场)）。
 - `just test-plugins`、`just clippy-plugins`：测试与检查工作区。
-- `just run-example probe_plugin <镜像路径> <插件 ID> <分析器>[,<分析器>…]|'*' <输出 JSON> [--system <系统 ID> | --file <卷键> <路径>]`：在一个临时案件中为每个分析器走完整的任务流程（加载器、视图、输入、`records.db`），`*` 为插件的全部分析器；输出已发布的记录与每个运行的审计。
+- `just run-example probe_plugin <镜像路径> <插件 ID> <分析器>[,<分析器>…]|'*' <输出 JSON> [--target <目标 ID> | --file <卷键> <路径>]`：先打印检材上的目标（识别出的系统与探测器找到的目标），再在一个临时案件中为每个分析器走完整的任务流程（加载器、视图、输入、`records.db`），`*` 为插件适用于该检材的全部分析器；不给 `--target` 时，目标分析器在第一个适用的目标上运行；输出已发布的记录与每个运行的审计。
 - `just run-example probe_evidence_path <镜像路径> <卷键> <路径>...`：以插件看到的检材视图读取路径。
 
 可选的真实镜像测试：设置 `LOVELYCARVE_TEST_LINUX_IMAGE` 指向本地 Linux 镜像并运行 `just build-plugins` 后，执行 `just test linuxinfo_analyzes_every_linux_system_of_a_real_image -- --ignored --nocapture`；设置 `LOVELYCARVE_TEST_LCPKG` 指向 `just pack-plugins` 生成的插件包后，执行 `just test built_package_installs_and_starts` 检查它能否安装与启动。私有检材与生成的结果不进入版本库。

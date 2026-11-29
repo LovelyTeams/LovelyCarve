@@ -8,6 +8,8 @@
 
 use std::path::Path;
 
+use lovelycarve_plugin::descriptor::{EVIDENCE_TARGET, FILE_TARGET};
+
 use crate::core::analysis::results::{
     bcp_groups,
     legacy_query::{self, LegacyRecordsQuery},
@@ -134,15 +136,31 @@ struct TreeTarget {
     source_node_id: Option<String>,
 }
 
+/// Whether a run's target is a file. Runs before targets had kinds recorded
+/// `files` (and `system` for a system, now `os.<family>`).
+fn is_file_target(kind: &str) -> bool {
+    kind == FILE_TARGET || kind == "files"
+}
+
+/// A target node groups runs by target id, whatever kind their run recorded,
+/// so a system's earlier runs (`system`) and later ones (`os.linux`) share
+/// one node.
 fn target_of(run: &PublishedRun, evidence: &AnalysisTreeEvidence) -> TreeTarget {
+    let key = if run.target.kind == EVIDENCE_TARGET {
+        EVIDENCE_TARGET.to_owned()
+    } else if is_file_target(&run.target.kind) {
+        format!("{FILE_TARGET}:{}", run.target.id)
+    } else {
+        format!("target:{}", run.target.id)
+    };
     TreeTarget {
-        key: format!("{}:{}", run.target.kind, run.target.id),
-        label: if run.target.label.is_empty() || run.target.kind == "evidence" {
+        key,
+        label: if run.target.label.is_empty() || run.target.kind == EVIDENCE_TARGET {
             evidence.label.clone()
         } else {
             run.target.label.clone()
         },
-        source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
+        source_node_id: (is_file_target(&run.target.kind) && !run.target.id.is_empty())
             .then(|| run.target.id.clone()),
     }
 }
@@ -231,7 +249,7 @@ fn result_node(image_id: &str, run: &PublishedRun, stored: &RunRecordType) -> An
         analyzer: run.analyzer.clone(),
         analyzer_name: run.analyzer_name.clone(),
         function: format!("{}/{}", run.plugin_id, run.analyzer),
-        source_node_id: (run.target.kind == "files" && !run.target.id.is_empty())
+        source_node_id: (is_file_target(&run.target.kind) && !run.target.id.is_empty())
             .then(|| run.target.id.clone()),
         target_label: run.target.label.clone(),
         artifact_type: record_type.clone(),

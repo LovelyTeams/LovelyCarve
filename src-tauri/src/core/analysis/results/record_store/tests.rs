@@ -584,11 +584,17 @@ fn profile_facts_of_a_target_include_the_whole_evidence() {
         "linux@part:2",
         &[("hostname", "other"), ("users", "3")],
     );
+    publish_facts(
+        directory.path(),
+        "run_app",
+        "app.demo@part:1/home/kali/.demo/main",
+        &[("users", "1")],
+    );
     let connection = record_query::open(directory.path(), "image")
         .expect("open")
         .expect("records.db");
     let facts = |target: &str| -> Vec<(String, serde_json::Value)> {
-        record_query::profile_facts(&connection, target)
+        record_query::profile_facts(&connection, &[target])
             .expect("facts")
             .into_iter()
             .collect()
@@ -608,6 +614,22 @@ fn profile_facts_of_a_target_include_the_whole_evidence() {
             text("hostname", "other"),
             text("timezone", "UTC"),
             text("users", "3")
+        ]
+    );
+    // A target found in a system knows the system's facts; its own win.
+    let chained: Vec<(String, serde_json::Value)> = record_query::profile_facts(
+        &connection,
+        &["linux@part:1", "app.demo@part:1/home/kali/.demo/main"],
+    )
+    .expect("facts")
+    .into_iter()
+    .collect();
+    assert_eq!(
+        chained,
+        vec![
+            text("hostname", "kali"),
+            text("timezone", "UTC"),
+            text("users", "1")
         ]
     );
 }

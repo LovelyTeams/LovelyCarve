@@ -16,7 +16,7 @@ just pack-plugins
 
 ## 分析范围
 
-宿主对检材的每个卷识别操作系统，分析器的目标是 `os.linux`：每个识别出的 Linux 系统各运行一次。在目标检材的「任务中心 → 快速分析」中选择系统和「Linux信息」，为该系统建一批任务（每个分析器一个）；命令行用 `analyze run org.lovelycarve.linuxinfo --target <系统 ID>` 运行全部分析器，或 `analyze run org.lovelycarve.linuxinfo/users,logins --target <系统 ID>` 只运行列出的分析器（`analyze ls` 列出系统 ID 与分析器）。分析在系统视图上进行：系统卷在根部，`/etc/fstab` 中能对应到检材卷的挂载（如独立的 `/home`、`/boot`、LVM 逻辑卷、Btrfs 子卷）出现在挂载点；Docker 容器作为单独的系统识别。
+宿主对检材的每个卷识别操作系统，分析器的目标是 `os.linux`：每个识别出的 Linux 系统各运行一次。在目标检材的「任务中心 → 快速分析」中选择系统和「Linux信息」，为该系统建一批任务（每个分析器一个）；命令行用 `analyze run org.lovelycarve.linuxinfo --target <系统 ID>` 运行全部分析器，或 `analyze run org.lovelycarve.linuxinfo/users,logins --target <系统 ID>` 只运行列出的分析器（`analyze ls` 列出检材上的目标与各目标上可运行的分析器）。分析在系统视图上进行：系统卷在根部，`/etc/fstab` 中能对应到检材卷的挂载（如独立的 `/home`、`/boot`、LVM 逻辑卷、Btrfs 子卷）出现在挂载点；Docker 容器作为单独的系统识别。
 
 | 分析器 | 记录类型 | 主要来源 |
 | --- | --- | --- |
@@ -52,10 +52,10 @@ just fmt
 just clippy-plugins
 just test-plugins
 just build-plugins
-just run-example probe_plugin <镜像路径> org.lovelycarve.linuxinfo '*' <结果.json> [--system <系统 ID>]
+just run-example probe_plugin <镜像路径> org.lovelycarve.linuxinfo '*' <结果.json> [--target <系统 ID>]
 just run-example probe_plugin_sources <镜像路径> <结果.json>...
 ```
 
-`probe_plugin` 在临时案件中为每个分析器走完整的任务流程，打印识别出的系统，输出已发布的记录与每个运行的审计；`'*'` 可换成以逗号分隔的分析器。`probe_plugin_sources` 检查结果中每条来源都能定位到镜像中的文件。
+`probe_plugin` 在临时案件中为每个分析器走完整的任务流程，打印检材上的目标，输出已发布的记录与每个运行的审计；`'*'` 可换成以逗号分隔的分析器。`probe_plugin_sources` 检查结果中每条来源都能定位到镜像中的文件。
 
 可选真实镜像回归：设置 `LOVELYCARVE_TEST_LINUX_IMAGE` 为本机 Linux 镜像路径并运行 `just build-plugins` 后，执行 `just test linuxinfo_analyzes_every_linux_system_of_a_real_image -- --ignored --nocapture`。私有检材和生成结果不提交仓库。

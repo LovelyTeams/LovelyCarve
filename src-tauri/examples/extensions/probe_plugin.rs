@@ -3,17 +3,20 @@
 //! and save the published records and the run audits as JSON.
 //!
 //! usage: probe_plugin <image> <plugin-id> <analyzer>[,<analyzer>…] | '*'
-//!        <output-json> [--system <system id> | --file <root id> <path>]
+//!        <output-json> [--target <target id> | --file <root id> <path>]
 //!
-//! `*` runs every system and evidence analyzer of the package that applies
-//! to the evidence, one worker per analyzer, into one temporary case.
+//! The targets of the image — identified systems and what the installed
+//! detectors find — are printed first. `*` runs every target and evidence
+//! analyzer of the package that applies to the evidence, one worker per
+//! analyzer, into one temporary case; without `--target` a target analyzer
+//! runs on the first target it applies to.
 use anyhow::Context;
 use lovelycarve_lib::core::{
-    analysis::identify::systems::{self, DetectedSystem},
+    analysis::identify::targets::{EvidenceTargets, TargetCache, TargetEntry},
     analysis::results::{record_query, record_store},
     extensions::plugin::{
-        prepare_run, AnalyzerManifest, AnalyzerScope, PluginDefinition, PluginManager, RunPlan,
-        RunTargetSpec,
+        evidence_targets, prepare_run, AnalyzerManifest, AnalyzerScope, PluginDefinition,
+        PluginManager, RunPlan, RunTargetSpec,
     },
     filesystem::evidence_session::EvidenceSession,
     filesystem::fs_source_location::source_chain,
@@ -21,7 +24,7 @@ use lovelycarve_lib::core::{
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 const USAGE: &str = "usage: probe_plugin <image> <plugin-id> <analyzer>[,<analyzer>…] | '*' \
-                     <output-json> [--system <system id> | --file <root id> <path>]";
+                     <output-json> [--target <target id> | --file <root id> <path>]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -34,9 +37,10 @@ async fn main() -> anyhow::Result<()> {
     let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
     let manager = PluginManager::discover(&[plugins], None)?;
     let definition = manager.definition(&arguments[1])?;
-    let detected = systems::discover(&image);
-    for system in &detected {
-        println!("system {} ({})", system.id, system.label);
+    let targets = evidence_targets(&TargetCache::default(), &image, &manager.definitions());
+    let entries = targets.entries();
+    for target in &entries {
+        println!("target {} [{}] ({})", target.id, target.kind, target.label);
     }
     let flag = arguments.get(4).map(String::as_str);
     let analyzers: Vec<AnalyzerManifest> = if arguments[2] == "*" {
@@ -45,9 +49,9 @@ async fn main() -> anyhow::Result<()> {
             .analyzers
             .iter()
             .filter(|analyzer| match analyzer.scope {
-                AnalyzerScope::System => detected
+                AnalyzerScope::Target => entries
                     .iter()
-                    .any(|system| analyzer.applies_to_family(&system.family)),
+                    .any(|target| analyzer.applies_to(&target.kind)),
                 AnalyzerScope::Evidence => true,
                 AnalyzerScope::Files => false,
             })
@@ -78,14 +82,14 @@ async fn main() -> anyhow::Result<()> {
     let mut records = BTreeMap::new();
     let mut counts = BTreeMap::new();
     for analyzer in &analyzers {
-        let target = run_target(&image, analyzer, &detected, flag, &arguments)?;
+        let target = run_target(&image, analyzer, &entries, flag, &arguments)?;
         let run_id = run_analyzer(
             &manager,
             &definition,
             analyzer,
             &target,
             &image,
-            &detected,
+            &targets,
             &label,
             case.path(),
         )
@@ -117,19 +121,19 @@ async fn main() -> anyhow::Result<()> {
 fn run_target(
     image: &Arc<EvidenceSession>,
     analyzer: &AnalyzerManifest,
-    detected: &[DetectedSystem],
+    targets: &[TargetEntry],
     flag: Option<&str>,
     arguments: &[String],
 ) -> anyhow::Result<RunTargetSpec> {
     Ok(match (analyzer.scope, flag) {
-        (AnalyzerScope::System, Some("--system")) => RunTargetSpec::System {
-            system_id: arguments.get(5).context("--system needs an id")?.clone(),
+        (AnalyzerScope::Target, Some("--target")) => RunTargetSpec::Target {
+            target_id: arguments.get(5).context("--target needs an id")?.clone(),
         },
-        (AnalyzerScope::System, _) => RunTargetSpec::System {
-            system_id: detected
+        (AnalyzerScope::Target, _) => RunTargetSpec::Target {
+            target_id: targets
                 .iter()
-                .find(|system| analyzer.applies_to_family(&system.family))
-                .context("no detected system fits the analyzer")?
+                .find(|target| analyzer.applies_to(&target.kind))
+                .context("no target of the evidence fits the analyzer")?
                 .id
                 .clone(),
         },
@@ -156,7 +160,7 @@ async fn run_analyzer(
     analyzer: &AnalyzerManifest,
     target: &RunTargetSpec,
     image: &Arc<EvidenceSession>,
-    detected: &[DetectedSystem],
+    targets: &EvidenceTargets,
     label: &str,
     case_dir: &std::path::Path,
 ) -> anyhow::Result<String> {
@@ -170,7 +174,7 @@ async fn run_analyzer(
             analyzer,
             target,
             options: &serde_json::Map::new(),
-            systems: detected,
+            targets,
             library_sha256: worker.library_sha256(),
             evidence_label: label,
         },

@@ -15,7 +15,7 @@ use parking_lot::{Mutex, RwLock};
 
 use super::{
     config::{SchedulerConfig, DEFAULT_MAX_RUNNING},
-    dependence::SystemTarget,
+    dependence::LocatedTarget,
     executor::{BoxFuture, ExecutionOutcome, TaskExecution, TaskProgress, TaskRunner},
     functions::{
         tests::{chain_definitions, definition},
@@ -354,10 +354,10 @@ fn params() -> TaskParams {
     }
 }
 
-fn linux_system() -> SystemTarget {
-    SystemTarget {
+fn linux_system() -> LocatedTarget {
+    LocatedTarget {
         id: "linux@part:2".to_owned(),
-        family: "linux".to_owned(),
+        kind: "os.linux".to_owned(),
         label: "Kali · part:2".to_owned(),
     }
 }
@@ -631,13 +631,13 @@ async fn paused_tasks_of_old_cases_start_from_scratch() {
 #[tokio::test]
 async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
     let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
-    harness.scheduler.set_systems_source(|image_id| {
+    harness.scheduler.set_targets_source(|image_id| {
         if image_id == "image-1" {
             vec![
                 linux_system(),
-                SystemTarget {
+                LocatedTarget {
                     id: "windows@part:3".to_owned(),
-                    family: "windows".to_owned(),
+                    kind: "os.windows".to_owned(),
                     label: "Windows · part:3".to_owned(),
                 },
             ]
@@ -715,7 +715,7 @@ async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
 #[tokio::test]
 async fn batches_create_one_task_per_analyzer_under_one_batch_id() {
     let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
-    harness.scheduler.set_systems_source(|image_id| {
+    harness.scheduler.set_targets_source(|image_id| {
         if image_id == "image-1" {
             vec![linux_system()]
         } else {

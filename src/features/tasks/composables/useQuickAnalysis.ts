@@ -1,17 +1,18 @@
 
 import { tr } from '../../../composables/useLocale';
-// 快速分析的数据组装:适用于选中系统的系统级功能与检材级功能,按插件归并、
-// 分类分组与收藏持久化。
+// 快速分析的数据组装:适用于选中系统(及在其中找到的目标)的目标级功能与检材级功能,
+// 按插件归并、分类分组与收藏持久化。
 //
-// - preprocessFunctions:剔除内部与文件级功能;系统级功能只在选中系统的系统族
-//   适用时列出,检材级功能总是列出;
+// - preprocessFunctions:剔除内部与文件级功能;目标级功能只在面向的某个目标
+//   (选中的系统、在它里面或整个检材里找到的目标)适用时列出,检材级功能总是列出;
 // - 同一插件的功能归并为一项,勾选插件运行它的全部功能(声明了选项时可在提交前编辑);
 // - 分类 = { favour(收藏), ...各分类, longtime };
 // - 选中的系统按检材记忆(localStorage),缺省为第一个识别出的系统。
 import { computed, ref } from 'vue';
 
 import { usePersistedRef } from '../../../composables/usePersistedRef';
-import type { DetectedSystem, SchedFunction } from '../../../lib/ipc/tasks';
+import type { AnalysisTarget, SchedFunction } from '../../../lib/ipc/tasks';
+import { targetMatches } from '../model/analysisTargets';
 import { categoryLabel, declaredPluginText, pluginTextKey, type PluginTextLookup } from '../../../lib/models/pluginText';
 import type { ImageId } from '../../../lib/ipc/ids';
 
@@ -53,21 +54,21 @@ export function toggleFavouritePlugin(pluginId: string): void {
     : [...favouriteNames.value, pluginId];
 }
 
-/** Whether a system-scope function runs on systems of `family` (no platforms = every family). */
-export function appliesToFamily(fn: SchedFunction, family: string): boolean {
-  return fn.platforms.length === 0 || fn.platforms.some((platform) => platform.toLowerCase() === family.toLowerCase());
+/** The targets of `targets` a target-scope function runs on. */
+export function targetsOf<T extends Pick<AnalysisTarget, 'kind'>>(fn: SchedFunction, targets: readonly T[]): T[] {
+  return fn.scope === 'target' ? targets.filter((target) => targetMatches(fn.target, target.kind)) : [];
 }
 
 /**
  * 列出可运行的功能:剔除内部功能;文件级功能要指定目标文件(从文件列表右键
- * 提交),快速分析不列出;系统级功能只在选中系统适用时列出。
+ * 提交),快速分析不列出;目标级功能只在面向的某个目标适用时列出。
  */
 export function preprocessFunctions(
   functions: SchedFunction[],
-  system: Pick<DetectedSystem, 'family'> | null,
+  targets: readonly Pick<AnalysisTarget, 'kind'>[],
 ): SchedFunction[] {
   return functions.filter((fn) => !fn.internal && (
-    fn.scope === 'evidence' || (fn.scope === 'system' && system !== null && appliesToFamily(fn, system.family))
+    fn.scope === 'evidence' || targetsOf(fn, targets).length > 0
   ));
 }
 

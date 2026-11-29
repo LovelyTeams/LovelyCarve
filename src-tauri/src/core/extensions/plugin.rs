@@ -18,6 +18,7 @@
 mod client;
 mod codec;
 mod connection;
+mod detect;
 mod directory_cache;
 mod error;
 mod fingerprint;
@@ -40,6 +41,9 @@ mod wire;
 
 pub use codec::MAX_FRAME_SIZE;
 pub use connection::PluginConnection;
+pub use detect::{
+    detectors_key, evidence_targets, find_targets, package_detectors, PackageDetector,
+};
 pub use error::{PackageRejection, PluginError, Result};
 pub use log_file::{PluginLogLevel, PluginLogStore};
 pub use lovelycarve_plugin::wire::{LppMessage, RpcError};
@@ -47,7 +51,7 @@ pub use manager::{PluginManager, PluginState, ProbeMatch, RejectedPackage};
 pub use manifest::{
     is_valid_plugin_id, AnalyzerManifest, AnalyzerScope, FilesystemManifest, OptionChoice,
     OptionKind, OptionManifest, PluginManifest, PluginPermission, TaskTrigger, MAX_ATTRIBUTION,
-    MAX_DESCRIPTION, SYSTEM_FAMILIES,
+    MAX_DESCRIPTION,
 };
 #[cfg(test)]
 pub(crate) use manifest::{test_descriptor, test_manifest};

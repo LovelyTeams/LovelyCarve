@@ -1,5 +1,5 @@
 use crate::app::workflows::task_journal::TaskJournal;
-use crate::core::analysis::identify::systems::SystemCache;
+use crate::core::analysis::identify::targets::TargetCache;
 use crate::core::preview::media_cache::{MediaScratch, MediaTempCache};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -41,9 +41,10 @@ pub struct AppState {
     /// The plugin market (official index cache and downloads), set by the
     /// setup hook once the application-data directory is known.
     pub plugin_market: std::sync::OnceLock<PluginMarket>,
-    /// Operating systems detected per loaded image (system-scope plugin
-    /// runs and the analysis dialog). Purged per image on unload.
-    pub systems: Arc<SystemCache>,
+    /// Targets per loaded image: identified systems and what plugin
+    /// detectors find (target runs and the analysis dialog). Purged per image
+    /// on unload.
+    pub targets: Arc<TargetCache>,
     /// Serialises lazy Unknown-partition probe/open so concurrent directory
     /// requests cannot create duplicate subprocess filesystem sessions.
     pub plugin_open_lock: Arc<Mutex<()>>,
@@ -147,11 +148,11 @@ impl AppState {
     pub fn new() -> Self {
         let images: Arc<Mutex<HashMap<ImageId, Arc<EvidenceSession>>>> = Arc::default();
         let plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>> = Arc::default();
-        let systems: Arc<SystemCache> = Arc::default();
+        let targets: Arc<TargetCache> = Arc::default();
         let scheduler = crate::app::setup::build_task_scheduler(
             Arc::clone(&images),
             Arc::clone(&plugins),
-            Arc::clone(&systems),
+            Arc::clone(&targets),
         );
         Self {
             images,
@@ -160,7 +161,7 @@ impl AppState {
             bcp_imports: Arc::default(),
             plugins,
             plugin_market: std::sync::OnceLock::new(),
-            systems,
+            targets,
             plugin_open_lock: Arc::default(),
             tasks: TaskManager::default(),
             scheduler,

@@ -199,7 +199,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::analysis::analysis_results::analysis_record_detail,
             commands::analysis::analysis_results::analysis_run_get,
             commands::extensions::task_scheduler::sched_task_functions,
-            commands::extensions::task_scheduler::sched_systems_list,
+            commands::extensions::task_scheduler::sched_targets_list,
             commands::extensions::task_scheduler::sched_task_create,
             commands::extensions::task_scheduler::sched_task_batch_create,
             commands::extensions::task_scheduler::sched_task_cancel,

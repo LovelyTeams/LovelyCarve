@@ -3,7 +3,7 @@
 //! | 命令 | 用途 |
 //! |---|---|
 //! | `sched_task_functions` | 列出可调度功能 |
-//! | `sched_systems_list` | 检材上识别出的操作系统(系统作用域任务的目标) |
+//! | `sched_targets_list` | 检材上的目标:识别出的操作系统与探测器找到的目标 |
 //! | `sched_task_create` | 创建任务 |
 //! | `sched_task_batch_create` | 为一个插件在一个目标上的多个分析器建一批任务 |
 //! | `sched_task_cancel` / `start` / `restart` / `remove` | 控制任务生命周期 |
@@ -23,10 +23,13 @@ use crate::{
     app::access::loaded_image_app_error,
     commands::app_error::AppError,
     core::{
-        analysis::identify::systems::DetectedSystem,
-        extensions::task_scheduler::{
-            InsertOutcome, SchedBatch, SchedFunction, SchedResult, SchedTaskRecord, TaskParams,
-            TaskScheduler,
+        analysis::identify::targets::TargetEntry,
+        extensions::{
+            plugin::evidence_targets,
+            task_scheduler::{
+                InsertOutcome, SchedBatch, SchedFunction, SchedResult, SchedTaskRecord, TaskParams,
+                TaskScheduler,
+            },
         },
     },
     state::AppState,
@@ -47,22 +50,31 @@ pub async fn sched_task_functions(
     Ok(state.scheduler.registry().all().to_vec())
 }
 
-/// The operating systems detected on a loaded image, each with the volumes
-/// it mounts. Detection reads the evidence once per image.
+/// The targets of a loaded image: the operating systems identified on it,
+/// each with the volumes it mounts, then what the installed detectors find.
+/// Both are cached per image; found targets are looked for again when the
+/// installed detectors change.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn sched_systems_list(
+pub async fn sched_targets_list(
     state: State<'_, AppState>,
     image_id: ImageId,
-) -> Result<Vec<DetectedSystem>, AppError> {
+) -> Result<Vec<TargetEntry>, AppError> {
     let image = loaded_image_app_error(&state, &image_id).await?;
-    let systems = std::sync::Arc::clone(&state.systems);
-    tokio::task::spawn_blocking(move || systems.get_or_discover(&image).as_ref().clone())
+    let targets = std::sync::Arc::clone(&state.targets);
+    let definitions = state
+        .plugins
+        .read()
+        .as_ref()
+        .map(|manager| manager.definitions())
+        .unwrap_or_default();
+    tokio::task::spawn_blocking(move || evidence_targets(&targets, &image, &definitions).entries())
         .await
-        .map_err(|error| AppError::task_panicked("sched_systems_list", error))
+        .map_err(|error| AppError::task_panicked("sched_targets_list", error))
 }
 
-/// Creates a task: `systemId` for a system-scope analyzer, `nodeId` (and
-/// `fileName`) for a file-scope one; `options` by the analyzer's option ids.
+/// Creates a task: `systemId` (a target id: an identified system or a found
+/// target) for a target-scope analyzer, `nodeId` (and `fileName`) for a
+/// file-scope one; `options` by the analyzer's option ids.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)] // Flat IPC fields also generate the CLI options.
 pub async fn sched_task_create(

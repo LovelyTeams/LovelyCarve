@@ -312,8 +312,8 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin market [ls] [--refresh]` | 插件发布页官方索引中的插件、最新版本与安装状态；`--refresh` 不用十分钟内读到的索引 |
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
 | `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出 `index.json` |
-| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出的记录类型与选项）及检材上识别出的系统（ID 如 `linux@part:2`） |
-| `analyze run <插件[/分析器,…]> [--target 系统ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
+| `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出的记录类型与选项），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
+| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
 | `results ls [--evidence 别名] [--target 目标ID]` | 已发布的结果：每行是一个运行在一个目标上产出的一种记录类型，带 `recordType`、`target`、条数、已删除数、`runId`、分析器、告警数、补零的源字节、是否过期与发布时间；声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数），BCP 结果带 `bcpGroups` |
 | `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`） |
 | `results export <记录类型> -o <新文件> [--format jsonl\|csv] [与 rows 相同的范围与筛选]` | 流式导出全部匹配的记录；输出文件写完才出现，不覆盖已有文件 |

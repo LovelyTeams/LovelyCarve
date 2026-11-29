@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { SchedFunction } from '../../../lib/ipc/tasks';
 import {
-  appliesToFamily,
   buildPluginGroups,
   favouriteNames,
   groupByPlugin,
   isFavouritePlugin,
   preprocessFunctions,
+  targetsOf,
   toggleFavouritePlugin,
   useQuickAnalysisSelection,
 } from './useQuickAnalysis';
@@ -21,11 +21,12 @@ function fn(overrides: Partial<SchedFunction> = {}): SchedFunction {
     analyzer: 'demo',
     displayName: '演示功能',
     typeName: 'baseinfo',
-    scope: 'system',
-    platforms: ['linux'],
+    target: 'os.linux',
+    scope: 'target',
     trigger: 'manually',
     internal: false,
     singleInstance: false,
+    emits: [],
     provides: [],
     requires: [],
     extensions: [],
@@ -36,31 +37,40 @@ function fn(overrides: Partial<SchedFunction> = {}): SchedFunction {
   };
 }
 
+const names = (functions: SchedFunction[]) => functions.map((item) => item.function);
+
 describe('preprocessFunctions', () => {
   const functions = [
     fn({ function: 'internal/one', internal: true }),
     fn({ function: 'linux/only' }),
-    fn({ function: 'any/system', platforms: [] }),
-    fn({ function: 'linux/file', scope: 'files' }),
-    fn({ function: 'whole/evidence', scope: 'evidence', platforms: [] }),
-    fn({ function: 'win/only', platforms: ['Windows'] }),
+    fn({ function: 'any/system', target: 'os.*' }),
+    fn({ function: 'linux/file', scope: 'files', target: 'file' }),
+    fn({ function: 'whole/evidence', scope: 'evidence', target: 'evidence' }),
+    fn({ function: 'win/only', target: 'os.windows' }),
+    fn({ function: 'chrome/history', target: 'app.chrome' }),
   ];
 
-  it('lists the selected system’s analyzers and every evidence analyzer, never internal or file ones', () => {
-    expect(preprocessFunctions(functions, { family: 'linux' }).map((item) => item.function))
+  it('lists the analyzers of the targets in reach and every evidence analyzer, never internal or file ones', () => {
+    expect(names(preprocessFunctions(functions, [{ kind: 'os.linux' }])))
       .toEqual(['linux/only', 'any/system', 'whole/evidence']);
-    expect(preprocessFunctions(functions, { family: 'windows' }).map((item) => item.function))
-      .toEqual(['any/system', 'whole/evidence', 'win/only']);
+    expect(names(preprocessFunctions(functions, [{ kind: 'os.windows' }, { kind: 'app.chrome' }])))
+      .toEqual(['any/system', 'whole/evidence', 'win/only', 'chrome/history']);
   });
 
-  it('keeps only evidence analyzers when no system was detected', () => {
-    expect(preprocessFunctions(functions, null).map((item) => item.function)).toEqual(['whole/evidence']);
+  it('keeps only evidence analyzers when there is no target', () => {
+    expect(names(preprocessFunctions(functions, []))).toEqual(['whole/evidence']);
   });
 
-  it('matches system families case-insensitively and treats no platforms as every family', () => {
-    expect(appliesToFamily(fn({ platforms: ['Linux'] }), 'linux')).toBe(true);
-    expect(appliesToFamily(fn({ platforms: [] }), 'macos')).toBe(true);
-    expect(appliesToFamily(fn({ platforms: ['windows'] }), 'linux')).toBe(false);
+  it('runs a target analyzer on every target it applies to', () => {
+    const targets = [
+      { kind: 'os.windows', id: 'windows@part:2' },
+      { kind: 'app.chrome', id: 'app.chrome@part:2/Users/alice/Default' },
+      { kind: 'app.chrome', id: 'app.chrome@part:2/Users/bob/Default' },
+    ];
+    expect(targetsOf(fn({ target: 'app.chrome' }), targets).map((target) => target.id))
+      .toEqual(['app.chrome@part:2/Users/alice/Default', 'app.chrome@part:2/Users/bob/Default']);
+    expect(targetsOf(fn({ target: 'os.*' }), targets).map((target) => target.id)).toEqual(['windows@part:2']);
+    expect(targetsOf(fn({ scope: 'evidence', target: 'evidence' }), targets)).toEqual([]);
   });
 });
 

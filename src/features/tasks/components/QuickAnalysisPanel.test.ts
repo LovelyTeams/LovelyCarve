@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, ref, type App } from 'vue';
-import type { DetectedSystem, SchedFunction, SchedTaskRecord, SchedTaskStatus } from '../../../lib/ipc/tasks';
+import type { AnalysisTarget, SchedFunction, SchedTaskRecord, SchedTaskStatus } from '../../../lib/ipc/tasks';
 import QuickAnalysisPanel from './QuickAnalysisPanel.vue';
 
 const mocks = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock('../composables/usePluginCatalog', () => ({
 }));
 vi.mock('../../../lib/ipc/tasks', async importOriginal => ({
   ...await importOriginal<typeof import('../../../lib/ipc/tasks')>(),
-  schedSystemsList: mocks.systems,
+  schedTargetsList: mocks.systems,
 }));
 vi.mock('../../../composables/useConfirm', () => ({ confirm: mocks.confirm }));
 vi.mock('../../../composables/useToast', () => ({ notifyInfo: mocks.notifyInfo }));
@@ -29,7 +29,7 @@ function fn(name: string, pluginName: string, displayName: string, typeName: str
   const [pluginId, analyzer] = name.split('/');
   return {
     function: name, pluginId, pluginName, pluginVersion: '1', analyzer, displayName, typeName,
-    scope: 'system', platforms: ['windows'], trigger: 'manually', internal: false, singleInstance: false,
+    target: 'os.windows', scope: 'target', trigger: 'manually', internal: false, singleInstance: false, emits: [],
     provides: [], requires: [], extensions: [], mimeTypes: [], inputs: [], options: [], ...overrides,
   };
 }
@@ -42,8 +42,14 @@ function task(id: number, name: string, status: SchedTaskStatus, imageId = 'disk
     params: { fileName: null, nodeId: null, systemId, targetLabel: systemId ? 'Windows 10 · part:2' : null, options: {} },
   };
 }
-function system(id: string, family: string, label: string): DetectedSystem {
-  return { id, family, product: label, version: null, label, root: id.split('@')[1], mounts: [] };
+function system(id: string, family: string, label: string): AnalysisTarget {
+  return {
+    kind: `os.${family}`, id, label, parent: null, root: '',
+    system: { id, family, product: label, version: null, label, root: id.split('@')[1], mounts: [] },
+  };
+}
+function found(id: string, kind: string, label: string, parent: string | null): AnalysisTarget {
+  return { kind, id, label, parent, root: id.split('/').slice(1).join('/'), detector: 'org.test' };
 }
 
 let app: App | undefined;
@@ -93,9 +99,9 @@ beforeEach(() => {
     fn('web/history', '浏览器', '浏览历史', 'browserinfo'),
     fn('web/downloads', '浏览器', '下载记录', 'browserinfo'),
     fn('log/system', '日志', '系统日志', 'loginfo'),
-    fn('linux/base', 'Linux 信息', '基本信息', 'baseinfo', { platforms: ['linux'] }),
-    fn('car/can', '汽车', 'CAN 总线', 'vehicle', { scope: 'evidence', platforms: [] }),
-    fn('mail/file', '邮件', '邮件文件', 'fileanalyzer', { scope: 'files', platforms: [] }),
+    fn('linux/base', 'Linux 信息', '基本信息', 'baseinfo', { target: 'os.linux' }),
+    fn('car/can', '汽车', 'CAN 总线', 'vehicle', { scope: 'evidence', target: 'evidence' }),
+    fn('mail/file', '邮件', '邮件文件', 'fileanalyzer', { scope: 'files', target: 'file' }),
   ];
   tasks.value = [
     task(1, 'qq/main', 'success'),
@@ -140,6 +146,26 @@ describe('quick analysis checklist', () => {
     expect(tileNames()).toEqual(['汽车']);
     await click('重新识别系统');
     expect(tileNames()).toEqual(['聊天', 'QQ', '浏览器', '日志', '汽车']);
+  });
+
+  it('runs app analyzers on every target found in the selected system and in the whole evidence', async () => {
+    mocks.systems.mockResolvedValue([
+      system(SYSTEM, 'windows', 'Windows 10 · part:2'),
+      system('linux@part:5', 'linux', 'Kali · part:5'),
+      found('app.chrome@part:2/Users/alice/Default', 'app.chrome', 'Chrome alice/Default', SYSTEM),
+      found('app.chrome@part:2/Users/bob/Default', 'app.chrome', 'Chrome bob/Default', SYSTEM),
+      found('app.chrome@part:5/home/kali/.config/google-chrome/Default', 'app.chrome', 'Chrome kali/Default', 'linux@part:5'),
+    ]);
+    functions.value = [...functions.value, fn('chrome/history', 'Chrome', '历史记录', 'browserinfo', { target: 'app.chrome' })];
+    await mount();
+    expect(tileNames()).toContain('Chrome');
+    expect(tile('Chrome').querySelector('label')?.title).toContain('目标：Chrome alice/Default、Chrome bob/Default');
+    await tick(checkbox('Chrome'));
+    await click('开始分析');
+    expect(mocks.createBatch.mock.calls).toEqual([
+      [{ pluginId: 'chrome', analyzers: ['history'], imageId: 'disk-a', systemId: 'app.chrome@part:2/Users/alice/Default', options: null }],
+      [{ pluginId: 'chrome', analyzers: ['history'], imageId: 'disk-a', systemId: 'app.chrome@part:2/Users/bob/Default', options: null }],
+    ]);
   });
 
   it('switches between detected systems and remembers the choice per evidence', async () => {
@@ -263,17 +289,17 @@ describe('quick analysis submission', () => {
       ...functions.value,
       fn('hm/overview', 'HarmonyOS NEXT', '系统概览', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [{ id: 'backup_password', kind: 'text', label: '备份密码', default: '', choices: [] }],
       }),
       fn('hm/comm', 'HarmonyOS NEXT', '通信社交', 'communication', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [{ id: 'backup_password', kind: 'text', label: '备份密码', default: '', choices: [] }],
       }),
       fn('hm/plain', 'HarmonyOS NEXT', '基础文件', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [],
       }),
     ];
@@ -296,7 +322,7 @@ describe('quick analysis submission', () => {
       ...functions.value,
       fn('opt/run', '参数插件', '全量扫描', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [
           { id: 'deep', kind: 'flag', label: '深度扫描', default: false, choices: [] },
           {
@@ -358,7 +384,7 @@ describe('quick analysis submission', () => {
       ...functions.value,
       fn('opt/run', '参数插件', '全量扫描', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [
           { id: 'deep', kind: 'flag', label: '深度扫描', default: false, choices: [] },
           {
@@ -412,7 +438,7 @@ describe('quick analysis submission', () => {
       ...functions.value,
       fn('hm/overview', 'HarmonyOS NEXT', '系统概览', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [{ id: 'backup_password', kind: 'text', label: '备份密码', default: '', choices: [] }],
       }),
     ];
@@ -436,12 +462,12 @@ describe('quick analysis submission', () => {
       ...functions.value,
       fn('mix/fast', '混合插件', '快速扫描', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [{ id: 'mode', kind: 'flag', label: '严格模式', default: false, choices: [] }],
       }),
       fn('mix/custom', '混合插件', '自定义扫描', 'baseinfo', {
         scope: 'evidence',
-        platforms: [],
+        target: 'evidence',
         options: [{ id: 'mode', kind: 'text', label: '模式参数', default: '', choices: [] }],
       }),
     ];

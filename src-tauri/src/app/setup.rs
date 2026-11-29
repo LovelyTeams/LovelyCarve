@@ -6,14 +6,14 @@ use crate::app::workflows::task_center::{self, TaskEntryEvent};
 use crate::app::workflows::task_journal::TaskJournal;
 use crate::{
     core::{
-        analysis::identify::systems::SystemCache,
+        analysis::identify::targets::TargetCache,
         common::ids::ImageId,
         extensions::{
-            plugin::PluginManager,
+            plugin::{evidence_targets, PluginManager},
             plugin_market::PluginMarket,
             task_scheduler::{
-                FunctionRegistry, RegistrySource, RunnerFactory, SchedEvent, SchedulerConfig,
-                SystemTarget, TaskRunner, TaskScheduler,
+                FunctionRegistry, LocatedTarget, RegistrySource, RunnerFactory, SchedEvent,
+                SchedulerConfig, TaskRunner, TaskScheduler,
             },
         },
         filesystem::evidence_session::EvidenceSession,
@@ -204,12 +204,12 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 }
 
 /// 组装任务调度器:function 注册表来自已发现的插件包(发现即信任,全部可
-/// 派发),执行器把任务交给 lc-plugin-host 插件进程;系统作用域的任务从
-/// 已识别的系统里选目标。
+/// 派发),执行器把任务交给 lc-plugin-host 插件进程;目标作用域的任务从
+/// 识别出的系统与已安装探测器找到的目标里选目标。
 pub(crate) fn build_task_scheduler(
     images: Arc<Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>>,
-    systems: Arc<SystemCache>,
+    targets: Arc<TargetCache>,
 ) -> TaskScheduler {
     let registry_plugins = Arc::clone(&plugins);
     let registry_source: RegistrySource = Arc::new(move || {
@@ -220,12 +220,13 @@ pub(crate) fn build_task_scheduler(
         }
     });
     let runner_images = Arc::clone(&images);
-    let runner_systems = Arc::clone(&systems);
+    let runner_targets = Arc::clone(&targets);
+    let runner_plugins = Arc::clone(&plugins);
     let runner_factory: RunnerFactory = Arc::new(move |case_dir| {
         Arc::new(PluginTaskRunner::new(
             Arc::clone(&runner_images),
-            Arc::clone(&plugins),
-            Arc::clone(&runner_systems),
+            Arc::clone(&runner_plugins),
+            Arc::clone(&runner_targets),
             case_dir.to_owned(),
         )) as Arc<dyn TaskRunner>
     });
@@ -235,17 +236,22 @@ pub(crate) fn build_task_scheduler(
         runner_factory,
     );
     // Called on blocking workers (task creation, evidence online).
-    scheduler.set_systems_source(move |image_id| {
+    scheduler.set_targets_source(move |image_id| {
         let Some(image) = images.blocking_lock().get(image_id).cloned() else {
             return Vec::new();
         };
-        systems
-            .get_or_discover(&image)
-            .iter()
-            .map(|system| SystemTarget {
-                id: system.id.clone(),
-                family: system.family.clone(),
-                label: system.label.clone(),
+        let definitions = plugins
+            .read()
+            .as_ref()
+            .map(|manager| manager.definitions())
+            .unwrap_or_default();
+        evidence_targets(&targets, &image, &definitions)
+            .entries()
+            .into_iter()
+            .map(|entry| LocatedTarget {
+                id: entry.id,
+                kind: entry.kind,
+                label: entry.label,
             })
             .collect()
     });

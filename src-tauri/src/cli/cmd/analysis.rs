@@ -20,9 +20,13 @@ use crate::{
     core::{
         analysis::results::record_query,
         common::ids::NodeId,
-        extensions::task_scheduler::{SchedBatch, SchedTaskRecord, SchedTaskStatus},
+        extensions::{
+            plugin::AnalyzerScope,
+            task_scheduler::{SchedBatch, SchedTaskRecord, SchedTaskStatus},
+        },
     },
 };
+use lovelycarve_plugin::descriptor::EVIDENCE_TARGET;
 
 /// How often a waited batch is looked at.
 const WAIT_POLL: Duration = Duration::from_millis(100);
@@ -37,7 +41,7 @@ pub struct AnalyzeArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AnalyzeCommand {
-    /// 列出分析器（目标与产出的记录类型），以及检材上识别出的系统
+    /// 列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
     Ls(EvidenceOption),
     /// 为一个插件在一个目标上的全部或部分分析器建一批任务
     Run(RunArgs),
@@ -61,8 +65,8 @@ pub struct RunArgs {
     /// 检材别名；只有一份检材时可省略
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 目标系统（analyze ls 返回的系统 ID，如 linux@part:2）；与 --file 都省略时为整个检材
-    #[arg(long, value_name = "系统ID", conflicts_with = "file")]
+    /// 目标（analyze ls 返回的目标 ID：系统如 linux@part:2，探测器找到的目标如 app.chrome@part:3/Users/alice/…）；与 --file 都省略时为整个检材
+    #[arg(long, value_name = "目标ID", conflicts_with = "file")]
     pub target: Option<String>,
     /// 文件级分析器的目标文件
     #[arg(long, value_parser = parse_address, value_name = "路径")]
@@ -97,19 +101,45 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
             let functions = scheduler::sched_task_functions(exec.state())
                 .await
                 .map_err(operation("sched_task_functions"))?;
-            let mut value =
-                json!({ "functions": serde_json::to_value(crate::cli::wire::Camel(functions))? });
             let evidence = match option.evidence.as_deref() {
                 Some(alias) => Some(exec.resolve(alias.trim_start_matches('/')).await?),
                 None => exec.resolve_default(None).await.ok(),
             };
+            let mut value = json!({});
             if let Some(evidence) = evidence {
-                let systems = scheduler::sched_systems_list(exec.state(), evidence.image_id)
+                let targets = scheduler::sched_targets_list(exec.state(), evidence.image_id)
                     .await
-                    .map_err(operation("sched_systems_list"))?;
+                    .map_err(operation("sched_targets_list"))?;
+                // What runs on each target: the evidence first, then every
+                // identified system and found target.
+                let runs_on = |scope: AnalyzerScope, kind: &str| -> Vec<&str> {
+                    functions
+                        .iter()
+                        .filter(|function| {
+                            !function.internal
+                                && function.scope == scope
+                                && (scope != AnalyzerScope::Target || function.applies_to(kind))
+                        })
+                        .map(|function| function.function.as_str())
+                        .collect()
+                };
+                let mut listed = vec![json!({
+                    "kind": EVIDENCE_TARGET,
+                    "id": "",
+                    "label": evidence.alias,
+                    "parent": null,
+                    "root": "",
+                    "analyzers": runs_on(AnalyzerScope::Evidence, EVIDENCE_TARGET),
+                })];
+                for target in &targets {
+                    let mut entry = serde_json::to_value(target)?;
+                    entry["analyzers"] = json!(runs_on(AnalyzerScope::Target, &target.kind));
+                    listed.push(entry);
+                }
                 value["evidence"] = json!(evidence.alias);
-                value["systems"] = serde_json::to_value(crate::cli::wire::Camel(systems))?;
+                value["targets"] = Value::Array(listed);
             }
+            value["functions"] = serde_json::to_value(crate::cli::wire::Camel(functions))?;
             Ok(Output::json(value))
         }
         AnalyzeCommand::Run(run) => {
@@ -322,11 +352,27 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
                     ("产出", "emits"),
                 ],
             );
-            if let Some(systems) = value["systems"].as_array() {
+            if let Some(targets) = value["targets"].as_array() {
+                let rows: Vec<Value> = targets
+                    .iter()
+                    .map(|target| {
+                        json!({
+                            "id": target["id"],
+                            "kind": target["kind"],
+                            "label": target["label"],
+                            "analyzers": target["analyzers"].as_array().map_or(0, Vec::len),
+                        })
+                    })
+                    .collect();
                 out.push('\n');
                 out.push_str(&render::table(
-                    systems,
-                    &[("系统", "id"), ("类型", "family"), ("名称", "label")],
+                    &rows,
+                    &[
+                        ("目标", "id"),
+                        ("类型", "kind"),
+                        ("名称", "label"),
+                        ("分析器", "analyzers"),
+                    ],
                 ));
             }
             Some(out)

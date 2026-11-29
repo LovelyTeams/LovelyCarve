@@ -58,11 +58,12 @@
               <li v-for="analyzer in item.analyzers" :key="analyzer.id">
                 <strong>{{ catalog.text(item.id, pluginTextKey.analyzer(analyzer.id), analyzer.name) }}</strong>
                 <span class="ui-badge sm">{{ scopeLabel(analyzer.scope) }}</span>
-                <span v-if="analyzer.platforms.length" class="ui-badge sm mono">{{ analyzer.platforms.join(' ') }}</span>
+                <span v-if="analyzer.scope === 'target'" class="ui-badge sm mono">{{ analyzer.target }}</span>
                 <span class="ui-badge sm">{{ analyzer.trigger === 'auto' ? tr("自动") : tr("手动") }}</span>
               </li>
             </ul>
-            <div v-if="item.filesystems.length" class="capability-list">
+            <div v-if="item.filesystems.length || item.detectors.length" class="capability-list">
+              <span v-for="detector in item.detectors" :key="`${detector.kind}@${detector.on}`" class="ui-badge mono" :title="detector.on">{{ tr("探测") }} {{ detector.kind }}</span>
               <span v-for="filesystem in item.filesystems" :key="filesystem" class="ui-badge">{{ tr("文件系统") }} {{ filesystem }}</span>
             </div>
             <dl class="plugin-details">
@@ -227,7 +228,7 @@ async function onReadmeToggle(item: PluginPackageInfo, event: Event) {
 
 function scopeLabel(scope: AnalyzerScope) {
   const labels: Record<AnalyzerScope, string> = {
-    system: tr("系统"),
+    target: tr("目标"),
     evidence: tr("整个检材"),
     files: tr("文件"),
   };

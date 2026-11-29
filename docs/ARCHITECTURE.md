@@ -218,7 +218,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 - 案件和快照：案件创建/打开/关闭、证据列表/移除、卷快照构建/列表/删除
 - 插件与任务调度：`plugin_list`/`plugin_restart`/`plugin_inspect`/`plugin_install`/`plugin_uninstall`/`plugin_readme`；
   插件市场 `plugin_market_list`/`download`/`release`/`index`；
-  `sched_task_functions`、`sched_systems_list`、`sched_task_create`、`sched_task_batch_create`、
+  `sched_task_functions`、`sched_targets_list`、`sched_task_create`、`sched_task_batch_create`、
   `sched_task_cancel`/`start`/`restart`/`remove`、`sched_evidence_post_actions_set`；
   `analysis_result_tree`、`analysis_records_page`、`analysis_record_values`、`analysis_record_detail`、`analysis_run_get`
 - 任务中心：`task_list`、`task_status`、`task_cancel`
@@ -568,7 +568,7 @@ core/extensions/task_scheduler.rs      模块入口
 │                           检材主键映射、任务状态统计与 task_followup 收尾动作
 ├── functions.rs            Function 注册表：每个分析器 = 一个 function `<plugin id>/<analyzer>`，
 │                           目标、产出的记录类型、触发、选项与画像事实取自包描述
-├── scheduler.rs            绑定/崩溃恢复、调度循环、created→queued 派发、系统来源
+├── scheduler.rs            绑定/崩溃恢复、调度循环、created→queued 派发、目标来源
 ├── lifecycle.rs            queued→running→发布→commit、OnTaskFinish、离线分流、进度回流
 ├── control.rs              创建（目标与选项校验）、取消、开始、重启、删除与证据上下线钩子
 ├── batch.rs                任务批次：一个插件在一个目标上的分析器各一条任务，参数带同一批次号
@@ -602,10 +602,16 @@ core/extensions/task_scheduler.rs      模块入口
 → OnTaskFinish：PostActionWatcher 计数、成功时按画像事实创建后续任务（见下）。每次状态或进度变化都
 广播调度事件，任务中心把它转成 `task-entry`。文件系统插件的共享实例（Unknown 分区浏览）与任务实例互不影响。
 
-**自动任务。** 证据首次登记或重新上线时，系统来源（`state.systems`，按检材缓存的
-`identify::systems::discover` 结果）列出识别出的系统；每个自动触发、不等待事实（`requires` 为空）的
-分析器建首任务：检材级一条，系统级在每个适用平台的系统上各一条。任务成功后，等待它 `provides`
-中事实的自动分析器在同一系统（或整个检材）上建任务，所需事实都要有成功的发布者；同一作业已有任务时
+**目标。** 目标作用域的任务在一个按 id 选定的目标上运行：识别出的系统，或插件探测器找到的目标
+（`params.systemId` 存它的 id）。目标来源（`set_targets_source`，生产实现在 `app/setup.rs`）给出
+`state.targets`（`identify::targets::TargetCache`）里按检材缓存的系统，加上
+`core/extensions/plugin/detect.rs` 用已安装插件包的探测器在检材视图与各系统视图里找到的目标；找到的目标随
+探测器集合的键缓存，安装或卸载插件后再列出时重新探测。分析器按目标类型匹配（`SchedFunction::applies_to`：
+`os.linux`、`os.*`、`app.chrome`），系统族不再有清单白名单。
+
+**自动任务。** 证据首次登记或重新上线时，目标来源列出检材上的目标；每个自动触发、不等待事实（`requires`
+为空）的分析器建首任务：检材级一条，目标级在每个适用的目标上各一条。任务成功后，等待它 `provides`
+中事实的自动分析器在同一目标（或整个检材）上建任务，所需事实都要有成功的发布者；同一作业已有任务时
 不再自动创建，自动链因此不会循环。失败或取消不建后续任务；文件级分析器只能手动。
 
 SQLite 写入：调度器对台账的读写全部在阻塞线程池上进行，台账忙时不占用异步运行时；状态迁移在一个
@@ -642,9 +648,10 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
 文件列表右键「插件分析任务…」（`PluginTaskDialog.vue`）列出文件级分析器（扩展名匹配的在前），
 有选项时先用 `AnalyzerOptionsForm.vue` 填写再提交。
 
-**快速分析。** 「快速分析」页签（`QuickAnalysisPanel.vue`）先经 `sched_systems_list` 取检材上识别出的系统，
-按检材记忆上次选择；列出适用于所选系统的系统级功能与全部检材级功能，按插件归并，插件按收藏 / 分类 /
-耗时任务分组。所选插件声明了选项时，底栏上方用 `AnalyzerOptionsForm.vue` 编辑（`model/analyzerOptions.ts` 把同一插件各功能声明一致的选项合为一项，不一致的按功能分开）。确定时为每个所选插件在每个目标上调用一次 `sched_task_batch_create`（`useTaskCenter.createBatch`；系统级功能带 `systemId`，检材级功能另成一批；只带不同于默认值的选项，`analyzerBatches` 在同一选项 id 取值不同时改为每个功能一批；
+**快速分析。** 「快速分析」页签（`QuickAnalysisPanel.vue`）先经 `sched_targets_list` 取检材上的目标，
+在其中的系统里按检材记忆上次选择；面向的目标是所选系统、在它里面与整个检材里找到的目标
+（`model/analysisTargets.ts` 的 `contextTargets`），列出适用于其中某个目标的目标级功能与全部检材级功能，按插件归并，插件按收藏 / 分类 /
+耗时任务分组。所选插件声明了选项时，底栏上方用 `AnalyzerOptionsForm.vue` 编辑（`model/analyzerOptions.ts` 把同一插件各功能声明一致的选项合为一项，不一致的按功能分开）。确定时为每个所选插件在每个目标上调用一次 `sched_task_batch_create`（`useTaskCenter.createBatch`；目标级功能在适用的每个目标上带该目标的 `systemId`，检材级功能另成一批；只带不同于默认值的选项，`analyzerBatches` 在同一选项 id 取值不同时改为每个功能一批；
 创建时不弹单条通知，结束后汇总一次）；所选插件在该目标上已有成功结果时先确认替换。「重新分析全部任务」
 确认后对检材的终态任务逐个 restart、对离线或旧版暂停的任务 start。组装逻辑（`preprocessFunctions` /
 `groupByPlugin` / `buildPluginGroups`）与勾选状态（`useQuickAnalysisSelection`，按插件 id）在
@@ -653,7 +660,8 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
 **分析结果页。** 侧边栏「分析结果」面板（`AnalysisResultsPanel.vue`）三段式呈现：
 
 - 左侧目录（`analysis_result_tree` → `core/analysis/results/analysis_query.rs`，取自与 CLI `results ls` 相同的
-  `result_read::published_types`）：检材 → 目标（识别出的系统、分析的文件或整个检材）→ 分类 → 记录类型；
+  `result_read::published_types`）：检材 → 目标（识别出的系统、探测器找到的目标、分析的文件或整个检材，按目标 id 归并，
+  较早运行记下的 `system` / `files` 类型与新的 `os.*` / `file` 归在一起）→ 分类 → 记录类型；
   每个记录类型节点对应发布它的运行（每个作业一份已发布运行，带运行 ID、分析器与告警数），数字徽标显示记录数，
   没有记录的类型只在运行留有告警时列出。节点名来自插件声明，按插件语言包翻译。旧版本 `analysis.db` 的结果
   （`legacy_query.rs`）以「旧版」节点并列，每个输入文件（或整个检材）成为一个目标。前端按运行 ID 合成 `run` 节点（`model/analysisResultView.ts`
@@ -696,8 +704,13 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
 `view.rs` 实现系统视图（系统卷在根部，fstab 与盘符挂载在挂载点）与检材视图（每个卷是以卷键命名的目录），
 符号链接按视图根解析；视图目录列表经有界缓存（`directory_cache.rs`，最多 4096 个目录、65536 个节点）。
 `identify::systems` 识别系统并组装挂载（`fstab.rs` 解析 fstab，`filesystem::volume_identity` 读取卷的
-UUID 与卷标，`win_drive_letters` 读取盘符），结果按检材缓存，卸载检材时清除。插件拿不到证据路径，
-只能经视图、文件句柄与 `SourceRegistry` 中的只读逻辑源读取。
+UUID 与卷标，`win_drive_letters` 读取盘符）；`identify::targets` 定义目标（类型、id、显示名、所在系统与目录）
+并按检材缓存系统与探测器找到的目标（`TargetCache`，卸载检材时清除）。`detect.rs` 在检材视图与各系统视图上
+按 SDK 的 `DetectorDescriptor::find` 求值探测器（`DirectoryTree` 由视图的目录列表与 `stat` 提供，只看现存目录），
+目标 id 是找到的目录在卷内的位置。运行准备（`run_setup.rs` 的 `place_target`）给系统目标打开系统视图，给探测器
+目标打开所在系统的视图（在整个检材里找到的用检材视图）并以它的目录为根：声明的输入在该目录下解析，`run.start`
+带上 `TargetInfo`（类型、id、显示名、`parent`、`root`）与可选的 `ViewInfo`，画像事实按检材、所在系统、目标本身
+逐级覆盖（`record_query::profile_facts`）。插件拿不到证据路径，只能经视图、文件句柄与 `SourceRegistry` 中的只读逻辑源读取。
 
 文件系统插件：Unknown 分区在首次展开时通过插件管理器的共享实例执行 `fs.probe` / `fs.open`，命中后安装
 `RemoteVolume`；其 children、stat、范围读取和流式读取继续复用原有 `Volume` / `FsSession` dispatch。

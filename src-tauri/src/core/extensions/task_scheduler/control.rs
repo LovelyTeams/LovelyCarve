@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::{
     config::{SchedError, SchedResult},
-    dependence::{self, SystemTarget, TaskTarget},
+    dependence::{self, LocatedTarget, TaskTarget},
     functions::SchedFunction,
     model::{NewTask, SchedTaskRecord, SchedTaskStatus, TaskParams},
     scheduler::{BoundCase, TaskScheduler},
@@ -69,26 +69,24 @@ pub(super) fn manual_target(
     function: &SchedFunction,
     evidence_id: i64,
     mut params: TaskParams,
-    systems: &[SystemTarget],
+    targets: &[LocatedTarget],
 ) -> SchedResult<TaskTarget> {
     function.check_params(&params)?;
-    if function.scope == AnalyzerScope::System {
-        let system_id = params.system_id.clone().unwrap_or_default();
-        let system = systems
+    if function.scope == AnalyzerScope::Target {
+        let target_id = params.system_id.clone().unwrap_or_default();
+        let target = targets
             .iter()
-            .find(|system| system.id == system_id)
-            .ok_or_else(|| {
-                SchedError::InvalidParams(format!("检材上没有识别出系统 {system_id}"))
-            })?;
-        if !function.applies_to_family(&system.family) {
+            .find(|target| target.id == target_id)
+            .ok_or_else(|| SchedError::InvalidParams(format!("检材上没有目标 {target_id}")))?;
+        if !function.applies_to(&target.kind) {
             return Err(SchedError::InvalidParams(format!(
                 "{} 不适用于 {}",
-                function.display_name, system.label
+                function.display_name, target.label
             )));
         }
-        params.target_label = Some(system.label.clone());
+        params.target_label = Some(target.label.clone());
     }
-    if function.scope != AnalyzerScope::System {
+    if function.scope != AnalyzerScope::Target {
         params.system_id = None;
     }
     if function.scope != AnalyzerScope::Files {
@@ -143,9 +141,10 @@ impl TaskScheduler {
 
     // ----- create -------------------------------------------------------------
 
-    /// 手动建任务。目标与选项按分析器的作用域和选项声明校验;系统作用域的
-    /// 系统必须是该检材识别出的、分析器适用的系统。单实例约束命中时返回
-    /// 已有任务。阻塞(可能识别检材上的系统),在阻塞线程上调用。
+    /// 手动建任务。目标与选项按分析器的作用域和选项声明校验;目标作用域的
+    /// 目标必须是该检材上的、分析器适用的目标(识别出的系统或探测器找到的
+    /// 目标)。单实例约束命中时返回已有任务。阻塞(可能识别检材上的系统、
+    /// 运行探测器),在阻塞线程上调用。
     pub fn create_task(
         &self,
         function: &str,
@@ -157,8 +156,8 @@ impl TaskScheduler {
         let function = registry
             .get(function)
             .ok_or_else(|| SchedError::FunctionUnknown(function.to_owned()))?;
-        let systems = if function.scope == AnalyzerScope::System {
-            self.systems_for(image_id)
+        let targets = if function.scope == AnalyzerScope::Target {
+            self.targets_for(image_id)
         } else {
             Vec::new()
         };
@@ -166,7 +165,7 @@ impl TaskScheduler {
             .store
             .evidence_id_for_image(image_id)?
             .ok_or_else(|| SchedError::EvidenceUnknown(image_id.to_owned()))?;
-        let target = manual_target(function, evidence_id, params, &systems)?;
+        let target = manual_target(function, evidence_id, params, &targets)?;
         self.insert_manual(&bound, function, &target)
     }
 
@@ -202,8 +201,8 @@ impl TaskScheduler {
 
     // ----- evidence hooks -----------------------------------------------------
 
-    /// 证据上线:为自动触发、不等待事实的 function 建首任务(系统作用域按
-    /// 识别出的系统各一条)。阻塞,在阻塞线程上调用。
+    /// 证据上线:为自动触发、不等待事实的 function 建首任务(目标作用域按
+    /// 适用的目标各一条)。阻塞,在阻塞线程上调用。
     pub fn on_evidence_online(&self, image_id: &str) -> SchedResult<Vec<InsertOutcome>> {
         let bound = self.require_bound()?;
         let evidence_id = bound
@@ -211,18 +210,18 @@ impl TaskScheduler {
             .evidence_id_for_image(image_id)?
             .ok_or_else(|| SchedError::EvidenceUnknown(image_id.to_owned()))?;
         let registry = self.registry();
-        // Identifying systems reads the evidence: only when an analyzer needs it.
-        let systems = if registry
+        // Finding targets reads the evidence: only when an analyzer needs it.
+        let targets = if registry
             .auto_roots()
-            .any(|function| function.scope == AnalyzerScope::System)
+            .any(|function| function.scope == AnalyzerScope::Target)
         {
-            self.systems_for(image_id)
+            self.targets_for(image_id)
         } else {
             Vec::new()
         };
         let outcomes = self.ordered(|| {
             let outcomes =
-                dependence::create_first_tasks(&bound.store, &registry, evidence_id, &systems);
+                dependence::create_first_tasks(&bound.store, &registry, evidence_id, &targets);
             for outcome in outcomes.iter().flatten() {
                 if let InsertOutcome::Created(task) = outcome {
                     self.emit_task(task);

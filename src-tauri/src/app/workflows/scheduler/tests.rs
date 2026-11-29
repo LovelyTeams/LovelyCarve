@@ -7,23 +7,24 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use lovelycarve_plugin::{
     abi::{HostApiV1, PluginApiV1},
-    runtime, Analyzer, Error, PackageInfo, Plugin, Record, Run, Timestamp,
+    runtime, Analyzer, Detector, Error, PackageInfo, Plugin, Record, Run, Timestamp,
 };
 use parking_lot::RwLock;
 
 use super::PluginTaskRunner;
 use crate::core::{
     analysis::{
-        identify::systems::SystemCache,
+        identify::targets::TargetCache,
         results::{
             analysis_query::{self, AnalysisRecordsQuery, AnalysisTreeEvidence},
+            models::AnalysisRecord,
             record_query,
         },
     },
     extensions::{
-        plugin::PluginManager,
+        plugin::{evidence_targets, PluginManager},
         task_scheduler::{
-            FunctionRegistry, SchedTaskRecord, SchedTaskStatus, SchedulerConfig, SystemTarget,
+            FunctionRegistry, LocatedTarget, SchedTaskRecord, SchedTaskStatus, SchedulerConfig,
             TaskParams, TaskRunner, TaskScheduler,
         },
     },
@@ -56,6 +57,33 @@ struct Line {
     #[field(label = "序号", key)]
     index: i64,
 }
+
+#[derive(Record)]
+#[record(id = "e2e.release", label = "系统版本")]
+struct Release {
+    #[field(label = "产品", key)]
+    product: String,
+}
+
+#[derive(Record)]
+#[record(id = "e2e.profile", label = "配置")]
+struct Profile {
+    #[field(label = "名称", key)]
+    name: String,
+    #[field(label = "所在系统")]
+    parent: String,
+    #[field(label = "主机名")]
+    hostname: String,
+}
+
+/// `SystemVersion.plist` of an iPhone file-system extraction.
+const IOS_SYSTEM_VERSION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>ProductName</key><string>iPhone OS</string>
+<key>ProductVersion</key><string>17.4</string>
+</dict></plist>
+"#;
 
 /// More than LPP v1's 10 000-record result cap, over many emit batches.
 const BULK_RECORDS: i64 = 25_000;
@@ -111,6 +139,40 @@ fn bulk(run: &Run) -> lovelycarve_plugin::Result<()> {
     Ok(())
 }
 
+fn ios_release(run: &Run) -> lovelycarve_plugin::Result<()> {
+    let view = run.require_view()?;
+    let plist = view
+        .open("System/Library/CoreServices/SystemVersion.plist")?
+        .ok_or_else(|| Error::not_found("SystemVersion.plist"))?;
+    let text = plist.read_text(64 * 1024)?;
+    let product = if text.contains("iPhone OS") {
+        "iPhone OS"
+    } else {
+        "unknown"
+    };
+    run.record(&Release {
+        product: product.to_owned(),
+    })
+    .from(&plist)
+    .emit()
+}
+
+/// Runs on a target the `app.demo` detector found: its inputs resolve under
+/// the target's directory, and the facts of its system come along.
+fn profile(run: &Run) -> lovelycarve_plugin::Result<()> {
+    let target = run.target();
+    for input in run.inputs() {
+        run.record(&Profile {
+            name: input.read_text(64)?.trim().to_owned(),
+            parent: target.parent.clone().unwrap_or_default(),
+            hostname: run.profile().hostname().unwrap_or_default().to_owned(),
+        })
+        .from(input)
+        .emit()?;
+    }
+    Ok(())
+}
+
 fn e2e_plugin() -> Plugin {
     let icon = lovelycarve_plugin::icon::EXAMPLE_ICON;
     Plugin::new(PLUGIN_ID)
@@ -119,6 +181,28 @@ fn e2e_plugin() -> Plugin {
         .schema(User::schema().icon(icon))
         .schema(HostFile::schema().icon(icon))
         .schema(Line::schema().icon(icon))
+        .schema(Release::schema().icon(icon))
+        .schema(Profile::schema().icon(icon))
+        .detector(
+            Detector::new("app.demo")
+                .on("os.linux")
+                .roots(["home/*/.demo/*"])
+                .marker("prefs.json")
+                .label("Demo {1}/{2}"),
+        )
+        .analyzer(
+            Analyzer::new("ios_release", ios_release)
+                .label("iOS 版本")
+                .target("os.ios")
+                .emits_type(Release::TYPE),
+        )
+        .analyzer(
+            Analyzer::new("profile", profile)
+                .label("配置")
+                .target("app.demo")
+                .inputs(["prefs.json"])
+                .emits_type(Profile::TYPE),
+        )
         .analyzer(
             Analyzer::new("users", users)
                 .label("用户")
@@ -167,6 +251,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_files(&[]).await
+    }
+
+    /// The folder evidence plus `extra` files (paths below the folder).
+    async fn with_files(extra: &[(&str, &str)]) -> Self {
         let directory = tempfile::tempdir().expect("fixture");
         let evidence = directory.path().join("evidence");
         let root = evidence.join("kali-root");
@@ -179,6 +268,13 @@ impl Fixture {
             "root:x:0:0:root:/root:/bin/bash\nbroken\nkali:x:1000:1000::/home/kali:/bin/zsh\n",
         );
         write(&root.join("etc/hostname"), "forensic-box\n");
+        // What the `app.demo` detector finds: one profile with its marker,
+        // one directory without.
+        write(&root.join("home/kali/.demo/main/prefs.json"), "main\n");
+        write(&root.join("home/kali/.demo/stale/notes.txt"), "no marker\n");
+        for (path, content) in extra {
+            write(&evidence.join(path), content);
+        }
         let package = directory.path().join("package");
         write(&package.join("plugin.json"), &manifest());
         let image = Arc::new(EvidenceSession::open(&evidence).expect("folder evidence"));
@@ -190,9 +286,9 @@ impl Fixture {
             image.id.clone(),
             Arc::clone(&image),
         )])));
-        let systems = Arc::new(SystemCache::default());
+        let targets = Arc::new(TargetCache::default());
         let registry_manager = Arc::clone(&manager);
-        let runner_systems = Arc::clone(&systems);
+        let runner_targets = Arc::clone(&targets);
         let scheduler = TaskScheduler::new(
             SchedulerConfig {
                 dispatch_interval: Duration::from_secs(3600),
@@ -207,23 +303,24 @@ impl Fixture {
                 Arc::new(PluginTaskRunner::new(
                     Arc::clone(&images),
                     Arc::clone(&plugins),
-                    Arc::clone(&runner_systems),
+                    Arc::clone(&runner_targets),
                     case_dir.to_owned(),
                 )) as Arc<dyn TaskRunner>
             }),
         );
         let source_image = Arc::clone(&image);
-        scheduler.set_systems_source(move |image_id| {
+        let source_manager = Arc::clone(&manager);
+        scheduler.set_targets_source(move |image_id| {
             if image_id != source_image.id {
                 return Vec::new();
             }
-            systems
-                .get_or_discover(&source_image)
-                .iter()
-                .map(|system| SystemTarget {
-                    id: system.id.clone(),
-                    family: system.family.clone(),
-                    label: system.label.clone(),
+            evidence_targets(&targets, &source_image, &source_manager.definitions())
+                .entries()
+                .into_iter()
+                .map(|entry| LocatedTarget {
+                    id: entry.id,
+                    kind: entry.kind,
+                    label: entry.label,
                 })
                 .collect()
         });
@@ -286,7 +383,7 @@ fn write(path: &Path, content: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn system_runs_publish_typed_records_with_provenance_and_facts() {
     let fixture = Fixture::new().await;
-    let systems = SystemCache::default().get_or_discover(&fixture.image);
+    let systems = TargetCache::default().systems(&fixture.image);
     assert_eq!(
         systems
             .iter()
@@ -421,7 +518,8 @@ async fn system_runs_publish_typed_records_with_provenance_and_facts() {
     let connection = record_query::open(&case_dir, &fixture.image.id)
         .expect("records")
         .expect("records.db");
-    let facts = record_query::profile_facts(&connection, &fixture.system_id()).expect("facts");
+    let facts =
+        record_query::profile_facts(&connection, &[fixture.system_id().as_str()]).expect("facts");
     assert_eq!(facts["hostname"], "forensic-box");
 
     // A second run of the same job replaces the first.
@@ -635,6 +733,225 @@ async fn a_cancelled_run_leaves_no_staging_records() {
     fixture.scheduler.unbind_case().await;
 }
 
+/// The records of one type a run published.
+fn published(fixture: &Fixture, run_id: &str, record_type: &str) -> Vec<AnalysisRecord> {
+    analysis_query::records_page(
+        &fixture.case_dir(),
+        &AnalysisRecordsQuery {
+            image_id: &fixture.image.id,
+            run_id,
+            record_type,
+            legacy: false,
+            keyword: None,
+            filters: Vec::new(),
+            bcp_scope: None,
+            group: None,
+            sort: None,
+            descending: false,
+            skip: 0,
+            limit: 10,
+        },
+    )
+    .expect("page")
+    .items
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_os_ios_analyzer_runs_on_an_identified_ios_system() {
+    let fixture = Fixture::with_files(&[(
+        "iphone-root/System/Library/CoreServices/SystemVersion.plist",
+        IOS_SYSTEM_VERSION,
+    )])
+    .await;
+    let targets = evidence_targets(
+        &TargetCache::default(),
+        &fixture.image,
+        &fixture.manager.definitions(),
+    )
+    .entries();
+    // Identification names its systems as before; iOS needs no allowlist.
+    let systems: Vec<(&str, &str)> = targets
+        .iter()
+        .filter(|target| target.system.is_some())
+        .map(|target| (target.kind.as_str(), target.id.as_str()))
+        .collect();
+    assert_eq!(
+        systems,
+        vec![
+            ("os.ios", "ios@root/iphone-root"),
+            ("os.linux", "linux@root/kali-root"),
+        ]
+    );
+    let task = fixture
+        .create(
+            "org.test.e2e/ios_release",
+            TaskParams {
+                system_id: Some("ios@root/iphone-root".to_owned()),
+                ..TaskParams::default()
+            },
+        )
+        .await;
+    let finished = fixture.finish(&task).await;
+    assert_eq!(
+        finished.status,
+        SchedTaskStatus::Success,
+        "{:?}",
+        finished.info.error
+    );
+    let run_id = finished
+        .result
+        .and_then(|result| result.run_id)
+        .expect("run");
+    let records = published(&fixture, &run_id, "e2e.release");
+    assert_eq!(records[0].values["product"], "iPhone OS");
+    let audit = analysis_query::run_audit(&fixture.case_dir(), &fixture.image.id, &run_id)
+        .expect("audit")
+        .expect("run");
+    assert_eq!(
+        (audit.target.kind.as_str(), audit.target.id.as_str()),
+        ("os.ios", "ios@root/iphone-root")
+    );
+
+    // An analyzer of another kind is refused on the iOS system.
+    let scheduler = fixture.scheduler.clone();
+    let image_id = fixture.image.id.clone();
+    let refused = tokio::task::spawn_blocking(move || {
+        scheduler.create_task(
+            "org.test.e2e/users",
+            &image_id,
+            TaskParams {
+                system_id: Some("ios@root/iphone-root".to_owned()),
+                ..TaskParams::default()
+            },
+        )
+    })
+    .await
+    .expect("thread");
+    assert!(refused.is_err(), "os.linux does not run on iOS");
+    fixture.scheduler.unbind_case().await;
+    fixture.manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detectors_find_app_targets_that_analyzers_run_under() {
+    let fixture = Fixture::new().await;
+    let targets = evidence_targets(
+        &TargetCache::default(),
+        &fixture.image,
+        &fixture.manager.definitions(),
+    )
+    .entries();
+    let found: Vec<(&str, &str, Option<&str>, &str, &str)> = targets
+        .iter()
+        .filter(|target| target.detector.is_some())
+        .map(|target| {
+            (
+                target.kind.as_str(),
+                target.id.as_str(),
+                target.parent.as_deref(),
+                target.root.as_str(),
+                target.label.as_str(),
+            )
+        })
+        .collect();
+    let app = "app.demo@root/kali-root/home/kali/.demo/main";
+    assert_eq!(
+        found,
+        vec![(
+            "app.demo",
+            app,
+            Some("linux@root/kali-root"),
+            "home/kali/.demo/main",
+            "Demo kali/main"
+        )],
+        "only the directory holding the marker is a target"
+    );
+
+    // The system's facts reach the analyzers of what is found in it.
+    let users = fixture
+        .create(
+            "org.test.e2e/users",
+            TaskParams {
+                system_id: Some(fixture.system_id()),
+                ..TaskParams::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        fixture.finish(&users).await.status,
+        SchedTaskStatus::Success
+    );
+    let task = fixture
+        .create(
+            "org.test.e2e/profile",
+            TaskParams {
+                system_id: Some(app.to_owned()),
+                ..TaskParams::default()
+            },
+        )
+        .await;
+    assert_eq!(task.params.target_label.as_deref(), Some("Demo kali/main"));
+    let finished = fixture.finish(&task).await;
+    assert_eq!(
+        finished.status,
+        SchedTaskStatus::Success,
+        "{:?}",
+        finished.info.error
+    );
+    let run_id = finished
+        .result
+        .and_then(|result| result.run_id)
+        .expect("run");
+    let records = published(&fixture, &run_id, "e2e.profile");
+    assert_eq!(records.len(), 1);
+    let profile = &records[0];
+    assert_eq!(
+        (
+            &profile.values["name"],
+            &profile.values["parent"],
+            &profile.values["hostname"]
+        ),
+        (
+            &serde_json::json!("main"),
+            &serde_json::json!("linux@root/kali-root"),
+            &serde_json::json!("forensic-box")
+        )
+    );
+    let source = &profile.sources[0];
+    assert_eq!(
+        (source.root.as_deref(), source.path.as_deref()),
+        (
+            Some("root"),
+            Some("kali-root/home/kali/.demo/main/prefs.json")
+        )
+    );
+    let audit = analysis_query::run_audit(&fixture.case_dir(), &fixture.image.id, &run_id)
+        .expect("audit")
+        .expect("run");
+    assert_eq!(
+        (audit.target.kind.as_str(), audit.target.id.as_str()),
+        ("app.demo", app)
+    );
+
+    // In the result tree the found target is a target of its own.
+    let tree = analysis_query::analysis_tree(
+        &fixture.case_dir(),
+        &[AnalysisTreeEvidence {
+            image_id: fixture.image.id.to_string(),
+            label: "kali-root".to_owned(),
+        }],
+    )
+    .expect("tree");
+    let labels: Vec<&str> = tree[0]
+        .children
+        .iter()
+        .map(|target| target.label.as_str())
+        .collect();
+    assert!(labels.contains(&"Demo kali/main"), "{labels:?}");
+    fixture.scheduler.unbind_case().await;
+    fixture.manager.shutdown().await;
+}
+
 /// 端到端:真实的 lc-plugin-host 与 linuxinfo 插件库分析一个 Linux 镜像
 /// (需要 `just build-plugins` 的构建产物与 `LOVELYCARVE_TEST_LINUX_IMAGE`
 /// 指向的磁盘镜像)。
@@ -647,8 +964,8 @@ async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {
     let manager = Arc::new(PluginManager::discover(&[plugins_root], None).expect("discover"));
     let image_path = std::env::var("LOVELYCARVE_TEST_LINUX_IMAGE").expect("test image env");
     let image = Arc::new(EvidenceSession::open(Path::new(&image_path)).expect("open image"));
-    let systems = Arc::new(SystemCache::default());
-    let detected = systems.get_or_discover(&image);
+    let cache = Arc::new(TargetCache::default());
+    let detected = cache.systems(&image);
     println!("systems: {:#?}", detected);
     let images = Arc::new(tokio::sync::Mutex::new(HashMap::from([(
         image.id.clone(),
@@ -656,7 +973,7 @@ async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {
     )])));
     let plugins = Arc::new(RwLock::new(Some(Arc::clone(&manager))));
     let registry_manager = Arc::clone(&manager);
-    let runner_systems = Arc::clone(&systems);
+    let runner_targets = Arc::clone(&cache);
     let scheduler = TaskScheduler::new(
         SchedulerConfig {
             dispatch_interval: Duration::from_secs(3600),
@@ -668,21 +985,22 @@ async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {
             Arc::new(PluginTaskRunner::new(
                 Arc::clone(&images),
                 Arc::clone(&plugins),
-                Arc::clone(&runner_systems),
+                Arc::clone(&runner_targets),
                 case_dir.to_owned(),
             )) as Arc<dyn TaskRunner>
         }),
     );
-    let targets: Vec<SystemTarget> = detected
-        .iter()
-        .map(|system| SystemTarget {
-            id: system.id.clone(),
-            family: system.family.clone(),
-            label: system.label.clone(),
+    let targets: Vec<LocatedTarget> = evidence_targets(&cache, &image, &manager.definitions())
+        .entries()
+        .into_iter()
+        .map(|entry| LocatedTarget {
+            id: entry.id,
+            kind: entry.kind,
+            label: entry.label,
         })
         .collect();
     let source_id = image.id.clone();
-    scheduler.set_systems_source(move |image_id| {
+    scheduler.set_targets_source(move |image_id| {
         if image_id == source_id {
             targets.clone()
         } else {

@@ -215,8 +215,8 @@ Each entry is a command's synopsis and its description. Positional arguments com
 - `plugin market index <目录> --title <标题> [--description <说明>]`
   为目录中的 .lcpkg 生成 index.json
 - `analyze ls [--evidence <别名>]`
-  列出分析器（目标与产出的记录类型），以及检材上识别出的系统
-- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <系统ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`
+  列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
+- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`
   为一个插件在一个目标上的全部或部分分析器建一批任务
 - `results ls [--evidence <别名>] [--target <目标ID>]`
   列出结果（默认）：每行一个目标上的一种记录类型，带条数、已删除数、运行、告警数与是否过期

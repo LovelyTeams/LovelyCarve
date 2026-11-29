@@ -1,10 +1,10 @@
 //! 自动任务:检材上线时的首任务,与画像事实发布后的后续任务。
 //!
 //! - 检材上线:为每个自动触发、不等待事实的 function 建任务——检材作用域
-//!   一条,系统作用域为每个适用的已识别系统各一条;
+//!   一条,目标作用域为每个适用的目标(识别出的系统、探测器找到的目标)各一条;
 //! - 任务成功:它的 function 声明发布(provides)的事实唤醒等待(requires)
-//!   这些事实的自动 function,在同一检材、同一系统上建任务。所需事实都要
-//!   有成功的发布者(同一系统,或整个检材);同一作业已有过任务(任何状态)
+//!   这些事实的自动 function,在同一检材、同一目标上建任务。所需事实都要
+//!   有成功的发布者(同一目标,或整个检材);同一作业已有过任务(任何状态)
 //!   就不再自动建,自动链因此不会循环,重跑由用户发起;
 //! - 失败/取消:不建后续任务。
 //!
@@ -16,14 +16,19 @@ use super::{
     model::{NewTask, SchedTaskRecord, SchedTaskStatus, TaskParams},
     store::{InsertOutcome, TaskStore},
 };
-use crate::core::extensions::plugin::{AnalyzerScope, TaskTrigger};
+use crate::core::{
+    analysis::identify::targets::kind_of_id,
+    extensions::plugin::{AnalyzerScope, TaskTrigger},
+};
 
-/// A detected system a system-scope task can target.
+/// A target a target-scope task can run on: an identified system or a
+/// target a detector found.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SystemTarget {
-    /// `linux@part:2`.
+pub struct LocatedTarget {
+    /// `linux@part:2`, `app.chrome@part:3/Users/alice/…/Default`.
     pub id: String,
-    pub family: String,
+    /// `os.linux`, `app.chrome`.
+    pub kind: String,
     pub label: String,
 }
 
@@ -55,18 +60,14 @@ pub fn new_task_for_function(
     }
 }
 
-/// The params of a system-scope task on `system`.
-pub fn system_params(system: &SystemTarget) -> TaskParams {
+/// The params of a target-scope task on `target` (its id is kept in
+/// `systemId`, which systems have used from the start).
+pub fn target_params(target: &LocatedTarget) -> TaskParams {
     TaskParams {
-        system_id: Some(system.id.clone()),
-        target_label: Some(system.label.clone()),
+        system_id: Some(target.id.clone()),
+        target_label: Some(target.label.clone()),
         ..TaskParams::default()
     }
-}
-
-/// The OS family in a system id (`linux@part:2` → `linux`).
-fn family_of(system_id: &str) -> &str {
-    system_id.split('@').next().unwrap_or_default()
 }
 
 /// 检材上线自动建首任务。
@@ -74,16 +75,16 @@ pub fn create_first_tasks(
     store: &TaskStore,
     registry: &FunctionRegistry,
     evidence_id: i64,
-    systems: &[SystemTarget],
+    targets: &[LocatedTarget],
 ) -> anyhow::Result<Vec<InsertOutcome>> {
     let mut outcomes = Vec::new();
     for function in registry.auto_roots() {
         let targets: Vec<TaskParams> = match function.scope {
             AnalyzerScope::Evidence => vec![TaskParams::default()],
-            AnalyzerScope::System => systems
+            AnalyzerScope::Target => targets
                 .iter()
-                .filter(|system| function.applies_to_family(&system.family))
-                .map(system_params)
+                .filter(|target| function.applies_to(&target.kind))
+                .map(target_params)
                 .collect(),
             // Files runs start only when the user selects files.
             AnalyzerScope::Files => Vec::new(),
@@ -125,15 +126,17 @@ pub fn check_follow_ups(
     let mut outcomes = Vec::new();
     for dependent in registry.waiting_for(&function.provides) {
         let params = match dependent.scope {
-            AnalyzerScope::System => match &finished.params.system_id {
-                Some(system_id) if dependent.applies_to_family(family_of(system_id)) => {
+            AnalyzerScope::Target => match &finished.params.system_id {
+                Some(target_id)
+                    if kind_of_id(target_id).is_some_and(|kind| dependent.applies_to(&kind)) =>
+                {
                     TaskParams {
-                        system_id: Some(system_id.clone()),
+                        system_id: Some(target_id.clone()),
                         target_label: finished.params.target_label.clone(),
                         ..TaskParams::default()
                     }
                 }
-                // The facts belong to no system the dependent applies to.
+                // The facts belong to no target the dependent applies to.
                 Some(_) | None => continue,
             },
             AnalyzerScope::Evidence => TaskParams::default(),
@@ -224,17 +227,32 @@ mod tests {
                 "trigger": "auto",
             }],
         })));
+        definitions.push(definition(serde_json::json!({
+            "id": "org.test.app",
+            "name": "App",
+            "analyzers": [{
+                "id": "profile",
+                "label": "Profile",
+                "target": "app.demo",
+                "trigger": "auto",
+            }],
+        })));
         let registry = FunctionRegistry::from_definitions(&definitions);
         let systems = [
-            SystemTarget {
+            LocatedTarget {
                 id: "linux@part:2".to_owned(),
-                family: "linux".to_owned(),
+                kind: "os.linux".to_owned(),
                 label: "Kali · part:2".to_owned(),
             },
-            SystemTarget {
+            LocatedTarget {
                 id: "windows@part:3".to_owned(),
-                family: "windows".to_owned(),
+                kind: "os.windows".to_owned(),
                 label: "Windows · part:3".to_owned(),
+            },
+            LocatedTarget {
+                id: "app.demo@part:2/home/kali/.demo/main".to_owned(),
+                kind: "app.demo".to_owned(),
+                label: "Demo kali/main".to_owned(),
             },
         ];
         let outcomes =
@@ -249,6 +267,10 @@ mod tests {
         assert_eq!(
             created,
             vec![
+                (
+                    "org.test.app/profile".to_owned(),
+                    "app.demo@part:2/home/kali/.demo/main".to_owned()
+                ),
                 ("org.test.first/stage_one".to_owned(), String::new()),
                 ("org.test.system/base".to_owned(), "linux@part:2".to_owned()),
             ]

@@ -5,7 +5,7 @@
         <UiSelect v-if="systems.length > 1" class="qa-system" :model-value="activeSystemId ?? ''" :options="systemOptions" :disabled="submitting" :aria-label="tr('分析的系统')" @update:model-value="onPickSystem" />
         <span v-else-if="systems.length" class="qa-system-label" :title="systems[0].label"><component :is="familyIcon(systems[0].family)" :size="13" /><span>{{ systems[0].label }}</span></span>
         <span v-else-if="systemsLoading" class="qa-system-label" role="status"><Loader2 :size="13" class="spin" /><span>{{ tr("正在识别系统…") }}</span></span>
-        <button v-else-if="systemsError" class="ui-btn sm ghost qa-system-retry" type="button" :title="tr('识别系统失败：{0}', { 0: systemsError })" @click="loadSystems"><RotateCcw :size="13" />{{ tr("重新识别系统") }}</button>
+        <button v-else-if="systemsError" class="ui-btn sm ghost qa-system-retry" type="button" :title="tr('识别系统失败：{0}', { 0: systemsError })" @click="loadTargets"><RotateCcw :size="13" />{{ tr("重新识别系统") }}</button>
         <span v-else class="qa-system-label" :title="tr('只列出整个检材的分析')"><MonitorX :size="13" /><span>{{ tr("未识别出操作系统") }}</span></span>
         <label class="ui-search qa-search"><Search :size="14" /><input v-model="search" type="text" :placeholder="tr('搜索插件或分析内容')" :aria-label="tr('搜索插件或分析内容')" /><button v-if="search" class="ui-icon-btn sm" :aria-label="tr('清除搜索')" @click="search = ''"><X :size="13" /></button></label>
       </div>
@@ -120,7 +120,7 @@
 import { tr } from '../../../composables/useLocale';
 import { joinList } from '../../../i18n/translate';
 
-/** 系统与检材级分析插件清单：按分类平铺插件，勾选插件即可在底栏上方编辑其声明的参数并运行所选系统（与整个检材）上的全部分析；
+/** 目标与检材级分析插件清单：按分类平铺插件，勾选插件即可在底栏上方编辑其声明的参数，并在所选系统、在它里面与整个检材里找到的目标以及整个检材上运行全部分析；
  *  顶部与每个分类各有一个三态全选框，格子右侧的图标是该插件在当前目标上的最近任务状态。 */
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
@@ -138,17 +138,18 @@ import { AndroidHead } from '../../../components/display/extraIcons';
 import { confirm } from '../../../composables/useConfirm';
 import {
   buildPluginGroups, favouriteNames, groupByPlugin, isFavouritePlugin, preprocessFunctions,
-  toggleFavouritePlugin, useQuickAnalysisSelection, useSystemMemory,
+  targetsOf, toggleFavouritePlugin, useQuickAnalysisSelection, useSystemMemory,
   type QuickPlugin,
 } from '../composables/useQuickAnalysis';
+import { contextTargets } from '../model/analysisTargets';
 import { useTaskCenter } from '../composables/useTaskCenter';
 import { usePluginCatalog } from '../composables/usePluginCatalog';
 import { TASK_STATUS_LABEL, isTerminalStatus } from '../model/taskStatus';
 import { notifyInfo } from '../../../composables/useToast';
 import { TASK_STATUS_TONE, taskProgressPercent } from '../model/taskCenterView';
 import {
-  schedSystemsList,
-  type DetectedSystem, type SchedFunction, type SchedTaskRecord, type SchedTaskStatus,
+  schedTargetsList,
+  type AnalysisTarget, type SchedFunction, type SchedTaskRecord, type SchedTaskStatus,
 } from '../../../lib/ipc/tasks';
 import AnalyzerOptionsForm from './AnalyzerOptionsForm.vue';
 import { analyzerBatches, analyzerOptionFields } from '../model/analyzerOptions';
@@ -163,7 +164,9 @@ const catalog = usePluginCatalog();
 const selection = useQuickAnalysisSelection();
 const systemMemory = useSystemMemory(props.imageId);
 
-const systems = shallowRef<DetectedSystem[]>([]);
+/** The evidence's targets: identified systems, then what plugin detectors found. */
+const targets = shallowRef<AnalysisTarget[]>([]);
+const systems = computed(() => targets.value.flatMap(target => target.system ? [target.system] : []));
 const systemsLoading = ref(false);
 const systemsError = ref<string | null>(null);
 const activeSystemId = ref<string | null>(null);
@@ -185,24 +188,24 @@ watch(moreOpen, open => {
 });
 onMounted(() => {
   void refresh();
-  void loadSystems();
+  void loadTargets();
 });
 onBeforeUnmount(() => {
   disposed = true;
   document.removeEventListener('pointerdown', onOutsidePointer);
 });
 
-/** The systems detected on this evidence; the remembered one, else the first, is preselected. */
-async function loadSystems(): Promise<void> {
+/** The targets of this evidence; of its systems the remembered one, else the first, is preselected. */
+async function loadTargets(): Promise<void> {
   if (systemsLoading.value) return;
   systemsLoading.value = true;
   systemsError.value = null;
   try {
-    const detected = await schedSystemsList(props.imageId);
+    const found = await schedTargetsList(props.imageId);
     if (disposed) return;
-    systems.value = detected;
+    targets.value = found;
     const remembered = systemMemory.value;
-    activeSystemId.value = detected.find(system => system.id === remembered)?.id ?? detected[0]?.id ?? null;
+    activeSystemId.value = systems.value.find(system => system.id === remembered)?.id ?? systems.value[0]?.id ?? null;
   } catch (cause) {
     if (!disposed) systemsError.value = String(cause);
   } finally {
@@ -210,13 +213,15 @@ async function loadSystems(): Promise<void> {
   }
 }
 
-const activeSystem = computed(() => systems.value.find(system => system.id === activeSystemId.value) ?? null);
 const systemOptions = computed(() => systems.value.map(system => ({ value: system.id, label: system.label })));
 watch(activeSystemId, (id) => {
   if (id && systemMemory.value !== id) systemMemory.value = id;
 });
 
-const availableFunctions = computed(() => preprocessFunctions(functions.value, activeSystem.value));
+/** What a run here can target: the selected system, the targets found in it, and those found in the whole evidence. */
+const activeTargets = computed(() => contextTargets(targets.value, activeSystemId.value));
+
+const availableFunctions = computed(() => preprocessFunctions(functions.value, activeTargets.value));
 
 /** 所选系统与整个检材上可运行的全部插件(不受搜索影响)。 */
 const availablePlugins = computed(() => groupByPlugin(availableFunctions.value, catalog.text));
@@ -246,9 +251,10 @@ watch(availablePlugins, (plugins) => {
   }
 });
 
-/** A job is a function on one target: the selected system, or the whole evidence. */
-function jobKey(fn: SchedFunction): string {
-  return `${fn.function}#${fn.scope === 'system' ? activeSystemId.value ?? '' : ''}`;
+/** A job is a function on one target: each target it applies to here, or the whole evidence. */
+function jobKeys(fn: SchedFunction): string[] {
+  if (fn.scope !== 'target') return [`${fn.function}#`];
+  return targetsOf(fn, activeTargets.value).map(target => `${fn.function}#${target.id}`);
 }
 
 /** 本检材任务(每个作业最新一条,状态画回插件格子)。 */
@@ -296,7 +302,7 @@ function statusText(task: SchedTaskRecord): string {
   return tr(TASK_STATUS_LABEL[task.status]);
 }
 
-function badgeOf(plugin: QuickPlugin, latest: SchedTaskRecord[]): PluginBadge | null {
+function badgeOf(latest: SchedTaskRecord[], jobs: number): PluginBadge | null {
   if (!latest.length) return null;
   const running = latest.filter(task => task.status === 'running');
   if (running.length) {
@@ -308,15 +314,15 @@ function badgeOf(plugin: QuickPlugin, latest: SchedTaskRecord[]): PluginBadge | 
   if (latest.some(task => task.status === 'failed')) return { status: 'failed', text: tr("失败"), tone: TASK_STATUS_TONE.failed };
   const succeeded = latest.filter(task => task.status === 'success').length;
   if (!succeeded) return { status: 'cancel', text: tr(TASK_STATUS_LABEL.cancel), tone: TASK_STATUS_TONE.cancel };
-  const total = plugin.functions.length;
-  return { status: 'success', text: succeeded === total ? tr("已完成") : tr("已完成 {0}/{1}", { 0: succeeded, 1: total }), tone: TASK_STATUS_TONE.success };
+  return { status: 'success', text: succeeded === jobs ? tr("已完成") : tr("已完成 {0}/{1}", { 0: succeeded, 1: jobs }), tone: TASK_STATUS_TONE.success };
 }
 
 const pluginStates = computed(() => {
   const states = new Map<string, PluginState>();
   for (const plugin of availablePlugins.value) {
-    const entries = plugin.functions
-      .map(fn => ({ fn, task: latestTaskByJob.value.get(jobKey(fn)) }))
+    const jobs = plugin.functions.flatMap(fn => jobKeys(fn).map(key => ({ fn, key })));
+    const entries = jobs
+      .map(({ fn, key }) => ({ fn, task: latestTaskByJob.value.get(key) }))
       .filter((entry): entry is { fn: SchedFunction; task: SchedTaskRecord } => entry.task !== undefined);
     const latest = entries.map(entry => entry.task);
     states.set(plugin.id, {
@@ -324,9 +330,10 @@ const pluginStates = computed(() => {
       published: latest.some(task => task.status === 'success'),
       taskLines: entries.map(({ fn, task }) => {
         const detail = task.info.error ?? task.result?.summary;
-        return `#${task.id} ${fn.displayName} · ${statusText(task)}${detail ? ` · ${detail}` : ''}`;
+        const target = task.params.targetLabel ? ` · ${task.params.targetLabel}` : '';
+        return `#${task.id} ${fn.displayName}${target} · ${statusText(task)}${detail ? ` · ${detail}` : ''}`;
       }),
-      badge: badgeOf(plugin, latest),
+      badge: badgeOf(latest, jobs.length),
     });
   }
   return states;
@@ -336,11 +343,22 @@ function stateOf(plugin: QuickPlugin): PluginState {
   return pluginStates.value.get(plugin.id) ?? IDLE_STATE;
 }
 
+/** Where a plugin's analyses run here, in target order. */
+function targetLabels(plugin: QuickPlugin): string[] {
+  const labels = new Set<string>();
+  for (const fn of plugin.functions) {
+    if (fn.scope === 'evidence') labels.add(tr("整个检材"));
+    for (const target of targetsOf(fn, activeTargets.value)) labels.add(target.label);
+  }
+  return [...labels];
+}
+
 function tileTitle(plugin: QuickPlugin): string {
   const state = stateOf(plugin);
   return [
     plugin.name,
     tr("包含：{0}", { 0: joinList(plugin.functions.map(fn => fn.displayName), tr) }),
+    tr("目标：{0}", { 0: joinList(targetLabels(plugin), tr) }),
     state.busy ? tr("已有未结束的任务，可在任务列表中查看或取消") : null,
     state.badge ? tr("最近任务：{0}", { 0: state.badge.text }) : null,
     ...state.taskLines,
@@ -448,7 +466,7 @@ async function onConfirm(): Promise<void> {
   if (!chosen.length || submitting.value) return;
   submitting.value = true;
   const targetImageId = props.imageId;
-  const targetSystemId = activeSystemId.value;
+  const targetsAtStart = activeTargets.value;
   try {
     const rerun = chosen.filter(plugin => stateOf(plugin).published);
     if (rerun.length > 0) {
@@ -463,13 +481,13 @@ async function onConfirm(): Promise<void> {
     let completePlugins = 0;
     for (const plugin of chosen) {
       let complete = true;
-      // System analyzers run on the chosen system, evidence analyzers on the whole evidence.
-      const targets = new Map<string | null, SchedFunction[]>();
+      // Target analyzers run on every target they apply to here, evidence analyzers on the whole evidence.
+      const byTarget = new Map<string | null, SchedFunction[]>();
       for (const fn of plugin.functions) {
-        const systemId = fn.scope === 'system' ? targetSystemId : null;
-        targets.set(systemId, [...(targets.get(systemId) ?? []), fn]);
+        const ids = fn.scope === 'target' ? targetsOf(fn, targetsAtStart).map(target => target.id) : [null];
+        for (const id of ids) byTarget.set(id, [...(byTarget.get(id) ?? []), fn]);
       }
-      for (const [systemId, fns] of targets) {
+      for (const [systemId, fns] of byTarget) {
         for (const part of analyzerBatches(optionValues.value[plugin.id] ?? {}, fns)) {
           if (disposed) return;
           const batch = await createBatch({

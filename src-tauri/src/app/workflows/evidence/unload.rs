@@ -34,7 +34,7 @@ pub(crate) async fn remove_image_runtime(
         plugins,
         // Machine-wide market index and downloads; holds no image state.
         plugin_market: _,
-        systems,
+        targets,
         // Serialises plugin opens; holds no image state.
         plugin_open_lock: _,
         tasks,
@@ -167,7 +167,7 @@ pub(crate) async fn remove_image_runtime(
             }
         }
     }
-    systems.forget(image_id);
+    targets.forget(image_id);
     assembled_arrays
         .lock()
         .await

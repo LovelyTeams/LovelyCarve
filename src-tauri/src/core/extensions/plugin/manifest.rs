@@ -2,10 +2,11 @@
 //!
 //! A plugin declares itself in code; its build writes that declaration next
 //! to the library ([`lovelycarve_plugin::descriptor`]). The host validates
-//! it with the same rules as the SDK, adds what only the host knows (the
-//! operating-system families it detects, its own version, a semantic
-//! version) and keeps the descriptor hash, which every handshake compares
-//! with the descriptor the library reports.
+//! it with the same rules as the SDK, adds what only the host knows (its own
+//! version, a semantic version) and keeps the descriptor hash, which every
+//! handshake compares with the descriptor the library reports. Analyzer
+//! targets are not checked against the systems the host identifies or the
+//! kinds installed detectors find: a target nothing produces has no runs.
 
 use std::{
     env::consts::{DLL_PREFIX, DLL_SUFFIX},
@@ -19,12 +20,12 @@ use lovelycarve_plugin::{
         validate_plugin_id, AnalyzerDescriptor, Descriptor, OptionDescriptor, OptionValue,
         TargetPattern, Trigger, FORMAT,
     },
+    detector::DetectorDescriptor,
     record::PROFILE_FACT,
     schema::RecordSchema,
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::core::analysis::identify::systems::SYSTEM_FAMILIES;
 pub use lovelycarve_plugin::descriptor::{
     OptionKind, Permission as PluginPermission, DEFAULT_MEMORY, MAX_ATTRIBUTION, MAX_DESCRIPTION,
 };
@@ -68,8 +69,9 @@ pub enum TaskTrigger {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalyzerScope {
-    /// One detected operating system, its volumes mounted in one tree.
-    System,
+    /// One target chosen by id: an operating system the host identified
+    /// (`os.linux`), or a target a detector found (`app.chrome`).
+    Target,
     /// Every volume of an evidence item.
     Evidence,
     /// The files the user selected.
@@ -79,7 +81,7 @@ pub enum AnalyzerScope {
 impl AnalyzerScope {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::System => "system",
+            Self::Target => "target",
             Self::Evidence => "evidence",
             Self::Files => "files",
         }
@@ -107,6 +109,9 @@ pub struct PluginManifest {
     /// The plugin's icon, an SVG document compiled into its library.
     pub icon: String,
     pub analyzers: Vec<AnalyzerManifest>,
+    /// Rules that find targets on the evidence
+    /// ([`super::detect`]).
+    pub detectors: Vec<DetectorDescriptor>,
     pub filesystems: Vec<FilesystemManifest>,
     /// Every record type the analyzers emit.
     pub records: Vec<RecordSchema>,
@@ -120,11 +125,10 @@ pub struct AnalyzerManifest {
     pub id: String,
     /// Default (Chinese) display name.
     pub name: String,
-    /// The declared target (`os.linux`, `os.*`, `evidence`, `file`).
+    /// The declared target (`os.linux`, `os.*`, `app.chrome`, `evidence`,
+    /// `file`).
     pub target: String,
     pub scope: AnalyzerScope,
-    /// System targets: the OS family the analyzer applies to; empty = all.
-    pub platforms: Vec<String>,
     pub trigger: TaskTrigger,
     /// Result tree category (`baseinfo`, …).
     pub category: String,
@@ -135,8 +139,9 @@ pub struct AnalyzerManifest {
     pub provides: Vec<String>,
     /// Profile facts an automatic run waits for.
     pub requires: Vec<String>,
-    /// System / evidence scope: view path patterns the host resolves into
-    /// the run's inputs (evidence scope: under every volume).
+    /// Target and evidence scope: view path patterns the host resolves into
+    /// the run's inputs (under a found target's root; evidence scope: under
+    /// every volume).
     pub inputs: Vec<String>,
     /// Files scope: file name extensions the analyzer accepts.
     pub extensions: Vec<String>,
@@ -261,6 +266,7 @@ impl PluginManifest {
             permissions: descriptor.permissions,
             icon: descriptor.icon,
             analyzers,
+            detectors: descriptor.detectors,
             filesystems: descriptor
                 .filesystems
                 .into_iter()
@@ -360,28 +366,18 @@ fn check_host_requirement(requirement: &str) -> Result<()> {
 
 impl AnalyzerManifest {
     fn from_descriptor(analyzer: &AnalyzerDescriptor) -> std::result::Result<Self, String> {
-        let (scope, platforms) = match analyzer.target_pattern()? {
-            TargetPattern::Evidence => (AnalyzerScope::Evidence, Vec::new()),
-            TargetPattern::File => (AnalyzerScope::Files, Vec::new()),
-            TargetPattern::System { family: None } => (AnalyzerScope::System, Vec::new()),
-            TargetPattern::System {
-                family: Some(family),
-            } => {
-                if !SYSTEM_FAMILIES.contains(&family) {
-                    return Err(format!(
-                        "target os.{family} names no system family LovelyCarve detects ({})",
-                        SYSTEM_FAMILIES.join(", ")
-                    ));
-                }
-                (AnalyzerScope::System, vec![family.to_owned()])
-            }
+        // Any kind is accepted: an `os.<family>` no system reports, or a
+        // kind no installed detector finds, simply never has a target.
+        let scope = match analyzer.target_pattern()? {
+            TargetPattern::Evidence => AnalyzerScope::Evidence,
+            TargetPattern::File => AnalyzerScope::Files,
+            TargetPattern::Kind { .. } => AnalyzerScope::Target,
         };
         Ok(Self {
             id: analyzer.id.clone(),
             name: analyzer.label.clone(),
             target: analyzer.target.clone(),
             scope,
-            platforms,
             trigger: match analyzer.trigger {
                 Trigger::Manual => TaskTrigger::Manually,
                 Trigger::Auto => TaskTrigger::Auto,
@@ -409,13 +405,10 @@ impl AnalyzerManifest {
         })
     }
 
-    /// Whether this analyzer applies to an OS family.
-    pub fn applies_to_family(&self, family: &str) -> bool {
-        self.platforms.is_empty()
-            || self
-                .platforms
-                .iter()
-                .any(|platform| platform.eq_ignore_ascii_case(family))
+    /// Whether this analyzer runs on targets of `kind` (`os.linux`,
+    /// `app.chrome`).
+    pub fn applies_to(&self, kind: &str) -> bool {
+        TargetPattern::parse(&self.target).is_ok_and(|pattern| pattern.matches(kind))
     }
 
     /// Whether a files-scope analyzer accepts a file by name or MIME type.

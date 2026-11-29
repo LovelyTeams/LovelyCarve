@@ -1,10 +1,11 @@
 //! 可调度功能(function)注册表。
 //!
 //! 每个插件包的每个分析器是一个 function,名字固定为 `<plugin id>/<analyzer>`;
-//! 目标(系统 / 检材 / 文件)、触发方式、平台、内部标志、单实例、产出的记录类型、
-//! 选项与画像事实(provides / requires)都来自包描述 `plugin.json`。文件系统能力
-//! 走懒探测路径,不进入任务调度。
+//! 目标(`os.linux`、`app.chrome` 这类目标类型 / 检材 / 文件)、触发方式、内部标志、
+//! 单实例、产出的记录类型、选项与画像事实(provides / requires)都来自包描述
+//! `plugin.json`。文件系统能力走懒探测路径,不进入任务调度。
 
+use lovelycarve_plugin::descriptor::TargetPattern;
 use serde::Serialize;
 
 use super::model::TaskParams;
@@ -23,11 +24,9 @@ pub struct SchedFunction {
     pub display_name: String,
     /// 结果树分类(`baseinfo`、`vehicle`……)。
     pub type_name: String,
-    /// 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。
+    /// 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。
     pub target: String,
     pub scope: AnalyzerScope,
-    /// 系统作用域适用的操作系统族;空 = 全部。
-    pub platforms: Vec<String>,
     pub trigger: TaskTrigger,
     pub internal: bool,
     pub single_instance: bool,
@@ -40,7 +39,7 @@ pub struct SchedFunction {
     /// 文件作用域接受的扩展名与 MIME。
     pub extensions: Vec<String>,
     pub mime_types: Vec<String>,
-    /// 系统 / 检材作用域声明的输入路径模式。
+    /// 目标 / 检材作用域声明的输入路径模式。
     pub inputs: Vec<String>,
     pub options: Vec<FunctionOption>,
 }
@@ -68,26 +67,22 @@ impl SchedFunction {
         self.trigger == TaskTrigger::Auto && self.requires.is_empty()
     }
 
-    /// 是否适用于某个操作系统族。
-    pub fn applies_to_family(&self, family: &str) -> bool {
-        self.platforms.is_empty()
-            || self
-                .platforms
-                .iter()
-                .any(|platform| platform.eq_ignore_ascii_case(family))
+    /// 是否适用于某类目标(`os.linux`、`app.chrome`)。
+    pub fn applies_to(&self, kind: &str) -> bool {
+        TargetPattern::parse(&self.target).is_ok_and(|pattern| pattern.matches(kind))
     }
 
     /// 校验任务的目标与选项。
     pub fn check_params(&self, params: &TaskParams) -> SchedResult<()> {
         let invalid = |message: String| Err(SchedError::InvalidParams(message));
         match self.scope {
-            AnalyzerScope::System if params.system_id.is_none() => {
-                return invalid(format!("{} 需要选择一个系统", self.display_name));
+            AnalyzerScope::Target if params.system_id.is_none() => {
+                return invalid(format!("{} 需要选择一个目标", self.display_name));
             }
             AnalyzerScope::Files if params.node_id.is_none() => {
                 return invalid(format!("{} 需要选择一个文件", self.display_name));
             }
-            AnalyzerScope::System | AnalyzerScope::Files | AnalyzerScope::Evidence => {}
+            AnalyzerScope::Target | AnalyzerScope::Files | AnalyzerScope::Evidence => {}
         }
         for (id, value) in &params.options {
             let Some(option) = self.options.iter().find(|option| option.id == *id) else {
@@ -147,7 +142,6 @@ impl FunctionRegistry {
                     type_name: analyzer.category.clone(),
                     target: analyzer.target.clone(),
                     scope: analyzer.scope,
-                    platforms: analyzer.platforms.clone(),
                     trigger: analyzer.trigger,
                     internal: analyzer.internal,
                     single_instance: analyzer.single_instance,
@@ -311,7 +305,6 @@ pub(super) mod tests {
                 type_name: "filesystem".to_owned(),
                 target: "evidence".to_owned(),
                 scope: AnalyzerScope::Evidence,
-                platforms: Vec::new(),
                 trigger: TaskTrigger::Auto,
                 internal: false,
                 single_instance: true,
@@ -360,7 +353,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn system_analyzers_carry_platforms_and_option_defaults() {
+    fn target_analyzers_match_kinds_and_carry_option_defaults() {
         let registry = FunctionRegistry::from_definitions(&[definition(json!({
             "id": "org.lovelycarve.linuxinfo",
             "name": "Linux信息",
@@ -382,8 +375,10 @@ pub(super) mod tests {
         let function = registry
             .get("org.lovelycarve.linuxinfo/users")
             .expect("function");
-        assert!(function.applies_to_family("linux"));
-        assert!(!function.applies_to_family("windows"));
+        assert_eq!(function.scope, AnalyzerScope::Target);
+        assert!(function.applies_to("os.linux"));
+        assert!(!function.applies_to("os.windows"));
+        assert!(!function.applies_to("app.chrome"));
         assert_eq!(
             (function.target.as_str(), function.emits.clone()),
             ("os.linux", vec!["linux.user".to_owned()])

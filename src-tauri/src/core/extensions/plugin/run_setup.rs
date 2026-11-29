@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, mem::DropGuard, path::Path, sync::Arc};
 
 use anyhow::Context as _;
 use lovelycarve_plugin::{
-    protocol::{RunStart, Target},
+    descriptor::{system_kind, EVIDENCE_TARGET, FILE_TARGET},
+    protocol::{RunStart, TargetInfo},
     Value,
 };
 use tokio_util::sync::CancellationToken;
@@ -17,7 +18,7 @@ use super::{AnalyzerManifest, FindScan, HostView, PluginDefinition, ProgressSink
 use crate::core::common::error::Failure;
 use crate::core::{
     analysis::{
-        identify::systems::DetectedSystem,
+        identify::targets::EvidenceTargets,
         results::{
             record_query,
             record_store::{self, NewRun, RecordWriter, RunInput, RunTarget},
@@ -35,8 +36,9 @@ const MAX_INPUTS: usize = 100_000;
 /// What the run looks at; it must match the analyzer's scope.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunTargetSpec {
-    /// One detected system (see [`crate::core::analysis::identify::systems`]).
-    System { system_id: String },
+    /// One target by id: an identified system or a target a detector found
+    /// (see [`crate::core::analysis::identify::targets`]).
+    Target { target_id: String },
     /// Every volume of the evidence.
     Evidence,
     /// One file of the evidence.
@@ -44,10 +46,10 @@ pub enum RunTargetSpec {
 }
 
 impl RunTargetSpec {
-    /// The job's target key: the system id, the node id, or empty.
+    /// The job's target key: the target id, the node id, or empty.
     pub fn key(&self) -> &str {
         match self {
-            Self::System { system_id } => system_id,
+            Self::Target { target_id } => target_id,
             Self::Evidence => "",
             Self::File { node_id, .. } => node_id,
         }
@@ -63,8 +65,8 @@ pub struct RunPlan<'a> {
     pub target: &'a RunTargetSpec,
     /// Options the user chose; missing ones take their defaults.
     pub options: &'a serde_json::Map<String, serde_json::Value>,
-    /// Systems of the evidence (system targets).
-    pub systems: &'a [DetectedSystem],
+    /// The systems and found targets of the evidence (target runs).
+    pub targets: &'a EvidenceTargets,
     /// The SHA-256 of the library the worker loaded
     /// ([`super::TaskWorker::library_sha256`]).
     pub library_sha256: Option<&'a str>,
@@ -97,23 +99,20 @@ pub fn prepare_run(
 ) -> anyhow::Result<PreparedRun> {
     let image_id = plan.image.id.clone();
     let view_id = format!("{run_id}.view");
-    let (view, target, run_target, patterns) = match plan.target {
-        RunTargetSpec::System { system_id } => {
-            let system = plan
-                .systems
+    let (view, target, patterns) = match plan.target {
+        RunTargetSpec::Target { target_id } => {
+            let place = place_target(plan, target_id, view_id)?;
+            // A found target's inputs are looked for under its root.
+            let patterns = plan
+                .analyzer
+                .inputs
                 .iter()
-                .find(|system| system.id == *system_id)
-                .with_context(|| format!("系统 {system_id} 在检材上已识别不到"))?;
-            let view = Arc::new(HostView::system(view_id, system, Arc::clone(plan.image)));
-            let target = Target::System {
-                view: view.info().clone(),
-            };
-            let run_target = RunTarget {
-                kind: "system".to_owned(),
-                id: system.id.clone(),
-                label: system.label.clone(),
-            };
-            (Some(view), target, run_target, plan.analyzer.inputs.clone())
+                .map(|pattern| match place.root.as_str() {
+                    "" => pattern.clone(),
+                    root => format!("{root}/{pattern}"),
+                })
+                .collect();
+            (Some(place.view), place.info, patterns)
         }
         RunTargetSpec::Evidence => {
             let view = Arc::new(HostView::evidence(
@@ -121,13 +120,12 @@ pub fn prepare_run(
                 plan.evidence_label.to_owned(),
                 Arc::clone(plan.image),
             ));
-            let target = Target::Evidence {
-                view: view.info().clone(),
-            };
-            let run_target = RunTarget {
-                kind: "evidence".to_owned(),
+            let target = TargetInfo {
+                kind: EVIDENCE_TARGET.to_owned(),
                 id: String::new(),
                 label: plan.evidence_label.to_owned(),
+                parent: None,
+                root: String::new(),
             };
             // Evidence inputs apply under every volume.
             let patterns = plan
@@ -136,16 +134,23 @@ pub fn prepare_run(
                 .iter()
                 .map(|pattern| format!("*/{pattern}"))
                 .collect();
-            (Some(view), target, run_target, patterns)
+            (Some(view), target, patterns)
         }
         RunTargetSpec::File { node_id, name } => {
-            let run_target = RunTarget {
-                kind: "files".to_owned(),
+            let target = TargetInfo {
+                kind: FILE_TARGET.to_owned(),
                 id: node_id.clone(),
                 label: name.clone(),
+                parent: None,
+                root: String::new(),
             };
-            (None, Target::Files, run_target, Vec::new())
+            (None, target, Vec::new())
         }
+    };
+    let run_target = RunTarget {
+        kind: target.kind.clone(),
+        id: target.id.clone(),
+        label: target.label.clone(),
     };
 
     let inputs = match &view {
@@ -186,8 +191,15 @@ pub fn prepare_run(
             .unwrap_or_else(|| option.default_json());
         options.insert(option.id.clone(), value);
     }
+    // A found target also knows the facts of the system it was found in.
+    let fact_targets: Vec<&str> = target
+        .parent
+        .as_deref()
+        .into_iter()
+        .chain([target.id.as_str()])
+        .collect();
     let facts = match record_query::open(plan.case_dir, &image_id)? {
-        Some(connection) => record_query::profile_facts(&connection, &run_target.id)?,
+        Some(connection) => record_query::profile_facts(&connection, &fact_targets)?,
         None => BTreeMap::new(),
     };
     let run_inputs: Vec<RunInput> = inputs
@@ -237,6 +249,7 @@ pub fn prepare_run(
         run_id,
         &manifest.emitted_schemas(plan.analyzer),
     )?;
+    let view_info = view.as_ref().map(|view| view.info().clone());
     let context = Arc::new(RunContext::new(
         run_id.to_owned(),
         Arc::clone(plan.image),
@@ -263,6 +276,7 @@ pub fn prepare_run(
         run_id: run_id.to_owned(),
         analyzer: plan.analyzer.id.clone(),
         target,
+        view: view_info,
         inputs: files,
         options: options
             .iter()
@@ -276,6 +290,66 @@ pub fn prepare_run(
     };
     DropGuard::dismiss(staging);
     Ok(PreparedRun { context, start })
+}
+
+/// Where a target run looks: its view, what the plugin is told about the
+/// target, and the root its declared inputs are looked for under.
+struct TargetPlace {
+    view: Arc<HostView>,
+    info: TargetInfo,
+    root: String,
+}
+
+/// A system runs on its own view; a found target on the view of the system
+/// it was found in (the evidence view when found there), rooted at its
+/// directory.
+fn place_target(
+    plan: &RunPlan<'_>,
+    target_id: &str,
+    view_id: String,
+) -> anyhow::Result<TargetPlace> {
+    if let Some(system) = plan.targets.system(target_id) {
+        return Ok(TargetPlace {
+            view: Arc::new(HostView::system(view_id, system, Arc::clone(plan.image))),
+            info: TargetInfo {
+                kind: system_kind(&system.family),
+                id: system.id.clone(),
+                label: system.label.clone(),
+                parent: None,
+                root: String::new(),
+            },
+            root: String::new(),
+        });
+    }
+    let found = plan
+        .targets
+        .found(target_id)
+        .with_context(|| format!("目标 {target_id} 在检材上已找不到"))?;
+    let view = match &found.parent {
+        Some(parent) => {
+            let system = plan
+                .targets
+                .system(parent)
+                .with_context(|| format!("目标 {target_id} 所在的系统 {parent} 已识别不到"))?;
+            HostView::system(view_id, system, Arc::clone(plan.image))
+        }
+        None => HostView::evidence(
+            view_id,
+            plan.evidence_label.to_owned(),
+            Arc::clone(plan.image),
+        ),
+    };
+    Ok(TargetPlace {
+        view: Arc::new(view),
+        info: TargetInfo {
+            kind: found.kind.clone(),
+            id: found.id.clone(),
+            label: found.label.clone(),
+            parent: found.parent.clone(),
+            root: found.root.clone(),
+        },
+        root: found.root.clone(),
+    })
 }
 
 /// The files of `view` matching `patterns`, in path order.

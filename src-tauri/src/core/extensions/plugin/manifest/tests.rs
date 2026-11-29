@@ -62,9 +62,9 @@ fn repository_packages_stay_valid() {
     let linuxinfo = PluginManifest::load(&path).expect("linuxinfo descriptor");
     assert_eq!(linuxinfo.id, "org.lovelycarve.linuxinfo");
     let users = linuxinfo.analyzer("users").expect("users analyzer");
-    assert_eq!(users.scope, AnalyzerScope::System);
-    assert!(users.applies_to_family("linux"));
-    assert!(!users.applies_to_family("windows"));
+    assert_eq!(users.scope, AnalyzerScope::Target);
+    assert!(users.applies_to("os.linux"));
+    assert!(!users.applies_to("os.windows"));
     assert_eq!(users.provides, vec!["users"]);
     assert_eq!(users.result_types().collect::<Vec<_>>(), vec!["linux.user"]);
     assert_eq!(linuxinfo.memory_limit().expect("memory"), 1 << 30);
@@ -111,10 +111,9 @@ fn hand_edits_and_unknown_members_are_refused() {
 #[test]
 fn analyzer_fields_must_fit_their_target() {
     for body in [
-        // Unknown family.
-        json!({"analyzers": [{"id": "a", "target": "os.beos"}]}),
         // Not a target.
         json!({"analyzers": [{"id": "a", "target": "linux"}]}),
+        json!({"analyzers": [{"id": "a", "target": "os.Linux"}]}),
         // File runs take no inputs and never start on their own.
         json!({"analyzers": [{"id": "a", "target": "file", "inputs": ["etc/passwd"]}]}),
         json!({"analyzers": [{"id": "a", "target": "file", "trigger": "auto"}]}),
@@ -146,23 +145,50 @@ fn analyzer_fields_must_fit_their_target() {
 }
 
 #[test]
-fn system_targets_name_detected_families() {
-    let plugin = manifest(json!({"analyzers": [
-        {"id": "flight", "target": "os.dji"},
-        {"id": "backup", "target": "os.ios"},
-        {"id": "any", "target": "os.*"},
-    ]}))
-    .expect("system analyzers");
+fn targets_are_kinds_without_an_allowlist() {
+    let plugin = manifest(json!({
+        "analyzers": [
+            {"id": "flight", "target": "os.dji"},
+            {"id": "backup", "target": "os.ios"},
+            {"id": "any", "target": "os.*"},
+            // No system reports this family yet: accepted, and never runs.
+            {"id": "future", "target": "os.beos"},
+            {"id": "profiles", "target": "app.chrome"},
+        ],
+        "detectors": [{
+            "kind": "app.chrome",
+            "on": "os.windows",
+            "roots": ["Users/*/AppData/Local/Google/Chrome/User Data/*"],
+            "markers": ["History"],
+            "label": "Chrome {1}/{2}",
+        }],
+    }))
+    .expect("analyzers");
     let flight = plugin.analyzer("flight").expect("flight analyzer");
-    assert!(flight.applies_to_family("dji"));
-    assert!(!flight.applies_to_family("linux"));
+    assert!(flight.applies_to("os.dji"));
+    assert!(!flight.applies_to("os.linux"));
     assert!(plugin
         .analyzer("backup")
         .expect("ios analyzer")
-        .applies_to_family("ios"));
+        .applies_to("os.ios"));
     let any = plugin.analyzer("any").expect("any analyzer");
-    assert_eq!(any.scope, AnalyzerScope::System);
-    assert!(any.platforms.is_empty());
+    assert_eq!(any.scope, AnalyzerScope::Target);
+    assert!(any.applies_to("os.mikrotik"));
+    assert!(!any.applies_to("app.chrome"));
+    assert!(plugin.analyzer("future").is_some());
+    let profiles = plugin.analyzer("profiles").expect("app analyzer");
+    assert_eq!(profiles.scope, AnalyzerScope::Target);
+    assert!(profiles.applies_to("app.chrome"));
+    assert_eq!(plugin.detectors.len(), 1);
+    assert!(plugin.detectors[0].looks_in("os.windows"));
+
+    // Detectors follow the SDK's rules.
+    let invalid = try_test_descriptor(json!({"detectors": [{
+        "kind": "os.android", "on": "evidence", "roots": ["*"], "label": "x",
+    }]}))
+    .ok()
+    .and_then(|text| PluginManifest::parse(&text).ok());
+    assert!(invalid.is_none(), "a detector cannot produce systems");
 }
 
 #[test]

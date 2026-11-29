@@ -39,7 +39,7 @@ mod scheduler_tests;
 pub use batch::SchedBatch;
 pub use config::{SchedError, SchedResult, SchedulerConfig};
 pub use control::EvidenceWithdrawal;
-pub use dependence::{SystemTarget, TaskTarget};
+pub use dependence::{LocatedTarget, TaskTarget};
 pub use executor::{BoxFuture, ExecutionOutcome, TaskExecution, TaskProgress, TaskRunner};
 pub use functions::{
     function_name, FunctionChoice, FunctionOption, FunctionRegistry, SchedFunction,
@@ -49,5 +49,5 @@ pub use model::{
     SchedTaskStatus, TaskInfo, TaskParams, TaskResult,
 };
 pub use post_action::{PostAction, PostActionHandler, PostActionRequest};
-pub use scheduler::{RegistrySource, RunnerFactory, SystemsSource, TaskScheduler};
+pub use scheduler::{RegistrySource, RunnerFactory, TargetsSource, TaskScheduler};
 pub use store::{InsertOutcome, TaskFilter, TaskStore};

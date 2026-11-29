@@ -1,5 +1,6 @@
 //! Operating systems installed on an evidence item, each with the volumes it
-//! mounts in one tree: the system views that system-scope analyzers run on.
+//! mounts in one tree: the system views that `os.*` analyzers run on, and
+//! the first source of targets ([`super::targets`]).
 //!
 //! Every filesystem of the evidence ([`FsAll`]) is probed with the OS
 //! detectors; Docker container roots count as systems of their own. A
@@ -28,7 +29,6 @@ use crate::core::{
         },
         win_drive_letters,
     },
-    common::ids::ImageId,
     evidence::partitions::PartitionKind,
     filesystem::{
         evidence_session::EvidenceSession,
@@ -78,34 +78,9 @@ pub struct SystemMount {
     pub listed: bool,
 }
 
-/// Discovered systems by image id. Discovery reads registry hives and
-/// fstab, so each loaded image is discovered once; unloading an image
-/// forgets its entry (`remove_image_runtime`).
-#[derive(Default)]
-pub struct SystemCache {
-    entries: parking_lot::Mutex<HashMap<ImageId, Arc<Vec<DetectedSystem>>>>,
-}
-
-impl SystemCache {
-    /// The systems of `image`, discovered on first use. Blocking.
-    pub fn get_or_discover(&self, image: &Arc<EvidenceSession>) -> Arc<Vec<DetectedSystem>> {
-        if let Some(systems) = self.entries.lock().get(&image.id) {
-            return Arc::clone(systems);
-        }
-        let systems = Arc::new(discover(image));
-        self.entries
-            .lock()
-            .entry(image.id.clone())
-            .or_insert_with(|| Arc::clone(&systems))
-            .clone()
-    }
-
-    pub fn forget(&self, image_id: &str) {
-        self.entries.lock().remove(image_id);
-    }
-}
-
-/// The systems of `image`, in volume order.
+/// The systems of `image`, in volume order. Identification reads registry
+/// hives and fstab: callers cache the result
+/// ([`super::targets::TargetCache`]).
 pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
     let volumes = FsAll::for_image(image);
     let mut found = Vec::new();
@@ -169,20 +144,8 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
         .collect()
 }
 
-/// Every family a detected system can have ([`DetectedSystem::family`]):
-/// the names plugin analyzers target as `os.<family>`.
-pub const SYSTEM_FAMILIES: [&str; 9] = [
-    family_name(OsFamily::Windows),
-    family_name(OsFamily::Linux),
-    family_name(OsFamily::MacOs),
-    family_name(OsFamily::Ios),
-    family_name(OsFamily::Esxi),
-    family_name(OsFamily::MikroTik),
-    family_name(OsFamily::OpenWrt),
-    family_name(OsFamily::DingTalk),
-    family_name(OsFamily::Dji),
-];
-
+/// The family a detected system reports ([`DetectedSystem::family`]): the
+/// name analyzers target as `os.<family>`. Families are defined here only.
 const fn family_name(family: OsFamily) -> &'static str {
     match family {
         OsFamily::Windows => "windows",

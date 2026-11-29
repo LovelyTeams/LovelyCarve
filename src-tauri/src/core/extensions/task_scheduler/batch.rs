@@ -30,11 +30,11 @@ pub struct SchedBatch {
     pub created: usize,
 }
 
-/// The scope of the target `params` names: a system, a file, or the whole
-/// evidence.
+/// The scope of the target `params` names: a system or found target, a
+/// file, or the whole evidence.
 fn target_scope(params: &TaskParams) -> AnalyzerScope {
     if params.system_id.is_some() {
-        AnalyzerScope::System
+        AnalyzerScope::Target
     } else if params.node_id.is_some() {
         AnalyzerScope::Files
     } else {
@@ -58,9 +58,10 @@ fn accepts_name(function: &SchedFunction, name: Option<&str>) -> bool {
 impl TaskScheduler {
     /// 建一批任务:`analyzers` 为空时取插件里适用于该目标、非内部的全部
     /// 分析器,否则取列出的分析器(各自按 [`Self::create_task`] 的规则校验)。
-    /// 目标由 `params` 给出:`system_id` 是识别出的系统,`node_id` 是文件,
-    /// 都没有是整个检材。每个选项只交给声明了它的分析器;没有分析器声明的
-    /// 选项报错。全部校验通过才开始建任务。阻塞,在阻塞线程上调用。
+    /// 目标由 `params` 给出:`system_id` 是识别出的系统或探测器找到的目标,
+    /// `node_id` 是文件,都没有是整个检材。每个选项只交给声明了它的分析器;
+    /// 没有分析器声明的选项报错。全部校验通过才开始建任务。阻塞,在阻塞
+    /// 线程上调用。
     pub fn create_batch(
         &self,
         plugin_id: &str,
@@ -78,20 +79,20 @@ impl TaskScheduler {
             return Err(SchedError::FunctionUnknown(plugin_id.to_owned()));
         }
         let scope = target_scope(&params);
-        let systems = if scope == AnalyzerScope::System {
-            self.systems_for(image_id)
+        let located = if scope == AnalyzerScope::Target {
+            self.targets_for(image_id)
         } else {
             Vec::new()
         };
         let chosen: Vec<&SchedFunction> = if analyzers.is_empty() {
-            let family = match &params.system_id {
-                Some(system_id) => Some(
-                    systems
+            let kind = match &params.system_id {
+                Some(target_id) => Some(
+                    located
                         .iter()
-                        .find(|system| system.id == *system_id)
-                        .map(|system| system.family.clone())
+                        .find(|target| target.id == *target_id)
+                        .map(|target| target.kind.clone())
                         .ok_or_else(|| {
-                            SchedError::InvalidParams(format!("检材上没有识别出系统 {system_id}"))
+                            SchedError::InvalidParams(format!("检材上没有目标 {target_id}"))
                         })?,
                 ),
                 None => None,
@@ -103,9 +104,7 @@ impl TaskScheduler {
                     function.plugin_id == plugin_id
                         && !function.internal
                         && function.scope == scope
-                        && family
-                            .as_deref()
-                            .is_none_or(|family| function.applies_to_family(family))
+                        && kind.as_deref().is_none_or(|kind| function.applies_to(kind))
                         && (scope != AnalyzerScope::Files
                             || accepts_name(function, params.file_name.as_deref()))
                 })
@@ -151,7 +150,7 @@ impl TaskScheduler {
                     .any(|declared| declared.id == *option)
             });
             own.batch = Some(batch_id.clone());
-            targets.push(manual_target(function, evidence_id, own, &systems)?);
+            targets.push(manual_target(function, evidence_id, own, &located)?);
         }
         let mut tasks = Vec::with_capacity(targets.len());
         let mut created = 0;

@@ -7,19 +7,18 @@ import type { RecordColumn, RecordPropertyLayout } from './analysisResults';
 export type PluginPermission = 'file_materialize' | 'network';
 /** 共享实例(文件系统浏览)的状态。 */
 export type PluginRuntimeState = 'configured' | 'starting' | 'running' | 'crashed';
-/** Rust `AnalyzerScope`:一次运行看的是一个识别出的系统、整个检材,还是选中的文件。 */
-export type AnalyzerScope = 'system' | 'evidence' | 'files';
+/** Rust `AnalyzerScope`:一次运行看的是按 id 选定的一个目标(识别出的系统、探测器找到的目标)、
+ *  整个检材,还是选中的文件。 */
+export type AnalyzerScope = 'target' | 'evidence' | 'files';
 /** Rust `TaskTrigger`:检材上线或事实发布时自动建任务,或只由用户发起。 */
 export type AnalyzerTrigger = 'auto' | 'manually';
 
 export interface PluginAnalyzerInfo {
   id: string;
   name: string;
-  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  /** 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。 */
   target: string;
   scope: AnalyzerScope;
-  /** 系统作用域适用的操作系统族;空 = 全部。 */
-  platforms: string[];
   category: string;
   trigger: AnalyzerTrigger;
   /** 产出的记录类型(不含画像事实)。 */
@@ -67,9 +66,19 @@ export interface PluginPackageInfo {
   /** 包描述的哈希;每次握手都核对库报告的描述与它一致。 */
   schemaHash: string;
   analyzers: PluginAnalyzerInfo[];
+  /** 插件包的探测器找到的目标类型。 */
+  detectors: PluginDetectorInfo[];
   filesystems: string[];
   records: PluginRecordTypeInfo[];
   locales: PluginLocales;
+}
+
+/** 一个探测器:找到的目标类型与它在哪里找。 */
+export interface PluginDetectorInfo {
+  /** `app.chrome`。 */
+  kind: string;
+  /** `evidence`、`os.*`、`os.windows`。 */
+  on: string;
 }
 
 /** 加载失败的插件包与原因。 */

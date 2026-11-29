@@ -61,6 +61,8 @@ pub struct PluginPackageInfo {
     /// The descriptor hash every handshake checks (`plugin.json`).
     schema_hash: String,
     analyzers: Vec<AnalyzerInfo>,
+    /// The targets the package's detectors find.
+    detectors: Vec<DetectorInfo>,
     filesystems: Vec<String>,
     records: Vec<RecordTypeInfo>,
     /// Translations by locale and key (`record.linux.user`).
@@ -69,13 +71,22 @@ pub struct PluginPackageInfo {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DetectorInfo {
+    /// The kind of the targets found (`app.chrome`).
+    kind: String,
+    /// Where it looks (`evidence`, `os.*`, `os.windows`).
+    on: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AnalyzerInfo {
     id: String,
     name: String,
-    /// The declared target (`os.linux`, `os.*`, `evidence`, `file`).
+    /// The declared target (`os.linux`, `os.*`, `app.chrome`, `evidence`,
+    /// `file`).
     target: String,
     scope: AnalyzerScope,
-    platforms: Vec<String>,
     category: String,
     trigger: TaskTrigger,
     /// The record types the analyzer emits (profile facts left out).
@@ -138,12 +149,19 @@ pub async fn plugin_list(state: State<'_, AppState>) -> Result<PluginListRespons
                             name: analyzer.name.clone(),
                             target: analyzer.target.clone(),
                             scope: analyzer.scope,
-                            platforms: analyzer.platforms.clone(),
                             category: analyzer.category.clone(),
                             trigger: analyzer.trigger,
                             emits: analyzer.result_types().map(str::to_owned).collect(),
                             provides: analyzer.provides.clone(),
                             requires: analyzer.requires.clone(),
+                        })
+                        .collect(),
+                    detectors: manifest
+                        .detectors
+                        .iter()
+                        .map(|detector| DetectorInfo {
+                            kind: detector.kind.clone(),
+                            on: detector.on.clone(),
                         })
                         .collect(),
                     filesystems: manifest

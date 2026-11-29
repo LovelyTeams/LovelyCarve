@@ -870,13 +870,15 @@ pub fn run_audit(connection: &Connection, run_id: &str) -> anyhow::Result<Option
     }))
 }
 
-/// Facts known for `target_id`: those published for the whole evidence,
-/// overridden by those published for the target itself. Within each, a
-/// later publication of a key wins. The scheduler accepts the same two
-/// sources when an automatic run waits for a fact.
+/// Facts known for a target: those published for the whole evidence,
+/// overridden by those published for each of `targets` in turn — farthest
+/// first, the target itself last (`[system, application]` for a target found
+/// in a system). Within each, a later publication of a key wins. The
+/// scheduler accepts the target itself and the evidence when an automatic
+/// run waits for a fact.
 pub fn profile_facts(
     connection: &Connection,
-    target_id: &str,
+    targets: &[&str],
 ) -> anyhow::Result<BTreeMap<String, serde_json::Value>> {
     let mut facts = BTreeMap::new();
     let mut statement =
@@ -886,8 +888,18 @@ pub fn profile_facts(
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    // (published for the target itself, published_at, record id, key, value)
-    let mut rows: Vec<(bool, String, i64, String, serde_json::Value)> = Vec::new();
+    // Evidence-wide facts first, then each target in the order given.
+    let rank = |target_id: &str| -> Option<usize> {
+        if target_id.is_empty() {
+            return Some(0);
+        }
+        targets
+            .iter()
+            .rposition(|candidate| *candidate == target_id)
+            .map(|position| position + 1)
+    };
+    // (rank of the target, published_at, record id, key, value)
+    let mut rows: Vec<(usize, String, i64, String, serde_json::Value)> = Vec::new();
     for (type_id, schema) in types {
         let schema: RecordSchema = serde_json::from_str(&schema)?;
         let (Some(key), Some(value)) = (schema.field_index("key"), schema.field_index("value"))
@@ -896,28 +908,28 @@ pub fn profile_facts(
         };
         let value_kind = schema.fields[value].kind;
         let mut query = connection.prepare(&format!(
-            "SELECT t.{}, u.published_at, r.record_id, t.{}, u.target_id = ?2
+            "SELECT t.{}, u.published_at, r.record_id, t.{}, u.target_id
              FROM record r
              JOIN run u ON u.run_id = r.run_id
              JOIN {} t ON t.record_id = r.record_id
-             WHERE r.type_id = ?1 AND u.state = 'published' AND u.target_id IN (?2, '')",
+             WHERE r.type_id = ?1 AND u.state = 'published'",
             value_column(key),
             value_column(value),
             table_name(type_id)
         ))?;
-        let found = query.query_map(rusqlite::params![type_id, target_id], |row| {
+        let found = query.query_map(rusqlite::params![type_id], |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 row.get::<_, i64>(2)?,
                 column_json(value_kind, row, 3)?,
-                row.get::<_, bool>(4)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         for row in found {
-            let (key, published_at, record_id, value, own) = row?;
-            if let Some(key) = key {
-                rows.push((own, published_at, record_id, key, value));
+            let (key, published_at, record_id, value, target_id) = row?;
+            if let (Some(key), Some(rank)) = (key, rank(&target_id)) {
+                rows.push((rank, published_at, record_id, key, value));
             }
         }
     }

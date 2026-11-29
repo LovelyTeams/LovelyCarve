@@ -114,11 +114,9 @@ export interface SchedFunction {
   displayName: string;
   /** 结果树分类(`baseinfo`、`vehicle`……)。 */
   typeName: string;
-  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  /** 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。 */
   target: string;
   scope: AnalyzerScope;
-  /** 系统作用域适用的操作系统族;空 = 全部。 */
-  platforms: string[];
   trigger: SchedTaskTrigger;
   internal: boolean;
   singleInstance: boolean;
@@ -131,7 +129,7 @@ export interface SchedFunction {
   /** 文件作用域接受的扩展名与 MIME。 */
   extensions: string[];
   mimeTypes: string[];
-  /** 系统 / 检材作用域声明的输入路径模式。 */
+  /** 目标 / 检材作用域声明的输入路径模式。 */
   inputs: string[];
   options: SchedFunctionOption[];
 }
@@ -149,7 +147,7 @@ export interface SystemMount {
   listed: boolean;
 }
 
-/** 检材上识别出的操作系统:系统作用域分析的目标。 */
+/** 检材上识别出的操作系统。 */
 export interface DetectedSystem {
   /** 检材内稳定:`linux@part:2`、`linux@part:3/@`。 */
   id: string;
@@ -162,6 +160,23 @@ export interface DetectedSystem {
   /** 系统卷的卷键。 */
   root: string;
   mounts: SystemMount[];
+}
+
+/** Rust `TargetEntry`:目标作用域分析的一个目标——识别出的操作系统,或插件探测器找到的目标。 */
+export interface AnalysisTarget {
+  /** `os.linux`、`app.chrome`。 */
+  kind: string;
+  /** 检材内稳定:`linux@part:2`、`app.chrome@part:3/Users/alice/…/Default`。 */
+  id: string;
+  label: string;
+  /** 找到它的系统;在整个检材里找到时为 null。 */
+  parent: string | null;
+  /** 它在所读视图里的目录;系统为空串。 */
+  root: string;
+  /** 操作系统:识别结果与卷的挂载。 */
+  system?: DetectedSystem;
+  /** 探测器找到的目标:找到它的插件。 */
+  detector?: string;
 }
 
 /** Rust `SchedNoticeKind`(serde camelCase)。 */
@@ -193,12 +208,13 @@ export function schedTaskFunctions(): Promise<SchedFunction[]> {
   return invokeCmd<SchedFunction[]>('sched_task_functions');
 }
 
-/** 已加载检材上识别出的操作系统(首次调用读取检材识别)。 */
-export function schedSystemsList(imageId: ImageId): Promise<DetectedSystem[]> {
-  return invokeCmd<DetectedSystem[]>('sched_systems_list', { imageId });
+/** 已加载检材上的目标:识别出的操作系统,再是已安装探测器找到的目标
+ *  (首次调用读取检材识别、运行探测器)。 */
+export function schedTargetsList(imageId: ImageId): Promise<AnalysisTarget[]> {
+  return invokeCmd<AnalysisTarget[]>('sched_targets_list', { imageId });
 }
 
-/** 建任务:系统作用域给 `systemId`,文件作用域给 `nodeId`(与 `fileName`),
+/** 建任务:目标作用域给 `systemId`(目标 id),文件作用域给 `nodeId`(与 `fileName`),
  *  `options` 按分析器的选项 id;缺省的选项取默认值。 */
 export function schedTaskCreate(args: {
   function: string;
