@@ -36,7 +36,7 @@ pub use sections::{
     EwfFileHeader, EwfVolume, SectionDescriptor, TableEntry, TableHeader, EVF_SIGNATURE,
     FILE_HEADER_SIZE, SECTION_DESCRIPTOR_SIZE, TABLE_HEADER_SIZE,
 };
-pub use segment_source::{SegmentBacking, SegmentSource};
+pub use segment_source::{SegmentBacking, SegmentFile, SegmentSource};
 #[cfg(feature = "verify")]
 pub use types::VerifyResult;
 pub use types::{AcquisitionError, EwfMetadata, StoredHashes};

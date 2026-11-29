@@ -472,7 +472,7 @@ impl DiskImage {
 
         let (on_disk_bytes, modified_unix_ms, created_unix_ms) = source_file_meta(&path, &source);
         let ewf_acquiry = match &source {
-            ImageSource::Ewf { reader, .. } => Some(reader.lock().acquiry_info().clone()),
+            ImageSource::Ewf { reader, .. } => Some(reader.acquiry_info().clone()),
             _ => None,
         };
         let physical_drive_serial = match &source {

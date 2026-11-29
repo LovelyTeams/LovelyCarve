@@ -207,7 +207,6 @@ impl DiskImage {
                 })
                 .collect(),
             ImageSource::Ewf { reader, .. } => reader
-                .lock()
                 .segment_file_snapshots()
                 .iter()
                 .map(|snapshot| SourceFileSnapshot {

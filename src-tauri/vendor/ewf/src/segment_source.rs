@@ -17,12 +17,153 @@
 //! (`read_at` + `len`), so the same `&[SegmentSource]` can mix loose files,
 //! in-archive sub-ranges, and inflated buffers — the enabler for reading E01
 //! segments straight out of a `.zip` without spilling to temp disk.
+//!
+//! Segments opened by path are [`SegmentSource::Named`]: on Windows they open
+//! extra handles for concurrent readers (see [`SegmentFile`]).
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use crate::reader::pread;
+
+/// Most OS handles one named segment opens for concurrent positioned reads.
+#[cfg(windows)]
+const MAX_SEGMENT_HANDLES: usize = 8;
+/// `pread` on one descriptor is already concurrent outside Windows.
+#[cfg(not(windows))]
+const MAX_SEGMENT_HANDLES: usize = 1;
+
+/// A loose segment file opened by path.
+///
+/// Windows serialises every read on a synchronous file object, even reads that
+/// carry their own offset, so concurrent readers of one handle queue in the
+/// kernel and a shared reader stops scaling at a few threads. A duplicated
+/// handle shares the file object; only reopening the path gives a new one. A
+/// named segment therefore opens another handle when all of its handles are
+/// busy, up to [`MAX_SEGMENT_HANDLES`], and uses a reopened handle only while
+/// the file still has the length, modification and creation time recorded at
+/// open. Single-threaded use never opens a second handle.
+pub struct SegmentFile {
+    path: PathBuf,
+    first: File,
+    len_at_open: u64,
+    modified_at_open: Option<SystemTime>,
+    created_at_open: Option<SystemTime>,
+    /// One slot per handle; slot 0 is `first`, the others open on demand
+    /// (`None` once a reopen failed or found a different file).
+    slots: Box<[HandleSlot]>,
+}
+
+struct HandleSlot {
+    busy: AtomicBool,
+    file: OnceLock<Option<File>>,
+}
+
+/// Marks a handle slot free again when its read finishes.
+struct BusySlot<'a>(&'a AtomicBool);
+
+impl Drop for BusySlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl SegmentFile {
+    /// Open the segment at `path`.
+    ///
+    /// # Errors
+    /// Propagates the open or metadata error.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let first = File::open(path)?;
+        let metadata = first.metadata()?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            first,
+            len_at_open: metadata.len(),
+            modified_at_open: metadata.modified().ok(),
+            created_at_open: metadata.created().ok(),
+            slots: (0..MAX_SEGMENT_HANDLES)
+                .map(|_| HandleSlot {
+                    busy: AtomicBool::new(false),
+                    file: OnceLock::new(),
+                })
+                .collect(),
+        })
+    }
+
+    /// The segment's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn len(&self) -> u64 {
+        self.first.metadata().map_or(0, |metadata| metadata.len())
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        if self.slots.len() == 1 {
+            return pread(&self.first, buf, offset);
+        }
+        // First fit: a handle opens only when every lower one is in use.
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot
+                .busy
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
+            let _busy = BusySlot(&slot.busy);
+            if let Some(file) = self.handle(index) {
+                return pread(file, buf, offset);
+            }
+        }
+        // Every usable handle is busy: queue on the first one.
+        pread(&self.first, buf, offset)
+    }
+
+    fn handle(&self, index: usize) -> Option<&File> {
+        if index == 0 {
+            return Some(&self.first);
+        }
+        self.slots[index]
+            .file
+            .get_or_init(|| self.reopen())
+            .as_ref()
+    }
+
+    /// Another handle to the same file, or `None` when it cannot be opened or
+    /// no longer matches the file opened first.
+    fn reopen(&self) -> Option<File> {
+        let file = File::open(&self.path).ok()?;
+        let metadata = file.metadata().ok()?;
+        let same = metadata.len() == self.len_at_open
+            && metadata.modified().ok() == self.modified_at_open
+            && metadata.created().ok() == self.created_at_open;
+        if !same {
+            log::debug!(
+                "segment {} changed since it was opened; not reopening it",
+                self.path.display()
+            );
+        }
+        same.then_some(file)
+    }
+
+    /// Handles opened so far (diagnostics and tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn open_handles(&self) -> usize {
+        1 + self.slots[1..]
+            .iter()
+            .filter(|slot| matches!(slot.file.get(), Some(Some(_))))
+            .count()
+    }
+}
 
 /// A positioned, cursor-free reader over one EWF segment's bytes.
 ///
@@ -33,6 +174,9 @@ use crate::reader::pread;
 pub enum SegmentSource {
     /// A loose segment file: positioned reads go straight to the OS handle.
     File(File),
+    /// A loose segment file opened by path, which can open further handles
+    /// for concurrent readers ([`SegmentFile`]).
+    Named(SegmentFile),
     /// A contiguous sub-range `[base, base+len)` of a larger shared file.
     Sub {
         /// The backing file (shared; positioned reads carry their own offset).
@@ -76,6 +220,14 @@ pub trait SegmentBacking: Send + Sync {
 }
 
 impl SegmentSource {
+    /// Open the loose segment file at `path` as a [`SegmentSource::Named`].
+    ///
+    /// # Errors
+    /// Propagates the open or metadata error.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        SegmentFile::open(path).map(SegmentSource::Named)
+    }
+
     /// Construct a [`SegmentSource::Sub`] over `[base, base+len)` of `file`.
     #[must_use]
     pub fn sub(file: Arc<File>, base: u64, len: u64) -> Self {
@@ -101,6 +253,7 @@ impl SegmentSource {
     pub fn len(&self) -> u64 {
         match self {
             SegmentSource::File(f) => f.metadata().map_or(0, |m| m.len()),
+            SegmentSource::Named(file) => file.len(),
             SegmentSource::Sub { len, .. } => *len,
             SegmentSource::Mem(b) => b.len() as u64,
             SegmentSource::Backing(b) => b.len(),
@@ -122,6 +275,7 @@ impl SegmentSource {
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
         match self {
             SegmentSource::File(f) => pread(f, buf, offset),
+            SegmentSource::Named(file) => file.read_at(buf, offset),
             SegmentSource::Sub { file, base, len } => {
                 // Clamp the request to this segment's window so a Sub never reads
                 // past its end into a neighbouring entry. A read starting beyond
@@ -149,6 +303,11 @@ impl std::fmt::Debug for SegmentSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SegmentSource::File(_) => f.debug_struct("File").field("len", &self.len()).finish(),
+            SegmentSource::Named(file) => f
+                .debug_struct("Named")
+                .field("path", &file.path)
+                .field("len", &self.len())
+                .finish(),
             SegmentSource::Sub { base, len, .. } => f
                 .debug_struct("Sub")
                 .field("base", base)
@@ -206,6 +365,66 @@ impl Seek for SegmentCursor<'_> {
         }
         self.pos = new_pos as u64;
         Ok(self.pos)
+    }
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp_segment(bytes: &[u8]) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new().expect("temp file");
+        file.write_all(bytes).expect("write");
+        file.flush().expect("flush");
+        file
+    }
+
+    #[test]
+    fn concurrent_reads_return_the_file_bytes() {
+        let bytes: Vec<u8> = (0..1_000_003u32)
+            .map(|index| (index * 7 % 251) as u8)
+            .collect();
+        let file = temp_segment(&bytes);
+        let source = SegmentSource::open(file.path()).expect("open");
+        assert_eq!(source.len(), bytes.len() as u64);
+        std::thread::scope(|scope| {
+            for thread in 0..8u64 {
+                let (source, bytes) = (&source, &bytes);
+                scope.spawn(move || {
+                    let mut buffer = vec![0u8; 4099];
+                    for step in 0..500u64 {
+                        let offset = (thread * 7919 + step * 104_729) % bytes.len() as u64;
+                        let count = source.read_at(&mut buffer, offset).expect("read");
+                        let start = offset as usize;
+                        assert_eq!(count, buffer.len().min(bytes.len() - start));
+                        assert_eq!(&buffer[..count], &bytes[start..start + count]);
+                    }
+                });
+            }
+        });
+        let SegmentSource::Named(named) = &source else {
+            panic!("path-opened segment is named");
+        };
+        assert!((1..=MAX_SEGMENT_HANDLES).contains(&named.open_handles()));
+    }
+
+    #[test]
+    fn reopen_refuses_a_segment_that_changed_after_open() {
+        let file = temp_segment(b"segment bytes");
+        let named = SegmentFile::open(file.path()).expect("open");
+        assert!(named.reopen().is_some(), "unchanged file reopens");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(file.path())
+            .expect("reopen for append")
+            .write_all(b" and more")
+            .expect("append");
+        assert!(named.reopen().is_none(), "a grown file is a different file");
+        // Reads still go through the first handle.
+        let mut buffer = [0u8; 7];
+        assert_eq!(named.read_at(&mut buffer, 0).expect("read"), 7);
+        assert_eq!(&buffer, b"segment");
     }
 }
 

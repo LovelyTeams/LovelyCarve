@@ -21,13 +21,10 @@ pub(super) enum ImageSource {
         image: crate::core::evidence::readers::cue::CueImage,
     },
     Ewf {
-        // parking_lot's eventual-fairness lock: under sustained contention
-        // (e.g. a long fs_digest hashing loop racing fs_children), it
-        // periodically hands the lock to a waiting thread instead of
-        // letting the just-released thread re-acquire immediately. std's
-        // Windows SRWLock has no such fairness so navigation IPCs would
-        // starve for hundreds of ms at a time.
-        reader: Box<FairMutex<EwfHandle>>,
+        // The pure Rust reader takes positioned reads through `&self`, so
+        // concurrent callers (navigation racing a long hash, parallel scans)
+        // decode at the same time instead of queueing behind one lock.
+        reader: Box<EwfHandle>,
         size_bytes: u64,
         sector_size: usize,
     },
@@ -471,13 +468,9 @@ impl ImageSource {
                 dst.copy_from_slice(&mmap[start..start + available]);
                 Ok((available, Vec::new()))
             }
-            Self::Ewf { reader, .. } => {
-                let (filled, faults) = tolerant_fill(start, dst, |off, dst| {
-                    let reader = reader.lock();
-                    reader.read_at(off, dst)
-                });
-                Ok((filled, faults))
-            }
+            Self::Ewf { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
+                reader.read_at(off, dst)
+            })),
             Self::Vmdk { reader, .. } => {
                 let (filled, faults) = tolerant_fill(start, dst, |off, dst| {
                     let mut reader = reader.lock();
@@ -602,12 +595,9 @@ impl ImageSource {
                 Ok((mmap[start..start + available].to_vec(), Vec::new()))
             }
             Self::Ewf { reader, .. } => {
-                // Keep the existing fair read scheduling around the pure Rust decoder.
                 let mut buf = vec![0u8; available];
-                let (filled, faults) = tolerant_fill(start, &mut buf, |off, dst| {
-                    let reader = reader.lock();
-                    reader.read_at(off, dst)
-                });
+                let (filled, faults) =
+                    tolerant_fill(start, &mut buf, |off, dst| reader.read_at(off, dst));
                 buf.truncate(filled);
                 Ok((buf, faults))
             }
@@ -794,7 +784,7 @@ pub(super) fn source_file_meta(
             let modified = meta.modified().ok().and_then(unix_ms);
             let created = meta.created().ok().and_then(unix_ms);
             let on_disk = match source {
-                ImageSource::Ewf { reader, .. } => reader.lock().segments_on_disk_bytes(),
+                ImageSource::Ewf { reader, .. } => reader.segments_on_disk_bytes(),
                 ImageSource::Vmdk { reader, .. } => reader.lock().files_on_disk_bytes(),
                 ImageSource::VhdFamily {
                     reader,

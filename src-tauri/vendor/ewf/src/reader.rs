@@ -1,12 +1,13 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use flate2::read::ZlibDecoder;
 use lru::LruCache;
 use safe_read::{le_u32, le_u64};
 
+use crate::chunk_decode;
 use crate::chunk_table::{
     parse_table_section, ChunkTable, LazyChunkTable, SectionMeta, TableSectionRef,
     DEFAULT_SECTION_CACHE,
@@ -298,7 +299,7 @@ pub struct EwfReader {
     // Note: LruCache does not implement Debug, so we cannot derive Debug.
     // We provide a manual impl below.
     /// Ordered segment sources (loose file, in-archive sub-range, or in-RAM
-    /// buffer). EWF v2 always populates this with [`SegmentSource::File`].
+    /// buffer). Path-opened segments are [`SegmentSource::Named`].
     segments: Vec<SegmentSource>,
     /// Chunk table: chunk[i] covers logical bytes [i*`chunk_size`, (i+1)*`chunk_size`).
     /// Either eager (flat vec, parsed at open) or lazy (paged section index).
@@ -312,7 +313,8 @@ pub struct EwfReader {
     /// LRU cache: `chunk_id` -> decompressed chunk data. `Mutex`-guarded so the
     /// reader can serve positioned reads through a shared `&self` from many
     /// threads — the cache is the only interior mutation on the read path.
-    cache: Mutex<LruCache<usize, Vec<u8>>>,
+    /// Pages are shared, so a hit copies only the requested bytes.
+    cache: Mutex<LruCache<usize, Arc<Vec<u8>>>>,
     /// MD5 from hash/digest section (16 bytes), if present.
     stored_md5: Option<[u8; 16]>,
     /// SHA-1 from digest section (20 bytes), if present.
@@ -362,14 +364,10 @@ impl EwfReader {
             }
         }
 
-        // EWF v1: each loose segment file becomes a `SegmentSource::File`.
+        // EWF v1: each loose segment file becomes a `SegmentSource::Named`.
         let sources = paths
             .iter()
-            .map(|p| {
-                File::open(p)
-                    .map(SegmentSource::File)
-                    .map_err(EwfError::from)
-            })
+            .map(|p| SegmentSource::open(p).map_err(EwfError::from))
             .collect::<Result<Vec<_>>>()?;
         Self::open_v1(sources, cache_size, None)
     }
@@ -750,11 +748,7 @@ impl EwfReader {
 
         let sources = paths
             .iter()
-            .map(|p| {
-                File::open(p)
-                    .map(SegmentSource::File)
-                    .map_err(EwfError::from)
-            })
+            .map(|p| SegmentSource::open(p).map_err(EwfError::from))
             .collect::<Result<Vec<_>>>()?;
         Self::open_v1(sources, cache_size, Some(section_cache))
     }
@@ -763,11 +757,7 @@ impl EwfReader {
     fn open_segments_v2(paths: &[PathBuf], cache_size: usize) -> Result<Self> {
         let sources = paths
             .iter()
-            .map(|path| {
-                File::open(path)
-                    .map(SegmentSource::File)
-                    .map_err(EwfError::from)
-            })
+            .map(|path| SegmentSource::open(path).map_err(EwfError::from))
             .collect::<Result<Vec<_>>>()?;
         Self::open_v2(sources, cache_size)
     }
@@ -1199,7 +1189,7 @@ impl EwfReader {
     /// (no shared cursor) and decompressed WITHOUT holding the cache lock, so
     /// distinct chunks decompress in parallel across threads. The lock is held
     /// only for the brief cache probe and insert.
-    fn read_chunk(&self, chunk_id: usize) -> Result<Vec<u8>> {
+    fn read_chunk(&self, chunk_id: usize) -> Result<Arc<Vec<u8>>> {
         // Fast path: serve from cache. Recover a poisoned lock rather than
         // panic — a poisoned cache is still readable and a panic here would
         // take down every concurrent reader.
@@ -1209,17 +1199,36 @@ impl EwfReader {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(cached) = cache.get(&chunk_id) {
-                return Ok(cached.clone());
+                return Ok(Arc::clone(cached));
             }
         }
 
-        let page = self.decompress_chunk(chunk_id)?;
+        let chunk = self.chunks.get(chunk_id, &self.segments)?;
+        let source = self.segment_of(&chunk, chunk_id)?;
+        let mut page = chunk_decode::take_page(self.page_len()?);
+        chunk_decode::with_stored(|stored| {
+            chunk_decode::decode_into(
+                source,
+                &chunk,
+                self.compression_method,
+                self.required_len(chunk_id),
+                &mut page,
+                stored,
+            )
+        })?;
+        let page = Arc::new(page);
 
-        let mut cache = self
+        let evicted = self
             .cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.put(chunk_id, page.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(chunk_id, Arc::clone(&page));
+        // Release (or reuse) the evicted page after the lock is dropped.
+        if let Some((_, evicted)) = evicted {
+            if let Ok(evicted) = Arc::try_unwrap(evicted) {
+                chunk_decode::recycle_page(evicted);
+            }
+        }
         Ok(page)
     }
 
@@ -1231,20 +1240,46 @@ impl EwfReader {
     /// + decompress, all through `&self`.
     fn decompress_chunk(&self, chunk_id: usize) -> Result<Vec<u8>> {
         let chunk = self.chunks.get(chunk_id, &self.segments)?;
-        let source = self.segments.get(chunk.segment_idx()).ok_or_else(|| {
-            EwfError::Parse(format!("chunk {chunk_id} references missing segment"))
+        let source = self.segment_of(&chunk, chunk_id)?;
+        let mut page = vec![0; self.page_len()?];
+        chunk_decode::with_stored(|stored| {
+            chunk_decode::decode_into(
+                source,
+                &chunk,
+                self.compression_method,
+                self.required_len(chunk_id),
+                &mut page,
+                stored,
+            )
         })?;
-        let required = self
-            .total_size
+        Ok(page)
+    }
+
+    /// The chunk size as an in-memory page length. Open already bounds it; the
+    /// check here keeps every page allocation bounded on its own.
+    fn page_len(&self) -> Result<usize> {
+        if self.chunk_size > MAX_CHUNK_SIZE {
+            return Err(EwfError::Parse(
+                "EWF chunk exceeds bounded decoder size".into(),
+            ));
+        }
+        usize::try_from(self.chunk_size)
+            .map_err(|_| EwfError::Parse("EWF chunk size exceeds address space".into()))
+    }
+
+    /// Bytes of chunk `chunk_id` that lie inside the image: the chunk size,
+    /// except for a final partial chunk.
+    fn required_len(&self, chunk_id: usize) -> u64 {
+        self.total_size
             .saturating_sub(chunk_id as u64 * self.chunk_size)
-            .min(self.chunk_size);
-        crate::chunk_decode::decode(
-            source,
-            &chunk,
-            self.compression_method,
-            self.chunk_size,
-            required,
-        )
+            .min(self.chunk_size)
+    }
+
+    /// The segment that stores `chunk`.
+    fn segment_of(&self, chunk: &Chunk, chunk_id: usize) -> Result<&SegmentSource> {
+        self.segments
+            .get(chunk.segment_idx())
+            .ok_or_else(|| EwfError::Parse(format!("chunk {chunk_id} references missing segment")))
     }
 
     /// Read bytes at an arbitrary logical offset through a shared `&self`.

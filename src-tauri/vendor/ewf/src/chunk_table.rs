@@ -18,7 +18,7 @@
 //! lazy `get()` cache-miss path.
 
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use lru::LruCache;
 
@@ -154,8 +154,9 @@ pub(crate) struct LazyChunkTable {
     len: usize,
     /// Image chunk size (bytes), needed to re-parse a section's entries.
     chunk_size: u64,
-    /// LRU cache: section index in `self.index` -> its parsed chunks.
-    cache: Mutex<LruCache<usize, Vec<Chunk>>>,
+    /// LRU cache: section index in `self.index` -> its parsed chunks, shared so
+    /// a range lookup reads a section without holding the lock.
+    cache: Mutex<LruCache<usize, Arc<Vec<Chunk>>>>,
 }
 
 impl LazyChunkTable {
@@ -196,14 +197,50 @@ impl LazyChunkTable {
     /// section on a cache miss. `segments` is the reader's ordered segment
     /// sources (loose file, in-archive sub-range, or in-RAM buffer).
     pub(crate) fn get(&self, chunk_id: usize, segments: &[SegmentSource]) -> Result<Chunk> {
-        let pos = self.section_for(chunk_id).ok_or_else(|| {
+        let pos = self.section_containing(chunk_id)?;
+        let local = chunk_id - self.index[pos].first_chunk_id;
+        Ok(self.section(pos, segments)?[local].clone())
+    }
+
+    /// Owned [`Chunk`]s for `count` consecutive ids from `first`: one section
+    /// lookup per table section instead of one per chunk.
+    pub(crate) fn get_range(
+        &self,
+        first: usize,
+        count: usize,
+        segments: &[SegmentSource],
+    ) -> Result<Vec<Chunk>> {
+        let mut chunks = Vec::with_capacity(count);
+        let mut chunk_id = first;
+        while chunks.len() < count {
+            let pos = self.section_containing(chunk_id)?;
+            let local = chunk_id - self.index[pos].first_chunk_id;
+            let section = self.section(pos, segments)?;
+            let available = section.len().saturating_sub(local);
+            if available == 0 {
+                return Err(crate::error::EwfError::Parse(
+                    "truncated EWF chunk table section".into(),
+                ));
+            }
+            let take = (count - chunks.len()).min(available);
+            chunks.extend_from_slice(&section[local..local + take]);
+            chunk_id += take;
+        }
+        Ok(chunks)
+    }
+
+    fn section_containing(&self, chunk_id: usize) -> Result<usize> {
+        self.section_for(chunk_id).ok_or_else(|| {
             crate::error::EwfError::Parse(format!(
                 "chunk id {chunk_id} out of range (len {})",
                 self.len
             ))
-        })?;
+        })
+    }
+
+    /// Section `pos` of the index, parsed on a cache miss.
+    fn section(&self, pos: usize, segments: &[SegmentSource]) -> Result<Arc<Vec<Chunk>>> {
         let meta = &self.index[pos];
-        let local = chunk_id - meta.first_chunk_id;
 
         // Fast path: section already parsed and cached.
         {
@@ -212,7 +249,7 @@ impl LazyChunkTable {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(section) = cache.get(&pos) {
-                return Ok(section[local].clone());
+                return Ok(Arc::clone(section));
             }
         }
 
@@ -252,24 +289,22 @@ impl LazyChunkTable {
             )));
         }
 
-        let section = parse_table_section(
+        let section = Arc::new(parse_table_section(
             &entries_buf,
             meta.entry_count,
             meta.base_offset,
             meta.segment_idx,
             self.chunk_size,
             meta.sectors_data_end,
-        )?;
-
-        let chunk = section[local].clone();
+        )?);
 
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.put(pos, section);
+        cache.put(pos, Arc::clone(&section));
 
-        Ok(chunk)
+        Ok(section)
     }
 
     /// Resident bytes: the section index plus the currently-cached parsed
@@ -310,6 +345,29 @@ impl ChunkTable {
                 ))
             }),
             ChunkTable::Lazy(l) => l.get(chunk_id, segments),
+        }
+    }
+
+    /// Owned [`Chunk`]s for `count` consecutive ids from `first`.
+    pub(crate) fn get_range(
+        &self,
+        first: usize,
+        count: usize,
+        segments: &[SegmentSource],
+    ) -> Result<Vec<Chunk>> {
+        match self {
+            ChunkTable::Eager(v) => first
+                .checked_add(count)
+                .and_then(|end| v.get(first..end))
+                .map(<[Chunk]>::to_vec)
+                .ok_or_else(|| {
+                    crate::error::EwfError::Parse(format!(
+                        "chunk id {} out of range (len {})",
+                        first.saturating_add(count).saturating_sub(1),
+                        v.len()
+                    ))
+                }),
+            ChunkTable::Lazy(l) => l.get_range(first, count, segments),
         }
     }
 

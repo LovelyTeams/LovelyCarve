@@ -34,6 +34,26 @@ Local changes:
   reads retain it. Both paths use the same bounded, checksum-validating decoder,
   including unaligned ranges and final partial chunks. Worker errors propagate
   to the host's existing tolerant-read/fault-audit layer.
+- Decode each chunk straight into a page of exactly the chunk size: zlib with
+  one `Decompress` call using `FlushDecompress::Finish` (no buffered reader,
+  window copy or growing `read_to_end` vector), stored chunks checked in place.
+  A stream that is still producing output when the page is full is probed for
+  one more byte, which keeps the old `take(chunk_size + 1)` acceptance rules and
+  error messages. Bulk jobs decode full chunks into the caller's buffer and read
+  the stored bytes of chunks laid out back to back in one segment with one
+  positioned read (at most 2 MiB); the lazy table hands a job its chunk entries
+  in one lookup per table section.
+- Keep LRU pages as `Arc<Vec<u8>>`, so a hit copies only the requested bytes
+  instead of cloning the 32 KiB page; the page the LRU evicts is released after
+  the lock and reused by that thread's next miss.
+- Open path-based segments as `SegmentSource::Named` (`SegmentFile`). Windows
+  serialises reads on one synchronous file object even when each read carries
+  its own offset, which capped concurrent 64 KiB readers of a shared reader at
+  about 3 GB/s; a duplicated handle shares the file object. A named segment
+  reopens its path for another handle only when all its handles are busy (at
+  most eight), and only while the file keeps the length, modification and
+  creation time seen at open. Other platforms keep one descriptor. Recycled
+  page and stored-byte buffers larger than 256 KiB are freed, not kept.
 
 Run `just test-ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed
@@ -45,7 +65,38 @@ upstream provenance in tests/data/README.md and the upstream test descriptions.
 `tests/bulk_reads.rs` compares bulk and serial bytes on committed EWF1/EWF2,
 raw/compressed and multi-segment fixtures, checks acquisition MD5 when present,
 and covers unaligned ranges, EOF, hot-cache preservation and injected worker I/O
-failure. The compatibility suite covers checksum and decoded-length rejection.
+failure. The injected failure poisons every read whose range covers the chunk,
+because bulk jobs fetch several stored chunks at once. The compatibility suite
+covers checksum and decoded-length rejection; `segment_source.rs` tests
+concurrent reads through a named segment and the refusal to reopen a segment
+that changed after open.
+
+Measured 2026-11-29 on a 3.3 GiB EnCase E01 (80 GiB logical; the regions read
+hold real data), warm OS cache, the process pinned to the i9-13980HX P-cores,
+the desktop's size-first release profile and `zlib-rs`. Medians of three
+interleaved runs, before → after:
+
+| Read pattern | MiB/s before | MiB/s after |
+| --- | --- | --- |
+| 16 MiB sequential (bulk path), 3 GiB region | 1 873 | 3 121 |
+| 16 MiB sequential (bulk path), 2 GiB region | 1 622 | 2 493 |
+| 64 KiB sequential | 918 | 1 164 |
+| 64 KiB random | 824 | 1 061 |
+| 4 KiB random | 94 | 126 |
+| 4 threads × 64 KiB, one shared reader | 2 353 | 4 027 |
+| 8 threads × 64 KiB, one shared reader | 2 966 | 7 262 |
+| 4 threads × 16 MiB, one shared reader | 2 898 | 6 448 |
+
+Output bytes were identical in every run. A 16 MiB scan of the image's mostly
+zero first 8 GiB went from 3 068 to 8 873 MiB/s. A full-image MD5 through a
+host-style pipeline (16 MiB reads, one hashing thread) stays bound by MD5 at
+about 790 MiB/s in both versions and matches the acquisition hash; an MD5 run
+right after a large build first re-read evicted pages from the 40 MB/s source
+drive, so check `warm_s` before comparing. Decoding alone (1 GiB of stored chunks
+held in memory) went from 745 to 1 050 MiB/s; reusing the inflate state on top of
+the single-shot call made no measurable difference, so the decoder keeps none.
+Compiling this crate and `adler2` at opt-level 3 instead of the size-first `s`
+changed nothing measurable, in release or in development builds.
 
 Set `EWF_BENCH_IMAGE=<image path>` and run
 `just test-ewf --release --features flate2/zlib-rs --test bulk_throughput -- --ignored --nocapture`

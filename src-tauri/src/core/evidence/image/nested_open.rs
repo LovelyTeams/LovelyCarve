@@ -252,7 +252,7 @@ fn open_nested_ewf(container: &NestedContainer) -> anyhow::Result<ImageSource> {
     Ok(ImageSource::Ewf {
         size_bytes: reader.media_size(),
         sector_size: reader.bytes_per_sector(),
-        reader: Box::new(FairMutex::new(reader)),
+        reader: Box::new(reader),
     })
 }
 

@@ -117,8 +117,8 @@ impl SharedBlockCache {
 /// sources (Raw / Dmg / Docker) skip the cache — they are already zero-copy
 /// page-cache reads. Keyed by 64 KiB-aligned block index with a clock (second-
 /// chance) eviction policy. Guarded by [`SharedBlockCache`], kept separate from
-/// the FairMutex serialising the underlying reader so a cache hit never waits
-/// on an unrelated in-flight decompress.
+/// any lock serialising the underlying reader so a cache hit never waits on an
+/// unrelated in-flight decompress.
 #[derive(Debug)]
 pub(super) struct BlockCache {
     pub(super) slots: Vec<Option<CacheSlot>>,

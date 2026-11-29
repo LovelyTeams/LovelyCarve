@@ -20,7 +20,10 @@ impl ewf::SegmentBacking for TracedSource {
     fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.last_offset.store(offset, Ordering::Relaxed);
-        if offset == self.fail_offset.load(Ordering::Relaxed) {
+        // Bulk reads fetch several stored chunks at once, so fail every read
+        // that covers the poisoned offset, not only one that starts there.
+        let fail = self.fail_offset.load(Ordering::Relaxed);
+        if (offset..offset.saturating_add(buffer.len() as u64)).contains(&fail) {
             return Err(std::io::Error::other("injected source failure"));
         }
         let start = offset.min(self.bytes.len() as u64) as usize;
