@@ -31,9 +31,11 @@ lovelycarve-cli -C "<case-dir>" stat /nas/part:0/etc/os-release
 lovelycarve-cli -C "<case-dir>" case close
 ```
 
-`--open` starts the case's backend: every later command naming the case (`-C`, `LOVELYCARVE_CASE`, or a working directory inside it) runs there and reuses its open evidence, unlocked volumes, assembled arrays, scans and mounts. Without a backend each command opens the evidence itself — fine for one-off reads — and work that would end with the process (`unlock`, `raid assemble`, `carve start`, `vss open`, `mount`) is refused with `needsBackend`. `case status` shows the backend, evidence, indexes and running tasks. Close a backend you started when the work is done; leave a user's running backend open.
+`--open` starts the case's backend: every later command naming the case (`-C`, `LOVELYCARVE_CASE`, or a working directory inside it) runs there and reuses its open evidence, unlocked volumes, assembled arrays, scans and mounts. Without a backend each command opens the evidence itself — fine for one-off reads — and work that would end with the process (`unlock`, `raid assemble`, `carve start`, `vss open`, `mount`) is refused with `needsBackend`. `case status` shows the backend, evidence, indexes, how many analyzers have results on each evidence item, and running tasks. Close a backend you started when the work is done; leave a user's running backend open.
 
 `evidence add --wait` waits for the volume indexes and reports them. Before relying on `find`, `grep` or an absence, check `volumes` or `index ls`: `ready` covers the volume; `building`, `stale` and `truncated` do not. Record encrypted, unsupported or unindexed volumes as coverage limits. `--image <path>` opens evidence for one command without a case.
+
+Before running analyzers in a case, check what already ran: `analyze status` lists every analyzer on every target with its `state` and, when `published`, the `runId` and the record counts by type (`recordTypes`) to read with `results rows`. Read existing results instead of running analyzers again, and run only what is missing with `analyze run <plugin> --target <target-id> --missing`. See [plugin analysis](references/workflows.md#plugin-analysis).
 
 ## Keep output small without losing evidence
 

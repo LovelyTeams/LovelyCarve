@@ -22,7 +22,7 @@ pub struct CaseArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaseCommand {
-    /// 当前案件：后台进程、检材、卷索引与运行中的任务（默认）
+    /// 当前案件：后台进程、检材、卷索引、各检材的分析概况与运行中的任务（默认）
     Status,
     /// 创建案件；--open 同时启动它的后台进程
     New(NewCase),
@@ -249,6 +249,10 @@ async fn status(exec: &Exec) -> Result<Output, CliError> {
     } else {
         Vec::new()
     };
+    let analysis = match (&case, exec.case_dir().await) {
+        (Some(_), Some(dir)) => super::analysis::status::overview(exec, dir, &evidence).await?,
+        _ => Vec::new(),
+    };
     let tasks = crate::commands::system::system::task_list(exec.state(), None)
         .await
         .map_err(operation("task_list"))?;
@@ -285,6 +289,7 @@ async fn status(exec: &Exec) -> Result<Output, CliError> {
         "process": {"pid": std::process::id(), "mode": format!("{:?}", exec.mode)},
         "evidence": evidence,
         "indexes": indexes,
+        "analysis": analysis,
         "activeTasks": active,
     })))
 }
@@ -342,6 +347,21 @@ pub fn render(args: &CaseArgs, value: &Value) -> Option<String> {
                         ("卷", "address"),
                         ("索引", "state"),
                         ("文件数", "fileCount"),
+                    ],
+                ));
+            }
+            let analysis = value["analysis"].as_array().map_or(&[][..], Vec::as_slice);
+            if !analysis.is_empty() {
+                out.push('\n');
+                out.push_str(&render::table(
+                    analysis,
+                    &[
+                        ("检材", "evidence"),
+                        ("有结果的分析器", "published"),
+                        ("记录", "records"),
+                        ("运行中", "running"),
+                        ("等待中", "queued"),
+                        ("失败", "failed"),
                     ],
                 ));
             }

@@ -170,6 +170,20 @@ impl TargetCache {
         EvidenceTargets { systems, found }
     }
 
+    /// What [`Self::targets`] cached for `image_id` with the detectors whose
+    /// key is `detectors`, without identifying or finding anything; `None`
+    /// until both were cached.
+    pub fn cached(&self, image_id: &str, detectors: u64) -> Option<EvidenceTargets> {
+        let systems = self.systems.lock().get(image_id).cloned()?;
+        let found = self
+            .found
+            .lock()
+            .get(image_id)
+            .filter(|(key, _)| *key == detectors)
+            .map(|(_, found)| Arc::clone(found))?;
+        Some(EvidenceTargets { systems, found })
+    }
+
     pub fn forget(&self, image_id: &str) {
         self.systems.lock().remove(image_id);
         self.found.lock().remove(image_id);

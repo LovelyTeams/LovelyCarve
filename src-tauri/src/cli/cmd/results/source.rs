@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 
 use crate::{
     cli::{
+        exec::Exec,
         render,
-        workspace::{self, ALIAS_KEY},
+        workspace::{self, Evidence, ALIAS_KEY},
         CliError,
     },
     core::{
@@ -52,6 +53,38 @@ impl ResultSource {
             evidence: workspace::case_aliases(&registered, &stored),
             packages: None,
         })
+    }
+
+    /// The source of the case a process holds: its evidence under the
+    /// aliases the process gives them, and the packages it loaded.
+    pub async fn of_exec(exec: &Exec) -> Result<Self, CliError> {
+        let case_dir = exec.case_dir().await.ok_or_else(|| {
+            CliError::new(
+                "usage",
+                "分析结果在案件里：用 -C <案件目录> 或 case open 打开案件",
+            )
+        })?;
+        let evidence = exec.evidence().await?;
+        Ok(Self::held(exec, case_dir, &evidence))
+    }
+
+    /// The source of the case in `case_dir` a process holds, with its
+    /// evidence as the process lists it.
+    pub fn held(exec: &Exec, case_dir: String, evidence: &[Evidence]) -> Self {
+        Self {
+            case_dir: PathBuf::from(case_dir),
+            evidence: evidence
+                .iter()
+                .filter(|item| item.in_case)
+                .map(|item| (item.alias.clone(), item.image_id.clone()))
+                .collect(),
+            packages: exec
+                .state
+                .plugins
+                .read()
+                .clone()
+                .map(|manager| manager.definitions().as_ref().clone()),
+        }
     }
 
     /// The evidence an alias names, or the only evidence item.

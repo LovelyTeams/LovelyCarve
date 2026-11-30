@@ -9,6 +9,7 @@
 //! | 插件执行、提交结果与进度广播 | `lifecycle.rs` + `executor.rs` |
 //! | 取消、启动、重启与删除任务 | `control.rs` |
 //! | 一个插件在一个目标上的一批任务 | `batch.rs` |
+//! | 每个作业的状态:任务、已发布的运行与未运行的分析器 | `job_status.rs` |
 //! | 离线/超时巡检与分流 | `watchdog.rs` + `lifecycle.rs::handle_offline` |
 //! | 检材上线首任务与画像事实触发的后续任务 | `dependence.rs` |
 //! | 分析器之间的读取关系:产出方、缺少产出方与成环 | `read_graph.rs` |
@@ -27,6 +28,7 @@ mod control;
 mod dependence;
 mod executor;
 mod functions;
+pub mod job_status;
 mod lifecycle;
 mod model;
 mod post_action;

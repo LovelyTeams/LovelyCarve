@@ -93,7 +93,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | --- | --- |
 | `case new <目录> [--name] [--number] [--description] [--examiner] [--open]` | 创建案件；`--open` 同时启动它的后台进程 |
 | `case open [目录]` / `case close [目录]` | 启动 / 停止案件后台进程 |
-| `case status` | 当前案件、后台进程、检材与别名、卷索引和运行中的任务 |
+| `case status` | 当前案件、后台进程、检材与别名、卷索引、各检材的分析概况（`analysis`：有结果的分析器数与记录数，运行中、等待中、失败与已取消的数目）和运行中的任务 |
 | `case ls` | 本机登记的案件，`backend` 标出有后台进程的 |
 | `case lock` / `case unlock` | 锁定 / 解锁案件 |
 | `case link [路径] [--offset <字节>] [--length <字节>]` | 案件或其中文件、目录的 `lovelycarve://` 链接；在桌面端打开链接即定位到该处，`--offset` / `--length` 给出要高亮的字节（长度默认 1） |
@@ -106,7 +106,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `volumes [别名]` | 分区与卷：文件系统、加密状态与索引状态 |
 | `index ls` / `index build <卷>` / `index rm <卷>` | 卷索引的列表 / 构建（后台运行）/ 删除 |
 
-**后台进程。** `case open` 为案件启动一个后台 `lovelycarve-cli` 进程，它持有案件、检材句柄、读取缓存、解锁的卷、组装的阵列、雕刻扫描和挂载。之后指向该案件的命令（以及 `shell`、`batch`）都交给它执行，原始字节分块传回，进度和事件照常显示；一次性的 `results` 读取命令例外，直接读案件文件（见[插件与分析结果](#插件与分析结果)）。同一个案件同一时间只由一个进程打开；后台进程运行时不要让桌面端打开同一案件。`case close` 等待正在运行和已在排队的命令结束，取消其余任务，释放检材后退出；关闭前已经失败、但还没有报告的后台任务在此时以 `tasksFailed` 报告。等待期间后台进程照常应答：之后到达的命令（包括 `case status`）和 `case open` 立即以 `caseBackendClosing` 失败。
+**后台进程。** `case open` 为案件启动一个后台 `lovelycarve-cli` 进程，它持有案件、检材句柄、读取缓存、解锁的卷、组装的阵列、雕刻扫描和挂载。之后指向该案件的命令（以及 `shell`、`batch`）都交给它执行，原始字节分块传回，进度和事件照常显示；一次性的 `results` 读取命令例外，直接读案件文件（见[插件与分析结果](#插件与分析结果)），`analyze status` 只在没有后台进程时直接读。同一个案件同一时间只由一个进程打开；后台进程运行时不要让桌面端打开同一案件。`case close` 等待正在运行和已在排队的命令结束，取消其余任务，释放检材后退出；关闭前已经失败、但还没有报告的后台任务在此时以 `tasksFailed` 报告。等待期间后台进程照常应答：之后到达的命令（包括 `case status`）和 `case open` 立即以 `caseBackendClosing` 失败。
 
 多个客户端同时使用后台进程时，每条命令的进度和 `--events` 只包含它自己启动的任务，包括它打开检材的进度。只读查询以外的命令单独运行，它们还会收到不属于任何运行中命令的事件，例如 RAID 检测的进度和之前的命令留在后台的任务，`tasks wait` 因此显示它所等任务的进度；同时运行的只读查询收不到这类事件。客户端读取跟不上时，后台进程最多为它保留 256 条进度事件，更新的事件被丢弃，结果照常送达；一次写入 60 秒没有进展时，后台进程放弃这条连接。
 
@@ -313,7 +313,8 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 | `plugin market install <插件ID> [--version 版本]` | 从官方索引下载当前平台的插件包，按索引校验大小与 SHA-256，检视后安装（需要确认）；省略版本取最新正式版 |
 | `plugin market index <目录> --title <标题> [--description 说明]` | 为目录中的 `.lcpkg` 写出插件市场的 `index-v2.json`；SDK 0.4 之前的插件包跳过并列在 `legacy` 中 |
 | `analyze ls [--evidence 别名]` | 分析器（`function` 为 `插件/分析器`，带目标、产出与读取的记录类型、选项，不能调度的带 `unavailable` 原因），以及检材上的 `targets`：整个检材、识别出的系统（ID 如 `linux@part:2`，带挂载）与探测器找到的目标（ID 如 `app.chrome@part:3/Users/alice/…/Default`，带所在系统 `parent` 与目录 `root`），各带可在其上运行的 `analyzers` |
-| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败 |
+| `analyze status [--evidence 别名] [--target 目标ID] [--plugin 插件ID] [--state 状态,…] [--detect]` | 每个分析器在每个目标上的状态 `state`：`published`（有已发布的结果，带 `runId`、`recordCount`、各记录类型的条数 `recordTypes`、告警数、补零的源字节与是否过期）、`running`、`queued`（等待派发、等待读取的产出方或等待重新启动）、`failed` / `cancelled`（最近的任务失败或取消，没有结果）、`notRun`（适用于该目标，没有任务也没有结果，`recordTypes` 为它会产出的类型）与 `unavailable`（不能调度，带原因）；每行带最近的任务 `task`（`plugin:<n>`、状态、进度与错误），文件目标带地址 `address`。重跑失败或被取消时仍为 `published`，旧结果照常可读，`task` 是失败的那次。`summary` 按状态计数，`evidence` 写出每份检材的目标从哪里来 |
+| `analyze run <插件[/分析器,…]> [--target 目标ID] [--file 地址] [--option 键=值]… [--options-json JSON] [--wait] [--missing]` | 为一个插件在一个目标上的分析器建一批任务，只写插件时取适用于该目标的全部分析器：系统或探测器找到的目标给 `--target`，文件目标给 `--file`，检材目标都不给。每个选项只交给声明了它的分析器，值是 JSON 时保持类型，省略的取默认值。分析器读取的记录还没有已发布的运行时，产出它们的分析器先建任务，这批任务等它们结束。`--wait` 等这批任务结束，返回每个任务的状态、运行 ID 与各记录类型的条数，任一失败时以 `tasksFailed` 失败。`--missing` 只为在该目标上还没有已发布结果的分析器建任务，已有结果或不可用的分析器列在 `skipped` 中（`reason` 为 `published` 或 `unavailable`）；全都有结果时不建任务 |
 | `analyze try <插件包目录> <分析器> [--target 目标ID] [--evidence 别名]` | 在临时案件里运行插件包目录（带 `plugin.json` 的插件包，或只有 `package.toml` 的[声明式插件包](PLUGIN_PROTOCOL.md#声明式插件包)）的一个分析器并列出各记录类型的记录，不建任务、不留结果，用于编写插件；省略 `--target` 时取分析器适用的第一个目标。读取其他分析器结果的分析器在这里读不到上游记录。有告警或补零的源字节时退出码为 `2` |
 | `results ls [--evidence 别名] [--target 目标ID]` | 已发布的结果：每行是一个运行在一个目标上产出的一种记录类型，带 `recordType`、`target`、条数、已删除数、`runId`、分析器、告警数、补零的源字节、是否过期与发布时间；声明了分组字段的带 `groups`（字段、各取值的 `filter`、记录数与已删除数），BCP 结果带 `bcpGroups` |
 | `results rows <记录类型> [--evidence 别名] [--target 目标ID] [--analyzer 分析器] [--run 运行ID]… [--keyword] [--filter 列=值]… [--group 值] [--sort 列] [--desc] [--limit] [--cursor 游标 \| --all]` | 分页读取一种记录：检材里产出它的已发布运行合为一张表，可按目标、分析器或运行缩小；每页 1–500 条（缺省 100），超出范围报错。`runs` 列出读到的运行，`nextCursor` 固定这些运行，其中一个被替换后续页以 `sourceChanged` 失败。`--filter` 可重复：同一列的值之间为或，不同列之间为且，`列=` 匹配空单元格；列表与 JSON 列不参与。`--group` 只取分组字段的一个子项（`results ls` 中 `groups.values` 的 `filter`，空字符串为没有值的记录）。记录的来源与 `file` 字段的值带地址 `address`（`/<别名>/<卷>/<路径>` 或 `/<别名>/@<节点 ID>`）；`blob` 字段读作 `{ mime, size, sha256 }`。`<记录类型>` 写成 `@<特征>`（`@account`）时读取实现该特征的全部记录类型，列为特征的角色，每条记录另带 `type` |
@@ -327,7 +328,12 @@ lovelycarve-cli -C "D:\cases\usb" carve export "<扫描ID>" -o "D:\output\recove
 
 `results` 命令（`import` 除外）只读案件的 `case.db` 与检材的 `records.db`：一次性运行时不启动案件后台、不取案件锁、不打开检材，桌面端或案件后台占用着案件时照样读取，需要 `-C <案件目录>` 或在案件目录中运行。没有已发布的运行产出所读类型时以 `notFound` 失败，`details.producers` 列出能产出它的分析器及其最近的任务。读到的运行有告警、补零的源字节或已过期时结果不完整，退出码为 `2`。旧版本插件写下的结果在 `results ls` 中带 `legacy: true`，用 `results rows <记录类型> --legacy --run <运行ID> [--offset 条数]` 读取。
 
+`analyze status` 回答哪些分析器已经在哪些目标上解析过、解析出了什么。它和 `results` 一样只读案件文件，一次性运行时不启动案件后台、不取案件锁、不打开检材。列出的目标是整个检材、任务与运行涉及的目标，以及运行命令的进程已经识别出的目标：有后者时该检材的 `targets` 为 `detected`，否则为 `recorded`，未运行的分析器只列在已有任务或运行的目标上。案件后台进程运行时命令交给它执行，用上它识别出的目标；`--detect` 先识别检材上的系统与探测器找到的目标（要打开检材，一次性运行时也打开案件），在全部目标上列出未运行的分析器。
+
 ```powershell
+lovelycarve-cli -C "D:\cases\nas" analyze status --target linux@part:2
+lovelycarve-cli -C "D:\cases\nas" analyze status --state notRun,failed --detect
+lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo --target linux@part:2 --missing --wait
 lovelycarve-cli -C "D:\cases\nas" analyze run org.lovelycarve.linuxinfo/users,logins --target linux@part:2 --wait
 lovelycarve-cli -C "D:\cases\nas" results rows linux.user --target linux@part:2 --sort uid --desc
 lovelycarve-cli -C "D:\cases\nas" results export linux.login -o "D:\output\logins.csv" --format csv

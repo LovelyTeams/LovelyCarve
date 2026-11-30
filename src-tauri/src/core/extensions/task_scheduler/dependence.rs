@@ -17,7 +17,7 @@ use super::{
     store::{InsertOutcome, TaskStore},
 };
 use crate::core::{
-    analysis::identify::targets::kind_of_id,
+    analysis::identify::targets::{kind_of_id, TargetEntry},
     extensions::plugin::{AnalyzerScope, TaskTrigger},
 };
 
@@ -32,6 +32,17 @@ pub struct LocatedTarget {
     pub label: String,
     /// The target it was found on (a found target's system).
     pub parent: Option<String>,
+}
+
+impl From<TargetEntry> for LocatedTarget {
+    fn from(entry: TargetEntry) -> Self {
+        Self {
+            id: entry.id,
+            kind: entry.kind,
+            label: entry.label,
+            parent: entry.parent,
+        }
+    }
 }
 
 /// 建任务的归属上下文:台账检材主键与目标参数。

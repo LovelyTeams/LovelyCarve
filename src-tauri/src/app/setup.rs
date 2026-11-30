@@ -248,12 +248,7 @@ pub(crate) fn build_task_scheduler(
         evidence_targets(&targets, &image, &definitions)
             .entries()
             .into_iter()
-            .map(|entry| LocatedTarget {
-                id: entry.id,
-                kind: entry.kind,
-                label: entry.label,
-                parent: entry.parent,
-            })
+            .map(LocatedTarget::from)
             .collect()
     });
     scheduler

@@ -715,6 +715,62 @@ async fn system_jobs_run_per_detected_system_and_chain_by_facts() {
 }
 
 #[tokio::test]
+async fn batch_functions_name_what_a_batch_covers_without_creating_tasks() {
+    let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
+    harness.scheduler.set_targets_source(|image_id| {
+        if image_id == "image-1" {
+            vec![linux_system()]
+        } else {
+            Vec::new()
+        }
+    });
+    let on_linux = TaskParams {
+        system_id: Some("linux@part:2".to_owned()),
+        ..TaskParams::default()
+    };
+    let names = |analyzers: &[String]| {
+        harness
+            .scheduler
+            .batch_functions("org.test.system", analyzers, "image-1", &on_linux)
+            .map(|functions| {
+                functions
+                    .into_iter()
+                    .map(|function| function.function)
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(
+        names(&[]).expect("every analyzer"),
+        vec!["org.test.system/base", "org.test.system/logs"]
+    );
+    assert_eq!(
+        names(&["logs".to_owned()]).expect("listed"),
+        vec!["org.test.system/logs"]
+    );
+    assert!(names(&["missing".to_owned()]).is_err());
+    assert!(harness
+        .scheduler
+        .batch_functions(
+            "org.test.system",
+            &[],
+            "image-1",
+            &TaskParams {
+                system_id: Some("windows@part:3".to_owned()),
+                ..TaskParams::default()
+            },
+        )
+        .is_err());
+    assert!(harness
+        .scheduler
+        .list(&TaskFilter {
+            evidence_id: None,
+            include_internal: true,
+        })
+        .expect("tasks")
+        .is_empty());
+}
+
+#[tokio::test]
 async fn batches_create_one_task_per_analyzer_under_one_batch_id() {
     let harness = harness_with(paused_config(), vec![system_base as DefinitionBody]).await;
     harness.scheduler.set_targets_source(|image_id| {

@@ -81,6 +81,16 @@ pub fn evidence_targets(
     })
 }
 
+/// The targets [`evidence_targets`] found on `image_id` with the installed
+/// detectors, while the cache holds them; finds nothing itself.
+pub fn cached_evidence_targets(
+    cache: &TargetCache,
+    image_id: &str,
+    definitions: &[PluginDefinition],
+) -> Option<EvidenceTargets> {
+    cache.cached(image_id, detectors_key(&package_detectors(definitions)))
+}
+
 /// Every target `detectors` find on `image`: in the evidence view, and in
 /// the view of each of `systems` a detector looks in. Blocking.
 pub fn find_targets(

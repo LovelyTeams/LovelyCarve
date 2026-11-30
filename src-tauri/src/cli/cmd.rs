@@ -350,6 +350,7 @@ pub fn meta_of(path: &str) -> Meta {
         | "plugin readme"
         | "plugin market ls"
         | "analyze ls"
+        | "analyze status"
         | "results ls"
         | "results facets"
         | "results schema"
@@ -431,6 +432,21 @@ impl Command {
             Self::Inspect(args) => inspect::inspect_secrets_mut(args),
             _ => Vec::new(),
         }
+    }
+}
+
+/// Whether `command` reads only the case's files in a one-shot run: the
+/// `results` reading commands and `analyze status` ([`read_case_files`]).
+pub fn reads_case_files(command: &Command) -> bool {
+    results::reads_only(command) || analysis::reads_only(command)
+}
+
+/// Runs a command [`reads_case_files`] accepts straight on the case in
+/// `case_dir`: no case backend, no case process lock, no evidence.
+pub fn read_case_files(case_dir: &std::path::Path, command: &Command) -> Result<Output, CliError> {
+    match command {
+        Command::Analyze(args) => analysis::read_only(case_dir, args),
+        _ => results::read_only(case_dir, command),
     }
 }
 

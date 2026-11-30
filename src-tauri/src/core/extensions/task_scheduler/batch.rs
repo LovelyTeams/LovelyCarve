@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::{
     config::{SchedError, SchedResult},
     control::manual_target,
+    dependence::LocatedTarget,
     functions::{function_name, SchedFunction},
     model::{SchedTaskRecord, TaskParams},
     scheduler::TaskScheduler,
@@ -70,59 +71,7 @@ impl TaskScheduler {
         params: TaskParams,
     ) -> SchedResult<SchedBatch> {
         let bound = self.require_bound()?;
-        let registry = self.registry();
-        if !registry
-            .all()
-            .iter()
-            .any(|function| function.plugin_id == plugin_id)
-        {
-            return Err(SchedError::FunctionUnknown(plugin_id.to_owned()));
-        }
-        let scope = target_scope(&params);
-        let located = if scope == AnalyzerScope::Target {
-            self.targets_for(image_id)
-        } else {
-            Vec::new()
-        };
-        let chosen: Vec<&SchedFunction> = if analyzers.is_empty() {
-            let kind = match &params.system_id {
-                Some(target_id) => Some(
-                    located
-                        .iter()
-                        .find(|target| target.id == *target_id)
-                        .map(|target| target.kind.clone())
-                        .ok_or_else(|| {
-                            SchedError::InvalidParams(format!("检材上没有目标 {target_id}"))
-                        })?,
-                ),
-                None => None,
-            };
-            registry
-                .all()
-                .iter()
-                .filter(|function| {
-                    function.plugin_id == plugin_id
-                        && !function.internal
-                        && function.scope == scope
-                        && kind.as_deref().is_none_or(|kind| function.applies_to(kind))
-                        && (scope != AnalyzerScope::Files
-                            || accepts_name(function, params.file_name.as_deref()))
-                })
-                .collect()
-        } else {
-            analyzers
-                .iter()
-                .map(|analyzer| {
-                    let name = function_name(plugin_id, analyzer);
-                    registry.get(&name).ok_or(SchedError::FunctionUnknown(name))
-                })
-                .collect::<SchedResult<_>>()?
-        };
-        if chosen.is_empty() {
-            return Err(SchedError::InvalidParams(format!(
-                "插件 {plugin_id} 没有适用于该目标的分析器"
-            )));
-        }
+        let (chosen, located) = self.choose(plugin_id, analyzers, image_id, &params)?;
         if let Some(option) = params.options.keys().find(|option| {
             !chosen.iter().any(|function| {
                 function
@@ -156,7 +105,7 @@ impl TaskScheduler {
         let mut created = 0;
         for index in producers_first(&chosen) {
             let outcome =
-                self.insert_manual(&bound, chosen[index], &targets[index], image_id, &located)?;
+                self.insert_manual(&bound, &chosen[index], &targets[index], image_id, &located)?;
             if matches!(outcome, InsertOutcome::Created(_)) {
                 created += 1;
             }
@@ -168,11 +117,97 @@ impl TaskScheduler {
             created,
         })
     }
+
+    /// The analyzers a batch of `plugin_id` on the target `params` names
+    /// covers ([`Self::create_batch`]): the ones `analyzers` names, or every
+    /// analyzer of the plugin that is not internal and applies to the
+    /// target. Fails as `create_batch` does for an unknown plugin, analyzer
+    /// or target and when none applies. Blocking (finds the evidence's
+    /// targets for a target), on a blocking thread.
+    pub fn batch_functions(
+        &self,
+        plugin_id: &str,
+        analyzers: &[String],
+        image_id: &str,
+        params: &TaskParams,
+    ) -> SchedResult<Vec<SchedFunction>> {
+        self.choose(plugin_id, analyzers, image_id, params)
+            .map(|(chosen, _)| chosen)
+    }
+
+    /// [`Self::batch_functions`], with the evidence's targets when the
+    /// target is one of them.
+    fn choose(
+        &self,
+        plugin_id: &str,
+        analyzers: &[String],
+        image_id: &str,
+        params: &TaskParams,
+    ) -> SchedResult<(Vec<SchedFunction>, Vec<LocatedTarget>)> {
+        let registry = self.registry();
+        if !registry
+            .all()
+            .iter()
+            .any(|function| function.plugin_id == plugin_id)
+        {
+            return Err(SchedError::FunctionUnknown(plugin_id.to_owned()));
+        }
+        let scope = target_scope(params);
+        let located = if scope == AnalyzerScope::Target {
+            self.targets_for(image_id)
+        } else {
+            Vec::new()
+        };
+        let chosen: Vec<SchedFunction> = if analyzers.is_empty() {
+            let kind = match &params.system_id {
+                Some(target_id) => Some(
+                    located
+                        .iter()
+                        .find(|target| target.id == *target_id)
+                        .map(|target| target.kind.clone())
+                        .ok_or_else(|| {
+                            SchedError::InvalidParams(format!("检材上没有目标 {target_id}"))
+                        })?,
+                ),
+                None => None,
+            };
+            registry
+                .all()
+                .iter()
+                .filter(|function| {
+                    function.plugin_id == plugin_id
+                        && !function.internal
+                        && function.scope == scope
+                        && kind.as_deref().is_none_or(|kind| function.applies_to(kind))
+                        && (scope != AnalyzerScope::Files
+                            || accepts_name(function, params.file_name.as_deref()))
+                })
+                .cloned()
+                .collect()
+        } else {
+            analyzers
+                .iter()
+                .map(|analyzer| {
+                    let name = function_name(plugin_id, analyzer);
+                    registry
+                        .get(&name)
+                        .cloned()
+                        .ok_or(SchedError::FunctionUnknown(name))
+                })
+                .collect::<SchedResult<_>>()?
+        };
+        if chosen.is_empty() {
+            return Err(SchedError::InvalidParams(format!(
+                "插件 {plugin_id} 没有适用于该目标的分析器"
+            )));
+        }
+        Ok((chosen, located))
+    }
 }
 
 /// The order to insert a batch in: each analyzer after the analyzers of the
 /// batch it reads from, so it waits for the batch's own tasks of them.
-fn producers_first(chosen: &[&SchedFunction]) -> Vec<usize> {
+fn producers_first(chosen: &[SchedFunction]) -> Vec<usize> {
     let mut done = vec![false; chosen.len()];
     let mut order = Vec::with_capacity(chosen.len());
     loop {

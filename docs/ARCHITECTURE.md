@@ -572,6 +572,7 @@ core/extensions/task_scheduler.rs      模块入口
 ├── lifecycle.rs            queued→running→发布→commit、OnTaskFinish、离线分流、进度回流
 ├── control.rs              创建（目标与选项校验）、取消、开始、重启、删除与证据上下线钩子
 ├── batch.rs                任务批次：一个插件在一个目标上的分析器各一条任务，参数带同一批次号
+├── job_status.rs           每个作业的状态：分析器、目标、最近的任务与已发布的运行归并（CLI analyze status）
 ├── executor.rs             TaskRunner trait（执行、发布、清理）
 ├── dependence.rs           检材上线的首任务与按画像事实创建的后续任务
 ├── post_action.rs          PostActionWatcher：防抖、幂等、initFromDB 恢复
@@ -589,6 +590,15 @@ core/extensions/task_scheduler.rs      模块入口
 适用于该目标、非内部的全部分析器（系统目标按系统族，文件目标按扩展名）；每个选项只交给声明了它的分析器，
 没有分析器声明的选项报错；全部目标校验通过才逐条插入，命中未终结任务的作业沿用那条任务。批次号只在 `params` 里，
 台账没有批次表：调度、发布与重跑仍按单条任务，批次只供任务中心折叠与 CLI `analyze run --wait` 等待。
+`batch_functions` 给出一批会包含的分析器而不建任务，CLI `analyze run --missing` 用它去掉作业已有已发布运行的分析器。
+
+**作业状态。** `job_status.rs` 不读案件也不读检材：调用方传入检材的任务、已发布的运行（`run_outputs` 读 `records.db`）
+与已知的目标，它按建任务的规则把分析器放到适用的目标上（检材级到整个检材，目标级到同类目标；文件级与内部
+分析器只经它们的任务与运行出现），再归并每个作业最近的任务与已发布的运行。最近的任务未结束时它决定状态
+（`running`、`queued`）；结束后有已发布的运行即为 `published`，没有时按最近任务的结局为 `failed` / `cancelled`；
+两者都没有为 `notRun`，分析器不能调度时为 `unavailable`。目标是整个检材、任务与运行涉及的目标，加上调用方识别出的目标
+（`KnownTargets::Detected`；`TargetCache::cached` 只取缓存，不触发识别）。CLI `analyze status` 一次性运行时只读案件文件，
+因而只有前两种目标；`case status` 用同一份归并统计各检材的分析概况。
 
 **生命周期。** `sched_task_create` / `sched_task_batch_create`（或证据上线、画像事实发布）写入 `created` 行 → 派发循环每 500 ms
 按创建顺序派发 `created` 任务（`queued`），同时处于 queued/running 的任务不超过

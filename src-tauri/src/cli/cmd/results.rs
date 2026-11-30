@@ -14,7 +14,7 @@ pub(super) mod source;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -319,30 +319,7 @@ pub async fn run(exec: &Exec, args: ResultsArgs) -> Result<Output, CliError> {
             .map_err(|error| crate::cli::command_error(error).in_operation("bcp_import"))?,
         );
     }
-    let case_dir = exec.case_dir().await.ok_or_else(|| {
-        CliError::new(
-            "usage",
-            "分析结果在案件里：用 -C <案件目录> 或 case open 打开案件",
-        )
-    })?;
-    let evidence = exec
-        .evidence()
-        .await?
-        .into_iter()
-        .filter(|item| item.in_case)
-        .map(|item| (item.alias, item.image_id))
-        .collect();
-    let packages = exec
-        .state
-        .plugins
-        .read()
-        .clone()
-        .map(|manager| manager.definitions().as_ref().clone());
-    let source = ResultSource {
-        case_dir: PathBuf::from(case_dir),
-        evidence,
-        packages,
-    };
+    let source = ResultSource::of_exec(exec).await?;
     tokio::task::spawn_blocking(move || read(&source, command))
         .await
         .map_err(crate::cli::internal_error)?

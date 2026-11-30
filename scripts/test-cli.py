@@ -586,10 +586,25 @@ def test_analysis(cli, root):
         assert [(item["value"], item["count"]) for item in facets["values"]] == [("1030063", 100), ("1030036", 1)], facets
         malformed = cli.run("--json", *rows_args, "--filter", "contact_account_type", expected=1)
         assert json.loads(malformed.stderr)["error"]["code"] == "usage", malformed.stderr
+    # The analysis status names each published run with its record counts,
+    # read from the case files; case status sums it up per evidence item.
+    status = cli.json("-C", case, "analyze", "status")
+    published = sorted((item["evidence"], item["analyzer"], item["recordCount"])
+                       for item in status["items"] if item["state"] == "published")
+    assert published == [("bcp-dir", "org.lovelycarve.bcp/import", 105),
+                         ("bcp-zip", "org.lovelycarve.bcp/import", 105)], status
+    assert status["summary"]["published"] == 2, status["summary"]
+    assert {row["alias"]: row["targets"] for row in status["evidence"]} == {
+        "bcp-dir": "recorded", "bcp-zip": "recorded"}, status["evidence"]
+    only = cli.json("-C", case, "analyze", "status", "--evidence", "bcp-zip", "--state", "published")
+    assert [item["evidence"] for item in only["items"]] == ["bcp-zip"], only
+    overview = {row["evidence"]: (row["published"], row["records"])
+                for row in cli.json("-C", case, "case", "status")["analysis"]}
+    assert overview == {"bcp-dir": (1, 105), "bcp-zip": (1, 105)}, overview
     missing = cli.run("--json", "-C", case, "results", "show", "no-such-record", "--evidence", "bcp-zip", expected=1)
     assert json.loads(missing.stderr)["error"]["code"] == "notFound", missing.stderr
     print("CLI analysis tests passed: SQLite WAL by path and node ID, read-only queries, ISO members, KeePass KDBX, "
-          "event logs, registry hives, property lists, BCP import, results and column filters")
+          "event logs, registry hives, property lists, BCP import, results, column filters and the analysis status")
 
 
 def test_carving(cli, root):

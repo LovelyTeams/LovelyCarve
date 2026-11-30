@@ -41,7 +41,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
 ## 案件与检材
 
 - `case status`
-  当前案件：后台进程、检材、卷索引与运行中的任务（默认）
+  当前案件：后台进程、检材、卷索引、各检材的分析概况与运行中的任务（默认）
 - `case new <目录> [--name <name>] [--number <number>] [--description <description>] [--examiner <examiner>] [--open]`
   创建案件；--open 同时启动它的后台进程
 - `case open [目录]`
@@ -216,7 +216,9 @@ Each entry is a command's synopsis and its description. Positional arguments com
   为目录中的 .lcpkg 生成插件市场的 index-v2.json
 - `analyze ls [--evidence <别名>]`
   列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
-- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait]`
+- `analyze status [--evidence <别名>] [--target <目标ID>] [--plugin <插件ID>] [--state <published|running|queued|failed|cancelled|notRun|unavailable>…] [--detect]`
+  每个分析器在每个目标上的状态：已发布（及各记录类型的条数）、运行中、等待中、失败、已取消、未运行或不可用；不加 --detect 时只读案件文件，不占用案件
+- `analyze run <插件[/分析器,…]> [--evidence <别名>] [--target <目标ID>] [--file <路径>] [--option <键=值>…] [--options-json <json>] [--wait] [--missing]`
   为一个插件在一个目标上的全部或部分分析器建一批任务
 - `analyze try <插件包目录> <分析器> [--evidence <别名>] [--target <目标ID>]`
   在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果

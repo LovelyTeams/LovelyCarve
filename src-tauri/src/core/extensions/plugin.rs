@@ -40,7 +40,8 @@ mod view;
 pub use codec::MAX_FRAME_SIZE;
 pub use connection::PluginConnection;
 pub use detect::{
-    detectors_key, evidence_targets, find_targets, package_detectors, PackageDetector,
+    cached_evidence_targets, detectors_key, evidence_targets, find_targets, package_detectors,
+    PackageDetector,
 };
 pub use error::{PackageRejection, PluginError, Result};
 pub use log_file::{PluginLogLevel, PluginLogStore};

@@ -1,8 +1,11 @@
 //! `analyze`: the analyzers of the installed plugins, the targets detected
-//! on the evidence, and runs — one batch of tasks for a plugin's analyzers
-//! on one target, optionally waited for. Results are read with `results`
+//! on the evidence, where each analyzer stands on each target
+//! ([`status`]), and runs — one batch of tasks for a plugin's analyzers on
+//! one target, optionally waited for. Results are read with `results`
 //! ([`super::results`]).
-use std::time::Duration;
+pub(super) mod status;
+
+use std::{path::Path, time::Duration};
 
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -24,7 +27,7 @@ use crate::{
         common::ids::NodeId,
         extensions::{
             plugin::AnalyzerScope,
-            task_scheduler::{SchedBatch, SchedTaskRecord, SchedTaskStatus},
+            task_scheduler::{SchedBatch, SchedTaskRecord, SchedTaskStatus, TaskParams},
         },
     },
 };
@@ -45,6 +48,8 @@ pub struct AnalyzeArgs {
 pub enum AnalyzeCommand {
     /// 列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
     Ls(EvidenceOption),
+    /// 每个分析器在每个目标上的状态：已发布（及各记录类型的条数）、运行中、等待中、失败、已取消、未运行或不可用；不加 --detect 时只读案件文件，不占用案件
+    Status(status::StatusArgs),
     /// 为一个插件在一个目标上的全部或部分分析器建一批任务
     Run(RunArgs),
     /// 在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果
@@ -102,13 +107,40 @@ pub struct RunArgs {
     #[arg(long)]
     #[serde(default)]
     pub wait: bool,
+    /// 只为在该目标上还没有已发布结果的分析器建任务；已有结果或不可用的分析器跳过，列在 skipped 中
+    #[arg(long)]
+    #[serde(default)]
+    pub missing: bool,
 }
 
 pub fn analyze_path(args: &AnalyzeArgs) -> &'static str {
     match args.command {
         AnalyzeCommand::Ls(_) => "analyze ls",
+        AnalyzeCommand::Status(_) => "analyze status",
         AnalyzeCommand::Run(_) => "analyze run",
         AnalyzeCommand::Try(_) => "analyze try",
+    }
+}
+
+/// Whether `command` reads only the case's files in a one-shot run:
+/// `analyze status` without `--detect`.
+pub fn reads_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Analyze(AnalyzeArgs {
+            command: AnalyzeCommand::Status(status),
+        }) if !status.detect
+    )
+}
+
+/// Runs an `analyze` command [`reads_only`] accepts straight on the case in
+/// `case_dir`.
+pub fn read_only(case_dir: &Path, args: &AnalyzeArgs) -> Result<Output, CliError> {
+    match &args.command {
+        AnalyzeCommand::Status(status) => status::read_only(case_dir, status),
+        AnalyzeCommand::Ls(_) | AnalyzeCommand::Run(_) | AnalyzeCommand::Try(_) => Err(
+            CliError::new("usage", "只有 analyze status 能直接读取案件文件"),
+        ),
     }
 }
 
@@ -164,8 +196,9 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
             value["functions"] = serde_json::to_value(crate::cli::wire::Camel(functions))?;
             Ok(Output::json(value))
         }
+        AnalyzeCommand::Status(args) => status::run(exec, args).await,
         AnalyzeCommand::Run(run) => {
-            let (plugin, analyzers) = match run.analyzers.split_once('/') {
+            let (plugin, mut analyzers) = match run.analyzers.split_once('/') {
                 Some((plugin, list)) => (
                     plugin.to_owned(),
                     list.split(',')
@@ -197,6 +230,35 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
                 None => serde_json::Map::new(),
             };
             options.extend(options_object(&run.options)?);
+            // `--missing`: only the analyzers without results on the target.
+            let skipped = if run.missing {
+                let params = TaskParams {
+                    node_id: node_id.clone().map(String::from),
+                    file_name: file_name.clone(),
+                    system_id: run.target.clone(),
+                    ..TaskParams::default()
+                };
+                let found =
+                    status::missing(exec, &plugin, &analyzers, &evidence.image_id, params).await?;
+                if found.analyzers.is_empty() {
+                    return Ok(Output::json(json!({
+                        "batchId": null,
+                        "created": 0,
+                        "tasks": [],
+                        "skipped": found.skipped,
+                    })));
+                }
+                analyzers = found.analyzers;
+                Some(found.skipped)
+            } else {
+                None
+            };
+            let with_skipped = |mut value: Value| {
+                if let Some(skipped) = &skipped {
+                    value["skipped"] = json!(skipped);
+                }
+                value
+            };
             let batch = scheduler::sched_task_batch_create(
                 exec.state(),
                 plugin,
@@ -210,7 +272,7 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
             .await
             .map_err(operation("sched_task_batch_create"))?;
             if !run.wait {
-                return Ok(Output::json(batch_value(&batch, None)));
+                return Ok(Output::json(with_skipped(batch_value(&batch, None))));
             }
             let finished = wait_for(exec, &batch).await?;
             let case_dir = exec.case_dir().await;
@@ -245,7 +307,7 @@ pub async fn analyze(exec: &Exec, args: AnalyzeArgs) -> Result<Output, CliError>
                 tasks: finished,
                 ..batch
             };
-            let value = batch_value(&finished_batch, Some(&counts));
+            let value = with_skipped(batch_value(&finished_batch, Some(&counts)));
             let failed: Vec<String> = finished_batch
                 .tasks
                 .iter()
@@ -461,18 +523,36 @@ pub fn render(command: &Command, value: &Value) -> Option<String> {
             Some(out)
         }
         Command::Analyze(AnalyzeArgs {
+            command: AnalyzeCommand::Status(_),
+        }) => Some(status::render(value)),
+        Command::Analyze(AnalyzeArgs {
             command: AnalyzeCommand::Run(_),
-        }) => Some(render::table(
-            value["tasks"].as_array().map_or(&[][..], Vec::as_slice),
-            &[
-                ("任务", "id"),
-                ("分析器", "analyzer"),
-                ("目标", "target"),
-                ("状态", "status"),
-                ("运行", "runId"),
-                ("条数", "recordCount"),
-            ],
-        )),
+        }) => {
+            let mut out = render::table(
+                value["tasks"].as_array().map_or(&[][..], Vec::as_slice),
+                &[
+                    ("任务", "id"),
+                    ("分析器", "analyzer"),
+                    ("目标", "target"),
+                    ("状态", "status"),
+                    ("运行", "runId"),
+                    ("条数", "recordCount"),
+                ],
+            );
+            // `--missing`: the analyzers left out, by why.
+            let skipped = value["skipped"].as_array().map_or(&[][..], Vec::as_slice);
+            for (reason, heading) in [("published", "已有结果"), ("unavailable", "不可用")] {
+                let names: Vec<String> = skipped
+                    .iter()
+                    .filter(|item| item["reason"] == reason)
+                    .map(|item| render::cell(&item["analyzer"]))
+                    .collect();
+                if !names.is_empty() {
+                    out.push_str(&format!("{heading}，跳过：{}\n", names.join("、")));
+                }
+            }
+            Some(out)
+        }
         Command::Analyze(AnalyzeArgs {
             command: AnalyzeCommand::Try(_),
         }) => Some(render_try(value)),
