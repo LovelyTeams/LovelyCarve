@@ -22,7 +22,7 @@ filevault = { workspace = true, features = ["testutil"] }
 # --workspace coverage gate is met in CI. Mirrors filevault-core's metadata XTS.
 base64 = "0.22"
 aes = "0.8"
-xts-mode = "0.5"
+xts-mode = { version = "0.5", path = "../../xts-mode" }
 
 [lints]
 workspace = true

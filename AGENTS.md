@@ -64,6 +64,7 @@ Use the repository-root `Justfile` as the task entry point. Do not replace an ex
 - `just build-components [--release] [--features ocr|ocr-cuda]`: build the native components into `src-tauri/target/<profile>/`; `dev`, `build`, `run-cli`, `test-cli`, `build-cli` and `build-release` (and their `*-full` variants) run it first. `just test-components` / `just clippy-components` test / lint the component workspace without OCR.
 - `just test-ewf`: test the vendored pure Rust EWF reader and sample corpus.
 - `just test-bitlocker` / `just clippy-bitlocker`: test / lint the vendored pure Rust BitLocker decryptor; set `BDE_ORACLE_IMAGE` to run the full external dfvfs oracle.
+- `just test-xts-mode` / `just clippy-xts-mode` and `just test-elephant-diffuser` / `just clippy-elephant-diffuser`: test / lint the vendored XTS mode (shared by BitLocker, LUKS, FileVault and APFS) and the BitLocker Elephant diffuser against independent vectors and their upstream algorithms.
 - `just test-vhd` / `just test-vhdx`: test the vendored Rust VHD/VHDX readers and committed image fixtures.
 - `just test-vmdk`: test the vendored pure Rust VMDK reader and committed image fixtures.
 - `just test-qcow2` / `just clippy-qcow2` / `just test-vdi`: test / lint the standalone vendored QCOW and VDI readers; `just generate-qcow-fixtures` regenerates the invented QCOW fixtures (needs Python `cryptography`).

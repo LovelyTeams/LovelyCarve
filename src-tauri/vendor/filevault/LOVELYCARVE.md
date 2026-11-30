@@ -16,6 +16,18 @@ are retained for low-level compatibility and are not the production entry point.
 The plaintext reader now errors on truncated ciphertext; keys have redacted Debug
 and zeroization. Password KDF attempts are bounded and cancellation is checked.
 
+2026-11-30: `DecryptedVolume` builds its XTS key schedules once at unlock (the
+raw keys are zeroized right after) instead of on every read, and reads whole
+sectors straight into the caller's buffer, one fetch per segment, decrypting
+them there; only a partial first or last sector goes through a one-sector
+scratch. `ReadAt` (implemented for `Cursor` and `File`) adds
+`DecryptedVolume::read_at_shared` / `FileVaultVolume::read_at_shared` through
+`&self`, which the application uses for concurrent reads. `xts-mode` is the
+vendored `../xts-mode`, which runs whole blocks through the AES backend in
+batches. Measured in memory (P-cores, 256 MiB, opt-level 3): 16 MiB reads
+587 → 3477 MiB/s, 4 KiB reads 667 → 3093 MiB/s, eight threads on one volume
+(the old one behind a lock) 729 → 20866 MiB/s; plaintext identical.
+
 The app uses core and forensic::audit_info, with a typed inspection command and
 the existing encrypted-volume unlock workflow. No libfvde source was copied;
 it was used for format/API comparison. All 88 APIs and unsupported layouts are

@@ -12,4 +12,18 @@ Independent Python-produced fixtures run unconditionally; external cryptsetup
 oracle tests remain environment-gated. Details, API mappings and deliberate
 differences from libluksde are in `docs/formats/LUKS.md` at the repository root.
 
+2026-11-30: the payload read path (`volume/payload.rs`) fetches the whole
+sectors of a read in one call straight into the caller's buffer and decrypts
+them there in one `decrypt_area`; only a partial first or last sector goes
+through a one-sector scratch. `ReadAt` (implemented for `Cursor` and `File`)
+adds `DecryptedPayload::read_at_shared` through `&self`, which the application
+uses for concurrent reads; `read_at` keeps its `Read + Seek` contract. CBC
+borrows the expanded key schedule instead of cloning it per sector, ECB hands
+a sector's blocks to the backend together, and `xts-mode` is the vendored
+`../xts-mode`, which batches blocks through the AES backend. Measured in memory
+(aes-xts-plain64, P-cores, 256 MiB, opt-level 3 for both, plaintext identical):
+16 MiB reads 611 → 2783 MiB/s, 4 KiB reads 628 → 2572 MiB/s; eight threads on
+one payload (the old one behind a lock) 649 → 17809 MiB/s. The desktop release
+profile now builds this crate at opt-level 3 (it was size-first before).
+
 Header allocation is limited to 8 KiB–4 MiB and the available source length. The application additionally verifies the LUKS2 primary checksum and rejects unsupported segment/keyslot layouts before derivation. Fixed-size/multi-segment data and backup-header recovery are not supported.

@@ -16,8 +16,10 @@ use crate::error::{LuksError, Result};
 use crate::header::{Luks1Header, LUKS1_PHDR_LEN, MK_DIGEST_LEN, SECTOR};
 use crate::header2::{Luks2Header, Luks2Kdf};
 mod layout;
+mod payload;
 use crate::sector_cipher::{validate_cipher, SectorCipher};
 pub(crate) use layout::{payload1, payload2, read_header2};
+pub use payload::ReadAt;
 use zeroize::Zeroizing;
 
 /// Namespace for opening a LUKS volume. State lives in [`DecryptedPayload`].
@@ -383,16 +385,12 @@ fn recover_master_key2<R: Read + Seek>(
 pub struct DecryptedPayload<R> {
     reader: R,
     master_key: Zeroizing<Vec<u8>>,
-    cipher: SectorCipher,
-    payload_offset: u64,
-    sector_size: usize,
-    iv_tweak: u128,
-    total_size: u64,
+    payload: payload::Payload,
     position: u64,
     info: VolumeInfo,
 }
 
-impl<R: Read + Seek> DecryptedPayload<R> {
+impl<R> DecryptedPayload<R> {
     /// Cipher/version facts of the volume.
     #[must_use]
     pub fn info(&self) -> &VolumeInfo {
@@ -408,48 +406,38 @@ impl<R: Read + Seek> DecryptedPayload<R> {
     /// Size of the encrypted payload in bytes.
     #[must_use]
     pub fn payload_size(&self) -> u64 {
-        self.total_size.saturating_sub(self.payload_offset)
+        self.payload.size
     }
+}
 
+impl<R: Read + Seek> DecryptedPayload<R> {
     /// Read decrypted payload bytes at payload-relative `offset` into `buf`,
     /// filling it completely; reads beyond the payload fail.
     ///
     /// # Errors
     /// Propagates I/O errors and any cipher error.
     pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        if offset
-            .checked_add(buf.len() as u64)
-            .map_or(true, |end| end > self.payload_size())
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "read exceeds decrypted data area",
-            )
-            .into());
-        }
-        let ss = self.sector_size as u64;
-        let step = (self.sector_size / 512).max(1) as u128;
-        let mut done = 0usize;
-        while done < buf.len() {
-            let pos = offset + done as u64;
-            let unit = pos / ss;
-            let within = (pos % ss) as usize;
-            let physical = self.payload_offset + unit * ss;
+        let Self {
+            reader, payload, ..
+        } = self;
+        payload.read(offset, buf, &mut |physical, stored| {
+            reader.seek(SeekFrom::Start(physical))?;
+            reader.read_exact(stored)
+        })
+    }
+}
 
-            let mut ct = vec![0u8; self.sector_size];
-            self.reader.seek(SeekFrom::Start(physical))?;
-            self.reader.read_exact(&mut ct)?;
-            let tweak = self
-                .iv_tweak
-                .checked_add(u128::from(unit) * step)
-                .ok_or_else(|| std::io::Error::other("LUKS IV overflow"))?;
-            self.cipher.decrypt_area(&mut ct, self.sector_size, tweak)?;
-
-            let take = (self.sector_size - within).min(buf.len() - done);
-            buf[done..done + take].copy_from_slice(&ct[within..within + take]);
-            done += take;
-        }
-        Ok(())
+impl<R: ReadAt> DecryptedPayload<R> {
+    /// [`Self::read_at`] through a shared reference: ciphertext comes from
+    /// [`ReadAt`] and is decrypted on the calling thread, so concurrent reads
+    /// of one payload proceed side by side.
+    ///
+    /// # Errors
+    /// Out-of-range reads, the source's I/O errors and any cipher error.
+    pub fn read_at_shared(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.payload.read(offset, buf, &mut |physical, stored| {
+            self.reader.read_exact_at(physical, stored)
+        })
     }
 }
 

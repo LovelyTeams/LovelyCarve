@@ -457,16 +457,13 @@ fn take_key16(container: &[u8], off: usize, what: &'static str) -> Result<[u8; 1
 /// A plaintext view of an unlocked BitLocker volume.
 pub struct DecryptedVolume<R> {
     reader: R,
-    cipher: SectorCipher,
-    metadata: FveMetadata,
-    total_size: u64,
+    layout: read::Layout,
     position: u64,
-    sector_size: usize,
-    eow: crate::eow::EowMap,
 }
 
 #[path = "volume_read.rs"]
 mod read;
+pub use read::ReadAt;
 
 /// Read exactly `buf.len()` bytes, erroring on premature EOF.
 fn read_fill<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<()> {

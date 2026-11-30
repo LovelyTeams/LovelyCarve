@@ -385,6 +385,16 @@ LUKS / VeraCrypt 容器与整盘视图 / FileVault 的明文按磁盘检测分�
 建立按需解密的镜像，`source_format=decrypted`、路径 `decrypted://<uuid>`，
 不生成整卷明文临时文件。`DiskImage.derived` 记录父镜像以支持递归卸载。
 
+明文源（`crypto/plaintext.rs`）不加锁：四种格式都按偏移读取密文（BitLocker、LUKS、FileVault
+的 `read_at_shared` 与 `ReadAt`，VeraCrypt 的 `veracrypt::ReadAt`），在读取线程上解密，并发读取同一
+解密视图互不等待。一次读取中存储上首尾相接、处理方式相同的扇区用一次源读取直接读入调用方缓冲区并
+原地解密（BitLocker 在元数据清零区、卷头重定位、加密尾界和 EOW 位图处切分），只有首尾不完整的扇区
+经过暂存；至少 2 MiB 的读取拆成至多四个 rayon 任务（每个至少 1 MiB，边界按 64 KiB 对齐），父检材收到的
+仍是大块读取（EWF 对至少 1 MiB 的读取并行解码、绕过块缓存）。
+`SectorSource::read_into_traced` 让明文直接写入 `DiskImage::read_into` 的缓冲区。XTS 用 vendored
+`xts-mode`，每批 32 块交给 AES 后端并行处理；CBC 复用解锁时扩展的密钥调度；BitLocker 0x8000 / 0x8001
+的 Elephant diffuser 用 vendored `elephant-diffuser` 按字处理，不再逐字取模。
+
 `commands/evidence/encrypted_volume.rs` 提供 `encrypted_volume_unlock`、`bitlocker_inspect`、`bitlocker_scan_memory` 与 `filevault_inspect`；解锁使用资源调度和
 `encryptedVolumeUnlock` 任务生命周期事件；注册结果前再次确认父镜像仍在当前会话。
 `image_load` 对解密路径只执行已注册会话查找，不写入案件检材清单。
@@ -400,8 +410,7 @@ LUKS 扇区密码套件由 vendored `sector_cipher` 统一分派，密码槽与�
 VeraCrypt 的卷头、PIM、PRF 和密钥文件选项及结果字段在 `core/evidence/crypto/veracrypt_volume.rs`：
 密钥文件在宿主读取并混入密码，读取器错误按 `Failure` 分类。`veracrypt-core` 在全部核心上并行派生头部密钥、
 每 1024 次迭代检查取消，并通过 `unlock_with_progress` 把派生任务数报告给任务中心。系统加密卷头位于磁盘第 62 扇区，
-此时 `EvidenceReader` 覆盖整份检材，明文为所选分区（`source_range`）或整盘视图。VeraCrypt 明文按偏移读取（`veracrypt::ReadAt`），
-不进入其他格式共用的读取锁，大范围读取并行解密。格式能力与边界见 [VeraCrypt](formats/VERACRYPT.md)。
+此时 `EvidenceReader` 覆盖整份检材，明文为所选分区（`source_range`）或整盘视图。格式能力与边界见 [VeraCrypt](formats/VERACRYPT.md)。
 
 ### 卷影副本（VSS）的会话视图
 

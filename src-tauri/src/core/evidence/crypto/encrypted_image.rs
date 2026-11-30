@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail, ensure, Context};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use super::plaintext::{Plaintext, PlaintextSource};
 use crate::core::common::error::Failure;
 use crate::core::evidence::crypto::bitlocker;
 pub use crate::core::evidence::crypto::credential::{EncryptionScheme, UnlockCredential};
@@ -203,7 +204,7 @@ impl Read for EvidenceReader {
     }
 }
 
-/// VeraCrypt reads ciphertext at explicit offsets, from several threads.
+/// The schemes read ciphertext at explicit offsets, from several threads.
 impl veracrypt::ReadAt for EvidenceReader {
     fn size(&self) -> u64 {
         self.length
@@ -221,6 +222,18 @@ impl veracrypt::ReadAt for EvidenceReader {
             ));
         }
         self.fill(&source, offset, buffer)
+    }
+}
+
+impl luks::ReadAt for EvidenceReader {
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        veracrypt::ReadAt::read_exact_at(self, offset, buffer)
+    }
+}
+
+impl filevault::ReadAt for EvidenceReader {
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        veracrypt::ReadAt::read_exact_at(self, offset, buffer)
     }
 }
 
@@ -244,70 +257,6 @@ impl Seek for EvidenceReader {
         self.position = u64::try_from(position)
             .map_err(|_| std::io::Error::other("invalid encrypted evidence seek"))?;
         Ok(self.position)
-    }
-}
-
-/// A plaintext reader that moves a cursor, so reads take turns.
-pub(super) enum PlaintextReader {
-    Bitlocker {
-        volume: Box<crate::core::evidence::crypto::bde_image::BdeVolume>,
-        _ciphertext: Arc<bitlocker::Ciphertext>,
-    },
-    Luks(Box<luks::DecryptedPayload<EvidenceReader>>),
-    Filevault(Box<filevault::FileVaultVolume<EvidenceReader>>),
-}
-
-pub(super) enum Plaintext {
-    Locked(Mutex<PlaintextReader>),
-    /// VeraCrypt reads at explicit offsets and decrypts on the caller's
-    /// thread, so concurrent reads do not wait for each other.
-    Veracrypt(Box<veracrypt::Volume<EvidenceReader>>),
-}
-
-impl Plaintext {
-    fn locked(reader: PlaintextReader) -> Self {
-        Self::Locked(Mutex::new(reader))
-    }
-}
-
-struct PlaintextSource {
-    plaintext: Plaintext,
-    length: u64,
-}
-
-impl SectorSource for PlaintextSource {
-    fn size(&self) -> u64 {
-        self.length
-    }
-
-    fn read(&self, offset: u64, length: usize) -> anyhow::Result<Vec<u8>> {
-        let length = (length as u64).min(self.length.saturating_sub(offset)) as usize;
-        let mut bytes = vec![0; length];
-        let offset = offset.min(self.length);
-        let reader = match &self.plaintext {
-            Plaintext::Veracrypt(volume) => {
-                volume
-                    .read_at(offset, &mut bytes)
-                    .map_err(veracrypt_volume::map_error)?;
-                return Ok(bytes);
-            }
-            Plaintext::Locked(reader) => reader,
-        };
-        let mut reader = reader
-            .lock()
-            .map_err(|_| anyhow!("decrypted reader lock poisoned"))?;
-        match &mut *reader {
-            PlaintextReader::Bitlocker { volume, .. } => {
-                let count = volume.read_at(offset, &mut bytes)?;
-                ensure!(count == length, "short BitLocker plaintext read");
-            }
-            PlaintextReader::Luks(reader) => reader.read_at(offset, &mut bytes)?,
-            PlaintextReader::Filevault(reader) => {
-                let count = reader.read_at(offset, &mut bytes)?;
-                ensure!(count == length, "short FileVault plaintext read");
-            }
-        }
-        Ok(bytes)
     }
 }
 
@@ -420,10 +369,10 @@ pub fn unlock_with_progress(
             )?;
             let length = unlocked.volume.size();
             let mut opened = OpenedVolume::new(
-                Plaintext::locked(PlaintextReader::Bitlocker {
+                Plaintext::Bitlocker {
                     volume: Box::new(unlocked.volume),
                     _ciphertext: unlocked.ciphertext,
-                }),
+                },
                 length,
                 unlocked.cipher,
                 unlocked.sector_size,
@@ -657,7 +606,7 @@ fn open_luks(mut reader: EvidenceReader, options: &UnlockOptions) -> anyhow::Res
     );
     let sector = info.sector_size;
     Ok(OpenedVolume::new(
-        Plaintext::locked(PlaintextReader::Luks(Box::new(volume))),
+        Plaintext::Luks(Box::new(volume)),
         size,
         cipher,
         sector,
@@ -713,7 +662,7 @@ fn open_filevault(
     };
     let length = volume.size();
     let mut opened = OpenedVolume::new(
-        Plaintext::locked(PlaintextReader::Filevault(Box::new(volume))),
+        Plaintext::Filevault(Box::new(volume)),
         length,
         "FileVault 2 AES-XTS-128".to_string(),
         512,

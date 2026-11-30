@@ -67,6 +67,37 @@ fn all_independent_containers_unlock_and_support_random_and_sequential_reads() {
 }
 
 #[test]
+fn shared_reads_match_the_independent_plaintext_from_many_threads() {
+    let expected = plain();
+    for case in corpus()["containers"].as_array().unwrap() {
+        let bytes = decode(&case["image"]);
+        let volume = LuksVolume::unlock_with_master_key(Cursor::new(&bytes), &key(&case["key"]))
+            .unwrap_or_else(|error| panic!("{} / {}: {error}", case["cipher"], case["mode"]));
+        let label = format!("{} / {}", case["cipher"], case["mode"]);
+        for (offset, length) in [(0, 1536), (1, 1535), (511, 2), (512, 1024), (1023, 513)] {
+            let mut actual = vec![0; length];
+            volume.read_at_shared(offset as u64, &mut actual).unwrap();
+            assert_eq!(actual, expected[offset..offset + length], "{label}");
+        }
+        assert!(volume.read_at_shared(1535, &mut [0; 2]).is_err());
+        let volume = &volume;
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let expected = &expected;
+                scope.spawn(move || {
+                    for step in 0..32 {
+                        let offset = (thread * 131 + step * 97) % 1000;
+                        let mut actual = vec![0; 536];
+                        volume.read_at_shared(offset as u64, &mut actual).unwrap();
+                        assert!(actual[..] == expected[offset..offset + 536]);
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[test]
 fn master_key_unlock_survives_disabled_password_slots_and_checks_digest() {
     for case in corpus()["containers"].as_array().unwrap() {
         let mut bytes = decode(&case["image"]);

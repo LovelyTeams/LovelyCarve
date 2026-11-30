@@ -30,8 +30,10 @@ aes = "0.8"
 cbc = "0.1"
 ccm = "0.5"
 sha2 = "0.10"
-xts-mode = "0.5"
-elephant-diffuser = "0.1"
+# The vendored copy runs whole blocks through the AES backend in batches.
+xts-mode = { version = "0.5", path = "../xts-mode" }
+# The vendored copy diffuses whole sectors without modular indices.
+elephant-diffuser = { version = "0.1", path = "../elephant-diffuser" }
 forensic-vfs = { version = "0.7", optional = true }
 
 [dev-dependencies]

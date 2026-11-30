@@ -1,0 +1,28 @@
+[package]
+name = "xts-mode"
+version = "0.5.1"
+authors = ["Aphek <bilkow@tutanota.com>"]
+edition = "2021"
+license = "MIT"
+
+readme = "README.md"
+description = "XTS block mode implementation in rust"
+repository = "https://github.com/pheki/xts-mode"
+documentation = "https://docs.rs/xts-mode"
+keywords = ["encryption", "xts"]
+categories = ["cryptography", "no-std", "block-cipher"]
+rust-version = "1.57"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+cipher = "0.4"
+byteorder = { version = "1", default-features = false }
+
+[dev-dependencies]
+aes = "0.8"
+rand = "0.8"
+
+[workspace]

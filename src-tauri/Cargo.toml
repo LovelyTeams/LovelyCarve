@@ -397,6 +397,15 @@ strip = true
 [profile.release.package.filevault-core]
 opt-level = 3
 
+# BitLocker and LUKS sector decryption. The generic XTS and CBC loops are
+# compiled in the crate that instantiates them, so these need it as well.
+[profile.release.package.bitlocker-core]
+opt-level = 3
+[profile.release.package.luks-core]
+opt-level = 3
+[profile.release.package.elephant-diffuser]
+opt-level = 3
+
 [profile.release.package.xts-mode]
 opt-level = 3
 

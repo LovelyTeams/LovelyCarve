@@ -30,7 +30,8 @@ cbc = "0.1"
 rc4 = { version = "0.1", features = ["zeroize"] }
 serpent = { version = "0.5", features = ["zeroize"] }
 zeroize = "1"
-xts-mode = "0.5"
+# The vendored copy runs whole blocks through the AES backend in batches.
+xts-mode = { version = "0.5", path = "../xts-mode" }
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"

@@ -49,4 +49,4 @@ pub use error::{BdeError, Result};
 pub use guid::format_guid;
 pub use header::{BdeVariant, VolumeHeader};
 pub use metadata::{FveMetadata, MetadataEntry};
-pub use volume::{BitLockerVolume, DecryptedVolume};
+pub use volume::{BitLockerVolume, DecryptedVolume, ReadAt};

@@ -85,7 +85,7 @@ LUKS 由 Apache-2.0 的 vendored `luks-core` 与 RustCrypto 读取；libluksde �
 | `volume_is_locked` | 类型区分解析头部和 `DecryptedPayload`；应用 `unlocked_partitions` |
 | `volume_unlock` | 密码 / 主密钥两个解锁方法；错误不返回明文句柄 |
 | `volume_read_buffer` | `Read::read` / `read_exact`，按 EOF 返回长度 |
-| `volume_read_buffer_at_offset` | `DecryptedPayload::read_at`，非对齐读跨扇区，严格检查边界 |
+| `volume_read_buffer_at_offset` | `DecryptedPayload::read_at` / `read_at_shared`（`ReadAt`），非对齐读跨扇区，严格检查边界 |
 | `volume_seek_offset` | `Seek::seek`；负位置和 u64 溢出报错 |
 | `volume_get_offset` | `Seek::stream_position` |
 | `volume_get_size` | `payload_size()` |
@@ -100,7 +100,7 @@ LUKS 由 Apache-2.0 的 vendored `luks-core` 与 RustCrypto 读取；libluksde �
 
 工具语义：`luksdeinfo` 的头部事实由公共头部模型与 `VolumeInfo` 提供；`luksdemount` 的解密字节读取
 由解密镜像和既有文件系统浏览/导出/Windows Dokany 流程提供。没有专门的 LUKS FUSE 程序、Python C 扩展或 C ABI；
-它们是平台/语言包装，不需要作为桌面运行时依赖。Rust reader 可安全移交线程，应用通过 Mutex 串行化共享 seek 状态。
+它们是平台/语言包装，不需要作为桌面运行时依赖。Rust reader 可安全移交线程；应用经 `read_at_shared` 按偏移读取，并发读取不共享 seek 状态，也不加锁。
 
 ## 桌面与 CLI
 

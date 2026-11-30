@@ -49,7 +49,7 @@ pub mod xts;
 
 pub use context::{EncryptionContext, LogicalVolumeInfo, Protector, ProtectorKind};
 pub use error::FileVaultError;
-pub use volume::DecryptedVolume;
+pub use volume::{DecryptedVolume, ReadAt};
 pub use volume_header::VolumeHeader;
 
 /// Password-independent metadata parsed from a CoreStorage volume.
@@ -131,6 +131,17 @@ impl<R: Read + Seek> FileVaultVolume<R> {
     #[must_use]
     pub fn into_decrypted(self) -> DecryptedVolume<R> {
         self.decrypted
+    }
+}
+
+impl<R: Read + Seek + ReadAt> FileVaultVolume<R> {
+    /// [`Self::read_at`] through a shared reference (see
+    /// [`DecryptedVolume::read_at_shared`]), for concurrent readers.
+    ///
+    /// # Errors
+    /// [`FileVaultError::Io`] if the underlying read fails.
+    pub fn read_at_shared(&self, offset: u64, buf: &mut [u8]) -> Result<usize, FileVaultError> {
+        self.decrypted.read_at_shared(offset, buf)
     }
 }
 

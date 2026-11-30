@@ -976,4 +976,5 @@ fn truncated_ciphertext_and_overflow_are_not_decrypted_as_zeroes() {
         .get_mut()
         .truncate(RELOCATED_OFFSET as usize + 100);
     assert!(volume.read_at(0, &mut [0; 512]).is_err());
+    assert!(volume.read_at_shared(0, &mut [0; 512]).is_err());
 }

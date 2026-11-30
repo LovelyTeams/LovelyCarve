@@ -11,6 +11,16 @@ use aes::cipher::{generic_array::GenericArray, KeyInit};
 use aes::Aes128;
 use xts_mode::{get_tweak_default, Xts128};
 
+/// The AES-XTS-128 cipher over the key halves `key1` (data) and `key2` (tweak),
+/// for a caller that decrypts many units with one key schedule.
+#[must_use]
+pub fn cipher(key1: &[u8; 16], key2: &[u8; 16]) -> Xts128<Aes128> {
+    Xts128::<Aes128>::new(
+        Aes128::new(GenericArray::from_slice(key1)),
+        Aes128::new(GenericArray::from_slice(key2)),
+    )
+}
+
 /// Decrypt `buffer` in place as a run of AES-XTS-128 units of `unit_size` bytes.
 ///
 /// `key1`/`key2` are the XTS key halves. `first_unit_index` is the tweak of the
@@ -24,10 +34,7 @@ pub fn decrypt_units(
     unit_size: usize,
     first_unit_index: u128,
 ) {
-    let cipher_1 = Aes128::new(GenericArray::from_slice(key1));
-    let cipher_2 = Aes128::new(GenericArray::from_slice(key2));
-    let xts = Xts128::<Aes128>::new(cipher_1, cipher_2);
-    xts.decrypt_area(buffer, unit_size, first_unit_index, get_tweak_default);
+    cipher(key1, key2).decrypt_area(buffer, unit_size, first_unit_index, get_tweak_default);
 }
 
 /// Encrypt `buffer` in place (the inverse of [`decrypt_units`]); used only by

@@ -10,9 +10,10 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::encrypted_image::{
-    partition_range, wrong_credential, EncryptionScheme, EvidenceReader, OpenedVolume, Plaintext,
+    partition_range, wrong_credential, EncryptionScheme, EvidenceReader, OpenedVolume,
     PlaintextLayout, UnlockCredential, UnlockOptions,
 };
+use super::plaintext::Plaintext;
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
 

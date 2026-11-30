@@ -2,8 +2,8 @@
 //! Key schedules are constructed once, rather than once per payload sector.
 
 use aes::cipher::{
-    block_padding::NoPadding, BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockSizeUser,
-    InnerIvInit, KeyInit,
+    block_padding::NoPadding, inout::InOutBuf, BlockDecrypt, BlockDecryptMut, BlockEncrypt,
+    BlockSizeUser, InnerIvInit, KeyInit,
 };
 use aes::{Aes128, Aes192, Aes256};
 use blowfish::Blowfish;
@@ -156,22 +156,24 @@ impl BlockCipher {
     }
 }
 
+/// Decrypt one sector in place. The cipher's key schedule is borrowed, and the
+/// blocks go to its backend together, which decrypts several at a time.
 fn decrypt_blocks<C>(cipher: &C, chaining: Chaining, iv: &[u8], data: &mut [u8]) -> Result<()>
 where
-    C: aes::cipher::BlockCipher + BlockDecrypt + BlockSizeUser + Clone,
+    C: aes::cipher::BlockCipher + BlockDecrypt + BlockSizeUser,
 {
     match chaining {
         Chaining::Cbc => {
             let length = data.len();
             let iv = aes::cipher::generic_array::GenericArray::from_slice(iv);
-            cbc::Decryptor::<C>::inner_iv_init(cipher.clone(), iv)
+            cbc::Decryptor::<&C>::inner_iv_init(cipher, iv)
                 .decrypt_padded_mut::<NoPadding>(data)
                 .map_err(|_| unsupported("sector alignment", length.to_string()))?;
         }
         Chaining::Ecb => {
-            for block in data.chunks_exact_mut(C::block_size()) {
-                cipher.decrypt_block(block.into());
-            }
+            // Whole blocks only, as before: a sector is a multiple of the block size.
+            let (blocks, _) = InOutBuf::from(data).into_chunks::<C::BlockSize>();
+            cipher.decrypt_blocks_inout(blocks);
         }
         Chaining::Xts => return Err(unsupported("chaining mode", "XTS block path")),
     }

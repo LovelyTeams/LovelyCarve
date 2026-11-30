@@ -190,7 +190,9 @@ impl BdeVolume {
     pub fn encryption_method(&self) -> BdeEncryptionMethod {
         BdeEncryptionMethod::from_raw(self.volume.metadata().encryption_method)
     }
-    pub fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> anyhow::Result<usize> {
+    /// Plaintext at `offset`, clamped to the volume. Reads through a shared
+    /// reference: concurrent readers fetch and decrypt side by side.
+    pub fn read_at(&self, offset: u64, buffer: &mut [u8]) -> anyhow::Result<usize> {
         // Hold the source only for this call, including format-defined zero regions.
         let _source = self
             .source
@@ -200,17 +202,49 @@ impl BdeVolume {
         if count == 0 {
             return Ok(0);
         }
-        self.volume.read_at(offset, &mut buffer[..count])?;
+        self.volume.read_at_shared(offset, &mut buffer[..count])?;
         Ok(count)
     }
 }
 
 /// The weak reference avoids an image → unlocked volume → image ownership cycle.
+/// The unlock reads metadata through `Read + Seek`; plaintext reads go
+/// through [`::bitlocker::ReadAt`] at explicit offsets.
 struct VolumeReader {
     reader: Weak<dyn VolumeByteReader>,
     offset: u64,
     length: u64,
     position: u64,
+}
+
+impl ::bitlocker::ReadAt for VolumeReader {
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > self.length)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "read past the BitLocker volume",
+            ));
+        }
+        let source = self
+            .reader
+            .upgrade()
+            .ok_or_else(|| io::Error::other("BitLocker source image is closed"))?;
+        let absolute = self
+            .offset
+            .checked_add(offset)
+            .ok_or_else(|| io::Error::other("BitLocker source offset overflow"))?;
+        let read = source.read_at(absolute, buffer).map_err(io::Error::other)?;
+        if read != buffer.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "short BitLocker ciphertext read",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Read for VolumeReader {

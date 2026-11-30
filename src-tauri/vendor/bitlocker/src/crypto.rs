@@ -9,7 +9,7 @@
 
 use aes::cipher::block_padding::NoPadding;
 use aes::cipher::{
-    BlockCipher, BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockSizeUser, KeyInit, KeyIvInit,
+    BlockCipher, BlockDecrypt, BlockDecryptMut, BlockEncrypt, BlockSizeUser, InnerIvInit, KeyInit,
 };
 use aes::{Aes128, Aes256};
 use ccm::aead::generic_array::GenericArray;
@@ -145,24 +145,24 @@ pub fn aes_ccm_wrap(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) -> Vec<u
 /// panic-free and extends one variant per validated method.
 //
 // The variants differ in size because each holds pre-expanded AES key schedules
-// (Cbc128 carries two — `fvek_ecb` and the diffuser tweak). The cipher is built
-// once per unlocked volume and lives for its lifetime, while `decrypt_sector`
-// runs per sector; boxing a variant would add heap indirection to that hot path
+// (Cbc128 carries two — the FVEK and the diffuser tweak). The cipher is built
+// once per unlocked volume and lives for its lifetime, while `decrypt_sectors`
+// runs per read; boxing a variant would add heap indirection to that hot path
 // for no benefit, so the size skew is deliberate.
 #[allow(clippy::large_enum_variant)]
 enum SectorTransform {
     None,
-    /// AES-128-CBC (methods 0x8000/0x8002). `tweak` `Some` ⇒ the Elephant
-    /// Diffuser is applied (0x8000); `None` ⇒ the CBC plaintext is final (0x8002).
+    /// AES-128-CBC (methods 0x8000/0x8002). `fvek` derives each sector's IV
+    /// and decrypts the sector, with its key schedule expanded once.
+    /// `tweak` `Some` ⇒ the Elephant Diffuser is applied (0x8000); `None` ⇒ the
+    /// CBC plaintext is final (0x8002).
     Cbc128 {
-        fvek: [u8; 16],
-        fvek_ecb: Aes128,
+        fvek: Aes128,
         tweak: Option<Aes128>,
     },
-    /// AES-256-CBC, no diffuser (method 0x8003).
+    /// AES-256-CBC (methods 0x8001/0x8003), with or without the diffuser.
     Cbc256 {
-        fvek: [u8; 32],
-        fvek_ecb: Aes256,
+        fvek: Aes256,
         tweak: Option<Aes256>,
     },
     /// XTS-AES-128, tweak = sector number (method 0x8004).
@@ -193,8 +193,7 @@ impl SectorCipher {
     pub fn new(fvek: [u8; 16], tweak: [u8; 16]) -> SectorCipher {
         SectorCipher {
             transform: SectorTransform::Cbc128 {
-                fvek,
-                fvek_ecb: Aes128::new(GenericArray::from_slice(&fvek)),
+                fvek: Aes128::new(GenericArray::from_slice(&fvek)),
                 tweak: Some(Aes128::new(GenericArray::from_slice(&tweak))),
             },
         }
@@ -206,8 +205,7 @@ impl SectorCipher {
     pub fn new_cbc(fvek: [u8; 16]) -> SectorCipher {
         SectorCipher {
             transform: SectorTransform::Cbc128 {
-                fvek,
-                fvek_ecb: Aes128::new(GenericArray::from_slice(&fvek)),
+                fvek: Aes128::new(GenericArray::from_slice(&fvek)),
                 tweak: None,
             },
         }
@@ -219,8 +217,7 @@ impl SectorCipher {
     pub fn new_cbc256(fvek: [u8; 32]) -> SectorCipher {
         SectorCipher {
             transform: SectorTransform::Cbc256 {
-                fvek,
-                fvek_ecb: Aes256::new(GenericArray::from_slice(&fvek)),
+                fvek: Aes256::new(GenericArray::from_slice(&fvek)),
                 tweak: None,
             },
         }
@@ -231,8 +228,7 @@ impl SectorCipher {
     pub fn new_cbc256_diffuser(fvek: [u8; 32], tweak: [u8; 32]) -> Self {
         Self {
             transform: SectorTransform::Cbc256 {
-                fvek,
-                fvek_ecb: Aes256::new(GenericArray::from_slice(&fvek)),
+                fvek: Aes256::new(GenericArray::from_slice(&fvek)),
                 tweak: Some(Aes256::new(GenericArray::from_slice(&tweak))),
             },
         }
@@ -300,13 +296,13 @@ impl SectorCipher {
 
     /// AES-CBC-decrypt `buf` in place with the FVEK and IV (no padding: the
     /// sector is a 16-byte multiple). Returns the plaintext length. Generic over
-    /// the AES key size so 128- and 256-bit CBC share one panic-free body.
-    fn cbc_decrypt_inplace<C>(fvek: &[u8], iv: &[u8; 16], buf: &mut [u8]) -> usize
+    /// the AES key size so 128- and 256-bit CBC share one panic-free body. The
+    /// FVEK's expanded key schedule is borrowed, not rebuilt for every sector.
+    fn cbc_decrypt_inplace<C>(fvek: &C, iv: &[u8; 16], buf: &mut [u8]) -> usize
     where
-        C: BlockCipher + BlockDecrypt + KeyInit,
+        C: BlockCipher + BlockDecrypt,
     {
-        let dec =
-            cbc::Decryptor::<C>::new(GenericArray::from_slice(fvek), GenericArray::from_slice(iv));
+        let dec = cbc::Decryptor::<&C>::inner_iv_init(fvek, GenericArray::from_slice(iv));
         let len = buf.len() - (buf.len() % 16);
         // Explicit `match` so the unreachable Err arm is a named, panic-free
         // defence carrying the coverage-gate marker.
@@ -318,24 +314,53 @@ impl SectorCipher {
         }
     }
 
-    /// XTS-decrypt one sector in place. BitLocker keys the XTS data unit off the
-    /// sector number (`byte_offset / buf.len() as u64`). Generic over the AES key size so
-    /// XTS-128 and XTS-256 share one body. The 16-byte guard keeps the panic-free
-    /// contract if a caller ever passes a sub-block slice (the read path never
-    /// does); XTS needs at least one full block.
-    fn xts_decrypt_sector<C>(xts: &XtsCipher<C>, buf: &mut [u8], byte_offset: u64)
-    where
-        C: BlockEncrypt + BlockDecrypt + BlockCipher,
+    /// CBC-decrypt consecutive sectors in place. Each sector's IV is
+    /// `ECB(FVEK, LE128(offset))`; with a TWEAK key (methods 0x8000 / 0x8001)
+    /// the Elephant Diffuser follows the CBC stage.
+    fn cbc_decrypt_sectors<C>(
+        fvek: &C,
+        tweak: Option<&C>,
+        data: &mut [u8],
+        byte_offset: u64,
+        sector_size: usize,
+    ) where
+        C: BlockCipher + BlockDecrypt + BlockEncrypt + BlockSizeUser<BlockSize = U16>,
     {
-        if buf.len() >= 16 {
-            xts.decrypt_sector(
-                buf,
-                get_tweak_default(u128::from(byte_offset / buf.len() as u64)),
-            );
+        let mut offset = byte_offset;
+        for sector in data.chunks_mut(sector_size) {
+            let cbc_iv = Self::ecb(fvek, &Self::le128(offset));
+            let plain_len = Self::cbc_decrypt_inplace(fvek, &cbc_iv, sector);
+            if let Some(tweak) = tweak {
+                elephant_diffuser::decrypt(
+                    &mut sector[..plain_len],
+                    &Self::sector_key(tweak, offset),
+                );
+            }
+            offset = offset.wrapping_add(sector_size as u64);
         }
     }
 
-    /// XTS-encrypt one sector in place — inverse of [`Self::xts_decrypt_sector`],
+    /// XTS-decrypt whole sectors in place. BitLocker keys each XTS data unit off
+    /// its sector number (`byte_offset / sector_size`), so consecutive sectors
+    /// take consecutive tweaks. Generic over the AES key size so XTS-128 and
+    /// XTS-256 share one body. The guard keeps the panic-free contract if a
+    /// caller ever passes a sub-block unit or a partial sector (the read path
+    /// never does); XTS needs at least one full block per unit.
+    fn xts_decrypt_sectors<C>(
+        xts: &XtsCipher<C>,
+        data: &mut [u8],
+        byte_offset: u64,
+        sector_size: usize,
+    ) where
+        C: BlockEncrypt + BlockDecrypt + BlockCipher,
+    {
+        if sector_size >= 16 && data.len() % sector_size == 0 {
+            let first = u128::from(byte_offset / sector_size as u64);
+            xts.decrypt_area(data, sector_size, first, get_tweak_default);
+        }
+    }
+
+    /// XTS-encrypt one sector in place — inverse of [`Self::xts_decrypt_sectors`],
     /// used only by the round-trip self-consistency tests.
     #[cfg(test)]
     fn xts_encrypt_sector<C>(xts: &XtsCipher<C>, buf: &mut [u8], byte_offset: u64)
@@ -348,44 +373,36 @@ impl SectorCipher {
         );
     }
 
-    /// Decrypt one sector of `cipher` at volume byte offset `byte_offset`.
-    /// The sector length must be a non-zero multiple of 16.
+    /// Decrypt `data` in place: consecutive sectors of `sector_size` bytes, the
+    /// first stored at volume byte offset `byte_offset`, which (like every
+    /// following sector's offset) keys its IV or tweak. `sector_size` is a
+    /// non-zero multiple of 16 that divides `data.len()`.
+    pub fn decrypt_sectors(&self, data: &mut [u8], byte_offset: u64, sector_size: usize) {
+        match &self.transform {
+            SectorTransform::None => {}
+            SectorTransform::Cbc128 { fvek, tweak } => {
+                Self::cbc_decrypt_sectors(fvek, tweak.as_ref(), data, byte_offset, sector_size);
+            }
+            SectorTransform::Cbc256 { fvek, tweak } => {
+                Self::cbc_decrypt_sectors(fvek, tweak.as_ref(), data, byte_offset, sector_size);
+            }
+            SectorTransform::Xts128 { xts } => {
+                Self::xts_decrypt_sectors(xts, data, byte_offset, sector_size);
+            }
+            SectorTransform::Xts256 { xts } => {
+                Self::xts_decrypt_sectors(xts, data, byte_offset, sector_size);
+            }
+        }
+    }
+
+    /// Decrypt one sector of `cipher` at volume byte offset `byte_offset` into a
+    /// new buffer; [`Self::decrypt_sectors`] for a single sector.
+    #[cfg(test)]
     #[must_use]
     pub fn decrypt_sector(&self, cipher: &[u8], byte_offset: u64) -> Vec<u8> {
         let mut buf = cipher.to_vec();
-        let iv = Self::le128(byte_offset);
-        match &self.transform {
-            SectorTransform::None => {}
-            SectorTransform::Cbc128 {
-                fvek,
-                fvek_ecb,
-                tweak,
-            } => {
-                let cbc_iv = Self::ecb(fvek_ecb, &iv);
-                let plain_len = Self::cbc_decrypt_inplace::<Aes128>(fvek, &cbc_iv, &mut buf);
-                // Method 0x8000 only: apply the Elephant Diffuser after CBC.
-                if let Some(tweak) = tweak {
-                    let sector_key = Self::sector_key(tweak, byte_offset);
-                    elephant_diffuser::decrypt(&mut buf[..plain_len], &sector_key);
-                }
-            }
-            SectorTransform::Cbc256 {
-                fvek,
-                fvek_ecb,
-                tweak,
-            } => {
-                let cbc_iv = Self::ecb(fvek_ecb, &iv);
-                let plain_len = Self::cbc_decrypt_inplace::<Aes256>(fvek, &cbc_iv, &mut buf);
-                if let Some(tweak) = tweak {
-                    elephant_diffuser::decrypt(
-                        &mut buf[..plain_len],
-                        &Self::sector_key(tweak, byte_offset),
-                    );
-                }
-            }
-            SectorTransform::Xts128 { xts } => Self::xts_decrypt_sector(xts, &mut buf, byte_offset),
-            SectorTransform::Xts256 { xts } => Self::xts_decrypt_sector(xts, &mut buf, byte_offset),
-        }
+        let sector_size = buf.len();
+        self.decrypt_sectors(&mut buf, byte_offset, sector_size);
         buf
     }
 
@@ -400,41 +417,27 @@ impl SectorCipher {
         let len = buf.len() - (buf.len() % 16);
         match &self.transform {
             SectorTransform::None => {}
-            SectorTransform::Cbc128 {
-                fvek,
-                fvek_ecb,
-                tweak,
-            } => {
+            SectorTransform::Cbc128 { fvek, tweak } => {
                 if let Some(tweak) = tweak {
                     let sector_key = Self::sector_key(tweak, byte_offset);
                     elephant_diffuser::encrypt(&mut buf, &sector_key);
                 }
-                let cbc_iv = Self::ecb(fvek_ecb, &iv);
-                cbc::Encryptor::<Aes128>::new(
-                    GenericArray::from_slice(fvek),
-                    GenericArray::from_slice(&cbc_iv),
-                )
-                .encrypt_padded_mut::<NoPadding>(&mut buf[..len], len)
-                .unwrap();
+                let cbc_iv = Self::ecb(fvek, &iv);
+                cbc::Encryptor::<&Aes128>::inner_iv_init(fvek, GenericArray::from_slice(&cbc_iv))
+                    .encrypt_padded_mut::<NoPadding>(&mut buf[..len], len)
+                    .unwrap();
             }
-            SectorTransform::Cbc256 {
-                fvek,
-                fvek_ecb,
-                tweak,
-            } => {
+            SectorTransform::Cbc256 { fvek, tweak } => {
                 if let Some(tweak) = tweak {
                     elephant_diffuser::encrypt(
                         &mut buf[..len],
                         &Self::sector_key(tweak, byte_offset),
                     );
                 }
-                let cbc_iv = Self::ecb(fvek_ecb, &iv);
-                cbc::Encryptor::<Aes256>::new(
-                    GenericArray::from_slice(fvek),
-                    GenericArray::from_slice(&cbc_iv),
-                )
-                .encrypt_padded_mut::<NoPadding>(&mut buf[..len], len)
-                .unwrap();
+                let cbc_iv = Self::ecb(fvek, &iv);
+                cbc::Encryptor::<&Aes256>::inner_iv_init(fvek, GenericArray::from_slice(&cbc_iv))
+                    .encrypt_padded_mut::<NoPadding>(&mut buf[..len], len)
+                    .unwrap();
             }
             SectorTransform::Xts128 { xts } => Self::xts_encrypt_sector(xts, &mut buf, byte_offset),
             SectorTransform::Xts256 { xts } => Self::xts_encrypt_sector(xts, &mut buf, byte_offset),

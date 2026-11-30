@@ -33,7 +33,8 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
 sha2 = "0.10"
 aes = { version = "0.8", features = ["zeroize"] }
-xts-mode = "0.5"
+# The vendored copy runs whole blocks through the AES backend in batches.
+xts-mode = { version = "0.5", path = "../../xts-mode" }
 aes-kw = { version = "0.2", features = ["alloc"] }
 base64 = "0.22"
 quick-xml = "0.42"

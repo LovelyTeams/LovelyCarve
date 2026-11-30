@@ -138,6 +138,8 @@ fmt:
     cd src-tauri/vendor/ntfs && cargo fmt
     cd src-tauri/vendor/vmdk && cargo fmt
     cd src-tauri/vendor/bitlocker && cargo fmt
+    cd src-tauri/vendor/xts-mode && cargo fmt
+    cd src-tauri/vendor/elephant-diffuser && cargo fmt
     cd src-tauri/vendor/vhd && cargo fmt
     cd src-tauri/vendor/vhdx && cargo fmt
     cd src-tauri/vendor/luks && cargo fmt
@@ -903,6 +905,30 @@ test-bitlocker *args:
 [working-directory("src-tauri/vendor/bitlocker")]
 clippy-bitlocker *args:
     cargo clippy --all-targets {{ args }}
+
+# Test the XTS mode shared by the BitLocker, LUKS, FileVault and APFS readers against independent OpenSSL vectors.
+[group("readers")]
+[working-directory("src-tauri/vendor/xts-mode")]
+test-xts-mode *args:
+    cargo test {{ args }}
+
+# Lint the shared XTS mode and its tests.
+[group("readers")]
+[working-directory("src-tauri/vendor/xts-mode")]
+clippy-xts-mode:
+    cargo clippy --all-targets -- -D warnings
+
+# Test the BitLocker Elephant diffuser: the word path against the upstream modular form.
+[group("readers")]
+[working-directory("src-tauri/vendor/elephant-diffuser")]
+test-elephant-diffuser *args:
+    cargo test {{ args }}
+
+# Lint the BitLocker Elephant diffuser and its tests.
+[group("readers")]
+[working-directory("src-tauri/vendor/elephant-diffuser")]
+clippy-elephant-diffuser:
+    cargo clippy --all-targets -- -D warnings
 
 # Test the Volume Shadow Copy reader; set VSC_ORACLE_IMAGE to dfVFS vss.raw for the pyvshadow oracle.
 [group("readers")]

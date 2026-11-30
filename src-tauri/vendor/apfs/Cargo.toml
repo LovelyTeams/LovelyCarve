@@ -18,7 +18,8 @@ sha2 = "0.10"
 thiserror = "2"
 unicode-casefold = "=0.2.0"
 unicode-normalization = "=0.1.25"
-xts-mode = "0.5"
+# The vendored copy runs whole blocks through the AES backend in batches.
+xts-mode = { version = "0.5", path = "../xts-mode" }
 zeroize = "1"
 
 [dev-dependencies]

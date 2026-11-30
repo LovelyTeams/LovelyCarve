@@ -26,7 +26,7 @@ fn bitlocker_recovery_password_matches_independent_python_ciphertext() {
     let length = bytes.len() as u64;
     let source: Arc<dyn VolumeByteReader> = Arc::new(MemorySource { bytes, end: None });
     let password = "111111-111111-111111-111111-111111-111111-111111-111111";
-    let mut volume = BdeVolume::open_with_key_io(
+    let volume = BdeVolume::open_with_key_io(
         Arc::downgrade(&source),
         0,
         length,
@@ -60,7 +60,7 @@ fn bitlocker_password_slice_matches_independent_pybde_oracle_and_releases_source
     let length = bytes.len() as u64;
     let bytes = [vec![0xab; 4096], bytes, vec![0xcd; 4096]].concat();
     let source: Arc<dyn VolumeByteReader> = Arc::new(MemorySource { bytes, end: None });
-    let mut volume = BdeVolume::open_with_key_io(
+    let volume = BdeVolume::open_with_key_io(
         Arc::downgrade(&source),
         4096,
         length,
@@ -136,7 +136,7 @@ fn bitlocker_bad_credentials_and_truncated_ciphertext_fail() {
         BdeUnlockKey::RecoveryPassword("invalid")
     )
     .is_err());
-    let mut volume = BdeVolume::open_with_key_io(
+    let volume = BdeVolume::open_with_key_io(
         Arc::downgrade(&source),
         0,
         length,

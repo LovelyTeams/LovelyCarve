@@ -255,6 +255,20 @@ pub trait SectorSource {
     fn read_traced(&self, offset: u64, len: usize) -> anyhow::Result<(Vec<u8>, Vec<BadRegion>)> {
         Ok((self.read(offset, len)?, Vec::new()))
     }
+
+    /// [`Self::read_traced`] into a caller-owned buffer, returning the bytes
+    /// filled and their synthesized spans. A source that can produce its bytes
+    /// in place overrides it; the default copies out of [`Self::read_traced`].
+    fn read_into_traced(
+        &self,
+        offset: u64,
+        dst: &mut [u8],
+    ) -> anyhow::Result<(usize, Vec<BadRegion>)> {
+        let (bytes, faults) = self.read_traced(offset, dst.len())?;
+        let filled = bytes.len().min(dst.len());
+        dst[..filled].copy_from_slice(&bytes[..filled]);
+        Ok((filled, faults))
+    }
 }
 
 /// Bundle handed to each `PartParser`: the underlying block device, a cached

@@ -25,7 +25,7 @@
 | XML | 跨整块 substring 取第一 wrapped blob | 限界 CoreFoundation plist、ID / IDREF、entities、duplicate / nesting / expansion budget；按 KEK UUID 与 active context 匹配 |
 | metadata 压缩 | 直接 XML | zlib、0019/0024 continuation；精确 compressed/uncompressed 长度与查环 |
 | 凭据 | 第一个 password user | family 内多个 password / recovery user；RFC3394 integrity；16-byte VMK + UUID 派生 tweak 或 32-byte pair；恢复 key 另验证 HFS+ 头及几何 |
-| 随机读取 | 固定连续区；短 ciphertext 仍解密零填充尾部 | 逐 logical sector 的 tweak、跨 segment / 未对齐窗口；ciphertext short read 必须错误 |
+| 随机读取 | 固定连续区；短 ciphertext 仍解密零填充尾部 | 逐 logical sector 的 tweak、跨 segment / 未对齐窗口；ciphertext short read 必须错误。XTS 密钥调度解锁时建一次；应用经 `read_at_shared`（`ReadAt`）按偏移读取，整扇区直接读入调用方缓冲区解密，并发读取不加锁 |
 | 凭据生命周期 | keys Debug 显示数组 | redacted Debug、Zeroize/Drop、AES key schedule 清理；密码/主密钥不进入 IPC 结果或长期 state |
 | 加密状态 | 只展示 ConversionStatus | 只对 Complete 解密；Converting / Pending / 未知状态明确失败 |
 | 取消与预算 | 无宿主 task | TaskManager；读者检查 source token，PBKDF2 每次最多 2,000,000，整次候选尝试最多 16,000,000；每次派生之间检查取消 |

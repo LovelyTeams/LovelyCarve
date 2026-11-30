@@ -53,7 +53,7 @@ VMK 解锁在结果的 `recovery_password` 中报告派生出的恢复密码；�
 | libbde 能力/API | 本项目对应实现/差异 |
 | --- | --- |
 | signature check、open、offset/file I/O handle | 检材解码器 + 有界 `VolumeReader` + `VolumeHeader`；RAW/EWF/VMDK 等共用读取器 |
-| read、seek、read_buffer_at_offset、get_offset | `DecryptedVolume` 的 `Read + Seek` / `read_at`；共用解锁的明文源用 Mutex 串行保护，弱引用避免延长检材生命周期，检材关闭后读取失败 |
+| read、seek、read_buffer_at_offset、get_offset | `DecryptedVolume` 的 `Read + Seek` / `read_at`，以及经 `ReadAt` 按偏移读取的 `read_at_shared`；共用解锁的明文源走后者，读取之间不加锁，弱引用避免延长检材生命周期，检材关闭后读取失败 |
 | metadata 三份副本 | 完整结构校验后选择有效副本；坏偏移、截断/畸形块与读取失败可继续备份；Vista 从块头补充备份偏移，最多六个去重候选 |
 | metadata 清零 | v1 每份 16 KiB、v2 每份 64 KiB，覆盖整个元数据区而不只是 entry 内容长度 |
 | relocated volume header | 逻辑启动区读取重定位字节并按物理偏移生成 IV；原重定位存储区在解密视图清零 |

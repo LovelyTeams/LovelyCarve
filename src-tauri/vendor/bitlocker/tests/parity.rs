@@ -1,5 +1,5 @@
 //! Committed independent crypto vectors + format and failure regressions.
-use bitlocker::{BdeError, BitLockerVolume};
+use bitlocker::{BdeError, BitLockerVolume, DecryptedVolume};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 fn projection(method: u16, size: usize) -> Vec<u8> {
@@ -89,6 +89,84 @@ fn all_six_methods_512_and_4096_match_independent_crypto() {
             assert_eq!(sequential, plain);
         }
     }
+}
+
+/// One read of the whole volume against sector-by-sector reads, unaligned
+/// windows and eight threads sharing the volume, so runs that span the
+/// relocated header, metadata blocks and plaintext tail split exactly where
+/// single-sector reads change treatment.
+fn check_read_shapes<R>(volume: &mut DecryptedVolume<R>, sector: usize)
+where
+    R: Read + Seek + bitlocker::ReadAt + Sync,
+{
+    let total = volume.volume_size() as usize;
+    let mut whole = vec![0; total];
+    volume.read_at(0, &mut whole).unwrap();
+    let mut sectors = vec![0; total];
+    for (index, chunk) in sectors.chunks_mut(sector).enumerate() {
+        volume.read_at((index * sector) as u64, chunk).unwrap();
+    }
+    assert!(whole == sectors, "one read differs from sector reads");
+    for (start, len) in [
+        (13, 1),
+        (13, 5000),
+        (sector - 1, 2),
+        (0x11ff0, 0x2100),
+        (0x1f000, 0x22000),
+        (total - 7, 7),
+    ] {
+        let mut window = vec![0; len];
+        volume.read_at_shared(start as u64, &mut window).unwrap();
+        assert!(
+            window == whole[start..start + len],
+            "window {start:#x}+{len:#x}"
+        );
+        volume.read_at(start as u64, &mut window).unwrap();
+        assert!(
+            window == whole[start..start + len],
+            "window {start:#x}+{len:#x}"
+        );
+    }
+    let volume = &*volume;
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let whole = &whole;
+            scope.spawn(move || {
+                let mut buf = vec![0; 3 * sector + 17];
+                for step in 0..64 {
+                    let start = (thread * 7919 + step * 4099) % (total - buf.len());
+                    volume.read_at_shared(start as u64, &mut buf).unwrap();
+                    assert!(buf[..] == whole[start..start + buf.len()]);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn whole_volume_reads_match_sector_reads_windows_and_threads() {
+    for method in 0x8000..=0x8005 {
+        for size in [512, 4096] {
+            let image = projection(method, size);
+            let mut volume = BitLockerVolume::unlock_clear_key(Cursor::new(&image)).unwrap();
+            check_read_shapes(&mut volume, size);
+            let mut first = vec![0; size];
+            volume.read_at_shared(0, &mut first).unwrap();
+            assert_eq!(first, plaintext(size), "{method:04x}/{size}");
+        }
+    }
+    let mut volume = BitLockerVolume::unlock_clear_key(Cursor::new(used_space_image())).unwrap();
+    check_read_shapes(&mut volume, 512);
+}
+
+#[test]
+fn shared_reads_refuse_ranges_past_the_end() {
+    let image = projection(0x8004, 512);
+    let volume = BitLockerVolume::unlock_clear_key(Cursor::new(image)).unwrap();
+    let total = volume.volume_size();
+    assert!(volume.read_at_shared(total - 1, &mut [0; 2]).is_err());
+    assert!(volume.read_at_shared(u64::MAX, &mut [0; 2]).is_err());
+    assert!(volume.read_at_shared(total, &mut []).is_ok());
 }
 
 #[test]

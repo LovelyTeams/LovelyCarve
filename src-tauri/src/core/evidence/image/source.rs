@@ -528,10 +528,14 @@ impl ImageSource {
                     .with_context(|| format!("failed to read QCOW2 at offset {start}"))?;
                 Ok((filled, Vec::new()))
             }
-            Self::Assembled { .. }
-            | Self::Ldplayer { .. }
-            | Self::Block { .. }
-            | Self::Folder { .. } => {
+            Self::Assembled { source, .. } => {
+                // Composite devices report member faults at their own offsets;
+                // keep the spans inside the bytes read.
+                let (filled, faults) = source.read_into_traced(start, dst)?;
+                let faults = collect_read_fault_intersections(&faults, start, filled as u64);
+                Ok((filled, faults))
+            }
+            Self::Ldplayer { .. } | Self::Block { .. } | Self::Folder { .. } => {
                 let (buf, faults) = self.read_range_traced(start, available)?;
                 let filled = buf.len().min(dst.len());
                 dst[..filled].copy_from_slice(&buf[..filled]);

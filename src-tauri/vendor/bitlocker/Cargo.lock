@@ -140,8 +140,6 @@ dependencies = [
 [[package]]
 name = "elephant-diffuser"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e63339b1bcbf7a2c8dbd9faeaafc306dfe92c349eec31787a037f172c631088b"
 
 [[package]]
 name = "forensic-vfs"
@@ -308,8 +306,6 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 [[package]]
 name = "xts-mode"
 version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09cbddb7545ca0b9ffa7bdc653e8743303e1712687a6918ced25f2cdbed42520"
 dependencies = [
  "byteorder",
  "cipher",

@@ -1,5 +1,6 @@
 //! Header loading and validated plaintext payload construction.
 
+use super::payload::Payload;
 use super::{split_encryption, DecryptedPayload, VolumeInfo};
 use crate::header::{Luks1Header, LUKS1_PHDR_LEN, SECTOR};
 use crate::header2::{Luks2Header, LUKS2_BIN_HDR_LEN};
@@ -46,13 +47,15 @@ pub(crate) fn payload2<R: Read + Seek>(
     let (cipher_name, cipher_mode) = split_encryption(&segment.encryption);
     let key_bytes = master_key.len() as u32;
     Ok(DecryptedPayload {
-        cipher: SectorCipher::new(&cipher_name, &cipher_mode, &master_key)?,
+        payload: Payload {
+            cipher: SectorCipher::new(&cipher_name, &cipher_mode, &master_key)?,
+            offset: segment.offset,
+            size: total_size - segment.offset,
+            sector_size: segment.sector_size,
+            iv_tweak: segment.iv_tweak,
+        },
         reader,
         master_key: Zeroizing::new(master_key),
-        payload_offset: segment.offset,
-        sector_size: segment.sector_size,
-        iv_tweak: segment.iv_tweak,
-        total_size,
         position: 0,
         info: VolumeInfo {
             uuid,
@@ -77,13 +80,15 @@ pub(crate) fn payload1<R: Read + Seek>(
         return Err(std::io::Error::other("invalid LUKS1 payload geometry").into());
     }
     Ok(DecryptedPayload {
-        cipher: SectorCipher::new(&header.cipher_name, &header.cipher_mode, &master_key)?,
+        payload: Payload {
+            cipher: SectorCipher::new(&header.cipher_name, &header.cipher_mode, &master_key)?,
+            offset,
+            size: total_size - offset,
+            sector_size: SECTOR as usize,
+            iv_tweak: 0,
+        },
         reader,
         master_key: Zeroizing::new(master_key),
-        payload_offset: offset,
-        sector_size: SECTOR as usize,
-        iv_tweak: 0,
-        total_size,
         position: 0,
         info: VolumeInfo {
             uuid: header.uuid.clone(),

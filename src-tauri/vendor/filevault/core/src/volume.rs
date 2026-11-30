@@ -1,7 +1,63 @@
 //! Decrypted logical volumes use complete validated segment maps and logical-sector tweaks.
 use crate::{unlock::VolumeKeys, xts, FileVaultError};
+use aes::Aes128;
 use std::io::{self, Read, Seek, SeekFrom};
+use xts_mode::{get_tweak_default, Xts128};
 const SECTOR_SIZE: usize = 512;
+
+/// Ciphertext read at explicit physical offsets through a shared reference, so
+/// several threads can read one unlocked volume at once
+/// ([`DecryptedVolume::read_at_shared`]). A read fills the whole buffer or
+/// fails; a short read is never padded.
+pub trait ReadAt {
+    /// Fill `buf` with the stored bytes at physical `offset`.
+    ///
+    /// # Errors
+    /// I/O failures, including a range past the end of the source.
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+}
+
+fn past_end() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "FileVault read past the end of the source",
+    )
+}
+
+impl<T: AsRef<[u8]>> ReadAt for io::Cursor<T> {
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let bytes = self.get_ref().as_ref();
+        let stored = usize::try_from(offset)
+            .ok()
+            .and_then(|start| Some(start..start.checked_add(buf.len())?))
+            .and_then(|range| bytes.get(range))
+            .ok_or_else(past_end)?;
+        buf.copy_from_slice(stored);
+        Ok(())
+    }
+}
+
+impl ReadAt for std::fs::File {
+    #[cfg(unix)]
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        std::os::unix::fs::FileExt::read_exact_at(self, buf, offset)
+    }
+
+    #[cfg(windows)]
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.seek_read(&mut buf[filled..], offset + filled as u64) {
+                Ok(0) => return Err(past_end()),
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A contiguous mapping from logical volume bytes to physical evidence bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,26 +67,133 @@ pub struct Segment {
     pub length: u64,
 }
 
-#[derive(Debug)]
-pub struct DecryptedVolume<R: Read + Seek> {
-    reader: R,
-    keys: VolumeKeys,
+/// The validated segment map and the XTS cipher of one logical volume. Reads
+/// borrow it immutably; the caller supplies the stored bytes.
+struct Layout {
+    /// Built once from the volume keys; the key schedules zeroize on drop.
+    cipher: Xts128<Aes128>,
     segments: Vec<Segment>,
     size: u64,
+}
+
+impl Layout {
+    /// Fill `output` with logical bytes from `offset`, clamped to the volume,
+    /// fetching ciphertext with `fetch(physical, buf)`. A partial first or last
+    /// sector is decrypted whole into scratch; the sectors between are fetched
+    /// straight into `output`, one call per segment, and decrypted there.
+    fn read(
+        &self,
+        offset: u64,
+        output: &mut [u8],
+        fetch: &mut dyn FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> Result<usize, FileVaultError> {
+        let wanted = (output.len() as u64).min(self.size.saturating_sub(offset)) as usize;
+        if wanted == 0 {
+            return Ok(0);
+        }
+        let output = &mut output[..wanted];
+        let mut scratch = [0u8; SECTOR_SIZE];
+        let within = (offset % SECTOR_SIZE as u64) as usize;
+        let head = if within != 0 || wanted < SECTOR_SIZE {
+            (SECTOR_SIZE - within).min(wanted)
+        } else {
+            0
+        };
+        let (first, rest) = output.split_at_mut(head);
+        if !first.is_empty() {
+            self.read_sectors(offset - within as u64, &mut scratch, fetch)?;
+            first.copy_from_slice(&scratch[within..within + head]);
+        }
+        let position = offset + head as u64;
+        let whole = rest.len() / SECTOR_SIZE * SECTOR_SIZE;
+        let (middle, tail) = rest.split_at_mut(whole);
+        self.read_sectors(position, middle, fetch)?;
+        if !tail.is_empty() {
+            self.read_sectors(position + whole as u64, &mut scratch, fetch)?;
+            tail.copy_from_slice(&scratch[..tail.len()]);
+        }
+        Ok(wanted)
+    }
+
+    /// Plaintext of the whole sectors from aligned logical `logical`. Logical
+    /// sector `n` is decrypted under tweak `n`.
+    fn read_sectors(
+        &self,
+        logical: u64,
+        buf: &mut [u8],
+        fetch: &mut dyn FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> Result<(), FileVaultError> {
+        let mut done = 0usize;
+        while done < buf.len() {
+            let position = logical + done as u64;
+            let segment = self
+                .segments
+                .iter()
+                .find(|segment| {
+                    position >= segment.logical_offset
+                        && position - segment.logical_offset < segment.length
+                })
+                .ok_or_else(|| crate::storage_metadata::invalid("unmapped logical sector"))?;
+            let inside = position - segment.logical_offset;
+            let count = (buf.len() - done)
+                .min(usize::try_from(segment.length - inside).unwrap_or(usize::MAX));
+            let physical = segment
+                .physical_offset
+                .checked_add(inside)
+                .ok_or_else(|| crate::storage_metadata::invalid("physical offset overflow"))?;
+            let run = &mut buf[done..done + count];
+            fetch(physical, run)?;
+            self.cipher.decrypt_area(
+                run,
+                SECTOR_SIZE,
+                u128::from(position / SECTOR_SIZE as u64),
+                get_tweak_default,
+            );
+            done += count;
+        }
+        Ok(())
+    }
+}
+
+/// The XTS cipher of `keys`. The raw key bytes are zeroized as soon as the key
+/// schedules exist; the schedules zeroize when the volume drops.
+fn key_schedules(keys: VolumeKeys) -> Xts128<Aes128> {
+    let cipher = xts::cipher(&keys.vmk, &keys.tweak_key);
+    drop(keys);
+    cipher
+}
+
+pub struct DecryptedVolume<R: Read + Seek> {
+    reader: R,
+    layout: Layout,
     position: u64,
 }
+
+impl<R: Read + Seek> std::fmt::Debug for DecryptedVolume<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DecryptedVolume")
+            .field("segments", &self.layout.segments)
+            .field("size", &self.layout.size)
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<R: Read + Seek> DecryptedVolume<R> {
     #[cfg(test)]
     pub(crate) fn new(reader: R, keys: VolumeKeys, physical_base: u64, size: u64) -> Self {
         Self {
             reader,
-            keys,
-            segments: vec![Segment {
-                logical_offset: 0,
-                physical_offset: physical_base,
-                length: size,
-            }],
-            size,
+            layout: Layout {
+                cipher: key_schedules(keys),
+                segments: vec![Segment {
+                    logical_offset: 0,
+                    physical_offset: physical_base,
+                    length: size,
+                }],
+                size,
+            },
             position: 0,
         }
     }
@@ -74,54 +237,35 @@ impl<R: Read + Seek> DecryptedVolume<R> {
         }
         Ok(Self {
             reader,
-            keys,
-            segments,
-            size,
+            layout: Layout {
+                cipher: key_schedules(keys),
+                segments,
+                size,
+            },
             position: 0,
         })
     }
     #[must_use]
     pub fn size(&self) -> u64 {
-        self.size
+        self.layout.size
     }
     /// Read logical bytes. Every enclosing ciphertext sector must be completely readable.
     pub fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, FileVaultError> {
-        let wanted = (output.len() as u64).min(self.size.saturating_sub(offset)) as usize;
-        let mut filled = 0usize;
-        while filled < wanted {
-            let logical = offset + filled as u64;
-            let segment = self
-                .segments
-                .iter()
-                .find(|segment| {
-                    logical >= segment.logical_offset
-                        && logical - segment.logical_offset < segment.length
-                })
-                .ok_or_else(|| crate::storage_metadata::invalid("unmapped logical sector"))?;
-            let aligned = logical / 512 * 512;
-            let inner = (logical - aligned) as usize;
-            let count = (wanted - filled).min(
-                (segment.length - (logical - segment.logical_offset)).min(1024 * 1024) as usize,
-            );
-            let sectors = (inner + count).div_ceil(512);
-            let mut ciphertext = vec![0; sectors * 512];
-            let physical = segment
-                .physical_offset
-                .checked_add(aligned - segment.logical_offset)
-                .ok_or_else(|| crate::storage_metadata::invalid("physical offset overflow"))?;
-            self.reader.seek(SeekFrom::Start(physical))?;
-            read_full_or_eof(&mut self.reader, &mut ciphertext)?;
-            xts::decrypt_units(
-                &mut ciphertext,
-                &self.keys.vmk,
-                &self.keys.tweak_key,
-                SECTOR_SIZE,
-                u128::from(aligned / 512),
-            );
-            output[filled..filled + count].copy_from_slice(&ciphertext[inner..inner + count]);
-            filled += count;
-        }
-        Ok(filled)
+        let Self { reader, layout, .. } = self;
+        layout.read(offset, output, &mut |physical, stored| {
+            reader.seek(SeekFrom::Start(physical))?;
+            read_full_or_eof(reader, stored)
+        })
+    }
+}
+impl<R: Read + Seek + ReadAt> DecryptedVolume<R> {
+    /// [`Self::read_at`] through a shared reference: ciphertext comes from
+    /// [`ReadAt`] and is decrypted on the calling thread, so concurrent reads
+    /// of one volume proceed side by side.
+    pub fn read_at_shared(&self, offset: u64, output: &mut [u8]) -> Result<usize, FileVaultError> {
+        self.layout.read(offset, output, &mut |physical, stored| {
+            self.reader.read_exact_at(physical, stored)
+        })
     }
 }
 fn read_full_or_eof<R: Read>(reader: &mut R, bytes: &mut [u8]) -> io::Result<()> {
@@ -141,7 +285,7 @@ impl<R: Read + Seek> Seek for DecryptedVolume<R> {
         self.position = match from {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
-            SeekFrom::End(delta) => self.size.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.layout.size.checked_add_signed(delta),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid logical seek"))?;
         Ok(self.position)
@@ -193,6 +337,86 @@ mod tests {
         // Offset 600 spans sector 1 and sector 2 boundary crossing.
         assert_eq!(vol.read_at(600, &mut buf).unwrap(), 300);
         assert_eq!(&buf[..], &plaintext[600..900]);
+    }
+
+    /// Two segments stored in reverse order: logical sectors 0..4 at physical
+    /// 8192 and 4..8 at physical 1024, each under its logical-sector tweaks.
+    fn two_segment_volume() -> (DecryptedVolume<Cursor<Vec<u8>>>, Vec<u8>) {
+        let k = keys();
+        let plaintext: Vec<u8> = (0..4096u32).map(|i| (i * 7 + 1) as u8).collect();
+        let mut image = vec![0u8; 12288];
+        let mut first = plaintext[..2048].to_vec();
+        crate::xts::encrypt_units(&mut first, &k.vmk, &k.tweak_key, SECTOR_SIZE, 0);
+        let mut second = plaintext[2048..].to_vec();
+        crate::xts::encrypt_units(&mut second, &k.vmk, &k.tweak_key, SECTOR_SIZE, 4);
+        image[8192..10240].copy_from_slice(&first);
+        image[1024..3072].copy_from_slice(&second);
+        let segments = vec![
+            Segment {
+                logical_offset: 2048,
+                physical_offset: 1024,
+                length: 2048,
+            },
+            Segment {
+                logical_offset: 0,
+                physical_offset: 8192,
+                length: 2048,
+            },
+        ];
+        let volume =
+            DecryptedVolume::with_segments(Cursor::new(image), keys(), segments, 4096, 12288)
+                .unwrap();
+        (volume, plaintext)
+    }
+
+    #[test]
+    fn reads_of_every_shape_cross_segments_and_share_the_volume() {
+        let (mut volume, plaintext) = two_segment_volume();
+        let mut whole = vec![0u8; 4096];
+        assert_eq!(volume.read_at(0, &mut whole).unwrap(), 4096);
+        assert_eq!(whole, plaintext);
+        for (offset, length) in [(0, 4096), (1, 4095), (511, 2), (2047, 2), (1500, 1100)] {
+            let mut window = vec![0u8; length];
+            assert_eq!(
+                volume.read_at_shared(offset as u64, &mut window).unwrap(),
+                length
+            );
+            assert_eq!(window, plaintext[offset..offset + length]);
+            assert_eq!(volume.read_at(offset as u64, &mut window).unwrap(), length);
+            assert_eq!(window, plaintext[offset..offset + length]);
+        }
+        let mut past = [0u8; 16];
+        assert_eq!(volume.read_at_shared(4090, &mut past).unwrap(), 6);
+        assert_eq!(past[..6], plaintext[4090..]);
+        let volume = &volume;
+        std::thread::scope(|scope| {
+            for thread in 0..4u64 {
+                let plaintext = &plaintext;
+                scope.spawn(move || {
+                    for step in 0..32u64 {
+                        let offset = ((thread * 131 + step * 389) % 3000) as usize;
+                        let mut window = vec![0u8; 1093];
+                        volume.read_at_shared(offset as u64, &mut window).unwrap();
+                        assert_eq!(window, plaintext[offset..offset + 1093]);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn shared_reads_fail_on_truncated_ciphertext() {
+        let (volume, _) = two_segment_volume();
+        let mut truncated = volume.reader.get_ref().clone();
+        truncated.truncate(9000);
+        let layout = volume.layout;
+        let truncated = DecryptedVolume {
+            reader: Cursor::new(truncated),
+            layout,
+            position: 0,
+        };
+        assert!(truncated.read_at_shared(0, &mut [0u8; 512]).is_ok());
+        assert!(truncated.read_at_shared(1536, &mut [0u8; 512]).is_err());
     }
 
     #[test]

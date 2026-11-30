@@ -25,11 +25,42 @@ Local changes (2026-10-13):
 - The weak, bounded application source rejects audited synthetic ciphertext;
   no FFI, evidence-handle ownership cycle or whole-volume temporary extraction.
 
+Local changes (2026-11-30):
+
+- `DecryptedVolume` splits into the reader and a `Layout` (cipher, metadata,
+  EOW map) that reads through `&self`. A read classifies each logical sector
+  (zeroed metadata / EOW / relocated-header region, plaintext, encrypted) and
+  fetches every run of sectors stored back to back with the same treatment in
+  one call, straight into the caller's buffer, then decrypts the run in place;
+  only a partial first or last sector goes through a one-sector scratch. The
+  per-sector rules are the ones the old one-sector loop applied, including the
+  Vista boot-sector restoration.
+- `ReadAt` (implemented for `Cursor` and `File`) adds
+  `DecryptedVolume::read_at_shared` through `&self`, which the application uses
+  for concurrent reads. `read_at` keeps its `Read + Seek` contract.
+- `SectorCipher::decrypt_sectors` decrypts consecutive sectors in place. XTS
+  takes the whole run in one `decrypt_area` call of the vendored
+  `../xts-mode`, which batches blocks through the AES backend. CBC borrows the
+  FVEK's expanded key schedule instead of expanding it again for every sector;
+  the raw FVEK copies are gone. The diffuser is the vendored
+  `../elephant-diffuser`.
+
+Measured 2026-11-30 against the previous crate on synthetic in-memory volumes
+(256 MiB, P-cores, opt-level 3 for both, plaintext identical): XTS-AES-128
+16 MiB reads 624 → 3283 MiB/s and 4 KiB reads 626 → 2932 MiB/s; AES-128-CBC
+1692 → 2409 MiB/s; AES-128-CBC with the diffuser 164 → 607 MiB/s; XTS-AES-256
+with 4096-byte sectors 580 → 3192 MiB/s; eight threads reading 64 KiB windows
+of one volume (the old one behind a lock, as the application held it)
+668 → 23340 MiB/s. The desktop release profile now builds this crate and the
+diffuser at opt-level 3 too (they were size-first before).
+
 Detailed pinned libbde comparison, limitations and reproduction:
 [docs/formats/BITLOCKER.md](../../../docs/formats/BITLOCKER.md).
 
 Tests: `just test-bitlocker`, `just clippy-bitlocker -- -D warnings`,
 `just test bde_image --lib`, `just test bitlocker_source --lib`, `just test-cli`.
+`tests/parity.rs` also reads every projection whole, sector by sector, in
+unaligned windows and from eight threads, and compares the results.
 `BDE_ORACLE_IMAGE` enables the independent oracle over the complete dfVFS image;
 this corpus was exercised on 2026-10-13. Other external oracle tests skip when
 absent; a passing harness status does not imply those datasets were exercised.
