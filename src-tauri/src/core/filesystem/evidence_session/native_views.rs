@@ -4,7 +4,7 @@ use super::EvidenceSession;
 use std::sync::Arc;
 
 impl EvidenceSession {
-    pub(crate) fn filesystem_session<'a>(self: &'a Arc<Self>, node_id: &str) -> &'a Arc<Self> {
+    pub fn filesystem_session<'a>(self: &'a Arc<Self>, node_id: &str) -> &'a Arc<Self> {
         self.decrypted_session_for_node(node_id)
             .or_else(|| self.firmware_session_for_node(node_id))
             .unwrap_or(self)

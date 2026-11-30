@@ -11,7 +11,7 @@ impl<'a> FsSession<'a> {
     }
 
     /// The image this session reads from.
-    pub(crate) fn image(&self) -> &'a Arc<EvidenceSession> {
+    pub fn image(&self) -> &'a Arc<EvidenceSession> {
         self.image
     }
 
@@ -67,7 +67,9 @@ impl<'a> FsSession<'a> {
         )
     }
 
-    pub(super) fn children_with_options(
+    /// Children of `parent_id` with the additions `options` asks for,
+    /// served from this session's cached volume handles.
+    pub fn children_with_options(
         &mut self,
         parent_id: &str,
         options: ChildrenOptions,

@@ -164,10 +164,14 @@ pub struct FsStat {
     pub data_runs: Vec<FsDataRun>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ChildrenOptions {
-    pub(crate) include_deleted_ntfs: bool,
-    pub(crate) include_unallocated_nodes: bool,
+/// What a directory listing adds to the live entries.
+#[derive(Clone, Copy, Debug)]
+pub struct ChildrenOptions {
+    /// Deleted entries: NTFS records from the MFT, FAT and exFAT entries.
+    pub include_deleted_ntfs: bool,
+    /// Virtual files over unallocated space and filesystem system areas, and
+    /// the gaps between partitions at the image root.
+    pub include_unallocated_nodes: bool,
 }
 
 pub(crate) fn detect_mime_bytes(bytes: &[u8]) -> &'static str {

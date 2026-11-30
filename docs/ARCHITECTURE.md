@@ -121,7 +121,9 @@ src-tauri/src/
 
 `lib.rs` 保留唯一的命令注册表，以及 `desktop` 特性下的 Tauri builder。`app/setup.rs` 的 `initialize`（插件发现、任务调度、媒体缓存）由桌面 `setup` 和 CLI 共用，桌面退出和 CLI 共用 `app/lifecycle.rs` 的媒体、插件清理步骤。CLI 的构建脚本沿模块声明解析嵌套命令路径和真实函数签名，生成 `rpc` 的分发代码与参数清单（见[命令行与桌面只读挂载](#命令行与桌面只读挂载)）。
 
-`python/` 是 PyO3 / maturin 的只读 `lovelycarve` 包，直接使用 `DiskImage`、`EvidenceSession` 与文件系统读取接口，不经过命令、`AppState` 或应用初始化。它启用后端 `reader-library` 库配置，排除应用、案件、catalog、分析、预览、搜索、插件和挂载模块；默认 CLI、`desktop` 及后端单元测试仍编译完整模块。Cargo 依赖图暂与后端共用，扩展只链接读取实现。证据路径规范化实现在 `common::evidence_path`，原有 `casework::case::evidence_path_key` 保留同一函数的重导出，使读取器不必依赖案件模块。Python API、构建与限制见 [Python 读取库](../python/README.md)。
+`python/` 是 PyO3 / maturin 的只读 `lovelycarve` 包，直接使用 `DiskImage`、`EvidenceSession` 与文件系统读取接口，不经过命令、`AppState` 或应用初始化。它启用后端 `reader-library` 库配置，排除应用、案件、catalog、分析、预览、搜索、插件和挂载模块；默认 CLI、`desktop` 及后端单元测试仍编译完整模块。Cargo 依赖图暂与后端共用，扩展只链接读取实现。证据路径规范化实现在 `common::evidence_path`，原有 `casework::case::evidence_path_key` 保留同一函数的重导出，使读取器不必依赖案件模块。
+
+Python 的 `Path` 与 CLI 地址用同一套路径解析：`core::filesystem::tree::path_resolution` 的 `PathResolution` 是不自己列目录的状态机，调用方列出它要的目录、把条目交给 `Lookup` 再交回，名称匹配、`case_rule`（哪些卷忽略大小写）与卷内符号链接的跟随都在这里；CLI 用异步的索引分页驱动它，Python 绑定在读取线程上用实时列表驱动它。`FsSession` 的卷句柄不能跨线程移动（ext4 读取器内部用 `Rc`），所以每份 Python 镜像有一组读取线程（`python/src/readers.rs`），每个线程持有一个 `FsSession`，调用交给空闲线程，已打开的卷在调用之间保留；`FsSession::read_range_direct` 返回 `None` 的文件（压缩归档成员、FAT 等）由各自的流线程（`python/src/stream.rs`）用 `stream_file_range` 顺序读出，经短队列交给读取方。严格的读故障策略用 `DiskImage::read_faults_collected` 在交出每块之前检查。Python API、构建与限制见 [Python 读取库](../python/README.md)。
 
 ### 错误与错误码
 
@@ -1295,7 +1297,8 @@ CLI 构建不启用 `desktop` 特性，不链接 Tauri、WebView 或 GUI 工具�
 命令直接调用 `commands::*` 的函数（传 `host::State` 等宿主类型），与桌面端 IPC 走同一份实现；`schema`、帮助、
 补全和代理技能的命令参考都由这棵命令树生成。地址（`/<别名>/<卷>/<路径>`、`/<别名>/@<节点 ID>`）由
 `cli/types.rs` 解析，`cli/workspace.rs` 维护别名（案件检材的别名保存在案件设置 `cli.alias.<规范化路径的哈希>`，
-所有进程看到同一个地址），`cli/browsing.rs` 与 `cli/navigation.rs` 把地址解析为从检材根到节点的位置，
+所有进程看到同一个地址），`cli/browsing.rs` 与 `cli/navigation.rs` 用索引分页驱动
+`core::filesystem::tree::path_resolution`（与 Python 读取库共用的名称匹配与符号链接规则），把地址解析为从检材根到节点的位置，
 `cli/msys.rs` 还原 Git Bash / MSYS2 改写的地址。
 
 **rpc。** 构建脚本 `build/cli_rpc.rs` 读取 `lib.rs` 的 `generate_handler!` 注册表与各命令的真实函数签名，生成

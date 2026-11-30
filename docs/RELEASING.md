@@ -14,7 +14,7 @@
 
 ## 版本与构建
 
-1. 同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src-tauri/components/Cargo.toml`（原生组件）中的应用版本，以及 `python/pyproject.toml`、`python/Cargo.toml` 和 Python 包的 `__version__`。依赖锁文件一并提交，插件版本按其独立的兼容要求维护。
+1. 同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/components/Cargo.toml`（原生组件）与 `python/Cargo.toml` 中的应用版本；Python 包的版本与 `__version__` 都取自 `python/Cargo.toml`。依赖锁文件一并提交，插件版本按其独立的兼容要求维护。
 2. 按 [Keep a Changelog 0.3.0](https://keepachangelog.com/zh-CN/0.3.0/) 把 CHANGELOG 中实际纳入本次发布的 `[Unreleased]` 条目整理为 `## [版本号] - YYYY-MM-DD`，并记录格式或案件兼容性变化；未发布的内容保留在 `[Unreleased]`，没有剩余条目时保留空的 `[Unreleased]` 标题。
 3. 根据功能组合选择本地构建与打包入口：
 

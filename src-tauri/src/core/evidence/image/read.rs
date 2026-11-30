@@ -162,6 +162,14 @@ impl DiskImage {
         collect_in_scope(operation)
     }
 
+    /// Whether the innermost [`Self::collect_read_faults`] scope on this
+    /// thread has collected a synthesized span so far. A streaming consumer
+    /// checks it before passing a chunk on, instead of learning about the
+    /// fault only when the whole operation ends.
+    pub fn read_faults_collected(&self) -> bool {
+        scope_has_faults()
+    }
+
     /// Merges newly-discovered bad-sector spans into the auditable registry,
     /// coalescing with an existing adjacent span. Kept cheap: faults are rare
     /// and the list is consulted only when a report enumerates them.

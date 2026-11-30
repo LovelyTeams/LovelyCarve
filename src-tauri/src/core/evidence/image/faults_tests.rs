@@ -283,3 +283,25 @@ fn tolerant_fill_zeroes_bad_sector_in_reused_buffer() {
     );
     assert_eq!(buf, expected);
 }
+
+#[test]
+fn a_fault_scope_reports_synthesized_spans_as_soon_as_a_read_returns() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    std::fs::write(directory.path().join("probe.bin"), vec![7u8; 4096]).expect("write extent");
+    let path = directory.path().join("probe.vmdk");
+    std::fs::write(
+        &path,
+        "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\nRW 16 FLAT \"probe.bin\" 0\n",
+    )
+    .expect("write descriptor");
+    let image = DiskImage::open(&path).expect("open VMDK");
+    let (seen, report) = image.collect_read_faults(|| {
+        image.read_range(0, 1024).expect("readable span");
+        let before = image.read_faults_collected();
+        image.read_range(4096, 1024).expect("missing span");
+        (before, image.read_faults_collected())
+    });
+    assert_eq!(seen, (false, true));
+    assert!(report.read_faults_detected);
+    assert!(!image.read_faults_collected(), "no scope is open");
+}

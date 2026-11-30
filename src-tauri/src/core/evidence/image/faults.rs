@@ -66,6 +66,16 @@ pub(super) fn collect_in_scope<T>(operation: impl FnOnce() -> T) -> (T, ReadFaul
     (output, ReadFaultReport::from_regions(regions))
 }
 
+/// Whether the innermost collection on this thread holds a span.
+pub(super) fn scope_has_faults() -> bool {
+    READ_FAULT_COLLECTIONS.with(|collections| {
+        collections
+            .borrow()
+            .last()
+            .is_some_and(|regions| !regions.is_empty())
+    })
+}
+
 pub(super) fn collect_read_fault_intersections(
     regions: &[BadRegion],
     offset: u64,

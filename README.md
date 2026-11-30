@@ -114,7 +114,7 @@ lovelycarve-cli -C $caseDir case close
 
 ## Python 读取库
 
-`lovelycarve` 用于在 Python 脚本中只读打开镜像和归档、遍历卷与目录、查询元数据和按范围读取文件。发行版为上述六种平台提供 CPython 3.10+ wheel，Linux wheel 需要 glibc 2.34 或更新版本。[Python 读取库文档](python/README.md) · [PyPI](https://pypi.org/project/lovelycarve/)
+`lovelycarve` 用于在 Python 脚本中只读打开镜像和归档，按路径浏览卷与目录（用法与 `pathlib` 一致，路径规则与 CLI 地址相同），读取文件、已删除条目和原始字节。发行版为上述六种平台提供 CPython 3.10+ wheel，Linux wheel 需要 glibc 2.34 或更新版本。[Python 读取库文档](python/README.md) · [PyPI](https://pypi.org/project/lovelycarve/)
 
 ```sh
 python -m pip install lovelycarve

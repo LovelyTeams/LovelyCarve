@@ -7,10 +7,9 @@ use crate::{
     core::{
         catalog::filedb::{filedb_file, filedb_query},
         common::ids::ImageId,
-        evidence::image::PartitionKind,
         filesystem::{
             evidence_session::EvidenceSession,
-            volumes::apfs::{open_apfs_source, parse_apfs_id},
+            tree::path_resolution::{case_rule, CaseRule},
         },
     },
     task_manager::{TaskKind, TaskOutcome},
@@ -80,66 +79,16 @@ pub(super) async fn locate_node(
     located
 }
 
-/// Whether names in the directory `parent` ignore case. Only known
-/// insensitive filesystems opt in: NTFS, FAT, exFAT, HPFS, the Xbox file
-/// systems, MFS, HFS+ and APFS volumes formatted that way. Synthetic roots and
-/// unknown or offline Apple volumes retain exact matching; host OS rules never
-/// apply. How each one compares names is `browsing::folded_match`.
+/// Whether names in the directory `parent` ignore case, by the
+/// [`case_rule`] the Python reader shares. An APFS directory reads its
+/// volume superblock, so the rule runs off the async workers.
 pub(super) async fn case_insensitive(
     image: Arc<EvidenceSession>,
     parent: String,
 ) -> Result<bool, CliError> {
-    let session = image.filesystem_session(&parent);
-    if parent.starts_with("ntfs:")
-        || parent.starts_with("fat:")
-        || parent.starts_with("exfat:")
-        || parent.starts_with("hpfs:part:")
-        || parent.starts_with("xdvdfs:part:")
-        || parent.starts_with("fatx:part:")
-        || parent.starts_with("mfs:part:")
-    {
-        return Ok(true);
-    }
-    if let Some((source, _)) = parse_apfs_id(&parent) {
-        if session.is_index_only() {
-            return Ok(false);
-        }
-        let image = Arc::clone(session);
-        return tokio::task::spawn_blocking(move || {
-            open_apfs_source(&image, source)?.names_case_insensitive()
-        })
+    tokio::task::spawn_blocking(move || case_rule(&image, &parent))
         .await
         .map_err(super::internal_error)?
-        .map_err(CliError::from);
-    }
-    let parts = parent.split(':').collect::<Vec<_>>();
-    let partition_id = if parts.first() == Some(&"part") {
-        parts.get(1).and_then(|id| id.parse::<u8>().ok())
-    } else if parts.first() == Some(&"hfsplus") && parts.get(1) == Some(&"part") {
-        parts.get(2).and_then(|id| id.parse::<u8>().ok())
-    } else {
-        None
-    };
-    Ok(partition_id
-        .and_then(|id| {
-            session
-                .partitions
-                .iter()
-                .find(|partition| partition.id == id)
-        })
-        .is_some_and(|partition| {
-            matches!(
-                partition.kind,
-                PartitionKind::Ntfs
-                    | PartitionKind::Fat12
-                    | PartitionKind::Fat16
-                    | PartitionKind::Fat32
-                    | PartitionKind::ExFat
-                    | PartitionKind::HfsPlus
-                    | PartitionKind::Hpfs
-                    | PartitionKind::Xdvdfs
-                    | PartitionKind::Fatx
-                    | PartitionKind::Mfs
-            )
-        }))
+        .map(|rule| rule == CaseRule::Insensitive)
+        .map_err(CliError::from)
 }

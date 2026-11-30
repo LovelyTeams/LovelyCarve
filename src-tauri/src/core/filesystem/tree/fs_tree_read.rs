@@ -188,7 +188,7 @@ impl FsSession<'_> {
     /// files (independent zlib chunks) and volumes implementing
     /// `Volume::read_range`. `Ok(None)` means the node can only be streamed
     /// from its start.
-    pub(crate) fn read_range_direct(
+    pub fn read_range_direct(
         &mut self,
         node_id: &str,
         offset: u64,

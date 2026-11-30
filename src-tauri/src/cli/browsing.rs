@@ -9,105 +9,23 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::CliError;
+pub use crate::core::filesystem::tree::path_resolution::LastLink;
+pub(super) use crate::core::filesystem::tree::path_resolution::{display_path, volume_root};
 use crate::{
     commands::filesystem::filesystem_page::FsNodePage,
-    core::filesystem::tree::fs_tree::{FsNode, NodeKind},
+    core::filesystem::tree::{
+        fs_tree::{FsNode, NodeKind},
+        path_resolution::{CaseRule, FollowedLink, PathError, PathResolution, MAX_LINKS},
+    },
 };
 
 const PAGE_SIZE: usize = 500;
-
-/// Symbolic links one path may follow, as Linux bounds them (ELOOP).
-const MAX_LINKS: usize = 40;
-
-/// Whether the last component of a path, when it is a symbolic link, names
-/// the link or what it points to. Links before the last component are always
-/// followed: such a path has no other reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LastLink {
-    /// The link itself, as `stat` reports it with its `linkTarget`.
-    Keep,
-    /// What the link points to, as reading, hashing, exporting or listing needs.
-    Follow,
-}
 
 /// A node a walk found, with its absolute image path.
 #[derive(Debug, Serialize)]
 pub struct Entry {
     pub path: String,
     pub node: FsNode,
-}
-
-/// `/` followed by the names of `location`.
-pub(super) fn display_path(location: &[(String, String)]) -> String {
-    format!(
-        "/{}",
-        location
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("/")
-    )
-}
-
-fn child_path(location: &[(String, String)], name: &str) -> String {
-    match display_path(location).as_str() {
-        "/" => format!("/{name}"),
-        parent => format!("{parent}/{name}"),
-    }
-}
-
-/// The root directory of a volume: a partition, a logical volume, an APFS
-/// volume, a btrfs subvolume, a HAMMER snapshot, a HAMMER2 PFS or a container's file system.
-pub(super) fn volume_root(id: &str) -> bool {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    match id.split(':').collect::<Vec<_>>().as_slice() {
-        ["part", partition] => number(partition),
-        ["lvm", partition, volume] => number(partition) && number(volume),
-        ["apfs", "part", _, _, ""] => {
-            crate::core::filesystem::volumes::apfs::parse_apfs_id(id).is_some()
-        }
-        // The root directory of every btrfs subvolume is inode 256.
-        ["btrfs", "part", _, _, "256"] | ["btrfs", "lvm", _, _, _, "256"] => true,
-        ["hammer", "part", _, _] => crate::core::filesystem::volumes::rom_images::parse_hammer_id(
-            id,
-        )
-        .is_some_and(|(_, path)| {
-            path.strip_prefix("/@snapshots/").is_some_and(|tid| {
-                tid.len() == 16 && tid.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        }),
-        ["hammer2", "part", _, _] => {
-            crate::core::filesystem::volumes::rom_images::parse_hammer2_id(id)
-                .and_then(|(_, path)| {
-                    path.strip_prefix('/')
-                        .map(|name| !name.is_empty() && !name.contains('/'))
-                })
-                .unwrap_or(false)
-        }
-        ["host-docker", container, ""] => !container.is_empty(),
-        ["docker", ""] => true,
-        _ => false,
-    }
-}
-
-/// How many leading entries of `location` an absolute link target keeps: the
-/// way down to the volume that holds the link, or for folder and archive
-/// evidence to the source's own root. `..` in a target stops there too.
-fn volume_depth(location: &[(String, String)]) -> usize {
-    location
-        .iter()
-        .rposition(|(_, id)| volume_root(id))
-        .map_or(location.len().min(1), |index| index + 1)
-}
-
-/// NTFS and ReFS links may name a drive (`C:\…`), a device (`\??\…`) or a
-/// share (`\\server\…`); which volume a drive letter meant is not known here.
-fn windows_absolute(target: &str) -> bool {
-    match target.as_bytes() {
-        [b'\\', ..] => true,
-        [drive, b':'] | [drive, b':', b'\\' | b'/', ..] => drive.is_ascii_alphabetic(),
-        _ => false,
-    }
 }
 
 pub(super) async fn node<F, Fut>(
@@ -140,10 +58,11 @@ where
     }
 }
 
-/// Resolve `path` from `current` to the names and IDs leading to its node.
-/// Symbolic links are followed as Linux follows them, within the volume that
-/// holds each link: an absolute target starts at that volume's root, and
-/// `..` in a target never climbs above it.
+/// Resolve `path` from `current` to the names and IDs leading to its node,
+/// by the rules of [`PathResolution`] shared with the Python reader: exact
+/// names first, a unique case-insensitive match on a volume that folds case,
+/// and symbolic links followed as Linux follows them, within the volume that
+/// holds each link.
 pub(super) async fn resolve<F, Fut, C, CFut>(
     current: &[(String, String)],
     path: &str,
@@ -157,175 +76,92 @@ where
     C: FnMut(String) -> CFut,
     CFut: Future<Output = Result<bool, CliError>>,
 {
-    let mut location = if path.starts_with('/') {
-        Vec::new()
-    } else {
-        current.to_vec()
-    };
-    // Each component still to resolve, with the depth its `..` stops at: none
-    // for the path as given, the holding volume's root for a link's target.
-    let mut pending: VecDeque<(String, Option<usize>)> = path
-        .split('/')
-        .map(|component| (component.to_owned(), None))
-        .collect();
-    // The link last followed, named when its target cannot be resolved.
-    let mut following = None;
-    let mut links = 0;
-    while let Some((component, floor)) = pending.pop_front() {
-        match component.as_str() {
-            "" | "." => continue,
-            ".." => {
-                if floor.is_none_or(|floor| location.len() > floor) {
-                    location.pop();
+    let mut resolution = PathResolution::new(current, path, last_link);
+    while let Some(mut lookup) = resolution.next_lookup() {
+        let parent = lookup.parent().to_owned();
+        let listed = async {
+            let mut cursor = None;
+            loop {
+                let result = page(parent.clone(), cursor, PAGE_SIZE).await?;
+                if result.truncated {
+                    return Err(CliError::invalid("目录列表不完整，无法可靠解析路径"));
                 }
-                continue;
-            }
-            _ => {}
-        }
-        let child = match child(&location, &component, page, &mut case_insensitive).await {
-            Ok(child) => child,
-            Err(mut error) => {
-                if let Some(link) = &following {
-                    error
-                        .message
-                        .push_str(&format!("（跟随符号链接 {link} 时）"));
+                for node in result.items {
+                    lookup.offer(node);
                 }
-                return Err(error);
+                cursor = result.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
             }
-        };
-        let last = pending
-            .iter()
-            .all(|(component, _)| matches!(component.as_str(), "" | "."));
-        if child.kind != NodeKind::Symlink || (last && last_link == LastLink::Keep) {
-            location.push((child.name, child.id));
-            continue;
+            Ok(
+                if lookup.needs_case_rule() && case_insensitive(parent.clone()).await? {
+                    CaseRule::Insensitive
+                } else {
+                    CaseRule::Sensitive
+                },
+            )
         }
-        let link = child_path(&location, &child.name);
-        links += 1;
-        if links > MAX_LINKS {
-            return Err(CliError::invalid(format!(
-                "解析 {path} 时跟随了超过 {MAX_LINKS} 个符号链接，链接可能成环"
-            )));
-        }
-        let target = child
-            .link_target
-            .as_deref()
-            .filter(|target| !target.is_empty())
-            .ok_or_else(|| {
-                CliError::invalid(format!(
-                    "无法跟随符号链接 {link}：卷中没有读到链接目标；用 stat 查看该节点"
-                ))
-            })?;
-        if windows_absolute(target) {
-            return Err(CliError::invalid(format!(
-                "不跟随指向 Windows 路径的符号链接 {link} → {target}；请在盘符对应的卷中定位目标"
-            )));
-        }
-        let target = if child.id.starts_with("ntfs:") || child.id.starts_with("refs:") {
-            target.replace('\\', "/")
-        } else {
-            target.to_owned()
-        };
-        let depth = volume_depth(&location);
-        if target.starts_with('/') {
-            location.truncate(depth);
-        }
-        for component in target.split('/').rev() {
-            pending.push_front((component.to_owned(), Some(depth)));
-        }
-        following = Some(format!("{link} → {target}"));
+        .await;
+        let case = listed.map_err(|error| while_following(error, resolution.following()))?;
+        resolution.enter(lookup, case).map_err(path_error)?;
     }
-    Ok(location)
+    Ok(resolution.finish().location)
 }
 
-/// Whether a root entry answers to `component`: its ID, and for a partition
-/// whose contents are not readable yet (`unsupported:N`, such as a locked
-/// encrypted volume) also `part:N`, the address it has once unlocked.
-fn root_id_matches(node_id: &str, component: &str) -> bool {
-    node_id == component
-        || node_id
-            .strip_prefix("unsupported:")
-            .is_some_and(|number| component.strip_prefix("part:") == Some(number))
+/// A lookup that failed while a symbolic link was being followed names the
+/// link.
+fn while_following(mut error: CliError, link: Option<&FollowedLink>) -> CliError {
+    if let Some(link) = link {
+        error.message.push_str(&format!(
+            "（跟随符号链接 {} → {} 时）",
+            display_path(&link.location),
+            link.target
+        ));
+    }
+    error
 }
 
-/// The entry named `component` in the directory `location` leads to: an
-/// exact name (at the synthetic root also a root ID), else a unique
-/// case-insensitive match on a volume that folds case.
-async fn child<F, Fut, C, CFut>(
-    location: &[(String, String)],
-    component: &str,
-    page: &mut F,
-    case_insensitive: &mut C,
-) -> Result<FsNode, CliError>
-where
-    F: FnMut(String, Option<String>, usize) -> Fut,
-    Fut: Future<Output = Result<FsNodePage, CliError>>,
-    C: FnMut(String) -> CFut,
-    CFut: Future<Output = Result<bool, CliError>>,
-{
-    let parent = location.last().map(|(_, id)| id.as_str()).unwrap_or("");
-    let mut cursor = None;
-    let mut child: Option<FsNode> = None;
-    let mut folded_child = None;
-    let mut folded_ambiguous = false;
-    let folded_component = component.to_lowercase();
-    loop {
-        let result = page(parent.to_owned(), cursor, PAGE_SIZE).await?;
-        if result.truncated {
-            return Err(CliError::invalid("目录列表不完整，无法可靠解析路径"));
+/// A path that does not resolve, with the commands that help.
+fn path_error(error: PathError) -> CliError {
+    match error {
+        PathError::NotFound {
+            parent,
+            name,
+            following,
+        } => {
+            let mut error = CliError::new(
+                "notFound",
+                format!(
+                    "{} 下找不到「{name}」；用 ls 查看名称",
+                    display_path(&parent)
+                ),
+            );
+            // The caller names the parent by its address.
+            error.details = Some(serde_json::json!({"missing": name, "parent": parent}));
+            while_following(error, following.as_ref())
         }
-        for node in result.items {
-            // Root IDs provide script-friendly volume paths without changing
-            // evidence names. Match both in one pass so a name/ID collision
-            // reports ambiguity instead of silently selecting another volume.
-            if node.name == component
-                || (location.is_empty() && root_id_matches(&node.id, component))
-            {
-                if child.is_some() {
-                    return Err(CliError::invalid(
-                        "同名节点不唯一：改用 /<别名>/@<节点ID> 指定（ls -l 显示节点 ID）",
-                    ));
-                }
-                child = Some(node);
-            } else if folded_match(&node.id, &node.name, component, &folded_component) {
-                folded_ambiguous |= folded_child.is_some();
-                folded_child = Some(node);
-            }
-        }
-        cursor = result.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    if child.is_none() && folded_child.is_some() && case_insensitive(parent.to_owned()).await? {
-        if folded_ambiguous {
-            return Err(CliError::invalid(
-                "忽略大小写后节点不唯一：改用 /<别名>/@<节点ID> 指定（ls -l 显示节点 ID）",
-            ));
-        }
-        child = folded_child;
-    }
-    child.ok_or_else(|| {
-        let parent = display_path(location);
-        let mut error = CliError::new(
-            "notFound",
-            format!("{parent} 下找不到「{component}」；用 ls 查看名称"),
-        );
-        // The caller names the parent by its address.
-        error.details = Some(serde_json::json!({"missing": component, "parent": location}));
-        error
-    })
-}
-
-/// Whether `name` matches `wanted` once case is ignored, by the rule of the
-/// file system that holds the entry: classic Mac OS ordering for MFS, ASCII
-/// only for the Xbox file systems and Unicode for the rest. A directory takes
-/// such a match only on a volume that ignores case (`case_insensitive`).
-fn folded_match(node_id: &str, name: &str, wanted: &str, folded_wanted: &str) -> bool {
-    match node_id.split(':').next() {
-        Some("mfs") => mfs_reader::names_equal(name, wanted),
-        Some("xdvdfs" | "fatx") => name.eq_ignore_ascii_case(wanted),
-        _ => name.to_lowercase() == folded_wanted,
+        PathError::Ambiguous {
+            folded, following, ..
+        } => while_following(
+            CliError::invalid(if folded {
+                "忽略大小写后节点不唯一：改用 /<别名>/@<节点ID> 指定（ls -l 显示节点 ID）"
+            } else {
+                "同名节点不唯一：改用 /<别名>/@<节点ID> 指定（ls -l 显示节点 ID）"
+            }),
+            following.as_ref(),
+        ),
+        PathError::TooManyLinks { path } => CliError::invalid(format!(
+            "解析 {path} 时跟随了超过 {MAX_LINKS} 个符号链接，链接可能成环"
+        )),
+        PathError::MissingTarget { link } => CliError::invalid(format!(
+            "无法跟随符号链接 {}：卷中没有读到链接目标；用 stat 查看该节点",
+            display_path(&link)
+        )),
+        PathError::WindowsTarget { link, target } => CliError::invalid(format!(
+            "不跟随指向 Windows 路径的符号链接 {} → {target}；请在盘符对应的卷中定位目标",
+            display_path(&link)
+        )),
     }
 }
 
