@@ -7,6 +7,7 @@ name = "ad1-core"
 version = "0.1.2"
 dependencies = [
  "flate2",
+ "rayon",
  "safe-read 0.2.3",
  "thiserror 2.0.21",
 ]
@@ -1276,8 +1277,6 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "elephant-diffuser"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e63339b1bcbf7a2c8dbd9faeaafc306dfe92c349eec31787a037f172c631088b"
 
 [[package]]
 name = "encoding_rs"
@@ -3726,6 +3725,7 @@ dependencies = [
  "flate2",
  "lru",
  "positioned-io",
+ "rayon",
  "zeroize",
 ]
 
@@ -5138,6 +5138,7 @@ dependencies = [
  "lzfse_rust",
  "lzma-rust2 0.21.0",
  "plist",
+ "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -5705,8 +5706,6 @@ dependencies = [
 [[package]]
 name = "xts-mode"
 version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09cbddb7545ca0b9ffa7bdc653e8743303e1712687a6918ced25f2cdbed42520"
 dependencies = [
  "byteorder",
  "cipher 0.4.4",
