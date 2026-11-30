@@ -97,6 +97,30 @@ jobs:
             ([.packages[] | .id as $id | .versions[] | .version as $version |
               ((.packages | map(.platform) | sort) == $platforms) and
               all(.packages[]; .url == "\($id)-\($version)-\(.platform).lcpkg")] | all)' "$market/index-v2.json"
+      # The packages of one plugin version differ only in their library and
+      # build.json: the descriptor (plugin.json and its hash), guide, license
+      # texts and locales are the same bytes on every platform.
+      - name: Compare the plugin packages across platforms
+        shell: bash
+        working-directory: release-assets
+        run: |
+          declare -A first shared
+          for package in *.lcpkg; do
+            descriptor=$(unzip -p "$package" plugin.json)
+            version=$(jq -er '"\(.id) \(.version)"' <<<"$descriptor")
+            entries=$(
+              jq -er '"descriptor \(.hash)"' <<<"$descriptor"
+              unzip -p "$package" SHA256SUMS.txt | grep -Ev '  (build\.json|[^/]+\.(dll|so|dylib))$'
+            )
+            if [[ -z "${first[$version]:-}" ]]; then
+              first[$version]=$package
+              shared[$version]=$entries
+            elif [[ "$entries" != "${shared[$version]}" ]]; then
+              echo "::error::$package differs from ${first[$version]} beyond the library and build.json"
+              diff <(echo "${shared[$version]}") <(echo "$entries") || true
+              exit 1
+            fi
+          done
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         shell: bash
