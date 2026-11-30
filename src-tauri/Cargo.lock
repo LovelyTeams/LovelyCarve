@@ -5113,6 +5113,7 @@ dependencies = [
  "flate2",
  "lru",
  "positioned-io",
+ "rayon",
  "zeroize",
 ]
 

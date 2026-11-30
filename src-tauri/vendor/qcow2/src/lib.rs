@@ -28,6 +28,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub trait BackingSource: ReadAt + Size + Send + Sync {}
 impl<T: ReadAt + Size + Send + Sync> BackingSource for T {}
 
+/// Bytes of L2 table slices kept per image (at least four slices).
+const L2_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Format metadata. Snapshot count does not imply selectable historical views.
 #[derive(Debug, Clone)]
 pub struct ImageInfo {
@@ -59,7 +62,8 @@ pub struct Qcow2<I: ReadAt> {
     io: I,
     source_size: Option<u64>,
     l1: Vec<u8>,
-    l2_cache: Mutex<LruCache<u64, u64>>,
+    /// L2 table slices by their offset in the image file.
+    l2_cache: Mutex<LruCache<u64, Arc<[u8]>>>,
     decoded_cache: Mutex<LruCache<u64, Arc<Vec<u8>>>>,
     key: Option<EncryptionKey>,
     backing: Option<Arc<dyn BackingSource>>,
@@ -82,8 +86,9 @@ impl<I: ReadAt + Size> Qcow2<I> {
         let header = header::Header::read(&io, source_size)?;
         let mut l1 = vec![0; header.l1_size as usize * 8];
         io.read_exact_at(header.l1_offset, &mut l1)?;
-        let entries =
-            NonZeroUsize::new(4096).ok_or_else(|| Error::Internal("zero cache size".into()))?;
+        let slice_bytes = (header.l2_entries() * 8).min(read::L2_SLICE_BYTES);
+        let slices = NonZeroUsize::new((L2_CACHE_BYTES / slice_bytes).max(4) as usize)
+            .ok_or_else(|| Error::Internal("zero cache size".into()))?;
         let decoded =
             NonZeroUsize::new(8).ok_or_else(|| Error::Internal("zero cache size".into()))?;
         Ok(Self {
@@ -91,7 +96,7 @@ impl<I: ReadAt + Size> Qcow2<I> {
             io,
             source_size,
             l1,
-            l2_cache: Mutex::new(LruCache::new(entries)),
+            l2_cache: Mutex::new(LruCache::new(slices)),
             decoded_cache: Mutex::new(LruCache::new(decoded)),
             key,
             backing: None,
@@ -143,12 +148,9 @@ impl<I: ReadAt> Qcow2<I> {
         self.backing = Some(backing);
         Ok(())
     }
-    /// Read logical bytes. EOF returns zero; allocated short reads are errors.
-    pub fn read_at(&self, position: u64, buffer: &mut [u8]) -> Result<usize> {
-        self.read_at_cancellable(position, buffer, &|| false)
-    }
-    /// Operation-scoped cancellation, checked between clusters and around
-    /// decoding. Blocking tasks can pass `|| token.is_cancelled()` directly.
+    /// Operation-scoped cancellation, checked around every piece of the read
+    /// and after each decoded cluster, on the calling thread. Blocking tasks
+    /// can pass `|| token.is_cancelled()` directly.
     pub fn read_at_cancellable(
         &self,
         position: u64,
@@ -162,7 +164,14 @@ impl<I: ReadAt> Qcow2<I> {
         Ok(Reader::new(self))
     }
 }
-impl<I: ReadAt> ReadAt for Qcow2<I> {
+impl<I: ReadAt + Sync> Qcow2<I> {
+    /// Read logical bytes. EOF returns zero; allocated short reads are errors.
+    /// Reads of 2 MiB and more run in up to four parallel jobs.
+    pub fn read_at(&self, position: u64, buffer: &mut [u8]) -> Result<usize> {
+        self.parallel_read(position, buffer)
+    }
+}
+impl<I: ReadAt + Sync> ReadAt for Qcow2<I> {
     fn read_at(&self, position: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
         Qcow2::read_at(self, position, buffer).map_err(Into::into)
     }

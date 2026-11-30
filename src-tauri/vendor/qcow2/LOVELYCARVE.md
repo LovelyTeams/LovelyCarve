@@ -30,8 +30,19 @@ LGPL-3.0-or-later; its format document is GFDL-1.3-or-later.
 - Logical zero clusters override backing data; v2 reserved zero bits fail.
 - Independent Read/Seek cursors, positioned access, metadata, signature probing,
   locked-state inspection and operation-scoped cancellation predicates.
-- L1 cached once (32 MiB maximum), 4096 L2 descriptor cache entries and eight
-  decoded clusters (at most 16 MiB retained per image).
+- L1 cached once (32 MiB maximum); L2 tables read and cached in slices of up to
+  64 KiB (about 8 MiB per image, at least four slices) instead of one 8-byte
+  descriptor per cluster; eight decoded clusters (at most 16 MiB retained per
+  image).
+- A read is planned cluster by cluster, then carried out in pieces: data
+  clusters stored one after another are read with one call, adjacent
+  unallocated clusters of a differential image read their backing range at
+  once, compressed clusters the read covers whole are decoded straight into it
+  (one `Finish` call, probing one byte further only when the cluster fills
+  without the stream ending) with back-to-back streams fetched together up to
+  2 MiB, and only partial compressed clusters use the decoded cache. `read_at`
+  splits reads of 2 MiB and more at cluster boundaries into up to four rayon
+  jobs; `read_at_cancellable` stays on the calling thread.
 - Host opens chains and compressed disks automatically; image_load exposes
   transient qcowPassword / qcowKeyHex for CLI and typed IPC consumers.
 

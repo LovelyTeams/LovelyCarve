@@ -18,6 +18,7 @@ byteorder = "1.5"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 lru = "0.18"
 positioned-io = "0.3"
+rayon = "1.12"
 zeroize = "1"
 
 [dev-dependencies]

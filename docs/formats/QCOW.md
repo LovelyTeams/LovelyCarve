@@ -91,11 +91,15 @@ Rust 实现位于 `src-tauri/vendor/qcow2`；宿主仍保留 `ImageFormat::Qcow2
 - 簇大小 512 字节–2 MiB；L1 最多 32 MiB，预留表项允许多于当前虚拟盘必需数量。
   QCOW1 L2 bits 为 1–21；media/seek 范围最多 i64::MAX。
   父链最多 32 个文件；路径 canonicalize 后检测重复。手动 parent 由调用者提供正确逻辑源。
-- L1 开启时读取一次；L2 descriptor cache 为 4096 项，decoded cache 为 8 簇，
-  单镜像最多保留 16 MiB 解压结果。并发读不共享顺序游标。
+- L1 开启时读取一次；L2 表按至多 64 KiB 的分片整片读入并缓存（每镜像约 8 MiB，至少 4 片），
+  decoded cache 为 8 簇，单镜像最多保留 16 MiB 解压结果。并发读不共享顺序游标。
+- 一次读取先按簇查表，再分段执行：文件中前后相接的普通簇一次读入，差分镜像中相邻的未分配簇
+  一次读取父源对应范围，整簇落在请求内的压缩簇直接解压进调用方缓冲区，存储上前后相接的压缩簇
+  一次读入（每次至多 2 MiB）；只读到一部分的压缩簇经 decoded cache。`read_at` 至少 2 MiB 的读取
+  按簇边界分成至多 4 个任务并行执行；`read_at_cancellable` 保持单线程。
 - dirty bit 的 refcount 不参与只读逻辑寻址，原标记留在 info；corrupt bit 拒绝。
   兼容/auto-clear 位保留，不执行修复。扩展长度/重复/父名称边界均受检；未知兼容扩展跳过。
-- cancellation predicate 在簇边界及读取/解码前后检查；单次 I/O 或解码内部不能抢占，
+- cancellation predicate 在每段读取前后及每个压缩簇解码后检查；单次 I/O 或解码内部不能抢占，
   路径链打开无独立取消接口。宿主任务仍按自己的 CancellationToken 和 chunk 边界取消。
   这不等于所有宿主调用都使用库的 cancellable 方法。
 
