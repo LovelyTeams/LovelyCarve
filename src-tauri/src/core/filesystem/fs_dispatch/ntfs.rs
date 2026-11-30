@@ -51,6 +51,18 @@ impl Volume for NtfsVol<'_> {
             .read_range(reparse_ntfs(id)?, offset, length)
             .map(Some)
     }
+    fn with_range_reader(
+        &self,
+        id: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        self.volume
+            .with_range_reader(reparse_ntfs(id)?, run)
+            .map(|()| true)
+    }
+    fn data_ranges(&self, id: &str) -> Result<Option<Vec<(u64, u64)>>> {
+        self.volume.stream_data_ranges(reparse_ntfs(id)?, "")
+    }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat> {
         self.volume.file_stat(reparse_ntfs(id)?, node_id)
     }

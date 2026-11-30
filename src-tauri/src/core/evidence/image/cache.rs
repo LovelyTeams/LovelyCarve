@@ -6,8 +6,10 @@ use super::*;
 /// many small MFT / partition / hex reads then reuse.
 pub(super) const CACHE_BLOCK: u64 = 64 * 1024;
 
-/// `read_into` requests at least this large skip the located cache.
-pub(super) const BULK_READ_BYPASS_BYTES: usize = 1024 * 1024;
+/// `read_into` requests at least this large skip the located cache: a read
+/// that covers a whole cache block gains nothing from being split into
+/// blocks, and would push the hot metadata blocks out.
+pub(super) const BULK_READ_BYPASS_BYTES: usize = CACHE_BLOCK as usize;
 
 /// Default located-cache capacity for each FFI-backed image.
 pub(super) const DEFAULT_CACHE_CAPACITY_MIB: usize = 2;

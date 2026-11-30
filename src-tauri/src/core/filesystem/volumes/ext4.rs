@@ -25,6 +25,8 @@ use crate::core::filesystem::volumes::ext4_raw::{
 use crate::core::filesystem::volumes::ext4_xattr::Ext4Xattr;
 use crate::core::filesystem::volumes::lvm::{read_backing_into, read_backing_range, LvmVolume};
 
+mod range;
+
 pub type Ext4Inode = RawInode;
 
 #[derive(Debug, Clone, Copy)]
@@ -453,75 +455,6 @@ impl Ext4Volume {
 
     pub fn read_inode_data(&self, inode: &Ext4Inode, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
         self.read_inode_range(inode, 0, max_bytes)
-    }
-
-    /// 随机读 inode 内容的 `[offset, offset + length)`（EOF 截断）。extent 文件按
-    /// [`plan_data_pieces`] 只读区间覆盖到的片——与 [`Self::stream_inode_data`] 的字节流
-    /// 逐字节一致，代价 O(length) 而不是流式跳读的 O(offset)。
-    ///
-    /// 为什么不用 `open_inode_by_index` + `read_bytes`：vendored ext4-view 的
-    /// `read_bytes` 每次只读一个块，大文件预览（上限 128 MiB）会退化成 3 万次
-    /// 包装源随机读；按片读一次一片。
-    pub fn read_inode_range(
-        &self,
-        inode: &Ext4Inode,
-        offset: u64,
-        length: usize,
-    ) -> anyhow::Result<Vec<u8>> {
-        let requested_end = offset.saturating_add(u64::try_from(length)?);
-        let end = inode.size.min(requested_end);
-        if offset >= end {
-            return Ok(Vec::new());
-        }
-        if inode.flags & 0x800 != 0 {
-            anyhow::bail!("ext4 inode {} is encrypted", inode.number);
-        }
-        if inode.is_inline_data() {
-            let mut file = self
-                .fs
-                .open_inode_by_index(inode_number_to_u32(inode.number)?)?;
-            file.seek_to(offset)?;
-            let mut out = vec![0; usize::try_from(end - offset)?];
-            let mut filled = 0;
-            while filled < out.len() {
-                let read = file.read_bytes(&mut out[filled..])?;
-                if read == 0 {
-                    anyhow::bail!("ext4 inode {} ended before EOF", inode.number);
-                }
-                filled += read;
-            }
-            return Ok(out);
-        }
-        // 真实空洞与未写入区段保留零值；已分配范围由 data_runs 校验卷边界。
-        let mut out = vec![0u8; usize::try_from(end - offset)?];
-        let runs = self.data_runs(inode)?;
-        let mut logical = 0u64;
-        for piece in plan_data_pieces(&runs, inode.size, self.image.len()) {
-            let piece_end = logical + piece.len();
-            if let DataPiece::Data { physical, .. } = piece {
-                let from = logical.max(offset);
-                let to = piece_end.min(end);
-                if from < to {
-                    let dst =
-                        &mut out[usize::try_from(from - offset)?..usize::try_from(to - offset)?];
-                    // 来源短读必须报错，避免导出或哈希把补零当成完整证据。
-                    if read_backing_into(
-                        &self.image,
-                        self.layout.as_ref(),
-                        physical + (from - logical),
-                        dst,
-                    )? != dst.len()
-                    {
-                        anyhow::bail!("short ext4 inode {} range read", inode.number);
-                    }
-                }
-            }
-            logical = piece_end;
-            if logical >= end {
-                break;
-            }
-        }
-        Ok(out)
     }
 
     pub fn physical_data_runs(&self, inode: &Ext4Inode) -> anyhow::Result<Vec<FsDataRun>> {

@@ -142,6 +142,7 @@ fn search_while_the_ledger_is_written_neither_waits_nor_loses_hits() {
         matchers: &matchers,
         cancel_flag: &cancel,
         on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+        tuning: ScanTuning::default(),
     };
 
     // 命令层的完整写路径：落 running 行 → 扫描（命中落库 + 哈希回填）→ 收尾。
@@ -244,6 +245,7 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            tuning: ScanTuning::default(),
         };
         resolve_sources(&params).map(|(sources, files_total)| {
             let nodes: Vec<String> = sources.into_iter().map(|source| source.node_id).collect();
@@ -336,6 +338,7 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            tuning: ScanTuning::default(),
         };
         let (sources, files_total) = resolve_sources(&params).expect("resolve sources");
         let nodes: Vec<String> = sources.into_iter().map(|source| source.node_id).collect();

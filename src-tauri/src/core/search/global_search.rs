@@ -58,7 +58,8 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::filesystem::tree::fs_tree_nodes::{disk_gap_nodes, fs_unalloc_nodes};
 use crate::core::search::global_search_scan::{
-    build_work_plan, scan_worker, ScanLayout, ScanPool, ScanSource, SourceOutcome,
+    hole_guard, plan_chunk, scan_worker, zero_skip_len, CloseOnDrop, PlanChunk, ScanLayout,
+    ScanPool, ScanSource, ScanStats, SourceOutcome, Throttle, WorkQueue, WAITING_WORKERS,
 };
 use crate::core::search::global_search_store::{GlobalSearchHit, HitWriter};
 use crate::core::search::keyword::keyword_search::{MatcherSet, SearchEncoding};
@@ -68,9 +69,13 @@ use crate::core::{catalog::filedb::filedb_file, catalog::filedb::filedb_query};
 const HIT_FLUSH_EVERY: usize = 500;
 /// 落库/进度节流。
 const FLUSH_THROTTLE: Duration = Duration::from_millis(150);
-/// Worker 上限。Kali 18 GiB VMDK（热页缓存）实测 8 与 16 相当、24 明显变慢——
-/// 瓶颈已不在单线程；E01 等需要解压的来源更吃 CPU，取 16。
-const MAX_SEARCH_WORKERS: usize = 16;
+/// Upper bound on scan workers. The pool runs one worker per logical core;
+/// this only reins in machines with a great many cores, since every worker
+/// holds its own volume handles and reopens a container image.
+const MAX_SEARCH_WORKERS: usize = 64;
+/// Upper bound on CalcHash workers: the pool size the hash pass has always
+/// had. It reads every matched source once more, without a [`Throttle`].
+const MAX_HASH_WORKERS: usize = 16;
 const DEFAULT_PER_FILE_CAP: u32 = 100;
 const DEFAULT_GLOBAL_CAP: u32 = 200_000;
 /// CalcHash 二次流式读取的分块。
@@ -162,6 +167,20 @@ pub struct GlobalSearchParams<'a> {
     pub matchers: &'a MatcherSet,
     pub cancel_flag: &'a CancellationToken,
     pub on_progress: ProgressSink<'a>,
+    pub tuning: ScanTuning,
+}
+
+/// Overrides of the scan's thread counts, for benchmarks and tests. The
+/// default leaves both to the engine: one worker per logical core, of which
+/// as many scan as keeps a fixed number of them waiting on reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanTuning {
+    /// Scan workers.
+    pub workers: Option<usize>,
+    /// Workers the scan aims to have waiting on reads rather than computing,
+    /// which is also the fewest that scan at a time. Equal to `workers`,
+    /// every worker always scans.
+    pub readers: Option<usize>,
 }
 
 /// 扫描结果摘要（wire 结构）。

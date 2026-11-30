@@ -18,6 +18,9 @@
 //!   --no-deleted         不含已删除文件
 //!   --partitions K,L     分区范围（卷键）
 //!   --repeat N           重复次数（默认 1）
+//!   --workers N          scan workers (default: one per logical core)
+//!   --readers N          reads to keep in flight (default: the engine's target);
+//!                        equal to --workers, every worker scans all the time
 //!   --rebuild            丢弃已缓存的索引重建
 //!   --explain            打印可扫源查询的执行计划与行序样本
 //!   --check-context      搜索后逐条回读命中区间：重建上下文与扫描时截取的比对，
@@ -27,6 +30,10 @@
 //!   --verify N           抽样 N 个文件（另加全部 ≥128 MiB 的文件），比对整文件流式读、
 //!                        `read_file_range` 分片读与 `stream_file_range` 奇数分片读的
 //!                        SHA-256，校验随机读路径与流式读逐字节一致
+//!                        The in-place reader (`with_range_reader`, reading into a
+//!                        buffer that still holds stale bytes) is compared as a
+//!                        fourth path.
+//!   --verify-max-mib N   leave files larger than N MiB out of `--verify`
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -47,7 +54,7 @@ use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
 use lovelycarve_lib::core::filesystem::tree::fs_tree::FsSession;
 use lovelycarve_lib::core::search::global_search::{
-    self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchScope,
+    self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchScope, ScanTuning,
 };
 use lovelycarve_lib::core::search::global_search_store;
 use lovelycarve_lib::core::search::keyword::keyword_search::MatcherSet;
@@ -78,6 +85,9 @@ struct Args {
     verify: usize,
     check_context: bool,
     result_digest: bool,
+    workers: Option<usize>,
+    readers: Option<usize>,
+    verify_max_bytes: u64,
 }
 
 fn split_list(value: &str) -> Vec<String> {
@@ -113,6 +123,9 @@ fn parse_args() -> anyhow::Result<Args> {
         verify: 0,
         check_context: false,
         result_digest: false,
+        workers: None,
+        readers: None,
+        verify_max_bytes: u64::MAX,
     };
     while let Some(flag) = raw.next() {
         let mut value = |name: &str| raw.next().with_context(|| format!("{name} needs a value"));
@@ -133,6 +146,12 @@ fn parse_args() -> anyhow::Result<Args> {
             "--verify" => args.verify = value("--verify")?.parse()?,
             "--check-context" => args.check_context = true,
             "--result-digest" => args.result_digest = true,
+            "--workers" => args.workers = Some(value("--workers")?.parse()?),
+            "--readers" => args.readers = Some(value("--readers")?.parse()?),
+            "--verify-max-mib" => {
+                let mib: u64 = value("--verify-max-mib")?.parse()?;
+                args.verify_max_bytes = mib.saturating_mul(1024 * 1024);
+            }
             other => anyhow::bail!("unknown option {other}\n{usage}"),
         }
     }
@@ -299,13 +318,17 @@ fn explain_sources(volumes: &[IndexedVolume]) -> anyhow::Result<()> {
     }
     Ok(())
 }
-/// 三条读路径读同一文件的 SHA-256：整文件流式读、`read_file_range` 1 MiB 分片、
-/// `stream_file_range` 以奇数分片（3 MiB + 17 字节）从文件头读到尾。
+/// The SHA-256 of one file through each read path: streamed whole,
+/// `read_file_range` in 1 MiB pieces, `stream_file_range` in odd pieces
+/// (3 MiB + 17 bytes) from start to end, and the in-place reader
+/// (`with_range_reader`) in pieces of 1 MiB + 13 bytes into a buffer filled
+/// with 0xA5 beforehand, so a hole the reader fails to zero shows up. A node
+/// without an in-place reader repeats the first digest as the fourth.
 fn ranged_read_digests(
     session: &mut FsSession<'_>,
     node_id: &str,
     size: u64,
-) -> anyhow::Result<[String; 3]> {
+) -> anyhow::Result<[String; 4]> {
     use sha2::Digest as _;
     let mut streamed = sha2::Sha256::new();
     session.stream_file(node_id, 4 * 1024 * 1024, |chunk| {
@@ -327,10 +350,30 @@ fn ranged_read_digests(
         odd.update(chunk);
         Ok(())
     })?;
+    let streamed = hex::encode(streamed.finalize());
+    let mut buffer = vec![0xA5u8; 1024 * 1024 + 13];
+    let in_place = session.with_range_reader(node_id, |read_at| -> anyhow::Result<String> {
+        let mut digest = sha2::Sha256::new();
+        let mut offset = 0u64;
+        loop {
+            buffer.fill(0xA5);
+            let read = read_at(offset, &mut buffer)?;
+            digest.update(&buffer[..read]);
+            offset += read as u64;
+            if read < buffer.len() {
+                return Ok(hex::encode(digest.finalize()));
+            }
+        }
+    })?;
+    let in_place = match in_place {
+        Some(digest) => digest?,
+        None => streamed.clone(),
+    };
     Ok([
-        hex::encode(streamed.finalize()),
+        streamed,
         hex::encode(ranged.finalize()),
         hex::encode(odd.finalize()),
+        in_place,
     ])
 }
 
@@ -338,6 +381,7 @@ fn verify_ranged_reads(
     image: &Arc<EvidenceSession>,
     volumes: &[IndexedVolume],
     sample: usize,
+    max_bytes: u64,
 ) -> anyhow::Result<()> {
     let mut files: Vec<(String, String, u64)> = Vec::new();
     for volume in volumes {
@@ -362,7 +406,9 @@ fn verify_ranged_reads(
     let picked: Vec<&(String, String, u64)> = files
         .iter()
         .enumerate()
-        .filter(|(index, (_, _, size))| index % stride == 0 || *size >= 128 * 1024 * 1024)
+        .filter(|(index, (_, _, size))| {
+            *size <= max_bytes && (index % stride == 0 || *size >= 128 * 1024 * 1024)
+        })
         .map(|(_, file)| file)
         .collect();
     println!("verify:  {} of {} files", picked.len(), files.len());
@@ -373,9 +419,9 @@ fn verify_ranged_reads(
     let mut bytes = 0u64;
     for (node_id, path, size) in picked {
         match ranged_read_digests(&mut session, node_id, *size) {
-            Ok([streamed, ranged, odd]) => {
+            Ok([streamed, ranged, odd, in_place]) => {
                 bytes += size;
-                if streamed != ranged || streamed != odd {
+                if streamed != ranged || streamed != odd || streamed != in_place {
                     mismatches += 1;
                     println!("  MISMATCH {node_id} {path} ({size} bytes)");
                 }
@@ -557,7 +603,7 @@ fn main() -> anyhow::Result<()> {
         explain_sources(&volumes)?;
     }
     if args.verify > 0 {
-        return verify_ranged_reads(&image, &volumes, args.verify);
+        return verify_ranged_reads(&image, &volumes, args.verify, args.verify_max_bytes);
     }
 
     let options = GlobalSearchOptions {
@@ -621,6 +667,10 @@ fn main() -> anyhow::Result<()> {
             matchers: &matchers,
             cancel_flag: &cancel,
             on_progress: &on_progress,
+            tuning: ScanTuning {
+                workers: args.workers,
+                readers: args.readers,
+            },
         };
         let summary = global_search::run_global_search(&params)?;
         let elapsed = started.elapsed();

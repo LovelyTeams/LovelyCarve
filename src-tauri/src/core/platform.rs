@@ -2,6 +2,7 @@
 
 #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
 pub mod components;
+pub mod cpu_time;
 #[cfg(all(
     windows,
     any(not(feature = "reader-library"), feature = "desktop", test)

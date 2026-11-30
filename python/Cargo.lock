@@ -2598,6 +2598,7 @@ dependencies = [
  "lamfold-erofs",
  "lamfold-romfs",
  "lamfold-udf",
+ "libc",
  "libloading",
  "littlefs-reader",
  "lovelycarve-component-abi",

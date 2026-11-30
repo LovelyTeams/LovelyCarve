@@ -76,6 +76,9 @@ pub struct RegexMatcherSet {
     /// 按 [`SearchEncoding::ALL`] 优先级排列（跨编码去重保留先到者）。
     text_groups: Vec<TextGroup>,
     pattern_base: usize,
+    /// A regex has positional assertions (`^`, `$`, `\b`, ...): its hits
+    /// depend on where the buffer starts and ends, not on the bytes alone.
+    position_dependent: bool,
 }
 
 impl RegexMatcherSet {
@@ -150,11 +153,18 @@ impl RegexMatcherSet {
                 }
             }
         }
+        // A pattern that does not parse counts as position-dependent; the
+        // compile above has already reported it as a failure.
+        let position_dependent = patterns.iter().any(|pattern| {
+            regex_syntax::parse(&format!("{flags}{pattern}"))
+                .map_or(true, |hir| !hir.properties().look_set().is_empty())
+        });
         (
             Self {
                 byte_matchers,
                 text_groups,
                 pattern_base,
+                position_dependent,
             },
             failures,
         )
@@ -163,6 +173,14 @@ impl RegexMatcherSet {
     /// 是否一台匹配器都没有构建（编码集与正则集无可交叠表达）。
     pub fn is_empty(&self) -> bool {
         self.byte_matchers.is_empty() && self.text_groups.is_empty()
+    }
+
+    /// Whether a regex has positional assertions. Such a regex can give
+    /// different results over buffers with the same bytes and different
+    /// lengths (see
+    /// [`crate::core::search::keyword::keyword_search::MatcherSet::zero_windows_never_match`]).
+    pub fn position_dependent(&self) -> bool {
+        self.position_dependent
     }
 
     /// 扫描一个缓冲区（carry ∪ 新块），追加正则命中。同一 `(start, len,

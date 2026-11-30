@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::tree::fs_tree::{open_ntfs_for_source, FsSession, FsStat};
 use crate::core::filesystem::unalloc::parse_virtual_unalloc_id;
 use crate::core::filesystem::volumes::ad1 as ad1_volume;
@@ -245,6 +246,92 @@ impl FsSession<'_> {
         }
     }
 
+    /// Open `node_id` once and run `run` with a positioned reader over it:
+    /// `read_at(offset, buffer)` fills the caller's buffer from logical
+    /// `offset` and returns the bytes read, fewer than `buffer.len()` only at
+    /// end of file. `Ok(None)` means the node has no reader that fills a
+    /// buffer in place and `run` was not called (the node may still support
+    /// [`Self::read_range_direct`]); an error opening the node is returned
+    /// before `run` is called. A scan that reuses one buffer reads through
+    /// this without allocating or copying per read, and resolves the file's
+    /// data map once however many blocks it reads.
+    pub fn with_range_reader<T>(
+        &mut self,
+        node_id: &str,
+        run: impl FnOnce(RangeRead<'_>) -> T,
+    ) -> anyhow::Result<Option<T>> {
+        // The volume calls back at most once; `run` moves out of its slot then.
+        let mut run = Some(run);
+        let mut output = None;
+        let mut call_once = |read_at: RangeRead<'_>| -> anyhow::Result<()> {
+            if let Some(run) = run.take() {
+                output = Some(run(read_at));
+            }
+            Ok(())
+        };
+        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
+            open_ntfs_for_source(self.image(), source)?.with_stream_reader(
+                record,
+                &stream,
+                &mut call_once,
+            )?;
+            return Ok(output);
+        }
+        // The other nodes `read_range_direct` serves before it reaches a
+        // volume have no in-place reader.
+        if crate::core::filesystem::volumes::lvm::parse_lvm_id(node_id).is_some()
+            || folder_volume::parse_folder_id(node_id).is_some()
+            || ad1_volume::parse_ad1_id(node_id).is_some()
+            || docker_volume::parse_docker_id(node_id).is_some()
+        {
+            return Ok(None);
+        }
+        if let Some((base, span_len)) = contiguous_image_span(node_id) {
+            let image = self.image().filesystem_session(node_id);
+            let mut read_at = |offset: u64, buffer: &mut [u8]| -> anyhow::Result<usize> {
+                if offset >= span_len {
+                    return Ok(0);
+                }
+                let take = usize::try_from((span_len - offset).min(u64::try_from(buffer.len())?))?;
+                let start = base.checked_add(offset).ok_or_else(|| {
+                    anyhow::anyhow!(Failure::corrupt(format!(
+                        "image span offset overflow: {node_id}"
+                    )))
+                })?;
+                image.read_into(start, &mut buffer[..take])
+            };
+            call_once(&mut read_at)?;
+            return Ok(output);
+        }
+        let Some(volume) = self.volume(node_id)? else {
+            return Ok(None);
+        };
+        let supported = volume.with_range_reader(node_id, &mut call_once)?;
+        Ok(if supported { output } else { None })
+    }
+
+    /// The byte ranges `(offset, length)` of `node_id` that hold stored data,
+    /// ascending and non-overlapping; every byte outside them reads as zero
+    /// without touching the image (sparse runs, holes, unwritten tails).
+    /// `Ok(None)` means the node does not report its zero ranges.
+    pub fn data_ranges(&mut self, node_id: &str) -> anyhow::Result<Option<Vec<(u64, u64)>>> {
+        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
+            return open_ntfs_for_source(self.image(), source)?.stream_data_ranges(record, &stream);
+        }
+        if crate::core::filesystem::volumes::lvm::parse_lvm_id(node_id).is_some()
+            || folder_volume::parse_folder_id(node_id).is_some()
+            || ad1_volume::parse_ad1_id(node_id).is_some()
+            || docker_volume::parse_docker_id(node_id).is_some()
+            || contiguous_image_span(node_id).is_some()
+        {
+            return Ok(None);
+        }
+        match self.volume(node_id)? {
+            Some(volume) => volume.data_ranges(node_id),
+            None => Ok(None),
+        }
+    }
+
     /// Stream the logical bytes `[offset, offset + length)` of `node_id` in
     /// `chunk_size` slabs (end-of-file truncated) and return how many bytes
     /// were delivered. Seekable nodes (see [`Self::read_range_direct`]) read
@@ -400,6 +487,78 @@ mod tests {
         assert_eq!(
             read_file_range(&image, &node_id, 900_000, 500_000).expect("ranged read"),
             bytes
+        );
+    }
+
+    #[test]
+    fn in_place_reads_and_data_ranges_agree_with_streamed_bytes_on_ntfs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor/vhd/tests/data/ntfs_fixed.vhd");
+        let image = Arc::new(EvidenceSession::open(&path).expect("open NTFS VHD fixture"));
+        let partition = image
+            .partitions
+            .iter()
+            .find(|partition| partition.kind == crate::core::evidence::image::PartitionKind::Ntfs)
+            .expect("NTFS partition")
+            .id;
+        let mut session = FsSession::new(&image);
+        // $MFT, the sparse $BadClus:$Bad and the named stream $Secure:$SDS.
+        for node_id in [
+            format!("ntfs:part:{partition}:0"),
+            format!("ntfs-ads:part:{partition}:8:{}", hex::encode("$Bad")),
+            format!("ntfs-ads:part:{partition}:9:{}", hex::encode("$SDS")),
+        ] {
+            let mut streamed = Vec::new();
+            session
+                .stream_file(&node_id, 64 * 1024, |chunk| {
+                    streamed.extend_from_slice(chunk);
+                    Ok(())
+                })
+                .expect("stream");
+            assert!(!streamed.is_empty(), "{node_id}");
+            // The reader fills a buffer that still holds other bytes.
+            let in_place = session
+                .with_range_reader(&node_id, |read_at| -> anyhow::Result<Vec<u8>> {
+                    let mut out = Vec::new();
+                    let mut buffer = vec![0xA5u8; 4099];
+                    let mut offset = 0u64;
+                    loop {
+                        buffer.fill(0xA5);
+                        let read = read_at(offset, &mut buffer)?;
+                        out.extend_from_slice(&buffer[..read]);
+                        offset += read as u64;
+                        if read < buffer.len() {
+                            return Ok(out);
+                        }
+                    }
+                })
+                .expect("open in place")
+                .expect("NTFS streams have an in-place reader")
+                .expect("read in place");
+            assert_eq!(in_place.len(), streamed.len(), "{node_id}");
+            assert!(in_place == streamed, "{node_id}: in-place bytes differ");
+
+            let ranges = session
+                .data_ranges(&node_id)
+                .expect("data ranges")
+                .expect("an uncompressed NTFS stream reports its data ranges");
+            let mut stored = vec![false; streamed.len()];
+            for (start, len) in ranges {
+                stored[start as usize..(start + len) as usize].fill(true);
+            }
+            assert!(
+                streamed
+                    .iter()
+                    .zip(&stored)
+                    .all(|(byte, stored)| *stored || *byte == 0),
+                "{node_id}: data outside the reported ranges"
+            );
+        }
+        // $BadClus:$Bad covers the volume and stores nothing.
+        let bad = format!("ntfs-ads:part:{partition}:8:{}", hex::encode("$Bad"));
+        assert_eq!(
+            session.data_ranges(&bad).expect("data ranges"),
+            Some(Vec::new())
         );
     }
 

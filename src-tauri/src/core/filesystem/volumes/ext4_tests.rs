@@ -122,7 +122,49 @@ fn ext4_all_read_paths_agree_for_inline_sparse_indirect_and_unwritten_data() {
             volume.read_inode_range(&inode, u64::MAX, 10).unwrap(),
             Vec::<u8>::new()
         );
+        // The in-place reader fills a buffer that still holds other bytes:
+        // forward in odd pieces, then back at an earlier offset.
+        let mut in_place = Vec::new();
+        volume
+            .with_range_reader(&inode, &mut |read_at| {
+                let mut buffer = [0xA5u8; 1500];
+                let mut offset = 0u64;
+                loop {
+                    buffer.fill(0xA5);
+                    let read = read_at(offset, &mut buffer)?;
+                    in_place.extend_from_slice(&buffer[..read]);
+                    offset += read as u64;
+                    if read < buffer.len() {
+                        break;
+                    }
+                }
+                buffer.fill(0xA5);
+                let read = read_at(3, &mut buffer[..40])?;
+                assert_eq!(buffer[..read], expected[3..43]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(in_place, expected);
+        // Every byte outside the reported data ranges is zero.
+        let mut stored = vec![false; expected.len()];
+        let mut previous_end = 0u64;
+        for (start, len) in volume.data_ranges(&inode).unwrap() {
+            assert!(start >= previous_end && len > 0, "inode {number}");
+            previous_end = start + len;
+            stored[start as usize..previous_end as usize].fill(true);
+        }
+        assert!(
+            expected
+                .iter()
+                .zip(&stored)
+                .all(|(byte, stored)| *stored || *byte == 0),
+            "inode {number} has data outside its reported ranges"
+        );
     }
+    assert_eq!(
+        volume.data_ranges(&volume.read_inode(12).unwrap()).unwrap(),
+        vec![(0, 80)]
+    );
     assert!(volume
         .data_runs(&volume.read_inode(12).unwrap())
         .unwrap()

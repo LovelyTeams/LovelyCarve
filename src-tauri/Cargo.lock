@@ -3604,6 +3604,7 @@ dependencies = [
  "lamfold-erofs",
  "lamfold-romfs",
  "lamfold-udf",
+ "libc",
  "libloading 0.9.0",
  "librefs",
  "littlefs-reader",

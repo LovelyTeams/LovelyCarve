@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::{DiskImage, Partition};
-use crate::core::filesystem::fs_dispatch::MissingDataStream;
+use crate::core::filesystem::fs_dispatch::{MissingDataStream, RangeRead};
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -56,6 +56,8 @@ mod journal;
 const ROOT_RECORD: u64 = 5;
 const SAMPLE_BYTES: u64 = 4096;
 const STREAM_CHUNK_FLOOR: usize = 64 * 1024;
+/// Smallest stream buffer, whatever length the stream reports.
+const STREAM_SLAB_MIN: usize = 4096;
 
 /// One `$DATA` attribute on an MFT record. The unnamed default stream
 /// surfaces with `name == ""`; everything else is an NTFS Alternate Data

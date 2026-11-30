@@ -34,23 +34,35 @@ impl<'a> PartitionBacking<'a> {
         }
     }
 
+    /// Fill `buf` from the partition at `position`, straight into the
+    /// caller's buffer.
     pub(super) fn read_into(&self, position: u64, buf: &mut [u8]) -> io::Result<usize> {
-        let bytes = crate::core::filesystem::volumes::lvm::read_backing_range(
+        crate::core::filesystem::volumes::lvm::read_backing_into(
             self.image,
             self.layout.as_ref(),
             self.base_offset + position,
-            buf.len(),
+            buf,
         )
-        .map_err(|err| io::Error::other(err.to_string()))?;
-        let copied = bytes.len();
-        buf[..copied].copy_from_slice(&bytes);
-        Ok(copied)
+        .map_err(|err| io::Error::other(err.to_string()))
+    }
+
+    /// [`Self::read_into`] for file content: the read bypasses the image's
+    /// block cache whatever its size (see [`DiskImage::read_into_direct`]).
+    pub(super) fn read_into_direct(&self, position: u64, buf: &mut [u8]) -> io::Result<usize> {
+        crate::core::filesystem::volumes::lvm::read_backing_into_direct(
+            self.image,
+            self.layout.as_ref(),
+            self.base_offset + position,
+            buf,
+        )
+        .map_err(|err| io::Error::other(err.to_string()))
     }
 
     pub(super) fn reader(&self) -> PartitionReader<'a> {
         PartitionReader {
             backing: self.clone(),
             position: 0,
+            direct: false,
         }
     }
 }
@@ -58,6 +70,10 @@ impl<'a> PartitionBacking<'a> {
 pub(super) struct PartitionReader<'a> {
     pub(super) backing: PartitionBacking<'a>,
     pub(super) position: u64,
+    /// Reads bypass the image's block cache. Set once a file's data stream is
+    /// open and only its content is left to read: record and index reads keep
+    /// going through the cache, where neighbouring reads reuse the block.
+    pub(super) direct: bool,
 }
 
 impl Read for PartitionReader<'_> {
@@ -68,7 +84,12 @@ impl Read for PartitionReader<'_> {
         }
         let remaining = length - self.position;
         let want = (buf.len() as u64).min(remaining) as usize;
-        let copied = self.backing.read_into(self.position, &mut buf[..want])?;
+        let copied = if self.direct {
+            self.backing
+                .read_into_direct(self.position, &mut buf[..want])?
+        } else {
+            self.backing.read_into(self.position, &mut buf[..want])?
+        };
         self.position += copied as u64;
         Ok(copied)
     }

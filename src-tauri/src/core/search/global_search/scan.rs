@@ -1,17 +1,21 @@
-//! scan implementation.
+//! Orchestration of one global search: the planner, the worker pool and the
+//! drain that numbers and stores the hits.
 use super::*;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::platform::cpu_time::process_user_time;
 
-// ── 扫描编排 ───────────────────────────────────────────────────────────
+/// Sources the planner plans and queues at a time.
+const PLAN_CHUNK_SOURCES: usize = 2048;
 
-/// 毒锁恢复：worker panic 不应让整个搜索崩溃。
+/// Lock recovery after a worker panic: one panic must not fail the search.
 pub(super) fn recover_poison<T>(result: std::sync::LockResult<T>) -> T {
     result.unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 封装镜像（EWF / VMDK / VHD(X) / PMFX）的 worker 各自重开一份句柄：这些读取器
-/// 已能并发读，但各自的块缓存与解码缓存免得所有 worker 争用同一把缓存锁。
-/// 其余来源共享同一 `EvidenceSession`。
+/// Workers on a container image (EWF / VMDK / VHD(X) / PMFX) each reopen it.
+/// Those readers can read concurrently, but with a handle of its own a worker
+/// also has its own block and decoder caches instead of every worker
+/// contending for one cache lock. Every other source is shared.
 pub(super) fn worker_reopen_path(image: &EvidenceSession) -> Option<&Path> {
     matches!(
         image.info().source_format,
@@ -24,7 +28,8 @@ pub(super) fn worker_reopen_path(image: &EvidenceSession) -> Option<&Path> {
     .then_some(image.path.as_path())
 }
 
-/// worker 使用的镜像句柄：需要时重开，否则共享。
+/// The image handle a worker reads through: reopened when needed, shared
+/// otherwise.
 pub(super) fn worker_image(
     image: &Arc<EvidenceSession>,
     reopen_path: Option<&Path>,
@@ -35,40 +40,48 @@ pub(super) fn worker_image(
     }
 }
 
-/// 引擎主入口：解析范围 → 建工作单元 → 工作池扫描 → drain（编排 hit_seq、
-/// 批量落库、节流进度、全局上限）→ CalcHash 收尾。取消时已落库的部分结果
-/// 保留（返回 `status=cancelled` 的摘要，不作为错误）。
+/// Record the first failure of the planner or a worker and stop the scan.
+fn fail_scan(
+    first_error: &std::sync::Mutex<Option<anyhow::Error>>,
+    pool: &ScanPool<'_>,
+    error: anyhow::Error,
+) {
+    recover_poison(first_error.lock()).get_or_insert(error);
+    pool.stop_flag.store(true, Ordering::Relaxed);
+}
+
+/// The engine entry point. A planner thread resolves the scope and streams
+/// batches of work to the pool while the pool is already scanning; this
+/// thread drains the outcomes (numbers the hits, stores them in batches,
+/// throttles progress, enforces the global cap) and finally fills in the
+/// source hashes. A cancelled search keeps what it has stored and returns a
+/// `status=cancelled` summary, not an error.
 pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<GlobalSearchSummary> {
     let started = Instant::now();
     let global_cap = params.options.global_cap.max(1) as u64;
-
-    let (sources, files_total) = resolve_sources(params)?;
     let layout = ScanLayout::default();
-    let plan = {
-        let mut probe = FsSession::new(params.image);
-        build_work_plan(&mut probe, &sources, params.options, layout)
-    };
-    tracing::info!(
-        "global_search sources={} files_total={} work_items={} batches={} resolve_ms={}",
-        sources.len(),
-        files_total,
-        plan.item_count(),
-        plan.batch_count(),
-        started.elapsed().as_millis()
-    );
-
     let reopen_path = worker_reopen_path(params.image);
-    let workers = thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, MAX_SEARCH_WORKERS)
-        .min(plan.batch_count().max(1));
+    let workers = params
+        .tuning
+        .workers
+        .unwrap_or_else(|| {
+            thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+        })
+        .clamp(1, MAX_SEARCH_WORKERS);
+    let readers = params
+        .tuning
+        .readers
+        .unwrap_or(WAITING_WORKERS)
+        .clamp(1, workers);
+    let user_time_at_start = process_user_time();
 
     let mut writer = HitWriter::open(params.case_dir, params.image_id, params.search_id)?;
     let stop_flag = AtomicBool::new(false);
+    let queue = WorkQueue::default();
     let pool = ScanPool {
-        plan: &plan,
-        sources: &sources,
+        queue: &queue,
         matchers: params.matchers,
         options: params.options,
         patterns: params.patterns,
@@ -76,21 +89,27 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         cancel_flag: params.cancel_flag,
         stop_flag: &stop_flag,
         layout,
-        next_batch: AtomicUsize::new(0),
-        files_done: AtomicU64::new(plan.zero_byte_sources),
+        zero_skip_len: zero_skip_len(params.matchers, layout),
+        throttle: Throttle::new(workers, readers),
+        files_total: AtomicU64::new(0),
+        files_done: AtomicU64::new(0),
         files_scanned: AtomicU64::new(0),
+        stats: ScanStats::default(),
     };
     let first_error = std::sync::Mutex::new(None::<anyhow::Error>);
+    let plan_ms = AtomicU64::new(0);
     let (tx, rx) = sync_channel::<SourceOutcome>(workers.saturating_mul(8).max(8));
 
     let mut next_ordinal: u64 = 0;
     let mut pending_hits: Vec<GlobalSearchHit> = Vec::new();
-    // 积压超限的命中落库错误：记下后 worker 被叫停、不再中途落库，整次搜索
-    // 以它失败。
+    // A hit write that failed with the retry backlog full: the workers are
+    // stopped, nothing more is stored mid-scan, and the search fails with it.
     let mut write_error: Option<anyhow::Error> = None;
-    // 命中源（CalcHash 二次遍历对象），按源下标去重一次。
-    let mut matched_source_set: HashSet<usize> = HashSet::new();
-    let mut matched_sources: Vec<usize> = Vec::new();
+    // Sources with hits, each once (CalcHash reads them a second time). A
+    // source is identified by its plan chunk and its index there; the chunks
+    // stay alive in `matched_sources`, so their addresses are not reused.
+    let mut matched_source_set: HashSet<(*const PlanChunk, usize)> = HashSet::new();
+    let mut matched_sources: Vec<(Arc<PlanChunk>, usize)> = Vec::new();
     let mut last_flush = Instant::now();
     let mut last_progress = Instant::now();
     let mut matched_file_count: u64 = 0;
@@ -99,15 +118,29 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     let mut truncated = false;
 
     thread::scope(|scope| {
-        for _ in 0..workers {
+        {
+            let pool = &pool;
+            let first_error = &first_error;
+            let plan_ms = &plan_ms;
+            scope.spawn(move || {
+                // Closing the queue is what lets the workers finish.
+                let closing = CloseOnDrop(pool.queue);
+                let planned = plan_sources(params, pool, layout);
+                drop(closing);
+                plan_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                if let Err(error) = planned {
+                    fail_scan(first_error, pool, error);
+                }
+            });
+        }
+        for rank in 0..workers {
             let tx = tx.clone();
             let pool = &pool;
             let first_error = &first_error;
-            scope.spawn(move || match worker_image(params.image, reopen_path) {
-                Ok(image) => scan_worker(pool, &image, &tx),
-                Err(err) => {
-                    *recover_poison(first_error.lock()) = Some(err);
-                    pool.stop_flag.store(true, Ordering::Relaxed);
+            scope.spawn(move || {
+                let open_image = || worker_image(params.image, reopen_path);
+                if let Err(error) = scan_worker(pool, rank, open_image, &tx) {
+                    fail_scan(first_error, pool, error);
                 }
             });
         }
@@ -115,7 +148,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         let report_progress = |total_matches: u64, matched_file_count: u64| {
             (params.on_progress)(
                 pool.files_done.load(Ordering::Relaxed),
-                files_total,
+                pool.files_total.load(Ordering::Relaxed),
                 total_matches,
                 matched_file_count,
             );
@@ -127,9 +160,10 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
                         read_errors += 1;
                     }
                     if outcome.hit_count > 0 || !outcome.records.is_empty() {
-                        if matched_source_set.insert(outcome.source_idx) {
+                        let source = (Arc::as_ptr(&outcome.chunk), outcome.source_idx);
+                        if matched_source_set.insert(source) {
                             matched_file_count += 1;
-                            matched_sources.push(outcome.source_idx);
+                            matched_sources.push((outcome.chunk, outcome.source_idx));
                         }
                         total_matches += outcome.hit_count;
                         for mut record in outcome.records {
@@ -164,8 +198,9 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
             }
         }
     });
-    // 收尾落库：没有下一批可以重试了，失败即整次搜索失败——不能报告完成却
-    // 缺命中。中途已因积压超限中止时也先把手里的命中写进去。
+    // The final write has no later batch to retry with, so a failure fails
+    // the search: it must not report completion with hits missing. A scan
+    // that stopped on a full backlog still writes what it holds first.
     let final_flush = write_batch(&mut pending_hits, |hits| writer.append(hits));
 
     if let Some(err) = recover_poison(first_error.into_inner()) {
@@ -177,16 +212,39 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     final_flush.with_context(|| format!("保存搜索命中失败（{} 条未保存）", pending_hits.len()))?;
 
     let cancelled = params.cancel_flag.is_cancelled();
+    let files_total = pool.files_total.load(Ordering::Relaxed);
+    let stage_ms = |nanos: &AtomicU64| nanos.load(Ordering::Relaxed) / 1_000_000;
+    // Stage times are summed over the workers. `busy_ms` is the time they
+    // spent scanning, all stages included: over `scan_ms` it is the average
+    // number of workers at work. `user_ms` is the user-mode CPU time the
+    // process used meanwhile (0 where the platform does not report it): the
+    // part of `busy_ms` it does not cover was spent waiting.
+    let user_ms = process_user_time()
+        .zip(user_time_at_start)
+        .map_or(0, |(now, start)| now.saturating_sub(start).as_millis());
+    tracing::info!(
+        "global_search stages sources={files_total} workers={workers} readers={readers} plan_ms={} scan_ms={} bytes={} zero_bytes={} busy_ms={} user_ms={user_ms} read_ms={} copy_ms={} match_ms={} record_ms={}",
+        plan_ms.load(Ordering::Relaxed),
+        started.elapsed().as_millis(),
+        pool.stats.bytes.load(Ordering::Relaxed),
+        pool.stats.zero_bytes.load(Ordering::Relaxed),
+        stage_ms(&pool.stats.busy_nanos),
+        stage_ms(&pool.stats.read_nanos),
+        stage_ms(&pool.stats.copy_nanos),
+        stage_ms(&pool.stats.match_nanos),
+        stage_ms(&pool.stats.record_nanos),
+    );
 
     if params.options.calc_hash && !matched_sources.is_empty() && !cancelled {
         let matched: Vec<&ScanSource> = matched_sources
             .iter()
-            .map(|&index| &sources[index])
+            .map(|(chunk, index)| &chunk.sources[*index])
             .collect();
-        fill_source_hashes(params, &matched, reopen_path, workers, &mut writer)?;
+        let hash_workers = workers.min(MAX_HASH_WORKERS);
+        fill_source_hashes(params, &matched, reopen_path, hash_workers, &mut writer)?;
     }
 
-    let files_scanned = pool.files_scanned.into_inner();
+    let files_scanned = pool.files_scanned.load(Ordering::Relaxed);
     let record_count = next_ordinal;
     let status = if cancelled { "cancelled" } else { "success" };
     Ok(GlobalSearchSummary {
@@ -206,9 +264,47 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     })
 }
 
-/// 缓冲整批落库，成功才清空；失败时缓冲原样保留（单事务已回滚），可随下一批
-/// 整批重试——命中 `INSERT OR REPLACE` 按序号覆盖、哈希按源 UPDATE，重试都
-/// 幂等。
+/// The planner: resolve the scope in row order, plan the sources a chunk at a
+/// time and queue their batches. It runs ahead of the scan at its own speed
+/// and stops early once the scan is cancelled or stopped; the caller closes
+/// the queue.
+fn plan_sources(
+    params: &GlobalSearchParams<'_>,
+    pool: &ScanPool<'_>,
+    layout: ScanLayout,
+) -> anyhow::Result<()> {
+    let guard = hole_guard(params.matchers);
+    let mut session = FsSession::new(params.image);
+    let mut queue_chunk = |sources: Vec<ScanSource>| {
+        pool.files_total
+            .fetch_add(sources.len() as u64, Ordering::Relaxed);
+        let chunk = plan_chunk(&mut session, sources, params.options, layout, guard);
+        pool.files_done
+            .fetch_add(chunk.unscanned_sources, Ordering::Relaxed);
+        pool.queue.push(chunk);
+    };
+    let mut pending: Vec<ScanSource> = Vec::with_capacity(PLAN_CHUNK_SOURCES);
+    for_each_source(params, &mut |source| {
+        pending.push(source);
+        if pending.len() < PLAN_CHUNK_SOURCES {
+            return true;
+        }
+        queue_chunk(std::mem::replace(
+            &mut pending,
+            Vec::with_capacity(PLAN_CHUNK_SOURCES),
+        ));
+        pool.keep_going()
+    })?;
+    if !pending.is_empty() && pool.keep_going() {
+        queue_chunk(pending);
+    }
+    Ok(())
+}
+
+/// Write a whole buffer and clear it only on success. A failed write leaves
+/// the buffer as it was (its transaction rolled back), to be retried whole
+/// with the next batch: hits are `INSERT OR REPLACE` by sequence number and
+/// hashes are an `UPDATE` by source, so a retry is idempotent.
 pub(super) fn write_batch<T>(
     buffer: &mut Vec<T>,
     write: impl FnOnce(&[T]) -> anyhow::Result<()>,
@@ -220,8 +316,9 @@ pub(super) fn write_batch<T>(
     Ok(())
 }
 
-/// 扫描进行中的落库：失败的数据留在缓冲里等下一批重试，只记 warn；积压到
-/// `backlog_limit` 仍写不进去才返回错误。
+/// A write while the scan is running: data that failed to store stays in the
+/// buffer for the next batch and only a warning is logged. It becomes an
+/// error once `backlog_limit` rows have piled up unwritten.
 pub(super) fn write_batch_or_defer<T>(
     buffer: &mut Vec<T>,
     backlog_limit: usize,
@@ -239,8 +336,10 @@ pub(super) fn write_batch_or_defer<T>(
     }
 }
 
-/// drain 的批量落命中。失败的命中留在 `pending` 里随下一批重试，不会丢；
-/// 积压超过 [`HIT_RETRY_BACKLOG`] 才返回错误，由调用方中止扫描。
+/// The drain's batched hit write. Hits that fail to store stay in `pending`
+/// and are retried with the next batch, never dropped; past
+/// [`HIT_RETRY_BACKLOG`] unwritten hits it returns the error and the caller
+/// stops the scan.
 pub(super) fn flush_hits(
     writer: &mut HitWriter,
     pending: &mut Vec<GlobalSearchHit>,

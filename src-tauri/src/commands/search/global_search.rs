@@ -244,6 +244,7 @@ pub async fn global_search_start(
             matchers: &matchers,
             cancel_flag: &token,
             on_progress: &on_progress,
+            tuning: global_search::ScanTuning::default(),
         };
         global_search::run_global_search(&params)
     })

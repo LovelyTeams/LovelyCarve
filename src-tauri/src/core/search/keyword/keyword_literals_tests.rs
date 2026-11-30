@@ -166,3 +166,29 @@ fn each_encoded_keyword_survives_every_possible_chunk_boundary() {
         }
     }
 }
+
+#[test]
+fn scan_choice_settles_on_the_faster_scanner_and_keeps_probing() {
+    let big = MIN_TIMED_BYTES;
+    let mut choice = ScanChoice::default();
+    // Nothing measured yet: the prefilter goes first. Prefilter measured,
+    // walk not: the walk goes next.
+    assert!(choice.use_prefilter(big));
+    choice.record(true, big, Duration::from_micros(400));
+    assert!(!choice.use_prefilter(big));
+    choice.record(false, big, Duration::from_micros(100));
+    // The walk is faster: it is used from here on, and the prefilter gets a
+    // try every PROBE_EVERY windows.
+    let picks: Vec<bool> = (0..2 * PROBE_EVERY)
+        .map(|_| choice.use_prefilter(big))
+        .collect();
+    assert_eq!(picks.iter().filter(|pick| **pick).count(), 2);
+    // A small window follows the current preference.
+    assert!(!choice.use_prefilter(100));
+    // The data changed and the prefilter got faster: once its average has
+    // caught up, the choice switches.
+    for _ in 0..8 {
+        choice.record(true, big, Duration::from_micros(10));
+    }
+    assert!(choice.use_prefilter(100));
+}

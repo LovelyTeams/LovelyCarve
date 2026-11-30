@@ -279,6 +279,21 @@ pub(crate) fn read_backing_into(
     }
 }
 
+/// [`read_backing_into`] for file content: on a plain partition the read
+/// bypasses the image's block cache whatever its size (see
+/// [`DiskImage::read_into_direct`]).
+pub(crate) fn read_backing_into_direct(
+    image: &DiskImage,
+    layout: Option<&LinearLayout>,
+    offset: u64,
+    buffer: &mut [u8],
+) -> anyhow::Result<usize> {
+    match layout {
+        Some(_) => read_backing_into(image, layout, offset, buffer),
+        None => image.read_into_direct(offset, buffer),
+    }
+}
+
 /// Project filesystem runs to original image offsets for hex/provenance views.
 pub(crate) fn physical_runs(
     layout: Option<&LinearLayout>,

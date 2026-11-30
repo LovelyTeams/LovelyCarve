@@ -102,7 +102,14 @@ impl<'a> NtfsVolume<'a> {
             record_number,
         )?;
 
-        let mut buf = vec![0u8; chunk_size.max(STREAM_CHUNK_FLOOR)];
+        // Only the content is left to read: it goes straight to the backend.
+        fs.direct = value.is_plain();
+        // The buffer never exceeds the stream: a whole-volume scan asks for
+        // multi-megabyte slabs, and nearly every file is far smaller than one.
+        let slab = usize::try_from(value.len())
+            .unwrap_or(usize::MAX)
+            .clamp(STREAM_SLAB_MIN, chunk_size.max(STREAM_CHUNK_FLOOR));
+        let mut buf = vec![0u8; slab];
         let mut total = 0u64;
         loop {
             let read = value
@@ -132,6 +139,50 @@ impl<'a> NtfsVolume<'a> {
         offset: u64,
         length: usize,
     ) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.with_data_stream_reader(record_number, stream_name, &mut |stream_len, read_at| {
+            let available = usize::try_from(stream_len.saturating_sub(offset)).unwrap_or(length);
+            out.resize(length.min(available), 0);
+            let filled = read_at(offset, &mut out)?;
+            out.truncate(filled);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Opens the unnamed `$DATA` stream once and hands `run` a positioned
+    /// reader over it: `read_at(offset, buffer)` fills `buffer` from logical
+    /// `offset` and returns the bytes read, fewer than `buffer.len()` only at
+    /// end of stream. Reads that continue where the previous one stopped do
+    /// not seek, so a caller walking a file block by block resolves the
+    /// record and its data runs once instead of once per block.
+    pub fn with_range_reader(
+        &self,
+        record_number: u64,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.with_stream_reader(record_number, "", run)
+    }
+
+    /// [`Self::with_range_reader`] for one named `$DATA` stream (`""` is the
+    /// unnamed default stream).
+    pub fn with_stream_reader(
+        &self,
+        record_number: u64,
+        stream_name: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.with_data_stream_reader(record_number, stream_name, &mut |_, read_at| run(read_at))
+    }
+
+    /// Opens one `$DATA` stream and calls `run` with its length and a
+    /// positioned reader (see [`Self::with_range_reader`]).
+    fn with_data_stream_reader(
+        &self,
+        record_number: u64,
+        stream_name: &str,
+        run: &mut dyn FnMut(u64, RangeRead<'_>) -> Result<()>,
+    ) -> Result<()> {
         let mut fs = self.reader();
         let file = self
             .ntfs
@@ -155,26 +206,110 @@ impl<'a> NtfsVolume<'a> {
             self.ntfs.cluster_size(),
             record_number,
         )?;
-        let available = value.len().saturating_sub(offset);
-        let wanted = usize::try_from(available).map_or(length, |available| available.min(length));
-        if wanted == 0 {
-            return Ok(Vec::new());
+        let stream_len = value.len();
+        // Only the content is left to read: it goes straight to the backend.
+        fs.direct = value.is_plain();
+        // Where the stream stands; `None` after a failed seek or read.
+        let mut position = Some(0u64);
+        let mut read_at = |offset: u64, buffer: &mut [u8]| -> Result<usize> {
+            let left = usize::try_from(stream_len.saturating_sub(offset)).unwrap_or(usize::MAX);
+            let wanted = buffer.len().min(left);
+            if wanted == 0 {
+                return Ok(0);
+            }
+            if position != Some(offset) {
+                position = None;
+                value
+                    .seek(&mut fs, SeekFrom::Start(offset))
+                    .map_err(|err| anyhow!("NTFS stream seek to {offset}: {err}"))?;
+            }
+            let mut filled = 0usize;
+            while filled < wanted {
+                let read = match value.read(&mut fs, &mut buffer[filled..wanted]) {
+                    Ok(read) => read,
+                    Err(err) => {
+                        position = None;
+                        return Err(anyhow!("NTFS stream read: {err}"));
+                    }
+                };
+                if read == 0 {
+                    break;
+                }
+                filled += read;
+            }
+            position = Some(offset + filled as u64);
+            Ok(filled)
+        };
+        run(stream_len, &mut read_at)
+    }
+
+    /// The byte ranges `(offset, length)` of one `$DATA` stream that are backed
+    /// by stored data, in ascending order and merged where they touch. Every
+    /// byte outside them reads as zero without touching the image: sparse
+    /// runs and the tail past the initialized size. `Ok(None)` means the
+    /// stream is decoded rather than mapped (LZNT1 or WOF compression), so
+    /// its zero ranges are not known from the run list.
+    pub fn stream_data_ranges(
+        &self,
+        record_number: u64,
+        stream_name: &str,
+    ) -> Result<Option<Vec<(u64, u64)>>> {
+        let mut fs = self.reader();
+        let file = self
+            .ntfs
+            .file(&mut fs, record_number)
+            .map_err(|err| anyhow!("NTFS file record {record_number}: {err}"))?;
+        if stream_name.is_empty() && file.is_directory() {
+            anyhow::bail!("NTFS node {record_number} is not a regular file");
         }
-        value
-            .seek(&mut fs, SeekFrom::Start(offset))
-            .map_err(|err| anyhow!("NTFS stream seek to {offset}: {err}"))?;
-        let mut out = vec![0u8; wanted];
-        let mut filled = 0usize;
-        while filled < wanted {
-            let read = value
-                .read(&mut fs, &mut out[filled..])
-                .map_err(|err| anyhow!("NTFS stream read: {err}"))?;
-            if read == 0 {
+        let data_item = file
+            .data(&mut fs, stream_name)
+            .ok_or_else(|| missing_stream_error(record_number, stream_name))?
+            .map_err(|err| anyhow!("NTFS $DATA attribute: {err}"))?;
+        let data_attribute = data_item
+            .to_attribute()
+            .map_err(|err| anyhow!("NTFS $DATA to_attribute: {err}"))?;
+        reject_unreadable_attribute(data_attribute.flags(), record_number)?;
+        if data_attribute
+            .flags()
+            .contains(NtfsAttributeFlags::COMPRESSED)
+        {
+            return Ok(None);
+        }
+        // A WOF file's unnamed stream is sparse on disk; its content comes
+        // from the compressed backing stream.
+        if stream_name.is_empty()
+            && super::reparse::read_reparse(&file, &mut fs)?
+                .is_some_and(|point| point.tag == super::reparse::WOF_TAG)
+        {
+            return Ok(None);
+        }
+        let length = data_attribute.value_length();
+        let Some(storage) = data_attribute.storage_info()? else {
+            // Resident: the whole value sits in the record.
+            return Ok(Some(if length == 0 {
+                Vec::new()
+            } else {
+                vec![(0, length)]
+            }));
+        };
+        let initialized = storage.initialized_size.min(length);
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for extent in data_attribute.data_extents(&mut fs)? {
+            if extent.logical_offset >= initialized {
                 break;
             }
-            filled += read;
+            if extent.data_position.value().is_none() {
+                continue;
+            }
+            let len = extent
+                .allocated_size
+                .min(initialized - extent.logical_offset);
+            match ranges.last_mut() {
+                Some((start, run)) if *start + *run == extent.logical_offset => *run += len,
+                _ => ranges.push((extent.logical_offset, len)),
+            }
         }
-        out.truncate(filled);
-        Ok(out)
+        Ok(Some(ranges))
     }
 }

@@ -39,14 +39,30 @@ pub(super) fn host_docker_read_id(image: &Arc<EvidenceSession>, node_id: &str) -
     }
 }
 
-/// 把搜索范围解析成可扫源清单。文件行来自台账登记的各卷当前索引；未分配
-/// 空间来自分区虚拟节点。返回 (源清单, 文件总数)。
+/// Every source of the search scope, collected, and their count.
+#[cfg(test)]
 pub(super) fn resolve_sources(
     params: &GlobalSearchParams<'_>,
 ) -> anyhow::Result<(Vec<ScanSource>, u64)> {
-    let options = params.options;
     let mut sources: Vec<ScanSource> = Vec::new();
-    let mut files_total: u64 = 0;
+    for_each_source(params, &mut |source| {
+        sources.push(source);
+        true
+    })?;
+    let files_total = sources.len() as u64;
+    Ok((sources, files_total))
+}
+
+/// Resolve the search scope into sources and hand each to `emit`, in row
+/// order; `emit` returns `false` to stop early. File rows come from the
+/// current index of every volume the ledger lists, unallocated space from the
+/// partitions' virtual nodes. The caller plans and scans the sources as they
+/// arrive, so a whole volume's rows are never held at once.
+pub(super) fn for_each_source(
+    params: &GlobalSearchParams<'_>,
+    emit: &mut dyn FnMut(ScanSource) -> bool,
+) -> anyhow::Result<()> {
+    let options = params.options;
 
     let tag_allowed: Option<HashSet<String>> = if options.scope.tags.is_empty() {
         None
@@ -133,8 +149,9 @@ pub(super) fn resolve_sources(
                 }
             }
             source.read_id = host_docker_read_id(params.image, &source.node_id);
-            files_total += 1;
-            sources.push(source);
+            if !emit(source) {
+                return Ok(());
+            }
         }
     }
 
@@ -151,8 +168,7 @@ pub(super) fn resolve_sources(
                 if node.size == 0 {
                     continue;
                 }
-                files_total += 1;
-                sources.push(ScanSource {
+                let source = ScanSource {
                     node_id: node.id,
                     read_id: None,
                     name: node.name.clone(),
@@ -160,15 +176,17 @@ pub(super) fn resolve_sources(
                     path: node.name.clone(),
                     volume_key: part_key.clone(),
                     source_kind: "unallocated",
-                });
+                };
+                if !emit(source) {
+                    return Ok(());
+                }
             }
         }
         for node in disk_gap_nodes(params.image) {
             if node.size == 0 {
                 continue;
             }
-            files_total += 1;
-            sources.push(ScanSource {
+            let source = ScanSource {
                 node_id: node.id,
                 read_id: None,
                 name: node.name.clone(),
@@ -176,11 +194,14 @@ pub(super) fn resolve_sources(
                 path: node.name.clone(),
                 volume_key: String::new(),
                 source_kind: "diskgap",
-            });
+            };
+            if !emit(source) {
+                return Ok(());
+            }
         }
     }
 
-    Ok((sources, files_total))
+    Ok(())
 }
 
 /// 解析一个树节点范围项：文件 → `single_nodes`；目录 → `subtrees`。项可以

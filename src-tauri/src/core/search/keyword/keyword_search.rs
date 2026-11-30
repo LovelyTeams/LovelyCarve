@@ -181,6 +181,11 @@ impl MatcherSet {
         self.keyword_count
     }
 
+    /// Whether the set has a regex channel.
+    pub fn has_regexes(&self) -> bool {
+        self.regexes.is_some()
+    }
+
     /// 所有编码自动机中最长的模式字节数；无模式时返回 0。
     pub fn max_pattern_len(&self) -> usize {
         self.literals.max_pattern_len
@@ -195,6 +200,26 @@ impl MatcherSet {
         } else {
             literal
         }
+    }
+
+    /// Whether an all-zero buffer of at most `window` bytes can never hold a
+    /// hit; if so, a caller need not hand such a window to the matcher. A
+    /// keyword hit depends on the bytes alone: no hit in `window` zero bytes
+    /// means none in fewer. A regex with positional assertions (`^`, `$`,
+    /// `\b`, ...) also depends on where the buffer starts and ends, so a set
+    /// with one always answers `false`.
+    pub fn zero_windows_never_match(&self, window: usize) -> bool {
+        if self
+            .regexes
+            .as_ref()
+            .is_some_and(|regexes| regexes.position_dependent())
+        {
+            return false;
+        }
+        let zeros = vec![0u8; window];
+        let mut hits = Vec::new();
+        self.scan_chunk(&zeros, 0, &mut hits);
+        hits.is_empty()
     }
 
     /// 扫描一个缓冲区（carry ∪ 新块）。`carry_len` 是 carry 字节数：

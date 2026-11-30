@@ -49,6 +49,16 @@ impl<'n, 'f> LogicalStream<'n, 'f> {
         }
     }
 
+    /// Whether reads return the stored bytes as they are, one run at a time.
+    /// LZNT1 units and WOF chunks are read in small pieces that neighbouring
+    /// reads share, so those streams keep reading through the block cache.
+    pub(super) fn is_plain(&self) -> bool {
+        match self {
+            Self::Ordinary(value) => value.is_plain(),
+            Self::Wof(_) => false,
+        }
+    }
+
     pub(super) fn seek<T: Read + Seek>(&mut self, fs: &mut T, position: SeekFrom) -> Result<u64> {
         match self {
             Self::Ordinary(value) => value.seek(fs, position),

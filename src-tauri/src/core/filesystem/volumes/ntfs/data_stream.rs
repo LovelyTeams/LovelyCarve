@@ -91,6 +91,11 @@ impl<'n, 'f> DataStream<'n, 'f> {
         self.length
     }
 
+    /// Whether reads return the stored bytes as they are (no LZNT1 units).
+    pub(super) fn is_plain(&self) -> bool {
+        self.unit_size.is_none()
+    }
+
     pub(super) fn seek<T: Read + Seek>(&mut self, fs: &mut T, position: SeekFrom) -> Result<u64> {
         let SeekFrom::Start(offset) = position else {
             anyhow::bail!("logical NTFS stream requires an absolute seek");

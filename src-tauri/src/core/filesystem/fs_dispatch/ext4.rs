@@ -64,6 +64,28 @@ impl Volume for Ext4Vol {
             .read_inode_range(&inode, offset, length)
             .map(Some)
     }
+    fn with_range_reader(
+        &self,
+        id: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
+            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
+        let inode = self.volume.read_inode(inode_number)?;
+        if inode.kind() != NodeKind::File {
+            anyhow::bail!("node is not a regular file");
+        }
+        self.volume.with_range_reader(&inode, run).map(|()| true)
+    }
+    fn data_ranges(&self, id: &str) -> Result<Option<Vec<(u64, u64)>>> {
+        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
+            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
+        let inode = self.volume.read_inode(inode_number)?;
+        if inode.kind() != NodeKind::File {
+            anyhow::bail!("node is not a regular file");
+        }
+        self.volume.data_ranges(&inode).map(Some)
+    }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat> {
         let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
             .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;

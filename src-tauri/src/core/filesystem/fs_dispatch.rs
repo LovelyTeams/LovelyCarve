@@ -91,6 +91,12 @@ pub(crate) struct MissingDataStream {
     pub(crate) message: String,
 }
 
+/// A positioned reader over one open file: `read_at(offset, buffer)` fills
+/// `buffer` from logical `offset` and returns the bytes read, fewer than
+/// `buffer.len()` only at end of file. Holes and unwritten ranges read as
+/// zeroes; the buffer may hold stale bytes on entry.
+pub type RangeRead<'r> = &'r mut dyn FnMut(u64, &mut [u8]) -> Result<usize>;
+
 /// A read-only filesystem volume, addressed by node-id strings. Each method
 /// re-parses the id internally so the trait surface stays uniform across the
 /// heterogeneous on-disk addressing (NTFS record, ext4 inode, btrfs
@@ -112,6 +118,29 @@ pub(crate) trait Volume {
     /// O(offset)). Implement this for a filesystem whenever its data map
     /// (extents / runs / cluster chain) allows seeking.
     fn read_range(&self, _id: &str, _offset: u64, _length: usize) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    /// Open the file once and run `run` with a positioned reader over it (see
+    /// [`RangeRead`]). `Ok(false)` means the filesystem has no reader that
+    /// fills a caller-owned buffer in place, and `run` was not called; the
+    /// caller then uses [`Volume::read_range`] or [`Volume::stream_file`].
+    /// An error opening the file is returned before `run` is called.
+    /// Implement it where the reader can write straight into the buffer, so
+    /// a scan that reuses one buffer resolves the file once and neither
+    /// allocates nor copies per read.
+    fn with_range_reader(
+        &self,
+        _id: &str,
+        _run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+    /// The byte ranges `(offset, length)` of the file that hold stored data,
+    /// ascending and non-overlapping. Every byte outside them reads as zero
+    /// without touching the image (holes, unwritten tails). `Ok(None)` means
+    /// the filesystem does not report its zero ranges; the whole file is then
+    /// read. A scan uses this to leave large sparse ranges unread.
+    fn data_ranges(&self, _id: &str) -> Result<Option<Vec<(u64, u64)>>> {
         Ok(None)
     }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat>;

@@ -1,6 +1,15 @@
 //! read implementation.
 use super::*;
 
+/// Whether a read may be served from the located block cache.
+#[derive(Clone, Copy)]
+enum ReadRoute {
+    /// Through the cache unless the read covers a whole cache block.
+    Cached,
+    /// Straight to the backend.
+    Direct,
+}
+
 impl DiskImage {
     pub fn len(&self) -> u64 {
         self.source.len()
@@ -59,7 +68,17 @@ impl DiskImage {
     /// [`Self::read_range`] for hot sequential I/O paths such as hashing,
     /// exporting and in-place BitLocker reads.
     pub fn read_into(&self, offset: u64, dst: &mut [u8]) -> anyhow::Result<usize> {
-        let (start, filled) = self.fill_from_source(offset, dst)?;
+        let (start, filled) = self.fill_from_source(offset, dst, ReadRoute::Cached)?;
+        self.collect_known_faults_in_range(start, filled as u64);
+        Ok(filled)
+    }
+
+    /// [`Self::read_into`] that never goes through the located block cache,
+    /// whatever the size. For file content: a file is read once, so serving a
+    /// few kilobytes of it from a 64 KiB cache block reads sixteen times the
+    /// bytes and evicts a metadata block that would have been reused.
+    pub fn read_into_direct(&self, offset: u64, dst: &mut [u8]) -> anyhow::Result<usize> {
+        let (start, filled) = self.fill_from_source(offset, dst, ReadRoute::Direct)?;
         self.collect_known_faults_in_range(start, filled as u64);
         Ok(filled)
     }
@@ -80,24 +99,29 @@ impl DiskImage {
             return Ok((Vec::new(), Vec::new()));
         }
         let mut out = vec![0u8; available];
-        let (start, filled) = self.fill_from_source(offset, &mut out)?;
+        let (start, filled) = self.fill_from_source(offset, &mut out, ReadRoute::Cached)?;
         out.truncate(filled);
         Ok((out, self.known_faults_in_range(start, filled as u64)))
     }
 
     /// Fill `dst` from the source and record the spans the backend had to
     /// fabricate. Returns the requested start offset and the bytes filled.
-    fn fill_from_source(&self, offset: u64, dst: &mut [u8]) -> anyhow::Result<(u64, usize)> {
+    fn fill_from_source(
+        &self,
+        offset: u64,
+        dst: &mut [u8],
+        route: ReadRoute,
+    ) -> anyhow::Result<(u64, usize)> {
         self.require_source()?;
         let image_len = self.source.len();
         let start = offset;
-        // Bulk sequential reads (hash / export / search, typically 1–16 MiB)
-        // bypass the small located cache: they would evict every hot MFT /
-        // hex block and split one backend call into hundreds of 64 KiB ones.
-        let cache = self
-            .block_cache
-            .as_ref()
-            .filter(|_| dst.len() < BULK_READ_BYPASS_BYTES);
+        // Reads that cover a whole cache block (hash / export / search) bypass
+        // the small located cache: they would evict every hot MFT / hex block
+        // and split one backend call into a run of 64 KiB ones.
+        let cache = self.block_cache.as_ref().filter(|_| match route {
+            ReadRoute::Cached => dst.len() < BULK_READ_BYPASS_BYTES,
+            ReadRoute::Direct => false,
+        });
         let Some(cache) = cache else {
             // Non-cached sources (and bulk reads) go straight through; still
             // record any fabricated bad-sector spans so they stay auditable.
@@ -110,6 +134,7 @@ impl DiskImage {
         if available == 0 {
             return Ok((start, 0));
         }
+
         let end = start + available as u64;
 
         // Serve the request from 64 KiB-aligned blocks: a hit copies the slice
