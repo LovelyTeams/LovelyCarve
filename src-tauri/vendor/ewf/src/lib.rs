@@ -31,6 +31,8 @@ mod v1_tables;
 // Re-export the public API so external crates see the same `ewf::Foo` paths.
 pub use error::{EwfError, Result};
 pub use parse::parse_error2_data;
+#[doc(hidden)]
+pub use reader::hold_bulk_read;
 pub use reader::{discover_segments, EwfReader};
 pub use sections::{
     EwfFileHeader, EwfVolume, SectionDescriptor, TableEntry, TableHeader, EVF_SIGNATURE,

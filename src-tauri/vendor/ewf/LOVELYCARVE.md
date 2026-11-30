@@ -54,6 +54,17 @@ Local changes:
   most eight), and only while the file keeps the length, modification and
   creation time seen at open. Other platforms keep one descriptor. Recycled
   page and stored-byte buffers larger than 256 KiB are freed, not kept.
+- Keep concurrent readers out of each other's way (a scan with a reader per
+  core). One zlib inflater per thread is reset for each chunk: a new inflater
+  allocates its state and window, one block of about 45 KiB with `zlib-rs`,
+  and on Windows those allocations queued on the process heap, so that 16
+  threads reading through readers of their own got through less than 8 did. A
+  bulk job keeps the buffer for the stored bytes of a run on its thread (at
+  most 2 MiB) instead of allocating one per job. Bulk reads in progress share
+  the pool: each gets `pool threads / reads in progress` jobs, at most four,
+  and decodes on the calling thread once that comes to one, where handing
+  spans to a busy pool only added waiting. The hidden `hold_bulk_read` lets
+  tests crowd that counter.
 
 Run `just test-ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed
@@ -65,7 +76,9 @@ upstream provenance in tests/data/README.md and the upstream test descriptions.
 `tests/bulk_reads.rs` compares bulk and serial bytes on committed EWF1/EWF2,
 raw/compressed and multi-segment fixtures, checks acquisition MD5 when present,
 and covers unaligned ranges, EOF, hot-cache preservation and injected worker I/O
-failure. The injected failure poisons every read whose range covers the chunk,
+failure. The byte comparison runs a second time with the bulk-read counter
+crowded, so that the reads decode on the calling thread. The injected failure
+poisons every read whose range covers the chunk,
 because bulk jobs fetch several stored chunks at once. The compatibility suite
 covers checksum and decoded-length rejection; `segment_source.rs` tests
 concurrent reads through a named segment and the refusal to reopen a segment
@@ -94,9 +107,36 @@ about 790 MiB/s in both versions and matches the acquisition hash; an MD5 run
 right after a large build first re-read evicted pages from the 40 MB/s source
 drive, so check `warm_s` before comparing. Decoding alone (1 GiB of stored chunks
 held in memory) went from 745 to 1 050 MiB/s; reusing the inflate state on top of
-the single-shot call made no measurable difference, so the decoder keeps none.
+the single-shot call made no measurable difference to one thread (it is reused
+for the sake of concurrent readers, below).
 Compiling this crate and `adler2` at opt-level 3 instead of the size-first `s`
 changed nothing measurable, in release or in development builds.
+
+Measured 2026-12-01 on a 3.2 GiB EnCase E01 (50 GiB logical), warm OS cache,
+all 32 logical processors of the i9-13980HX, an opt-level 3 release build and
+`zlib-rs`. Every thread reads its share of a fixed total at sector-aligned
+pseudo-random offsets inside the first 12 GiB, through a reader of its own
+unless noted. Medians of three interleaved runs, before → after the per-thread
+inflater, the per-thread run buffer and the shared job budget:
+
+| Threads × read size | MiB/s before | MiB/s after |
+| --- | --- | --- |
+| 1 × 4 KiB | 204 | 209 |
+| 1 × 256 KiB | 1 809 | 1 849 |
+| 1 × 1 MiB (bulk path) | 4 063 | 4 917 |
+| 8 × 256 KiB | 7 802 | 8 810 |
+| 16 × 256 KiB | 4 098 | 11 941 |
+| 32 × 256 KiB | 1 930 | 10 338 |
+| 32 × 4 KiB | 239 | 847 |
+| 8 × 1 MiB (bulk path) | 9 819 | 18 757 |
+| 16 × 1 MiB (bulk path) | 9 577 | 26 033 |
+| 32 × 1 MiB (bulk path) | 9 454 | 31 837 |
+| 32 × 256 KiB, one shared reader | 11 222 | 11 865 |
+| 32 × 1 MiB (bulk path), one shared reader | 9 251 | 31 757 |
+
+Output bytes were identical in every run. The offsets fall on sparse and on
+written regions alike, so the rates are higher than for file content; they
+compare the two builds, not the reader with a disk.
 
 Set `EWF_BENCH_IMAGE=<image path>` and run
 `just test-ewf --release --features flate2/zlib-rs --test bulk_throughput -- --ignored --nocapture`

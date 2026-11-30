@@ -5,15 +5,49 @@
 //! in one segment with a single positioned read, then decodes every full chunk
 //! straight into the caller's buffer. Only a partial first or last chunk goes
 //! through a scratch page.
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rayon::prelude::*;
 
 use super::{EwfError, EwfReader, Result};
-use crate::chunk_decode::{decode_stored, stored_len};
+use crate::chunk_decode::{decode_stored, stored_len, with_run};
 use crate::sections::Chunk;
 
 /// Upper bound on one coalesced read of stored chunk bytes (and its buffer),
 /// unless a single chunk is larger.
 const MAX_RUN_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Bulk reads in progress in this process, over all readers.
+static BULK_READS: AtomicUsize = AtomicUsize::new(0);
+
+/// One bulk read in progress, counted until it is dropped.
+struct BulkRead {
+    /// Bulk reads in progress when this one started, itself included.
+    concurrent: usize,
+}
+
+impl BulkRead {
+    fn start() -> Self {
+        Self {
+            concurrent: BULK_READS.fetch_add(1, Ordering::Relaxed) + 1,
+        }
+    }
+}
+
+impl Drop for BulkRead {
+    fn drop(&mut self) {
+        BULK_READS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Counts as one bulk read in progress until the returned guard is dropped.
+/// Tests hold as many as the pool has threads to make bulk reads decode on
+/// the calling thread.
+#[doc(hidden)]
+#[must_use]
+pub fn hold_bulk_read() -> impl Drop {
+    BulkRead::start()
+}
 
 impl EwfReader {
     pub(super) fn read_bulk_at(&self, buffer: &mut [u8], offset: u64) -> Result<usize> {
@@ -41,9 +75,18 @@ impl EwfReader {
         if body.is_empty() {
             return Ok(count);
         }
-        // Four coarse jobs keep I/O/decode overlapping without scheduling one
-        // Rayon job per 32 KiB chunk or occupying every core in the desktop.
-        let workers = rayon::current_num_threads().min(4);
+        // Up to four coarse jobs keep I/O/decode overlapping without
+        // scheduling one Rayon job per 32 KiB chunk or occupying every core in
+        // the desktop. Bulk reads running at the same time share the pool:
+        // each gets fewer jobs, and once they outnumber what the pool can
+        // serve (a scan with a reader per core) each decodes on its own
+        // thread, where handing spans to a busy pool only adds waiting.
+        let bulk = BulkRead::start();
+        let workers = (rayon::current_num_threads() / bulk.concurrent).clamp(1, 4);
+        if workers == 1 {
+            self.decode_span(body_first, body)?;
+            return Ok(count);
+        }
         let job_chunks = body.len().div_ceil(workers).div_ceil(chunk_size).max(1);
         body.par_chunks_mut(job_chunks * chunk_size)
             .enumerate()
@@ -56,13 +99,22 @@ impl EwfReader {
     /// Decode the consecutive chunks from `first` that fill `destination`,
     /// which starts on a chunk boundary.
     fn decode_span(&self, first: usize, destination: &mut [u8]) -> Result<()> {
+        with_run(|stored| self.decode_span_with(first, destination, stored))
+    }
+
+    /// [`Self::decode_span`] with the buffer for the stored bytes of a run.
+    fn decode_span_with(
+        &self,
+        first: usize,
+        destination: &mut [u8],
+        stored: &mut Vec<u8>,
+    ) -> Result<()> {
         let chunk_size = self.page_len()?;
         let chunks = self.chunks.get_range(
             first,
             destination.len().div_ceil(chunk_size),
             &self.segments,
         )?;
-        let mut stored = Vec::new();
         let mut partial = Vec::new();
         let mut start = 0;
         while start < chunks.len() {

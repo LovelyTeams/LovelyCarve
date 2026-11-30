@@ -81,6 +81,18 @@ fn bulk_reads_preserve_hot_cache_and_propagate_worker_failures(
 #[test]
 fn bulk_reads_match_serial_bytes_and_acquisition_hashes() -> Result<(), Box<dyn std::error::Error>>
 {
+    bulk_reads_match_serial_bytes()?;
+    // With as many bulk reads in progress as the pool has threads, a bulk
+    // read decodes on the calling thread instead of handing spans to the
+    // pool: the bytes, counts and hashes are the same. Only this test crowds
+    // the counter, so the pass above ran through the pool.
+    let _crowd: Vec<_> = (0..rayon::current_num_threads())
+        .map(|_| ewf::hold_bulk_read())
+        .collect();
+    bulk_reads_match_serial_bytes()
+}
+
+fn bulk_reads_match_serial_bytes() -> Result<(), Box<dyn std::error::Error>> {
     for name in [
         "ntfs_sample.E01",
         "multiseg_v1.E01",

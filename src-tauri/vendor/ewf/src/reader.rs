@@ -26,6 +26,7 @@ use crate::types::{AcquisitionError, EwfMetadata, StoredHashes};
 
 #[path = "reader/bulk.rs"]
 mod bulk;
+pub use bulk::hold_bulk_read;
 
 // ---------------------------------------------------------------------------
 // Positioned read (thread-safe, cursor-free)

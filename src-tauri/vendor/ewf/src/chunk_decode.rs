@@ -24,12 +24,23 @@ const MAX_DECODED_CHUNK: u64 = 128 * 1024 * 1024;
 /// a thread retains at most two of them.
 const MAX_KEPT_BUFFER: usize = 256 * 1024;
 
+/// Largest buffer a thread keeps for the stored bytes of a bulk run.
+const MAX_KEPT_RUN: usize = 2 * 1024 * 1024;
+
 thread_local! {
     /// This thread's stored-bytes buffer for single-chunk decodes.
     static STORED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    /// This thread's buffer for the stored bytes of a bulk run of chunks.
+    static RUN: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     /// A page the chunk LRU evicted, reused by this thread's next cached
     /// decode, so a steady stream of small reads allocates no page memory.
     static SPARE_PAGE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    /// This thread's zlib inflater, reset for every chunk. A new inflater
+    /// allocates its state and 32 KiB window each time (one block of about
+    /// 45 KiB with the zlib-rs backend). With many threads decoding chunks
+    /// those allocations queue on the process heap: on Windows, 16 threads
+    /// reading through readers of their own got through less than 8 did.
+    static INFLATER: Cell<Option<Decompress>> = const { Cell::new(None) };
 }
 
 /// Run `operation` with this thread's stored-bytes buffer. The buffer is taken
@@ -40,6 +51,17 @@ pub(crate) fn with_stored<T>(operation: impl FnOnce(&mut Vec<u8>) -> T) -> T {
     let result = operation(&mut stored);
     if stored.capacity() <= MAX_KEPT_BUFFER {
         STORED.with(|cell| cell.set(stored));
+    }
+    result
+}
+
+/// Run `operation` with this thread's buffer for the stored bytes of a bulk
+/// run of chunks, kept between runs up to [`MAX_KEPT_RUN`].
+pub(crate) fn with_run<T>(operation: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    let mut run = RUN.with(Cell::take);
+    let result = operation(&mut run);
+    if run.capacity() <= MAX_KEPT_RUN {
+        RUN.with(|cell| cell.set(run));
     }
     result
 }
@@ -167,8 +189,21 @@ fn check_length(decoded: usize, required: u64, chunk_size: u64) -> Result<()> {
 /// A stream that ends early (no trailer) returns what it decoded, so the length
 /// check decides — the same acceptance as reading the stream to its end.
 fn inflate(stored: &[u8], page: &mut [u8]) -> Result<usize> {
+    let mut inflater = match INFLATER.with(Cell::take) {
+        Some(mut inflater) => {
+            inflater.reset(true);
+            inflater
+        }
+        None => Decompress::new(true),
+    };
+    let decoded = inflate_with(&mut inflater, stored, page);
+    INFLATER.with(|cell| cell.set(Some(inflater)));
+    decoded
+}
+
+/// [`inflate`] with a freshly reset `inflater`.
+fn inflate_with(inflater: &mut Decompress, stored: &[u8], page: &mut [u8]) -> Result<usize> {
     let decompression = |error: flate2::DecompressError| EwfError::Decompression(error.to_string());
-    let mut inflater = Decompress::new(true);
     let status = inflater
         .decompress(stored, page, FlushDecompress::Finish)
         .map_err(decompression)?;
