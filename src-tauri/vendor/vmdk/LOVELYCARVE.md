@@ -37,8 +37,17 @@ Local modifications:
   decodes short, as before. On 8 018 real 64 KiB grains compressed at the
   default zlib level, decoding went from about 530 to 645 MiB/s.
 
+- A read of an uncompressed grain (sparse or seSparse) continues over the
+  following grains while each is stored directly after the previous one in
+  the extent, and fetches them with one seek and read instead of one per
+  grain. Recovery mode (`rgd_fallback`) resolves every grain on its own so
+  each recovery is counted once. `tests/merged_grains.rs` checks the bytes and
+  the number of source reads on grains stored in order, reversed and sparse.
+
 Concurrent reads are the application's job: it keeps a pool of independent
 `VmdkFileReader` instances per image (`core/evidence/readers/reader_pool.rs`).
+Its adapter reads every span of grains that the same layer holds with one
+`read_exact`, so the merged reads above reach the extent.
 
 Verification: `just test-vmdk`, `just test`, and `just test-cli`.
 Committed synthetic/QEMU images are tested locally; optional external corpora

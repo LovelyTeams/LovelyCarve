@@ -8,6 +8,7 @@ VMDK 使用 [vmdk-forensic](https://github.com/SecurityRonin/vmdk-forensic) 中�
 - 打开描述符时需保留相邻分卷，缺失文件报错；直接打开 `*-flat.vmdk` 时优先寻找描述符，没有描述符时按原始磁盘读取。
 - 单文件稀疏快照及 seSparse 描述符按 `parentFileNameHint` 读取父盘，检查 CID、容量和循环；父盘需位于当前镜像目录或其子目录。所有父盘、描述符和分卷都纳入源变化检测。
 - 损坏块通过读取故障机制报告。
+- 一次读取中由同一层提供的相邻 grain 合并为一次分卷读取；分卷中前后相接存放的未压缩 grain 一次读入。
 - LDPlayer 备份内部的内存 VMDK 保留原有纯 Rust 读取路径。
 
 ## 限制

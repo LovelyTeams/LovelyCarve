@@ -173,32 +173,47 @@ impl VmdkHandle {
             .try_fold(0u64, |sum, entry| sum.checked_add(entry.len))
     }
 
+    /// Fill `buffer` from `offset`. Grains held by the same layer are read
+    /// with one call, which the layer serves from merged runs of stored grains.
     pub fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> anyhow::Result<usize> {
         let available = self
             .media_size
             .saturating_sub(offset)
             .min(buffer.len() as u64) as usize;
-        let last = self.layers.len().saturating_sub(1);
         let mut filled = 0;
         while filled < available {
             let position = offset + filled as u64;
-            let count = (self.grain_boundary - position % self.grain_boundary)
+            let index = self.layer_holding(position)?;
+            let mut span = (self.grain_boundary - position % self.grain_boundary)
                 .min((available - filled) as u64) as usize;
-            for (index, layer) in self.layers.iter_mut().enumerate() {
-                if index == last || layer.has_layer_data(position / 512)? {
-                    layer.seek(SeekFrom::Start(position))?;
-                    // Unexpected EOF must reach the application's read-fault collector.
-                    layer
-                        .read_exact(&mut buffer[filled..filled + count])
-                        .with_context(|| {
-                            format!("VMDK read at byte {position} in layer {index}")
-                        })?;
-                    break;
-                }
+            while filled + span < available && self.layer_holding(position + span as u64)? == index
+            {
+                span += self.grain_boundary.min((available - filled - span) as u64) as usize;
             }
-            filled += count;
+            let layer = self
+                .layers
+                .get_mut(index)
+                .context("VMDK layer index out of range")?;
+            layer.seek(SeekFrom::Start(position))?;
+            // Unexpected EOF must reach the application's read-fault collector.
+            layer
+                .read_exact(&mut buffer[filled..filled + span])
+                .with_context(|| format!("VMDK read at byte {position} in layer {index}"))?;
+            filled += span;
         }
         Ok(filled)
+    }
+
+    /// The topmost layer that holds the grain at `position`; the base layer
+    /// holds every grain no layer above it does.
+    fn layer_holding(&mut self, position: u64) -> anyhow::Result<usize> {
+        let last = self.layers.len().saturating_sub(1);
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            if index == last || layer.has_layer_data(position / 512)? {
+                return Ok(index);
+            }
+        }
+        Ok(last)
     }
 }
 

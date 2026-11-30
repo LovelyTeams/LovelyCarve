@@ -308,8 +308,21 @@ impl<R: Read + Seek> Read for VmdkReader<R> {
                 to_read
             }
             GrainLookup::FileOffset(file_off) => {
+                // Grains stored one after another are read with one call. In
+                // recovery mode every grain resolves on its own, so that each
+                // recovery is counted once.
+                let limit = buf.len().min(remaining_virtual);
+                let mut run = to_read;
+                while !self.rgd_fallback && run < limit {
+                    match self.grain_location(self.pos + run as u64)? {
+                        GrainLookup::FileOffset(next) if next == file_off + run as u64 => {
+                            run += (grain_size_bytes as usize).min(limit - run);
+                        }
+                        _ => break,
+                    }
+                }
                 self.inner.seek(SeekFrom::Start(file_off))?;
-                self.inner.read(&mut buf[..to_read])?
+                self.inner.read(&mut buf[..run])?
             }
             GrainLookup::Compressed {
                 data_offset,
