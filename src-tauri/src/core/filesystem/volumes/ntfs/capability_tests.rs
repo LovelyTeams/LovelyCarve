@@ -6,6 +6,9 @@ mod reparse;
 #[path = "directory_tests.rs"]
 mod directory;
 
+#[path = "wof_tests.rs"]
+mod wof;
+
 fn named_resident(ty: u32, name: &str, data: &[u8]) -> Vec<u8> {
     let name: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let offset = (24 + name.len()).next_multiple_of(8);

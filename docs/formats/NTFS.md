@@ -24,7 +24,7 @@ NTFS 由 vendored `ntfs` crate 加本地取证适配层读取，不加载 libfsn
 | LZNT1 | 支持 | 完整/流式/范围/ADS/采样统一解码；压缩单元解满后忽略簇对齐填充 | Windows `RtlCompressBuffer` 生成的固定向量、末尾单字节填充回归 |
 | WOF XPRESS-Huffman 4K / 8K / 16K | 支持 | `WofCompressedData` + WOF 文件 provider；同一逻辑读取入口 | Windows 原生 codec 向量、压缩/存储混合块 |
 | WOF LZX 32K | 支持 | WIM 变种 LZX，含最后一个不足 32K 的块 | wimlib C oracle 向量与跨块读取 |
-| WOF offset table / 64 位 offsets | 支持 | N−1 个相对偏移、末端隐式边界；按需读取两项，缓存一个块 | 32 位表覆盖；64 位分支尚无 >4 GiB 固定样本 |
+| WOF offset table / 64 位 offsets | 支持 | N−1 个相对偏移、末端隐式边界；按需每次读入 16384 项并缓存；一次读取中相邻块的存储字节一次读入（至多 2 MiB），整块解压进目标缓冲区，只读到一部分的块缓存一个 | 32 位表覆盖；64 位分支尚无 >4 GiB 固定样本 |
 | 默认流和 ADS 随机读取 | 支持 | `read_range` / `read_data_stream_range`；`ntfs-ads:` 接入 `FsSession` 直接范围读取 | ADS 跨属性边界、LZNT1、WOF 跨块 |
 | 目录小索引/大索引、按路径查找 | 支持 | `$I30`；`find_record_by_path` 精确名称匹配，不自动跨重解析点 | vendor 的大目录索引；循环索引回归 |
 | 大小写敏感名称 / 同目录多个硬链接 | 支持 | 用 (record, raw name) / (parent, raw name) 保留全部名称边；DOS 别名仅从普通列表隐藏 | 同父目录 A.txt / a.txt、DOS 别名 |
