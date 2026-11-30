@@ -41,7 +41,7 @@ use lovelycarve_lib::core::casework::case::{
 use lovelycarve_lib::core::casework::case_ledger_volumes::{self, IndexedVolume};
 use lovelycarve_lib::core::catalog::filedb::filedb_store::{self, IndexSource};
 use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::{
-    build_volume_snapshot, DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    build_volume_snapshot, logical_volume_partition, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
 use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
@@ -170,12 +170,29 @@ fn open_bench_case(case_dir: &Path, image: &EvidenceSession) -> anyhow::Result<C
     Ok(case)
 }
 
-/// 每个文件系统卷建 `.dirz` 快照并导入索引，经案件发布；已有索引时跳过。
+/// Snapshot and index every volume a case indexes and publish them through the
+/// case; existing indexes are reused unless `rebuild`. A logical volume is in
+/// its partition's index, so it gets none of its own.
 fn ensure_index(
     image: &Arc<EvidenceSession>,
     case: &mut CaseState,
     rebuild: bool,
 ) -> anyhow::Result<()> {
+    // Earlier builds of this benchmark also indexed logical volumes on their
+    // own, so each search read their files twice.
+    let doubled: Vec<String> = case
+        .volumes()
+        .iter()
+        .filter(|record| {
+            record.image_id == BENCH_IMAGE_ID
+                && logical_volume_partition(&record.volume_key).is_some()
+        })
+        .map(|record| record.volume_key.clone())
+        .collect();
+    for volume_key in doubled {
+        println!("index:   drop {volume_key} (its partition's index holds it)");
+        case.drop_volume(BENCH_IMAGE_ID, &volume_key)?;
+    }
     let existing = case_ledger_volumes::indexed_volumes(&case.dir, BENCH_IMAGE_ID)?;
     if !existing.is_empty() && !rebuild {
         println!("index:   reuse {} volumes", existing.len());
@@ -184,6 +201,13 @@ fn ensure_index(
     let cancel = CancellationToken::new();
     let fingerprint = image.evidence_fingerprint();
     for entry in FsAll::for_image(image).entries() {
+        if let Some(partition) = logical_volume_partition(&entry.volume_key) {
+            println!(
+                "index:   {} ({:?}) is in the index of {partition}",
+                entry.volume_key, entry.kind
+            );
+            continue;
+        }
         let staged = case.staging_dir().join(format!(
             "{}.dirz",
             case_paths::volume_segment(&entry.volume_key)

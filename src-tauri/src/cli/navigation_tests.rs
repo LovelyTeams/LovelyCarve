@@ -594,3 +594,124 @@ async fn path_case_fallback_obeys_selected_apple_volume_flags_and_filesystem_kin
         );
     }
 }
+
+/// An MBR disk: an ext4 partition, then an LVM partition whose logical
+/// volume `root` holds the same ext4 tree.
+fn ext4_and_lvm_disk() -> Vec<u8> {
+    const EXT: &[u8] = include_bytes!("../../vendor/ext4-view/test_data/audit_ext.bin");
+    let physical_volume = lvm::fragmented(EXT);
+    let mut disk = vec![0; 8192 * 512];
+    for (slot, (kind, start, bytes)) in [(0x83, 2048, EXT), (0x8e, 4096, &physical_volume[..])]
+        .into_iter()
+        .enumerate()
+    {
+        let entry = 0x1be + slot * 16;
+        disk[entry + 1..entry + 4].copy_from_slice(&[0xfe, 0xff, 0xff]);
+        disk[entry + 4] = kind;
+        disk[entry + 5..entry + 8].copy_from_slice(&[0xfe, 0xff, 0xff]);
+        disk[entry + 8..entry + 12].copy_from_slice(&(start as u32).to_le_bytes());
+        disk[entry + 12..entry + 16].copy_from_slice(&((bytes.len() / 512) as u32).to_le_bytes());
+        disk[start * 512..start * 512 + bytes.len()].copy_from_slice(bytes);
+    }
+    disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+    disk
+}
+
+#[test]
+fn logical_volume_files_are_indexed_found_and_searched_once() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let temporary = tempfile::tempdir().unwrap();
+                let source = temporary.path().join("disk.raw");
+                std::fs::write(&source, ext4_and_lvm_disk()).unwrap();
+                let state = Arc::new(AppState::new());
+                let exec = exec(temporary.path(), state.clone(), Mode::Batch);
+                let case = temporary.path().join("case");
+                run(&exec, &["case", "new", case.to_str().unwrap()]).await;
+                run(
+                    &exec,
+                    &["evidence", "add", source.to_str().unwrap(), "--as", "disk"],
+                )
+                .await;
+                exec.background.wait(&state).await.unwrap();
+                let indexed = |listing: Value| -> Vec<Value> {
+                    listing["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| row["volumeKey"].clone())
+                        .collect()
+                };
+                let paths = |listing: Value| -> Vec<String> {
+                    listing["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item["path"].as_str().unwrap().to_owned())
+                        .collect()
+                };
+                // Hits by node and path. Inode 12 holds the pattern and has two
+                // names, `inline` and `compact/base`.
+                let hits = |listing: Value| -> Vec<(String, String)> {
+                    let mut hits: Vec<_> = listing["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|hit| {
+                            (
+                                hit["id"].as_str().unwrap().to_owned(),
+                                hit["path"].as_str().unwrap().to_owned(),
+                            )
+                        })
+                        .collect();
+                    hits.sort();
+                    hits
+                };
+                let hit = |id: &str, path: &str| (id.to_owned(), path.to_owned());
+                let in_volume = vec![
+                    hit("ext4:lvm:1:0:12", "/disk/part:1/root/compact/base"),
+                    hit("ext4:lvm:1:0:12", "/disk/part:1/root/inline"),
+                ];
+                let everywhere = [
+                    in_volume.clone(),
+                    vec![
+                        hit("ext4:part:0:12", "/disk/part:0/compact/base"),
+                        hit("ext4:part:0:12", "/disk/part:0/inline"),
+                    ],
+                ]
+                .concat();
+
+                // The LVM partition's index holds its logical volume, which
+                // has no index of its own.
+                let partitions = vec![json!("part:0"), json!("part:1")];
+                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), partitions);
+                assert_eq!(
+                    paths(run(&exec, &["find", "inline"]).await),
+                    ["/disk/part:0/inline", "/disk/part:1/root/inline"]
+                );
+                assert_eq!(
+                    paths(run(&exec, &["find", "inline", "--under", "/disk/part:1/root"]).await),
+                    ["/disk/part:1/root/inline"]
+                );
+                assert_eq!(hits(run(&exec, &["grep", "ABCDEFGHIJ"]).await), everywhere);
+                assert_eq!(
+                    hits(run(&exec, &["grep", "ABCDEFGHIJ", "/disk/part:1/root"]).await),
+                    in_volume
+                );
+
+                // An index built for an address in the logical volume is its
+                // partition's.
+                let built = run(&exec, &["index", "build", "/disk/part:1/root"]).await;
+                assert_eq!(built["volumeKey"], "part:1");
+                exec.background.wait(&state).await.unwrap();
+                assert_eq!(indexed(run(&exec, &["index", "ls"]).await), partitions);
+                assert_eq!(hits(run(&exec, &["grep", "ABCDEFGHIJ"]).await), everywhere);
+                exec.background.wait(&state).await.unwrap();
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

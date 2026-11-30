@@ -26,19 +26,6 @@ pub fn resolve_encodings(labels: &[String]) -> anyhow::Result<Vec<SearchEncoding
         .collect())
 }
 
-/// 卷是否落在分区勾选范围内：精确键命中，或 `part:N` 连带 `lvm:N:M`。
-pub(super) fn volume_in_partition_scope(volume_key: &str, selected: &[String]) -> bool {
-    selected.iter().any(|selected_key| {
-        if volume_key == selected_key {
-            return true;
-        }
-        if let Some(part_id) = selected_key.strip_prefix("part:") {
-            return volume_key.starts_with(&format!("lvm:{part_id}:"));
-        }
-        false
-    })
-}
-
 /// 宿主 Docker 容器文件映射到底层卷上的文件节点（其余节点返回 `None`）。
 /// 映射失败时保留容器节点：读取照常走会话的 Docker 解析，失败计为读错误。
 pub(super) fn host_docker_read_id(image: &Arc<EvidenceSession>, node_id: &str) -> Option<String> {
@@ -79,9 +66,16 @@ pub(super) fn resolve_sources(
         let conn = filedb_file::open_reader(&volume.index)?;
         indexes.push((volume, conn));
     }
+    // A partition scope names volume indexes by their key. A partition's index
+    // holds the logical volumes inside it, so `part:N` covers them; one logical
+    // volume alone is a tree-node scope, its subtree in that index.
     let in_scope = |volume_key: &str| {
         options.scope.partitions.is_empty()
-            || volume_in_partition_scope(volume_key, &options.scope.partitions)
+            || options
+                .scope
+                .partitions
+                .iter()
+                .any(|selected| selected == volume_key)
     };
 
     // 树节点范围：先逐项定位到所在卷（文件 → 单个节点；目录 → 子树前缀）。

@@ -286,13 +286,99 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
 }
 
 #[test]
-fn volume_scope_covers_lvm_children() {
-    let selected = vec!["part:2".to_string()];
-    assert!(volume_in_partition_scope("part:2", &selected));
-    assert!(volume_in_partition_scope("lvm:2:0", &selected));
-    assert!(volume_in_partition_scope("lvm:2:3", &selected));
-    assert!(!volume_in_partition_scope("part:3", &selected));
-    assert!(!volume_in_partition_scope("lvm:3:0", &selected));
+fn a_logical_volume_is_scanned_once_through_its_partition_index() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let image = planted_image(dir.path(), &[]);
+    let case_dir = dir.path().join("case");
+    let mut case = case_with_evidence(&case_dir, "image-1");
+    let built_at = "2026-01-01T00:00:00.000Z";
+    publish_volume(
+        &mut case,
+        "image-1",
+        "part:1",
+        built_at,
+        &[entry(
+            "part:1",
+            "ext4:part:1:12",
+            "inline",
+            NodeKind::File,
+            "/inline",
+        )],
+    );
+    // Walking an LVM partition descends into its logical volumes: the
+    // partition's index holds each one as a subtree.
+    let logical_volume = [
+        entry("part:2", "lvm:2:0", "root", NodeKind::Dir, "/root"),
+        entry(
+            "lvm:2:0",
+            "ext4:lvm:2:0:12",
+            "inline",
+            NodeKind::File,
+            "/root/inline",
+        ),
+    ];
+    publish_volume(&mut case, "image-1", "part:2", built_at, &logical_volume);
+    let cancel = CancellationToken::new();
+    let resolve = |scope: GlobalSearchScope| {
+        let options = GlobalSearchOptions {
+            search_empty_space: false,
+            ..keyword_options(scope)
+        };
+        let matchers = matchers_for(&options);
+        let params = GlobalSearchParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: "image-1",
+            search_id: "search-1",
+            options: &options,
+            patterns: &options.keys,
+            keyword_count: options.keys.len(),
+            matchers: &matchers,
+            cancel_flag: &cancel,
+            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+        };
+        let (sources, files_total) = resolve_sources(&params).expect("resolve sources");
+        let nodes: Vec<String> = sources.into_iter().map(|source| source.node_id).collect();
+        (nodes, files_total)
+    };
+    let partition = || GlobalSearchScope {
+        partitions: vec!["part:2".to_string()],
+        ..GlobalSearchScope::default()
+    };
+    let lv_file = || vec!["ext4:lvm:2:0:12".to_string()];
+
+    assert_eq!(
+        resolve(GlobalSearchScope::default()),
+        (
+            vec!["ext4:part:1:12".to_string(), "ext4:lvm:2:0:12".to_string()],
+            2
+        )
+    );
+    assert_eq!(resolve(partition()), (lv_file(), 1));
+    // One logical volume alone is its subtree in the partition's index.
+    let tree = GlobalSearchScope {
+        tree_nodes: vec!["lvm:2:0".to_string()],
+        ..GlobalSearchScope::default()
+    };
+    assert_eq!(resolve(tree), (lv_file(), 1));
+
+    // A partition scope names indexes by their key: an index a logical volume
+    // got of its own (older builds published one on request) is not pulled
+    // in with its partition, which already holds the same files.
+    publish_volume(
+        &mut case,
+        "image-1",
+        "lvm:2:0",
+        built_at,
+        &[entry(
+            "lvm:2:0",
+            "ext4:lvm:2:0:12",
+            "inline",
+            NodeKind::File,
+            "/inline",
+        )],
+    );
+    assert_eq!(resolve(partition()), (lv_file(), 1));
 }
 
 #[test]

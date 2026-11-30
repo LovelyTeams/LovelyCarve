@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::{
     app::workflows::task_center,
     cli::{
-        browsing::{volume_root, LastLink},
+        browsing::LastLink,
         exec::Exec,
         render,
         types::{parse_address, Address},
@@ -215,11 +215,12 @@ async fn cancel(exec: &Exec, id: String) -> Result<Output, CliError> {
     })
 }
 
-/// The volume an address names: the innermost volume root on its way; in a
-/// folder or an archive, its one volume.
+/// The volume index an address lies in: that of the outermost volume root on
+/// its way (a logical volume is indexed with its partition); in a folder or an
+/// archive, its one volume.
 async fn volume_key(exec: &Exec, target: &Target) -> Result<VolumeKey, CliError> {
-    if let Some((_, id)) = target.location.iter().rev().find(|(_, id)| volume_root(id)) {
-        return Ok(VolumeKey::from(id.clone()));
+    if let Some((volume, _)) = target.index_volume() {
+        return Ok(VolumeKey::from(volume.to_owned()));
     }
     let volumes = crate::commands::filesystem::filedb::filedb_volumes(
         exec.state(),

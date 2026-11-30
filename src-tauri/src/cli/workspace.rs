@@ -102,6 +102,18 @@ impl Target {
         self.location.last().map_or("", |(_, id)| id.as_str())
     }
 
+    /// The volume whose index holds the node, and the way from that volume's
+    /// root down to the node: the outermost volume root on the way, since a
+    /// partition's index also holds the logical volumes, APFS volumes and
+    /// btrfs subvolumes inside it. `None` in a folder or an archive.
+    pub fn index_volume(&self) -> Option<(&str, &[(String, String)])> {
+        let root = self
+            .location
+            .iter()
+            .position(|(_, id)| browsing::volume_root(id))?;
+        Some((self.location[root].1.as_str(), &self.location[root + 1..]))
+    }
+
     /// The parent directory's node ID; `None` at the evidence root.
     pub fn parent_id(&self) -> Option<&str> {
         self.location

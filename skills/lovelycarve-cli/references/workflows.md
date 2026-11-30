@@ -55,6 +55,8 @@ lovelycarve-cli -C "<case-dir>" tasks wait
 lovelycarve-cli -C "<case-dir>" index ls
 ```
 
+A partition's index also holds the logical volumes, APFS volumes and btrfs subvolumes inside it; they have no index of their own, and `index build` / `index rm` on an address inside one act on the partition's index.
+
 Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable.
 
 A disk image stored inside evidence (an E01 on another image's NTFS volume, a VM's VMDK) opens as evidence of its own without exporting it: give its address to `--nested`. Its other segments, extents and parent disks must sit in the same directory; ZIP, 7z, TAR and AD1 files inside evidence are refused and need `export` first:

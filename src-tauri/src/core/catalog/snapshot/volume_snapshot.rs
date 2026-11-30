@@ -382,6 +382,16 @@ pub fn snapshot_file_name(image_id: &str, volume_key: &str) -> String {
     format!("{image}__{volume}.dirz")
 }
 
+/// The partition whose snapshot holds an LVM logical volume (`lvm:N:M` →
+/// `part:N`); `None` for every other key. Walking an LVM partition descends
+/// into its logical volumes, so each one is a subtree of the partition's
+/// snapshot and index. A snapshot of its own would hold the same files a
+/// second time, and every search over the evidence would read them twice.
+pub fn logical_volume_partition(volume_key: &str) -> Option<VolumeKey> {
+    let (partition, _) = crate::core::filesystem::volumes::lvm::parse_lvm_id(volume_key)?;
+    Some(format!("part:{partition}").into())
+}
+
 /// Size of the source volume for `volume_key`, used to detect a snapshot that
 /// no longer matches the underlying image. `"part:N"` resolves to the
 /// partition byte length; everything else (docker / folder `"root"`) falls

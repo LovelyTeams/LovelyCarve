@@ -43,6 +43,58 @@ fn file_name_is_sanitized() {
 }
 
 #[test]
+fn a_logical_volume_is_indexed_with_its_partition() {
+    use crate::core::common::error::{code_of, ErrorCode};
+    use crate::core::evidence::partitions::lvm2::test_support::fragmented;
+    const EXT: &[u8] = include_bytes!("../../../../../vendor/ext4-view/test_data/audit_ext.bin");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let source = directory.path().join("lvm.raw");
+    std::fs::write(&source, fragmented(EXT)).expect("write image");
+    let image = Arc::new(EvidenceSession::open(&source).expect("open image"));
+    let output = |volume_key: &str| {
+        directory
+            .path()
+            .join(snapshot_file_name("img-1", volume_key))
+    };
+    let build = |volume_key: &str| {
+        build_volume_snapshot(
+            &image,
+            volume_key,
+            &output(volume_key),
+            1000,
+            "2026-01-01T00:00:00Z".into(),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+    };
+
+    // Walking the LVM partition descends into the logical volume: its files
+    // are in the partition's snapshot, below the volume's own node.
+    build("part:0").expect("partition snapshot");
+    let snapshot = load_snapshot(&output("part:0")).expect("load");
+    let volumes = snapshot.children("part:0").expect("partition root");
+    assert!(
+        volumes
+            .iter()
+            .any(|node| node.id == "lvm:0:0" && node.kind == NodeKind::Dir),
+        "{volumes:?}"
+    );
+    let inline = snapshot
+        .children("lvm:0:0")
+        .expect("logical volume root")
+        .into_iter()
+        .find(|node| node.name == "inline")
+        .expect("a file of the logical volume");
+    assert_eq!(inline.id, "ext4:lvm:0:0:12");
+
+    // A snapshot of the logical volume alone would hold the same files again.
+    let refused = build("lvm:0:0").expect_err("logical volume refused");
+    assert_eq!(code_of(&refused), Some(ErrorCode::InvalidInput));
+    assert!(refused.to_string().contains("part:0"), "{refused:#}");
+    assert!(!output("lvm:0:0").exists());
+}
+
+#[test]
 fn legacy_lv_names_are_normalized_on_load() {
     let entries = vec![
         SnapshotEntry {

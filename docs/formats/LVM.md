@@ -126,4 +126,4 @@ CLI 的 `raid detect --member <别名>`（可重复）可限定参与组装的�
 
 资源上限：单个活动 metadata text 最多 16 MiB，grammar 深度最多 32、值节点最多 500,000；标签描述符只能位于 512 字节的 label 内，超限明确失败。CRC 损坏不会触发无校验的文本扫描，需要时可以用历史探针单独调查。
 
-LVM 模型是核心 Rust API，没有单独的 IPC 命令；桌面与 CLI 的文件读取通过映射自动访问逻辑卷。修改后运行 `just test lvm` 与 `just check-examples`。
+LVM 模型是核心 Rust API，没有单独的 IPC 命令；桌面与 CLI 的文件读取通过映射自动访问逻辑卷。LVM 分区的快照与索引包含其逻辑卷的目录树，逻辑卷不单独建立快照或索引（`build_volume_snapshot` 拒绝 `lvm:N:M`），全局搜索与 `find` 因此每个文件只读一次：按分区勾选时 `part:N` 包含其逻辑卷，单个逻辑卷按它在分区索引中的子树搜索。修改后运行 `just test lvm` 与 `just check-examples`。

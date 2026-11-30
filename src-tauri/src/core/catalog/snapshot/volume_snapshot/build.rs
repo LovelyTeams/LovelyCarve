@@ -26,8 +26,14 @@ pub fn build_volume_snapshot(
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
 ) -> anyhow::Result<VolumeSnapshotBuilt> {
-    // A member device's filesystem is indexed through its first member.
+    // A member device's filesystem is indexed through its first member, a
+    // logical volume through the partition that holds it.
     crate::core::filesystem::tree::fs_tree::ensure_not_member_device(image, volume_key)?;
+    if let Some(partition) = logical_volume_partition(volume_key) {
+        anyhow::bail!(Failure::invalid_input(format!(
+            "逻辑卷 {volume_key} 随所在分区 {partition} 建立索引"
+        )));
+    }
     let image = image.filesystem_session(volume_key);
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)?;

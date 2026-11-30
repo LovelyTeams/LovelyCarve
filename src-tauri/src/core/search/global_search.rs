@@ -5,10 +5,14 @@
 //! 用 [`MatcherSet`]（关键词 + 正则 × 选定编码页）逐对象流式扫描，命中
 //! 即时落库（[`global_search_store`]）供服务端分页；进度经回调上抛。
 //!
-//! - **范围**：文件来自台账登记的各卷当前索引（只读打开，发布后不再修改）；
-//!   分区勾选按 volume key（`part:N` 连带其 `lvm:N:*` 逻辑卷）；标签勾选取
-//!   `tag_store` 中命中标签的节点；树节点勾选把目录解析成所在卷上的
-//!   `full_path_low` 半开前缀子树（与文件全显的 Subtree 作用域同法）。
+//! - **Scope**: files come from the current index of each volume the ledger
+//!   records (opened read-only; published indexes never change). A partition
+//!   scope selects indexes by their volume key; an LVM partition's index holds
+//!   its logical volumes, which never get an index of their own. A tag scope
+//!   takes the nodes `tag_store` tags with a selected tag; a tree-node scope
+//!   resolves a directory (a logical volume's root included) to the
+//!   half-open `full_path_low` prefix subtree on the index that holds it,
+//!   like the flat file list's Subtree scope.
 //! - **已删除文件**：`search_deleted=false` 时剔除 `is_delete=1` 行
 //!   （默认含已删除——取证语义）。
 //! - **未分配空间**：`search_empty_space=true` 时把各分区 `$未分配簇`
@@ -94,7 +98,8 @@ fn default_global_cap() -> u32 {
 /// 搜索范围:分区、标签或树节点。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GlobalSearchScope {
-    /// 卷键勾选（`part:N` 连带 `lvm:N:M`）；空 = 全镜像。
+    /// Volume indexes by key (`part:N` includes its logical volumes); empty =
+    /// the whole image.
     #[serde(default)]
     pub partitions: Vec<String>,
     /// 标签值勾选（ LovelyCarve 标签是 node→tag 字符串映射）。

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use super::browse::VolumePaths;
 use crate::{
     cli::{
-        browsing::{display_path, volume_root, LastLink},
+        browsing::{display_path, LastLink},
         exec::Exec,
         render,
         stream::require_source,
@@ -151,19 +151,13 @@ async fn scopes(
     Ok(scopes)
 }
 
-/// The volume a target lies in and its path inside that volume, which is how
-/// the volume index names it.
+/// The volume whose index holds a target and the target's path inside that
+/// index, which is how the index names it.
 fn volume_and_path(target: &Target) -> (Option<String>, String) {
-    match target.location.iter().rposition(|(_, id)| volume_root(id)) {
-        Some(index) => {
-            let names: Vec<&str> = target.location[index + 1..]
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect();
-            (
-                Some(target.location[index].1.clone()),
-                format!("/{}", names.join("/")),
-            )
+    match target.index_volume() {
+        Some((volume, below)) => {
+            let names: Vec<&str> = below.iter().map(|(name, _)| name.as_str()).collect();
+            (Some(volume.to_owned()), format!("/{}", names.join("/")))
         }
         None => (None, display_path(&target.location)),
     }
@@ -203,6 +197,15 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
                 unindexed.push(paths.address(&volume.volume_key, "").await?);
                 continue;
             }
+            // A logical volume is in its partition's index, which the
+            // partition's own query searches.
+            if volume
+                .indexes
+                .iter()
+                .all(|index| index.path_prefix.is_some())
+            {
+                continue;
+            }
             searched += 1;
             let filter = FileFilter {
                 name_glob: Some(args.pattern.clone()),
@@ -240,17 +243,11 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
             .await
             .map_err(operation("filedb_query_files"))?;
             truncated |= hits.len() >= limit;
-            // Index paths are relative to the root of the index that holds them.
-            let index_key = volume
-                .indexes
-                .first()
-                .map_or(volume.volume_key.as_str(), |index| {
-                    index.volume_key.as_str()
-                });
             for hit in hits {
                 items.push(json!({
                     "name": hit.name,
-                    "path": paths.address(index_key, &hit.full_path).await?,
+                    // Index paths are relative to the root of the volume's index.
+                    "path": paths.address(&volume.volume_key, &hit.full_path).await?,
                     "kind": hit.kind,
                     "size": hit.size,
                     "deleted": hit.is_delete == IS_DELETE_DELETED,
@@ -286,14 +283,15 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
     for (evidence, target) in scopes(exec, args.path.as_ref()).await? {
         let image = exec.image(&evidence.image_id).await?;
         require_source(&image)?;
-        // A volume is searched as a volume; a directory or file as a subtree.
-        let node = target.as_ref().map_or("", Target::node_id).to_owned();
-        let (partitions, tree_nodes) = if node.is_empty() {
-            (Vec::new(), Vec::new())
-        } else if volume_root(&node) {
-            (vec![node], Vec::new())
-        } else {
-            (Vec::new(), vec![node])
+        // A volume with an index of its own is searched as a volume; anything
+        // an index holds below its root (a directory, a file, a logical volume
+        // in its partition) as the subtree it is in that index.
+        let (partitions, tree_nodes) = match &target {
+            None => (Vec::new(), Vec::new()),
+            Some(target) => match target.index_volume() {
+                Some((volume, [])) => (vec![volume.to_owned()], Vec::new()),
+                _ => (Vec::new(), vec![target.node_id().to_owned()]),
+            },
         };
         let options = serde_json::from_value(json!({
             "keys": if args.regex { Vec::<String>::new() } else { vec![args.pattern.clone()] },

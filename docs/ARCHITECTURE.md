@@ -937,7 +937,9 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 内容变了则旧索引立即下线。被替换的文件在发布事务提交后删除，删不掉的留给自愈回收。复用：卷记录与
 已加载镜像一致且快照文件在时直接复用；只有索引缺失时由现有快照重新导入，不重走文件系统。索引导入
 失败时把快照体载入内存作为浏览回退。宿主 Docker 容器卷（`core::catalog::host_docker_index`）走同一条发布
-路径，来源映射缓存在检材的 `cache/docker/`。
+路径，来源映射缓存在检材的 `cache/docker/`。LVM 分区的走树下到其逻辑卷，逻辑卷的文件在分区索引的子树里；
+逻辑卷不单独建快照或索引（`build_volume_snapshot` 拒绝 `lvm:N:M`），否则同一批文件会在全局搜索与 `find` 中
+出现两次。
 
 **检材库（`core::casework::evidence_db`）。** 五个检材库共用一套连接策略：写者（`open_writer`）必要时建检材
 目录与库文件，新库在一个 `BEGIN IMMEDIATE` 事务里一次建全结构并盖上各自的 `application_id`
@@ -951,9 +953,9 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 历史，删除任务 = 删除整次搜索（含命中）；命中带递增 `hit_seq`，表格经 `global_search_hits_page` 服务端
 分页（关键词过滤命中内容/文件名/路径/模式的小写列 LIKE；按文件 `node_id` / 按 `sha256` 窗口函数去重；
 `after_seq` 支持增量轮询）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
-标签/树节点或卷内路径）解析可扫对象——树节点在所在卷的索引里定位，目录解析成 `full_path_low` 半开
-前缀子树——可选已删除文件（`is_delete=1`）、未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）
-与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
+标签/树节点或卷内路径）解析可扫对象——分区按卷键选索引，分区索引包含其中的逻辑卷；树节点在所在卷的索引里
+定位，目录（含逻辑卷的根）解析成 `full_path_low` 半开前缀子树——可选已删除文件（`is_delete=1`）、
+未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
 各编码字节变体在编译时合并到原样与纯 ASCII 忽略大小写两台自动机（`keyword_literals`），相同字节只保留
 最高优先级编码的来源。纯 ASCII 词直接使用自动机的 ASCII 大小写等价表，不复制并折叠扫描缓冲区；非 ASCII
 词按原样及整词大小写变体精确匹配，避免折叠 GBK 尾字节或 UTF-16 高字节。单通道的模式已在编译时去重，
