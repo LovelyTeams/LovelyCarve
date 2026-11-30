@@ -273,6 +273,8 @@ Plugin::new("org.example.demo")
 
 `#[derive(Record)]` 写作 `#[record(id = "demo.user", label = "用户", icon = "icons/user.svg")]`，路径相对 crate 的 `Cargo.toml`，宏用 `include_str!` 把文件编进库。库在 `plugin.hello` 的描述中报告插件图标（`icon`）与每个记录结构的图标，构建把它们写进 `plugin.json`；记录类型的图标随结构保存到结果库，插件卸载后结果仍带图标。缺少插件图标或任一记录类型图标时，SDK 拒绝报告插件（`--describe` 与握手都失败），宿主也拒绝加载这样的 `plugin.json`。
 
+`Plugin::icon`、`RecordSchema::icon` 与声明式插件包把图标中的换行一律存为 LF：CRLF 与单独的 CR 换成 LF，与 XML 解析器读到的相同。启用 `core.autocrlf` 的 Windows 检出上构建的库因此与 Linux、macOS 上的构建报告相同的描述哈希和记录结构哈希，同一案件在不同系统上分析时，一种记录类型只登记一个结构版本。宿主按原样读取 `plugin.json`，不改写其中的图标。
+
 LovelyCarve 把图标当作图片显示（`data:` URL 的 `<img>`），从不把 SVG 插入页面：其中的脚本不会运行，外部引用不会加载。SDK 与宿主用同一组规则校验：
 
 - 一个 `<svg>` 根元素，带 `xmlns="http://www.w3.org/2000/svg"` 与宽高为正的 `viewBox`；文档最多 32 KiB、512 个元素、嵌套 32 层，必须是格式正确的 XML；
@@ -635,7 +637,7 @@ convert = { time = "webkit" }
 
 `plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index-v2.json`：每个插件包按安装时的规则读取 `plugin.json` 与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台（声明式插件包为 `any`），SDK 0.4 之前的插件包（只有 `plugin.toml`）跳过并在结果的 `legacy` 中列出，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index-v2.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
 
-带库文件的插件包按平台分别构建：`just pack-plugins` 在构建它的平台上为每个工作区插件生成 `<插件 ID>-<版本>-<平台>.lcpkg`，平台按上面的规则从库文件头读出，与 `plugin market index` 为它列出的平台相同。`v*` 标签的发布工作流在 Windows x64 / ARM64、macOS Apple Silicon / Intel 与 Linux x64 / ARM64 上各打一份，随其他产物上传到 GitHub Release，并用 Linux x64 的 CLI 对全部插件包运行一次 `plugin market index`，检查每个插件的每个版本都列出这六个平台、各自指向为该平台命名的文件。这些插件包放进 `plugin-site/docs/` 并重新生成索引后，官方索引为每个平台列出它们。
+带库文件的插件包按平台分别构建：`just pack-plugins` 在构建它的平台上为每个工作区插件生成 `<插件 ID>-<版本>-<平台>.lcpkg`，平台按上面的规则从库文件头读出，与 `plugin market index` 为它列出的平台相同。`v*` 标签的发布工作流在 Windows x64 / ARM64、macOS Apple Silicon / Intel 与 Linux x64 / ARM64 上各打一份，随其他产物上传到 GitHub Release，并用 Linux x64 的 CLI 对全部插件包运行一次 `plugin market index`，检查每个插件的每个版本都列出这六个平台、各自指向为该平台命名的文件，并检查同一版本各平台的插件包除库文件与 `build.json` 外逐字节相同（`plugin.json` 及其描述哈希、说明、许可文本与语言包）。这些插件包放进 `plugin-site/docs/` 并重新生成索引后，官方索引为每个平台列出它们。
 
 ## 应用接口
 

@@ -25,7 +25,11 @@ function fail(message: string): never {
 
 const root = join(import.meta.dir, '..');
 const output = join(root, 'dist-pack', 'plugins');
-/** Plugin crate directory → the guide packed as its README.md. */
+/**
+ * Plugin crate directory → the guide packed as its README.md. Guides, the
+ * license texts and locales are packed byte for byte; .gitattributes checks
+ * them out with LF everywhere, so give a new guide `text eol=lf` there too.
+ */
 const GUIDES: Record<string, string> = { linuxinfo: 'docs/LINUXINFO.md' };
 const BUILT = 'Run just build-plugins --release.';
 const encoder = new TextEncoder();
