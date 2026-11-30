@@ -1,26 +1,57 @@
-name: Windows ARM64 packages
+name: Windows packages
 
 on:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      version:
+        description: The manifest version of every package
+        value: ${{ jobs.package.outputs.version }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-arm64-${{ github.ref }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  arm64:
-    name: Package Windows ARM64 desktop and CLI
-    runs-on: windows-11-arm
-    timeout-minutes: 120
+  package:
+    name: Package Windows ${{ matrix.arch }} desktop and CLI
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The desktop MSI; the x64 Visual C++ runtime is in src-tauri/binaries.
+          - runner: windows-2025
+            arch: x64
+            platform: windows-x86_64
+            installer: msi/*.msi
+            wheel: win_amd64
+            machine: AMD64
+            python: '3.10'
+            jobs: '2'
+          # The NSIS installer with the ARM64 runtime staged from Visual Studio.
+          # The abi3 wheel is tagged for CPython 3.10+ whichever interpreter
+          # builds it.
+          - runner: windows-11-arm
+            arch: arm64
+            platform: windows-aarch64
+            installer: nsis/*_arm64-setup.exe
+            wheel: win_arm64
+            machine: ARM64
+            python: '3.12'
+            jobs: '3'
+    # Both legs check and report the same version.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         shell: pwsh
     env:
-      CARGO_BUILD_JOBS: '3'
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
@@ -28,8 +59,28 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Check manifest versions
+        id: version
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $rustVersion = [regex]::Match((Get-Content src-tauri/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          $pythonVersion = [regex]::Match((Get-Content python/pyproject.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          $pythonRustVersion = [regex]::Match((Get-Content python/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          $componentVersion = [regex]::Match((Get-Content src-tauri/components/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($version -ne $tauriVersion -or $version -ne $rustVersion -or $version -ne $pythonVersion -or $version -ne $pythonRustVersion -or $version -ne $componentVersion) {
+            throw "Manifest versions differ: $version / $tauriVersion / $rustVersion / $pythonVersion / $pythonRustVersion / $componentVersion"
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' -or $tag.Split('-')[0] -ne "v$version") {
+              throw "Tag $tag does not match manifest version $version"
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: ./.github/actions/setup-windows
       - name: Stage the ARM64 Visual C++ runtime
+        if: matrix.arch == 'arm64'
         run: |
           . ./scripts/windows-env.ps1 -VisualStudio -OpenSSLDir $env:OPENSSL_DIR -OpenSSLLib $env:OPENSSL_LIB
           $crt = Get-ChildItem -LiteralPath (Join-Path $env:VCToolsRedistDir 'arm64') -Filter 'Microsoft.VC*.CRT' -Directory | Sort-Object Name -Descending | Select-Object -First 1
@@ -39,36 +90,46 @@ jobs:
           foreach ($name in 'vcruntime140.dll', 'msvcp140.dll') {
             if (-not (Test-Path -LiteralPath (Join-Path $stage.FullName $name) -PathType Leaf)) { throw "Missing ARM64 runtime $name" }
           }
-      - name: Build desktop installer and bundled plugins
+      - name: Build desktop MSI
+        if: matrix.arch == 'x64'
+        run: just build-release --bundles msi
+      - name: Build desktop installer
+        if: matrix.arch == 'arm64'
         run: just build-release --bundles nsis --config "${{ github.workspace }}/src-tauri/tauri.arm64.conf.json"
       - name: Package standalone CLI
-        run: just pack-cli -Arm64
+        run: just pack-cli ${{ matrix.arch == 'arm64' && '-Arm64' || '' }}
       - name: Package plugins
         run: just pack-plugins
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: '0.11.28'
-      # The abi3 wheel is tagged for CPython 3.10+ whichever interpreter builds it.
+      # The wheel links the static OpenSSL built for the dynamic MSVC runtime.
       - name: Build Python wheel
         env:
-          LOVELYCARVE_PYTHON: '3.12'
-        run: just build-python
-      - name: Install the Python wheel and import it natively
+          LOVELYCARVE_PYTHON: ${{ matrix.python }}
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$version-*-win_arm64.whl" -File)
-          if ($wheels.Count -ne 1) { throw 'Expected one Windows ARM64 Python wheel' }
+          $env:OPENSSL_LIB = Join-Path $env:OPENSSL_DIR 'lib/VC/${{ matrix.arch }}/MD'
+          just build-python
+      - name: Install the Python wheel and import it natively
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$env:VERSION-*-${{ matrix.wheel }}.whl" -File)
+          if ($wheels.Count -ne 1) { throw 'Expected one ${{ matrix.wheel }} Python wheel' }
           $venv = Join-Path $env:RUNNER_TEMP 'lovelycarve-wheel'
-          uv venv $venv --python 3.12
+          uv venv $venv --python ${{ matrix.python }}
           if ($LASTEXITCODE -ne 0) { throw 'Creating the wheel test environment failed' }
           $python = Join-Path $venv 'Scripts/python.exe'
           uv pip install --python $python $wheels[0].FullName
           if ($LASTEXITCODE -ne 0) { throw 'Installing the wheel failed' }
-          & $python -c "import lovelycarve, platform, sys; assert lovelycarve.__version__ == sys.argv[1], lovelycarve.__version__; assert platform.machine() == 'ARM64', platform.machine()" $version
+          & $python -c "import lovelycarve, platform, sys; assert lovelycarve.__version__ == sys.argv[1], lovelycarve.__version__; assert platform.machine() == sys.argv[2], platform.machine()" $env:VERSION ${{ matrix.machine }}
           if ($LASTEXITCODE -ne 0) { throw 'Importing the wheel failed' }
-      - name: Install the desktop package and verify native binaries
+      - name: Install the ARM64 desktop package and verify native binaries
+        if: matrix.arch == 'arm64'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $version = $env:VERSION
           $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/LovelyCarve_${version}_arm64-setup.exe" -File)
           $cliPackages = @(Get-ChildItem "dist-pack/lovelycarve-cli-v${version}-win-arm64-*.zip" -File)
           if ($installers.Count -ne 1 -or $cliPackages.Count -ne 1) { throw 'Expected an ARM64 installer and CLI ZIP' }
@@ -102,17 +163,26 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $capabilities.version -ne $version -or $capabilities.platform -ne 'windows' -or -not $capabilities.components.inference.available -or -not $capabilities.components.inference.fileTypes) {
             throw "Unexpected ARM64 CLI capabilities: $($capabilities | ConvertTo-Json -Depth 10 -Compress)"
           }
-          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$version-*-win_arm64.whl" -File)
+      - name: Stage Windows packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $installers = @(Get-ChildItem 'src-tauri/target/release/bundle/${{ matrix.installer }}' -File)
+          $cliPackages = @(Get-ChildItem "dist-pack/lovelycarve-cli-v$env:VERSION-win-${{ matrix.arch }}-*.zip" -File)
+          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$env:VERSION-*-${{ matrix.wheel }}.whl" -File)
+          if ($installers.Count -ne 1 -or $cliPackages.Count -ne 1 -or $wheels.Count -ne 1) {
+            throw 'Expected one installer, CLI ZIP and Python wheel for Windows ${{ matrix.arch }}'
+          }
           # pack-plugins names each package by the platform its library header gives.
           $plugins = @(Get-ChildItem dist-pack/plugins/*.lcpkg -File)
-          if ($plugins.Count -eq 0 -or @($plugins | Where-Object Name -notlike '*-windows-aarch64.lcpkg').Count -ne 0) {
-            throw "Expected windows-aarch64 plugin packages only: $($plugins.Name -join ', ')"
+          if ($plugins.Count -eq 0 -or @($plugins | Where-Object Name -notlike '*-${{ matrix.platform }}.lcpkg').Count -ne 0) {
+            throw "Expected ${{ matrix.platform }} plugin packages only: $($plugins.Name -join ', ')"
           }
           New-Item -ItemType Directory -Path release-assets | Out-Null
           ($installers + $cliPackages + $wheels + $plugins) | Copy-Item -Destination release-assets
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: lovelycarve-windows-arm64
+          name: lovelycarve-windows-${{ matrix.arch }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7

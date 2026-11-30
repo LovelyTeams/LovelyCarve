@@ -15,11 +15,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  tests:
-    uses: ./.github/workflows/windows-tests.yml
-
-  windows-arm64:
-    uses: ./.github/workflows/windows-arm64.yml
+  # Each platform workflow packages both of its architectures; tests run on
+  # pull requests (windows-tests.yml), not here.
+  windows:
+    uses: ./.github/workflows/windows.yml
 
   macos:
     uses: ./.github/workflows/macos.yml
@@ -27,101 +26,9 @@ jobs:
   linux:
     uses: ./.github/workflows/linux.yml
 
-  windows:
-    name: Package Windows x64
-    runs-on: windows-2025
-    timeout-minutes: 240
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      CARGO_BUILD_JOBS: '2'
-      CARGO_INCREMENTAL: '0'
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Check manifest versions
-        id: version
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $rustVersion = [regex]::Match((Get-Content src-tauri/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-          $pythonVersion = [regex]::Match((Get-Content python/pyproject.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-          $pythonRustVersion = [regex]::Match((Get-Content python/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-          $componentVersion = [regex]::Match((Get-Content src-tauri/components/Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-          if ($version -ne $tauriVersion -or $version -ne $rustVersion -or $version -ne $pythonVersion -or $version -ne $pythonRustVersion -or $version -ne $componentVersion) {
-            throw "Manifest versions differ: $version / $tauriVersion / $rustVersion / $pythonVersion / $pythonRustVersion / $componentVersion"
-          }
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-            if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' -or $tag.Split('-')[0] -ne "v$version") {
-              throw "Tag $tag does not match manifest version $version"
-            }
-          }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - uses: ./.github/actions/setup-windows
-      - name: Build desktop MSI
-        run: just build-release --bundles msi
-      - name: Build and package CLI
-        run: just pack-cli
-      - name: Package plugins
-        run: just pack-plugins
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: '0.11.28'
-      - name: Build Python wheel
-        env:
-          LOVELYCARVE_PYTHON: '3.10'
-        run: |
-          $env:OPENSSL_LIB = Join-Path $env:OPENSSL_DIR 'lib/VC/x64/MD'
-          just build-python
-      - name: Install the Python wheel and import it
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$env:VERSION-*-win_amd64.whl" -File)
-          if ($wheels.Count -ne 1) { throw 'Expected one Windows x64 Python wheel' }
-          $venv = Join-Path $env:RUNNER_TEMP 'lovelycarve-wheel'
-          uv venv $venv --python 3.10
-          if ($LASTEXITCODE -ne 0) { throw 'Creating the wheel test environment failed' }
-          $python = Join-Path $venv 'Scripts/python.exe'
-          uv pip install --python $python $wheels[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Installing the wheel failed' }
-          & $python -c "import lovelycarve, platform, sys; assert lovelycarve.__version__ == sys.argv[1], lovelycarve.__version__; assert platform.machine() == 'AMD64', platform.machine()" $env:VERSION
-          if ($LASTEXITCODE -ne 0) { throw 'Importing the wheel failed' }
-      - name: Stage Windows packages
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          $installers = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi -File)
-          $cliPackages = @(Get-ChildItem dist-pack/lovelycarve-cli-*.zip -File)
-          $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$env:VERSION-*-win_amd64.whl" -File)
-          if ($installers.Count -ne 1 -or $cliPackages.Count -ne 1 -or $wheels.Count -ne 1) {
-            throw 'Expected one MSI, CLI ZIP and Python wheel for Windows x64'
-          }
-          # pack-plugins names each package by the platform its library header gives.
-          $plugins = @(Get-ChildItem dist-pack/plugins/*.lcpkg -File)
-          if ($plugins.Count -eq 0 -or @($plugins | Where-Object Name -notlike '*-windows-x86_64.lcpkg').Count -ne 0) {
-            throw "Expected windows-x86_64 plugin packages only: $($plugins.Name -join ', ')"
-          }
-          $assets = $installers + $cliPackages + $wheels + $plugins
-          New-Item -ItemType Directory -Path release-assets | Out-Null
-          $assets | Copy-Item -Destination release-assets
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: lovelycarve-windows-x64
-          path: release-assets/*
-          if-no-files-found: error
-          retention-days: 7
-
   release:
     name: Publish GitHub Release
-    needs: [tests, windows, windows-arm64, macos, linux]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

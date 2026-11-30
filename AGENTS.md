@@ -115,7 +115,7 @@ The shipping `release` profile is size-first (`opt-level = "s"`). Windows recipe
 
 Rust recipes can hold Cargo's global lock for a long time. Be patient with `just build`, `just check`, `just test`, and `just clippy`; do not kill them merely because they appear idle.
 
-Local `just` recipes are the verification source of truth. GitHub Actions run Windows tests for PRs. Tags run the same tests and build the Windows x64 and ARM64, macOS Apple Silicon and Intel, and Linux x64 and ARM64 packages, each platform's plugin `.lcpkg` files included, before publishing a shared GitHub Release; a push to a `release-check/*` branch runs that release workflow without publishing. Native GUI and driver behavior require verification on their respective platforms.
+Local `just` recipes are the verification source of truth. GitHub Actions run Windows tests for PRs (`windows-tests.yml`). Tags run no tests: the platform workflows `windows.yml`, `macos.yml` and `linux.yml`, each a matrix over its two architectures, build the Windows x64 and ARM64, macOS Apple Silicon and Intel, and Linux x64 and ARM64 packages, each platform's plugin `.lcpkg` files included, before publishing a shared GitHub Release; a push to a `release-check/*` branch runs that release workflow without publishing. Native GUI and driver behavior require verification on their respective platforms.
 
 ReFS uses the vendored pure Rust `refs-reader`; production builds do not load or ship `librefs-13.dll`. The explicit `refs-dll-oracle` feature and `just probe-refs` / `just test-refs-oracle` recipes retain the legacy DLL for comparison only. Compression does not require separate bzip2 or zlib runtime DLLs.
 

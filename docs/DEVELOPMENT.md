@@ -152,7 +152,7 @@ Unix 的 `build-cli-full` 为 CLI 启用 `qrcode-wechat`，推理组件以 `ocr`
 
 `stage-cli-skill` 复用现有 Windows release CLI 与插件，按同一打包清单生成 `skills/lovelycarve-cli/bin/`；它不执行编译。运行文件与 DLL 保持相邻，插件与可选模型沿用包内路径，许可证随运行文件复制。该目录的生成文件由其 `.gitignore` 排除，独立安装时需复制完整 skill 目录；具体使用见 [CLI 代理技能](CLI.md#编码代理)。
 
-Windows GitHub Actions 使用 `windows-2025` 执行 `just test-fe`、`just test`、`just test-components` 与 `just test-plugins`。PR 只运行测试。`v*` 标签并行运行测试以及 Windows x64 / ARM64、macOS Apple Silicon / Intel、Linux x64 / ARM64 的发行构建（各平台都用 `just pack-plugins` 打出插件包），全部成功后统一发布到 GitHub Release；推送 `release-check/*` 分支运行同一套构建与检查但不发布。macOS 与 Linux 的平台工作流（`macos.yml`、`linux.yml`）和 `windows-arm64.yml` 也可单独手动运行。云端默认关闭 QR/OCR，原生 GUI 与驱动功能仍需单独验证。发布步骤见 [发布指南](RELEASING.md)。
+PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `just test-fe`、`just test`、`just test-components` 与 `just test-plugins`。`v*` 标签只做发行构建、不运行测试：Windows x64 / ARM64、macOS Apple Silicon / Intel、Linux x64 / ARM64 并行构建（各平台都用 `just pack-plugins` 打出插件包），全部成功后统一发布到 GitHub Release；推送 `release-check/*` 分支运行同一套构建与检查但不发布。三个平台工作流（`windows.yml`、`macos.yml`、`linux.yml`）各以一个矩阵覆盖该平台的两种架构，与 `windows-tests.yml` 一样可以单独手动运行。云端默认关闭 QR/OCR，原生 GUI 与驱动功能仍需单独验证。发布步骤见 [发布指南](RELEASING.md)。
 
 ## 性能验证
 
