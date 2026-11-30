@@ -10,7 +10,7 @@ just build-plugins --release
 just pack-plugins
 ```
 
-构建把 `linuxinfo.dll`、`liblinuxinfo.so` 或 `liblinuxinfo.dylib` 复制到 crate 目录，并由 `lc-plugin-host --describe` 写出包描述 `plugin.json`（分析器、记录结构与图标都声明在代码中）。桌面安装包和 CLI 包部署 `plugins/linuxinfo/`（`plugin.json`、库与 `locales/`），并把 `lc-plugin-host` 放在主程序旁。`pack-plugins` 另生成可在「设置 → 插件」安装的 `.lcpkg`，带许可文本、来源提交信息和 SHA-256 校验值，输出在 `dist-pack/`。
+构建把 `linuxinfo.dll`、`liblinuxinfo.so` 或 `liblinuxinfo.dylib` 复制到 crate 目录，并由 `lc-plugin-host --describe` 写出包描述 `plugin.json`（分析器、记录结构与图标都声明在代码中）。桌面安装包和 CLI 包部署 `plugins/linuxinfo/`（`plugin.json`、库与 `locales/`），并把 `lc-plugin-host` 放在主程序旁。`pack-plugins` 另生成本平台可在「设置 → 插件」安装的 `.lcpkg`（`dist-pack/plugins/org.lovelycarve.linuxinfo-<版本>-<平台>.lcpkg`），以本文为说明，带许可文本、来源提交信息和 SHA-256 校验值；GitHub Release 附带每个桌面平台的一份。
 
 发现的插件均视为可信代码，隔离进程不提供操作系统权限沙箱。部署和生命周期见 [插件协议](PLUGIN_PROTOCOL.md)。
 

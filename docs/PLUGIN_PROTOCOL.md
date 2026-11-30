@@ -635,6 +635,8 @@ convert = { time = "webkit" }
 
 `plugin market index <目录> --title <标题>`（或 `just market-index [目录] [标题]`）为目录中的 `.lcpkg` 写出 `index-v2.json`：每个插件包按安装时的规则读取 `plugin.json` 与语言包（不运行其中代码），从库文件头（PE、ELF、Mach-O）判断平台（声明式插件包为 `any`），SDK 0.4 之前的插件包（只有 `plugin.toml`）跳过并在结果的 `legacy` 中列出，同一插件的多个插件包成为多个版本，名称与说明取最高版本；同一版本同一平台只能有一个插件包。已有 `index-v2.json` 中 SHA-256 相同的插件包保留原发布时间，目录不变时输出不变。插件发布页用它为 `plugin-site/docs/` 写出官方索引（见[开发](DEVELOPMENT.md)）。
 
+带库文件的插件包按平台分别构建：`just pack-plugins` 在构建它的平台上为每个工作区插件生成 `<插件 ID>-<版本>-<平台>.lcpkg`，平台按上面的规则从库文件头读出，与 `plugin market index` 为它列出的平台相同。`v*` 标签的发布工作流在 Windows x64 / ARM64、macOS Apple Silicon / Intel 与 Linux x64 / ARM64 上各打一份，随其他产物上传到 GitHub Release，并用 Linux x64 的 CLI 对全部插件包运行一次 `plugin market index`，检查每个插件的每个版本都列出这六个平台、各自指向为该平台命名的文件。这些插件包放进 `plugin-site/docs/` 并重新生成索引后，官方索引为每个平台列出它们。
+
 ## 应用接口
 
 | 命令 | CLI | 用途 |
@@ -670,8 +672,8 @@ CLI 的 `results` 命令（`import` 除外）不经这些接口：一次性进�
 `plugins/` 是独立的 Cargo 工作区（Git 子模块）：`sdk`、`sdk-derive`、`host`（`lc-plugin-host`）、`declarative`（声明式插件包的通用执行库，示例在 `declarative/examples/`）与 `linuxinfo`（随安装包附带的 Linux 系统分析，见 [LINUXINFO.md](LINUXINFO.md)）。
 
 - `just build-plugins [--release]`：构建工作区，把各插件库（`[lib]` 为 `cdylib` 的成员，执行库除外）复制到其 crate 目录并写出 `plugin.json`，为每个声明式插件包写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库（沿用已构建的加载器）。
-- `just pack-plugins`：为每个工作区插件生成可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出到 `dist-pack/`。
-- `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/`）中的 `.lcpkg` 写出插件市场的 `index-v2.json`（见[插件市场](#插件市场)）。
+- `just pack-plugins`：构建发布版插件，为每个工作区插件生成本平台可安装的 `.lcpkg`（含说明、许可证、构建信息与 SHA-256 校验），输出为 `dist-pack/plugins/<插件 ID>-<版本>-<平台>.lcpkg`（平台取自库文件头，见[插件市场](#插件市场)）。
+- `just market-index [目录] [标题]`：为目录（缺省 `dist-pack/plugins/`）中的 `.lcpkg` 写出插件市场的 `index-v2.json`（见[插件市场](#插件市场)）。
 - `just test-plugins`、`just clippy-plugins`：测试与检查工作区。
 - `just run-example probe_plugin <镜像路径> <插件 ID> <分析器>[,<分析器>…]|'*' <输出 JSON> [--target <目标 ID> | --file <卷键> <路径>]`：先打印检材上的目标（识别出的系统与探测器找到的目标），再在一个临时案件中为每个分析器走完整的任务流程（加载器、视图、输入、`records.db`），`*` 为插件适用于该检材的全部分析器；不给 `--target` 时，目标分析器在第一个适用的目标上运行；输出已发布的记录与每个运行的审计。
 - `just run-example probe_evidence_path <镜像路径> <卷键> <路径>...`：以插件看到的检材视图读取路径。

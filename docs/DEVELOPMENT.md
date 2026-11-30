@@ -92,7 +92,7 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 | Linux 桌面 | `build-linux`，生成含推理组件和内置插件的 AppImage |
 | CLI | `run-cli`、`build-cli`、`build-cli-full`、`test-cli`、`smoke-cli <exe>`、`update-cli-skill`（重新生成代理技能的命令参考）；Windows 另有 `pack-cli`、`pack-cli-full`、`repack-cli`、`stage-cli-skill` |
 | Python 读取库 | `develop-python`、`build-python`、`test-python`、`fmt-python`、`clippy-python`；使用 uv 管理解释器，默认 Python 3.15，详见 [Python 文档](../python/README.md) |
-| 插件 | `build-plugins [--release]`、`test-plugins`、`clippy-plugins`；Windows 另有 `pack-plugins`（生成 `.lcpkg`）与 `market-index [目录] [标题]`（为插件包目录写出插件市场的 `index-v2.json`） |
+| 插件 | `build-plugins [--release]`、`pack-plugins`（为本平台生成每个工作区插件的 `.lcpkg`）、`market-index [目录] [标题]`（为插件包目录写出插件市场的 `index-v2.json`）、`test-plugins`、`clippy-plugins` |
 | 读取器 | `test-vendor <目录>`、`test-ewf`、`test-vmdk`、`test-vhd`、`test-vhdx`、`test-minix` / `clippy-minix`、`generate-minix-fixtures`、`test-udf` / `clippy-udf`、`generate-udf-fixtures`、`test-qcow2` / `clippy-qcow2`、`generate-qcow-fixtures`、`test-vdi`、`test-phdi` / `clippy-phdi`、`test-smraw` / `clippy-smraw`、`test-gzipf` / `clippy-gzipf`、`clippy-ubi`、`test-bitlocker` / `clippy-bitlocker`、`test-luks` / `clippy-luks`、`test-veracrypt` / `clippy-veracrypt`、`test-filevault` / `clippy-filevault`、`test-vsc` / `clippy-vsc`、`test-refs` / `clippy-refs` / `test-refs-oracle`、`test-ad1`、`test-sqlite-core`、`test-ios-backup`、`test-apfs` / `clippy-apfs`、`clippy-hfsplus` |
 | 探针与性能 | `run-example`、`run-example-fast`、`bench-filedb-store`、`probe-refs`、`probe-vsc`、`compare-vsc` |
 | 依赖更新 | `update-fe`、`update-rust`、`update-plugins`、`update-tauri`、`update-file-viewer <版本>` |
@@ -134,13 +134,13 @@ Windows rustc 在大型测试 crate 发生增量编译崩溃时，可通过原�
 
 `build-plugins` 按提交的锁文件构建宿主、声明式插件包的执行库 `lovelycarve_declarative`（留在 `plugins/target/<配置>/`，与 `lc-plugin-host` 放在一起）和各插件库（`[lib]` 为 `cdylib` 的工作区成员），把动态库复制到插件的 crate 目录，并用 `lc-plugin-host --describe` 写出插件在代码中声明的包描述 `plugin.json`，再用 `lc-plugin-host --declare` 为每个带 `package.toml` 的目录写出 `plugin.json`；`--plugin <目录>` 只构建一个插件库，沿用已构建的加载器。`dev` 使用开发版插件；`build-release` 与 CLI 打包先构建发布版插件。修改插件时先在插件仓库提交并推送，再在主仓库提交子模块指针，不要只提交指针而漏推插件提交。
 
-安装包和便携包共用 `src-tauri/tauri.plugins.conf.json`：主程序旁放置 `lc-plugin-host.exe` 与 `lovelycarve_declarative.dll`，`plugins/linuxinfo/` 包含 `plugin.json`、DLL 与 `locales/`，插件不嵌入主程序。`just pack-plugins` 为每个工作区插件生成可在「设置 → 插件」或 CLI `plugin install` 安装的 `.lcpkg`。接口与工件来源见 [插件协议](PLUGIN_PROTOCOL.md) 和 [Linux 基本信息插件](LINUXINFO.md)。
+安装包和便携包共用 `src-tauri/tauri.plugins.conf.json`：主程序旁放置 `lc-plugin-host.exe` 与 `lovelycarve_declarative.dll`，`plugins/linuxinfo/` 包含 `plugin.json`、DLL 与 `locales/`，插件不嵌入主程序。`just pack-plugins`（`scripts/pack-plugins.ts`）先构建发布版插件，再为每个工作区插件生成本平台可在「设置 → 插件」或 CLI `plugin install` 安装的 `.lcpkg`，写到 `dist-pack/plugins/<插件 ID>-<版本>-<平台>.lcpkg`。平台按插件市场的规则从库文件头读出（`windows-x86_64`、`windows-aarch64`、`macos-aarch64`、`macos-x86_64`、`linux-x86_64`、`linux-aarch64`），不取运行脚本的进程的架构；同一版本再次打包时替换原文件。接口与工件来源见 [插件协议](PLUGIN_PROTOCOL.md) 和 [Linux 基本信息插件](LINUXINFO.md)。
 
 ReFS 使用纯 Rust 读取器；旧的 `librefs-13.dll` 只在显式的 `refs-dll-oracle` 特性下用于对照，不随正式包分发。Windows x64 包附带的 `dokan2.dll` 只在 System32 没有 Dokany 库（只装了驱动）时使用，可选的 OpenCV DLL 以及模型和许可证同样属于运行资源，按打包配置分发；OpenSSL 静态链接进主程序、CLI 和 Python 扩展，不随包分发 DLL；推理组件 `lovelycarve_inference.dll` 由 `src-tauri/tauri.components.conf.json` 声明，从 `src-tauri/target/release` 随包放在主程序旁。`src-tauri/binaries` 中的 `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll` 和 `msvcp140_1.dll` 是 Visual Studio 可再发行目录中的 VC++ 运行库，随主程序放在同一目录：桌面主程序静态链接 `vcruntime`，独立 CLI、`lc-plugin-host` 和 `linuxinfo` 动态依赖 `vcruntime140`；含 ONNX Runtime 的推理组件另外依赖 C++ 标准库 `msvcp140` / `msvcp140_1`（它们又依赖 `vcruntime140` / `vcruntime140_1`），以及系统自带的 DirectML、D3D12 与 DXGI。便携包打包时不对这些 VC++ 运行库做 UPX 压缩。Tauri 的 MSI 打包会收入 `src-tauri/target/release` 根目录下的所有 DLL，`build-release` 因此先删除其中未在打包配置里声明的 DLL（例如完整构建留下的 OpenCV 和 ONNX Runtime 执行提供者）。发布前用 `dumpbin /dependents` 核对主程序、CLI、推理组件、插件宿主、插件和随附 DLL 的依赖，除 Windows 自带组件外都应能在包内找到。测试夹具及其来源说明保存在 vendor 与 tests 目录中，不要用真实检材替换。
 
 图标保留透明和带背景两张原图，位于 `src-tauri/icons/source*.png`；修改后执行 `just icons` 同步各平台图标和前端 512px 资源。
 
-`plugin-site/` 是[插件发布页](https://lovelyteams.github.io/LovelyCarve-Plugin-Site/)的 Git 子模块。站点用 Vue 3 和 Bun 构建，GitHub Actions 将站点仓库 `main` 的构建产物部署到 GitHub Pages。将待发布的 `.lcpkg` 放到 `plugin-site/docs/`，运行 `just market-index plugin-site/docs LovelyCarve` 更新索引。先提交并推送站点仓库，再更新主仓库中的子模块指针。见[站点开发与发布说明](https://github.com/LovelyTeams/LovelyCarve-Plugin-Site#本地开发)。
+`plugin-site/` 是[插件发布页](https://lovelyteams.github.io/LovelyCarve-Plugin-Site/)的 Git 子模块。站点用 Vue 3 和 Bun 构建，GitHub Actions 将站点仓库 `main` 的构建产物部署到 GitHub Pages。各平台的插件包来自发布工作流：从 GitHub Release（或 `release-check/*` 运行上传的构建产物）取得六个平台的 `.lcpkg`，把尚未发布的放到 `plugin-site/docs/`，运行 `just market-index plugin-site/docs LovelyCarve` 更新索引。已发布的插件包保持不变，修改插件后提升版本再发布。先提交并推送站点仓库，再更新主仓库中的子模块指针。见[站点开发与发布说明](https://github.com/LovelyTeams/LovelyCarve-Plugin-Site#本地开发)。
 
 ## 可选 QR/OCR 与发布构建
 
@@ -152,7 +152,7 @@ Unix 的 `build-cli-full` 为 CLI 启用 `qrcode-wechat`，推理组件以 `ocr`
 
 `stage-cli-skill` 复用现有 Windows release CLI 与插件，按同一打包清单生成 `skills/lovelycarve-cli/bin/`；它不执行编译。运行文件与 DLL 保持相邻，插件与可选模型沿用包内路径，许可证随运行文件复制。该目录的生成文件由其 `.gitignore` 排除，独立安装时需复制完整 skill 目录；具体使用见 [CLI 代理技能](CLI.md#编码代理)。
 
-Windows GitHub Actions 使用 `windows-2025` 执行 `just test-fe`、`just test`、`just test-components` 与 `just test-plugins`。PR 只运行测试。`v*` 标签并行运行测试以及 Windows x64 / ARM64、macOS Apple Silicon / Intel、Linux x64 / ARM64 的发行构建，全部成功后统一发布到 GitHub Release；推送 `release-check/*` 分支运行同一套构建与检查但不发布。macOS 与 Linux 的平台工作流（`macos.yml`、`linux.yml`）和 `windows-arm64.yml` 也可单独手动运行。云端默认关闭 QR/OCR，原生 GUI 与驱动功能仍需单独验证。发布步骤见 [发布指南](RELEASING.md)。
+Windows GitHub Actions 使用 `windows-2025` 执行 `just test-fe`、`just test`、`just test-components` 与 `just test-plugins`。PR 只运行测试。`v*` 标签并行运行测试以及 Windows x64 / ARM64、macOS Apple Silicon / Intel、Linux x64 / ARM64 的发行构建（各平台都用 `just pack-plugins` 打出插件包），全部成功后统一发布到 GitHub Release；推送 `release-check/*` 分支运行同一套构建与检查但不发布。macOS 与 Linux 的平台工作流（`macos.yml`、`linux.yml`）和 `windows-arm64.yml` 也可单独手动运行。云端默认关闭 QR/OCR，原生 GUI 与驱动功能仍需单独验证。发布步骤见 [发布指南](RELEASING.md)。
 
 ## 性能验证
 

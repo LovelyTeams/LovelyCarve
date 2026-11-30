@@ -26,6 +26,7 @@
 - 运行审计列出运行实际打开的文件（解析出的输入与经视图打开的文件，前 10,000 个，计数为全部），此前只列出声明的输入。
 - 磁盘镜像中使用 containerd 镜像存储的 Docker（Docker Engine 29 起新安装的默认方式，例如 WSL 发行版里装的 Docker）现在也会出现在「Docker 容器」下：程序只读解析 containerd overlayfs 快照器的元数据（`metadata.db`），从容器的可写层经 init 层找到镜像的每一层后合并，浏览、预览、搜索、索引与挂载与 overlay2 容器相同。
 - 检材里的镜像文件可不经导出直接打开为检材：在文件列表中右键文件选择「作为检材打开」，CLI 用 `evidence add --nested /<别名>/<卷>/<路径>`。程序通过父检材的文件系统按需读取，不复制到本机；支持 E01 / Ex01 / L01 分段集、RAW 与分段 RAW、VMDK（单文件、描述符加区段、快照链）、VHD、VHDX（含差分父盘）、QCOW / QCOW2（含父镜像）与 VDI，DMG 按本机方式解压主分区。分段、区段与父盘在同一目录中查找。案件像登记其他检材一样登记它（标注所在的父检材），重新打开案件时先打开父检材；从案件移除父检材会一并移除在其中打开的检材。父检材的坏扇区不会当作内层镜像的内容，而是记为内层镜像的坏区。检材内的 ZIP / 7z / TAR、AD1、Android 备份、CUE、Parallels、PMFX 与加密 QCOW 暂不支持，会明确报错。
+- GitHub Release 附带每个平台（Windows x64 / ARM64、macOS Apple Silicon / Intel、Linux x64 / ARM64）的插件包 `<插件 ID>-<版本>-<平台>.lcpkg`，可在「设置 → 插件」或 CLI `plugin install` 安装；发布到插件发布页后，插件市场在这些平台上也能安装 `linuxinfo`，此前只有 Windows x64 有可安装的插件包。`just pack-plugins` 与 `just market-index` 不再只限 Windows：`pack-plugins` 为本平台打包，平台取自库文件头，输出到 `dist-pack/plugins/`（`market-index` 的默认目录）。
 
 ### Changed
 

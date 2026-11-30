@@ -1,4 +1,4 @@
-//! Writing a market directory's `index.json` from the `.lcpkg` files in it
+//! Writing a market directory's `index-v2.json` from the `.lcpkg` files in it
 //! (`plugin market index`). Each package is read like an install reads it
 //! (manifest, locales and the platforms of its libraries, nothing run);
 //! packages of one id become versions of one entry, named and described by
@@ -37,7 +37,7 @@ pub struct GeneratedIndex {
     pub legacy: Vec<String>,
 }
 
-/// Writes `<directory>/index.json` (see the module docs).
+/// Writes `<directory>/index-v2.json` (see the module docs).
 pub fn generate_index(
     directory: &Path,
     title: &str,

@@ -69,6 +69,8 @@ jobs:
         run: just build-release --bundles msi
       - name: Build and package CLI
         run: just pack-cli
+      - name: Package plugins
+        run: just pack-plugins
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: '0.11.28'
@@ -102,7 +104,12 @@ jobs:
           if ($installers.Count -ne 1 -or $cliPackages.Count -ne 1 -or $wheels.Count -ne 1) {
             throw 'Expected one MSI, CLI ZIP and Python wheel for Windows x64'
           }
-          $assets = $installers + $cliPackages + $wheels
+          # pack-plugins names each package by the platform its library header gives.
+          $plugins = @(Get-ChildItem dist-pack/plugins/*.lcpkg -File)
+          if ($plugins.Count -eq 0 -or @($plugins | Where-Object Name -notlike '*-windows-x86_64.lcpkg').Count -ne 0) {
+            throw "Expected windows-x86_64 plugin packages only: $($plugins.Name -join ', ')"
+          }
+          $assets = $installers + $cliPackages + $wheels + $plugins
           New-Item -ItemType Directory -Path release-assets | Out-Null
           $assets | Copy-Item -Destination release-assets
       - uses: actions/upload-artifact@v7.0.2
@@ -152,11 +159,37 @@ jobs:
           for platform in linux-x64 linux-arm64; do
             assets+=("LovelyCarve-v${VERSION}-${platform}.AppImage" "lovelycarve-cli-v${VERSION}-${platform}.tar.gz")
           done
+          # The plugin packages (<id>-<version>-<platform>.lcpkg) of every platform.
+          for platform in windows-x86_64 windows-aarch64 macos-aarch64 macos-x86_64 linux-x86_64 linux-aarch64; do
+            plugins=(*-"${platform}".lcpkg)
+            test "${#plugins[@]}" -ge 1
+            assets+=("${plugins[@]}")
+          done
           for file in "${assets[@]}"; do test -s "$file"; done
           files=(*)
           test "${#files[@]}" -eq "${#assets[@]}"
           sha256sum -- "${assets[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
+      # The plugin market reads each package's platform from its library
+      # header: every version must list all six platforms, each under the
+      # file pack-plugins named for it.
+      - name: Index the plugin packages
+        shell: bash
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          market=$(mktemp -d)
+          cp -- *.lcpkg "$market/"
+          cli=$(mktemp -d)
+          tar -xzf "lovelycarve-cli-v${VERSION}-linux-x64.tar.gz" -C "$cli"
+          "$cli/lovelycarve-cli-v${VERSION}-linux-x64/lovelycarve-cli" --json plugin market index "$market" --title LovelyCarve |
+            jq -e '.legacy == []'
+          jq -e --argjson platforms '["linux-aarch64","linux-x86_64","macos-aarch64","macos-x86_64","windows-aarch64","windows-x86_64"]' '
+            any(.packages[]; .id == "org.lovelycarve.linuxinfo") and
+            ([.packages[] | .id as $id | .versions[] | .version as $version |
+              ((.packages | map(.platform) | sort) == $platforms) and
+              all(.packages[]; .url == "\($id)-\($version)-\(.platform).lcpkg")] | all)' "$market/index-v2.json"
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         shell: bash
@@ -172,7 +205,7 @@ jobs:
           - **macOS 15+**: desktop DMG and CLI tarball for Apple Silicon and for Intel. Intel builds cannot identify file types, because ONNX Runtime publishes no x86_64 macOS library. Apps are ad-hoc signed without Apple notarization, so Gatekeeper may ask for approval in Privacy & Security.
           - **Linux x64 and ARM64** (glibc 2.39+, such as Ubuntu 24.04): desktop AppImage, which needs FUSE 2, and CLI tarball.
 
-          Every platform also has a Python wheel for CPython 3.10+, published to PyPI as \`lovelycarve\` (\`pip install lovelycarve\`).
+          Every platform also has a Python wheel for CPython 3.10+, published to PyPI as \`lovelycarve\` (\`pip install lovelycarve\`), and a \`.lcpkg\` package of each bundled plugin (\`<plugin>-<version>-<platform>.lcpkg\`) that installs in the plugin settings or with \`lovelycarve-cli plugin install\`.
 
           Read-only mounts work on Windows x64 and ARM64 with [Dokany 2](https://github.com/dokan-dev/dokany/releases/latest) installed. Windows binaries are unsigned.
 

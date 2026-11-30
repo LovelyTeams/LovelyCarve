@@ -1,5 +1,5 @@
 //! 插件市场 IPC:官方索引的插件清单、下载并检视一个版本、释放下载,以及从一个
-//! 目录的插件包生成 `index.json`。
+//! 目录的插件包生成 `index-v2.json`。
 //!
 //! 市场只读取插件发布页的官方索引,没有其他索引源。下载得到的插件包仍经
 //! `plugin_install` 安装(带检视时的 SHA-256),之后或取消时调
@@ -59,7 +59,7 @@ pub async fn plugin_market_release(
     Ok(plugin_market(&state)?.release(&sha256)?)
 }
 
-/// Writes `<directory>/index.json` for the `.lcpkg` files in `directory`.
+/// Writes `<directory>/index-v2.json` for the `.lcpkg` files in `directory`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn plugin_market_index(
     directory: String,

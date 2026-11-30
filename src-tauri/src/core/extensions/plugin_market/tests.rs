@@ -40,8 +40,14 @@ unsafe extern "C" fn market_entry(host: *const HostApiV1, plugin: *mut PluginApi
 
 /// A library header of this build's platform, so the package offers it.
 fn native_library() -> (String, Vec<u8>) {
-    let x86_64 = std::env::consts::ARCH == "x86_64";
-    match std::env::consts::OS {
+    library_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The file name and header of a library built for `os` and `arch` (Rust's
+/// names; `x86_64` or `aarch64`).
+fn library_for(os: &str, arch: &str) -> (String, Vec<u8>) {
+    let x86_64 = arch == "x86_64";
+    match os {
         "windows" => {
             let mut bytes = vec![0_u8; 0x100];
             bytes[..2].copy_from_slice(b"MZ");
@@ -69,8 +75,7 @@ fn native_library() -> (String, Vec<u8>) {
     }
 }
 
-fn write_package(path: &Path, version: &str) {
-    let (library, bytes) = native_library();
+fn write_package(path: &Path, version: &str, (library, bytes): (String, Vec<u8>)) {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).expect("package"));
     let options = zip::write::SimpleFileOptions::default();
     let version: &'static str = Box::leak(version.to_owned().into_boxed_str());
@@ -108,7 +113,11 @@ async fn market() -> Market {
     let data = tempfile::tempdir().expect("data");
     let install = tempfile::tempdir().expect("install");
     let directory = tempfile::tempdir().expect("market directory");
-    write_package(&directory.path().join("market-1.0.0.lcpkg"), "1.0.0");
+    write_package(
+        &directory.path().join("market-1.0.0.lcpkg"),
+        "1.0.0",
+        native_library(),
+    );
     generate_index(directory.path(), "实验室", None).expect("index");
     let location = SourceLocation::parse(&directory.path().to_string_lossy()).expect("location");
     let market = PluginMarket::reading(data.path(), location);
@@ -205,6 +214,7 @@ async fn a_version_the_cached_index_lacks_is_read_again() {
     write_package(
         &fixture.directory.path().join("market-1.1.0.lcpkg"),
         "1.1.0",
+        native_library(),
     );
     generate_index(fixture.directory.path(), "实验室", None).expect("index");
     let download = fixture
@@ -324,6 +334,64 @@ async fn a_declarative_package_is_offered_for_any_platform() {
         .expect("download");
     assert_eq!(download.inspection.blocked, None);
     assert_eq!(download.inspection.change, PackageChange::New);
+    market.release(&download.sha256).expect("release");
+}
+
+/// A release packs every plugin once per platform it ships on, as
+/// `<id>-<version>-<platform>.lcpkg` (`scripts/pack-plugins.ts` names the
+/// platform from the library header, as the index does): the index lists
+/// the version for all of them, each under the file named for it, and this
+/// platform downloads its own.
+#[tokio::test]
+async fn release_packages_list_every_platform_under_their_names() {
+    const PLATFORMS: [&str; 6] = [
+        "linux-aarch64",
+        "linux-x86_64",
+        "macos-aarch64",
+        "macos-x86_64",
+        "windows-aarch64",
+        "windows-x86_64",
+    ];
+    let package_name = |platform: &str| format!("{PLUGIN_ID}-1.0.0-{platform}.lcpkg");
+    let data = tempfile::tempdir().expect("data");
+    let install = tempfile::tempdir().expect("install");
+    let directory = tempfile::tempdir().expect("market directory");
+    for platform in PLATFORMS {
+        let (os, arch) = platform.split_once('-').expect("<os>-<arch>");
+        write_package(
+            &directory.path().join(package_name(platform)),
+            "1.0.0",
+            library_for(os, arch),
+        );
+    }
+    generate_index(directory.path(), "实验室", None).expect("index");
+    let index =
+        MarketIndex::parse(&std::fs::read(directory.path().join(INDEX_FILE)).expect("index"))
+            .expect("parse");
+    let listed: Vec<(String, String)> = index.packages[0].versions[0]
+        .packages
+        .iter()
+        .map(|artifact| (artifact.platform.clone(), artifact.url.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        PLATFORMS
+            .map(|platform| (platform.to_owned(), package_name(platform)))
+            .to_vec()
+    );
+
+    let location = SourceLocation::parse(&directory.path().to_string_lossy()).expect("location");
+    let market = PluginMarket::reading(data.path(), location);
+    let manager = PluginManager::discover(&[], Some(install.path().to_owned())).expect("manager");
+    let download = market
+        .download(&manager, PLUGIN_ID, "1.0.0")
+        .await
+        .expect("download");
+    let native = directory.path().join(package_name(&current_platform()));
+    assert_eq!(
+        download.sha256,
+        digest_file(&native).expect("digest").sha256
+    );
     market.release(&download.sha256).expect("release");
 }
 

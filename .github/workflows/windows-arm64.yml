@@ -43,6 +43,8 @@ jobs:
         run: just build-release --bundles nsis --config "${{ github.workspace }}/src-tauri/tauri.arm64.conf.json"
       - name: Package standalone CLI
         run: just pack-cli -Arm64
+      - name: Package plugins
+        run: just pack-plugins
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: '0.11.28'
@@ -101,8 +103,13 @@ jobs:
             throw "Unexpected ARM64 CLI capabilities: $($capabilities | ConvertTo-Json -Depth 10 -Compress)"
           }
           $wheels = @(Get-ChildItem "dist-pack/python/lovelycarve-$version-*-win_arm64.whl" -File)
+          # pack-plugins names each package by the platform its library header gives.
+          $plugins = @(Get-ChildItem dist-pack/plugins/*.lcpkg -File)
+          if ($plugins.Count -eq 0 -or @($plugins | Where-Object Name -notlike '*-windows-aarch64.lcpkg').Count -ne 0) {
+            throw "Expected windows-aarch64 plugin packages only: $($plugins.Name -join ', ')"
+          }
           New-Item -ItemType Directory -Path release-assets | Out-Null
-          ($installers + $cliPackages + $wheels) | Copy-Item -Destination release-assets
+          ($installers + $cliPackages + $wheels + $plugins) | Copy-Item -Destination release-assets
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: lovelycarve-windows-arm64

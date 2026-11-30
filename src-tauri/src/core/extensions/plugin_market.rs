@@ -1,5 +1,5 @@
 //! Plugin market: the official index of installable packages ([`index`],
-//! the `index.json` of the plugin release page), listed against what is
+//! the `index-v2.json` of the plugin release page), listed against what is
 //! installed ([`catalog`]), and downloads that keep only bytes with the
 //! SHA-256 the index lists.
 //!

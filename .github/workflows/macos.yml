@@ -24,12 +24,14 @@ jobs:
             arch: arm64
             triple: aarch64-apple-darwin
             bundle: aarch64
+            platform: macos-aarch64
           # ONNX Runtime has no x86_64 macOS library, so the Intel inference
           # component carries no Magika model and reports no file types.
           - runner: macos-15-intel
             arch: x64
             triple: x86_64-apple-darwin
             bundle: x64
+            platform: macos-x86_64
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -84,6 +86,7 @@ jobs:
       - run: just bootstrap
       - run: just build-macos
       - run: just build-cli
+      - run: just pack-plugins
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: '0.11.28'
@@ -138,6 +141,20 @@ jobs:
             .version == $version and .platform == "macos" and .standalone and (.dokanMount | not) and
             .components.inference.available and .components.inference.version == $version and
             .components.inference.fileTypes == $fileTypes'
+      # pack-plugins names each package by the platform its library header gives.
+      - name: Stage the plugin packages
+        shell: bash
+        run: |
+          shopt -s nullglob
+          plugins=(dist-pack/plugins/*.lcpkg)
+          test "${#plugins[@]}" -ge 1
+          for plugin in "${plugins[@]}"; do
+            if [[ "$plugin" != *-${{ matrix.platform }}.lcpkg ]]; then
+              echo "::error::$plugin is not a ${{ matrix.platform }} package"
+              exit 1
+            fi
+          done
+          cp "${plugins[@]}" release-assets/
       - name: Install the Python wheel and import it natively
         shell: bash
         run: |

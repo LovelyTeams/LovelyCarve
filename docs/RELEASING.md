@@ -27,7 +27,7 @@
 | Windows ARM64 桌面安装程序 / CLI 包 | `just build-release --bundles nsis --config src-tauri/tauri.arm64.conf.json` / `just pack-cli -Arm64` | — |
 | macOS 桌面 DMG（Apple Silicon / Intel） | `just build-macos` | — |
 | Linux 桌面 AppImage（x64 / ARM64） | `just build-linux` | — |
-| 插件独立包 | `just pack-plugins` | — |
+| 插件包（本平台的 `.lcpkg`） | `just pack-plugins` | — |
 
 `repack` / `repack-full` 复用已有的桌面产物，必须与编译特性一致；`repack-cli` 按 CLI 的实际能力选择资源。运行库、原生组件、模型与插件清单由打包配置决定，不要按文件后缀猜测所需资源。
 
@@ -41,12 +41,15 @@ CHANGELOG 只使用实际有内容的英文分类（`Added`、`Changed`、`Depre
 
 ## 标签与发行产物
 
-把 `v<版本号>` 标签推送到对应的源码提交后，`Release` 工作流（`windows-release.yml`）并行运行 `Windows tests` 并构建各平台的发行包。所有任务成功后，在同一个 GitHub Release 上传以下 18 个产物和一份覆盖全部下载项的 `SHA256SUMS.txt`。每个平台另用 `just build-python` 生成 Python wheel（abi3，CPython 3.10+），安装到新的虚拟环境中按本机架构导入一次后随其他产物上传。
+把 `v<版本号>` 标签推送到对应的源码提交后，`Release` 工作流（`windows-release.yml`）并行运行 `Windows tests` 并构建各平台的发行包。所有任务成功后，在同一个 GitHub Release 上传以下 18 个程序产物、各平台的插件包和一份覆盖全部下载项的 `SHA256SUMS.txt`。每个平台另用 `just build-python` 生成 Python wheel（abi3，CPython 3.10+），安装到新的虚拟环境中按本机架构导入一次后随其他产物上传；并用 `just pack-plugins` 为每个工作区插件生成本平台的 `<插件 ID>-<版本>-<平台>.lcpkg`，确认目录中只有本平台的插件包后一并上传。
 
 - Windows x64 通过 `just build-release --bundles msi`、`just pack-cli` 和 `just build-python` 生成 MSI、CLI ZIP 和 Python wheel。
 - Windows ARM64（`windows-arm64.yml`）生成 NSIS 安装程序和 CLI ZIP，静默安装后检查全部可执行文件和 DLL 都是 ARM64，并确认包内没有 x64 的 `dokan2.dll`。
 - macOS（`macos.yml`）在 Apple Silicon 与 Intel 运行器上通过 `just build-macos` 和 `just build-cli` 生成桌面 DMG 和 CLI 压缩包。工作流从 DMG 读取应用并检查架构、签名、版本与插件，在解包后的 CLI 中检查推理组件能否加载；Intel 组件应报告不支持文件类型识别。
 - Linux（`linux.yml`）在 Ubuntu 24.04 的 x64 与 ARM64 运行器上通过 `just build-linux` 和 `just build-cli` 生成 AppImage 和 CLI 压缩包，解开 AppImage 检查架构与插件，并检查 CLI 能否加载推理组件。
+- 发布任务汇总产物后确认六个平台都有插件包，再解开 Linux x64 的 CLI 压缩包，对全部插件包运行 `plugin market index`，检查每个插件的每个版本都列出这六个平台，且各自指向为该平台命名的文件。这份索引只用于检查，不上传。
+
+插件包不会自动进入插件市场。发布后把尚未发布的 `.lcpkg` 放到 `plugin-site/` 子模块的 `docs/`，运行 `just market-index plugin-site/docs LovelyCarve`，提交并推送插件发布页仓库，再更新主仓库的子模块指针（见[开发指南](DEVELOPMENT.md#插件与资源)）。
 
 推送 `release-check/<名称>` 分支会运行同一个工作流：构建、检查全部产物并写出校验和，但不创建 GitHub Release，也不上传 PyPI。打标签前可以用它验证全部平台。
 
