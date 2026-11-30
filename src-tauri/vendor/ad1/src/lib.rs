@@ -28,7 +28,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress};
+use rayon::prelude::*;
 use safe_read::{le_u32, le_u64};
 use segment::SegmentSet;
 
@@ -48,6 +49,13 @@ const MAX_META_RECORDS: usize = 4096;
 const MAX_ENTRIES: usize = 5_000_000;
 /// Largest accepted zlib chunk size (64 MiB; the format's typical value is 64 KiB).
 const MAX_CHUNK_SIZE: u32 = 64 * 1024 * 1024;
+/// Upper bound on one read of the stored bytes of consecutive chunks, unless a
+/// single chunk is larger.
+const MAX_STORED_READ: u64 = 4 * 1024 * 1024;
+/// Reads of at least this many bytes decode their chunks in up to
+/// [`MAX_JOBS`] parallel jobs.
+const PARALLEL_MIN_BYTES: usize = 2 * 1024 * 1024;
+const MAX_JOBS: usize = 4;
 
 /// Item-type value for a folder node (`AD1_FOLDER_SIGNATURE`).
 const ITEM_TYPE_FOLDER: u32 = 0x05;
@@ -275,38 +283,128 @@ impl Ad1Reader {
         let addr_bytes = self.segments.read(table_addr, table_len)?;
         let addr = |i: u64| le_u64(&addr_bytes, ((i - first).saturating_mul(8)) as usize);
 
-        let mut produced = 0usize;
-        let mut cur = offset;
-        let mut ci = first;
-        while cur < end && ci <= last {
-            let (start, stop) = (addr(ci), addr(ci + 1));
-            if stop < start {
-                return Err(Ad1Error::Malformed(format!(
-                    "file '{}' chunk {ci} has non-monotonic addresses",
-                    entry.path
-                )));
-            }
-            let comp = self.segments.read(start, (stop - start) as usize)?;
-            let raw = inflate(&comp, self.chunk_size as usize)?;
-            let chunk_base = ci.saturating_mul(cs);
-            let chunk_end = chunk_base.saturating_add(raw.len() as u64);
-            // A chunk that inflated to fewer than `cs` bytes leaves a hole before
-            // this chunk's base: the declared size lies. Stop with what we have
-            // (the auditor flags the short read as AD1-SIZE-LIE).
-            if cur < chunk_base {
+        let chunks = Chunks {
+            entry,
+            addr: &addr,
+            chunk_size: cs,
+        };
+        let buf = &mut buf[..want_total];
+        let jobs = rayon::current_num_threads().clamp(1, MAX_JOBS) as u64;
+        if want_total < PARALLEL_MIN_BYTES || last == first || jobs == 1 {
+            return Ok(self.read_chunks(&chunks, first, last, offset, buf)?.0);
+        }
+        // Up to four jobs, each over whole chunks into its own part of `buf`.
+        let per_job = (last - first + 1).div_ceil(jobs);
+        let mut parts = Vec::new();
+        let mut rest = buf;
+        let mut chunk = first;
+        let mut start = offset;
+        while chunk <= last {
+            let job_last = (chunk + per_job - 1).min(last);
+            let job_end = job_last.saturating_add(1).saturating_mul(cs).min(end);
+            let (part, tail) = std::mem::take(&mut rest).split_at_mut((job_end - start) as usize);
+            parts.push((chunk, job_last, start, part));
+            rest = tail;
+            chunk = job_last + 1;
+            start = job_end;
+        }
+        let results: Vec<_> = parts
+            .into_par_iter()
+            .map(|(chunk, job_last, start, part)| {
+                self.read_chunks(&chunks, chunk, job_last, start, part)
+            })
+            .collect();
+        // Combined as one sequential pass would have read them: a job that
+        // stopped short ends the read, and later jobs' results are not used.
+        let mut produced = 0;
+        for result in results {
+            let (count, complete) = result?;
+            produced += count;
+            if !complete {
                 break;
             }
-            if cur < chunk_end {
-                let from = (cur - chunk_base) as usize;
-                let n = (raw.len() - from).min((end - cur) as usize);
-                buf[produced..produced + n].copy_from_slice(&raw[from..from + n]);
-                produced += n;
-                cur += n as u64;
-            }
-            ci += 1;
         }
         Ok(produced)
     }
+
+    /// Read chunks `first..=last` of `chunks.entry` from logical `offset` into
+    /// `buf`, which ends at or before the end of chunk `last`. Returns the bytes
+    /// written and whether they fill `buf`.
+    fn read_chunks(
+        &self,
+        chunks: &Chunks<'_, impl Fn(u64) -> u64>,
+        first: u64,
+        last: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<(usize, bool), Ad1Error> {
+        let (addr, cs) = (chunks.addr, chunks.chunk_size);
+        let non_monotonic = |chunk: u64| {
+            Ad1Error::Malformed(format!(
+                "file '{}' chunk {chunk} has non-monotonic addresses",
+                chunks.entry.path
+            ))
+        };
+        let end = offset + buf.len() as u64;
+        let mut produced = 0usize;
+        let mut cur = offset;
+        let mut ci = first;
+        let mut scratch = Vec::new();
+        while cur < end && ci <= last {
+            // The stored bytes of the chunks from `ci` lie back to back: fetch
+            // up to MAX_STORED_READ of them with one read.
+            let base = addr(ci);
+            if addr(ci + 1) < base {
+                return Err(non_monotonic(ci));
+            }
+            let mut next = ci + 1;
+            while next <= last
+                && addr(next + 1) >= addr(next)
+                && addr(next + 1) - base <= MAX_STORED_READ
+            {
+                next += 1;
+            }
+            let stored = self.segments.read(base, (addr(next) - base) as usize)?;
+            for chunk in ci..next {
+                let comp =
+                    &stored[(addr(chunk) - base) as usize..(addr(chunk + 1) - base) as usize];
+                let chunk_base = chunk.saturating_mul(cs);
+                // A chunk that inflated to fewer than `cs` bytes leaves a hole
+                // before this chunk's base: the declared size lies. Stop with
+                // what we have (the auditor flags the short read as AD1-SIZE-LIE).
+                if cur < chunk_base {
+                    return Ok((produced, false));
+                }
+                let from = (cur - chunk_base) as usize;
+                let want = (cs as usize - from).min((end - cur) as usize);
+                let n = if from == 0 {
+                    // The read starts at the chunk: inflate straight into it.
+                    inflate_into(comp, &mut buf[produced..produced + want])?
+                } else {
+                    scratch.resize(self.chunk_size as usize, 0);
+                    let decoded = inflate_into(comp, &mut scratch)?;
+                    let n = decoded.saturating_sub(from).min(want);
+                    buf[produced..produced + n].copy_from_slice(&scratch[from..from + n]);
+                    n
+                };
+                produced += n;
+                cur += n as u64;
+                if cur >= end {
+                    break;
+                }
+            }
+            ci = next;
+        }
+        Ok((produced, produced == buf.len()))
+    }
+}
+
+/// The chunk table of one file entry, for [`Ad1Reader::read_chunks`].
+struct Chunks<'a, F> {
+    entry: &'a Ad1Entry,
+    /// Address of chunk `i` (and the end of chunk `i - 1`).
+    addr: &'a F,
+    chunk_size: u64,
 }
 
 /// Format up to the first 16 bytes of `buf` as lowercase hex for diagnostics.
@@ -320,13 +418,16 @@ fn hex_preview(buf: &[u8]) -> String {
     s
 }
 
-/// Inflate one zlib chunk, capping output at `max` bytes (decompression-bomb guard).
-fn inflate(comp: &[u8], max: usize) -> Result<Vec<u8>, Ad1Error> {
-    let mut out = Vec::new();
-    ZlibDecoder::new(comp)
-        .take(max as u64)
-        .read_to_end(&mut out)?;
-    Ok(out)
+/// Inflate one zlib chunk into `out` with a single `Finish` call and return the
+/// bytes produced. Output stops at `out.len()` (decompression-bomb guard), and
+/// a stream that ends or runs out of input early decodes short, as reading it
+/// to its end did.
+fn inflate_into(comp: &[u8], out: &mut [u8]) -> Result<usize, Ad1Error> {
+    let mut inflater = Decompress::new(true);
+    inflater
+        .decompress(comp, out, FlushDecompress::Finish)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    Ok(inflater.total_out() as usize)
 }
 
 /// Read-ahead for the tree walk. An item's header, name and metadata records

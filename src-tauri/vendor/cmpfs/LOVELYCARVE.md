@@ -12,3 +12,5 @@ payloads overlapping their offset table. Regression tests cover compressed
 LZVN resource blocks, stored LZFSE and multi-block RAW. No C code copied.
 
 2026-10-13 HFS integration additionally bounds decoded output to 512 MiB and limits zlib/LZFSE decoder output to the declared size plus one, preventing expansion beyond the logical-file contract.
+
+zlib blocks inflate with one `Decompress` `Finish` call into a buffer of the declared size plus one, instead of a `ZlibDecoder` read through `take(size + 1)`; the acceptance is the same.

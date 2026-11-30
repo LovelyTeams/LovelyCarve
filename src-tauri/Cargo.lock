@@ -8,6 +8,7 @@ version = "0.1.2"
 dependencies = [
  "flate2",
  "md-5 0.10.6",
+ "rayon",
  "safe-read 0.2.3",
  "sha1 0.10.7",
  "thiserror 2.0.21",

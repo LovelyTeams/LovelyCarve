@@ -25,6 +25,8 @@ testfix = ["dep:md-5", "dep:sha1"]
 # flate2's default miniz_oxide backend is pure Rust (keeps the tree C-free).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 thiserror = "2"
+# Bulk reads decode their chunks in a few parallel jobs.
+rayon = "1.12"
 # Shared panic-free bounded byte readers.
 safe-read = "0.2"
 md-5 = { version = "0.10", optional = true }

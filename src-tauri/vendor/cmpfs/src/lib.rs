@@ -337,11 +337,15 @@ fn decode_zlib(data: &[u8], expected: usize) -> Result<Vec<u8>> {
     if first & 0x0f == 0x0f {
         return Ok(data.get(1..).unwrap_or_default().to_vec());
     }
-    let mut out = Vec::with_capacity(expected);
-    flate2::read::ZlibDecoder::new(data)
-        .take(expected as u64 + 1)
-        .read_to_end(&mut out)
+    // One `Finish` call into a buffer one byte longer than expected: a block
+    // that decodes past its size shows as the extra byte, as reading the
+    // stream through `take(expected + 1)` did.
+    let mut out = vec![0u8; expected + 1];
+    let mut inflater = flate2::Decompress::new(true);
+    inflater
+        .decompress(data, &mut out, flate2::FlushDecompress::Finish)
         .map_err(|e| CmpfsError::Decompression(format!("zlib: {e}")))?;
+    out.truncate(inflater.total_out() as usize);
     Ok(out)
 }
 

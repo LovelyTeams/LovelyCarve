@@ -127,12 +127,15 @@ pub(super) fn decompress(
     match comp {
         COMPRESS_NONE => Ok(data.to_vec()),
         COMPRESS_ZLIB => {
-            let mut out = Vec::with_capacity(ram_bytes);
-            let decoder = flate2::read::ZlibDecoder::new(data);
-            decoder
-                .take(ram_bytes as u64 + 1)
-                .read_to_end(&mut out)
+            // One `Finish` call into a buffer one byte longer than the extent:
+            // output past `ram_bytes` shows as the extra byte, as reading the
+            // stream through `take(ram_bytes + 1)` did.
+            let mut out = vec![0u8; ram_bytes + 1];
+            let mut inflater = flate2::Decompress::new(true);
+            inflater
+                .decompress(data, &mut out, flate2::FlushDecompress::Finish)
                 .context("btrfs: zlib decompression failed")?;
+            out.truncate(inflater.total_out() as usize);
             Ok(out)
         }
         COMPRESS_ZSTD => {

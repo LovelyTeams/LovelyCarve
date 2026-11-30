@@ -30,6 +30,15 @@ Local changes:
 - `Ad1Reader::segment_paths` lists every declared segment.
 - The header window is read with `read_to_end` rather than one `read` call,
   which may legally return fewer bytes.
+- `read_at` fetches the stored bytes of consecutive chunks with one read (up to
+  4 MiB), and inflates each chunk with one `Decompress` `Finish` call, straight
+  into the caller's buffer when the read starts at the chunk, instead of a
+  `ZlibDecoder` read to the end of a growing vector and a copy. Output still
+  stops at the chunk size, and a stream that ends or runs out early decodes
+  short as before. Reads of 2 MiB and more split their chunks into up to four
+  rayon jobs; the results combine as one sequential pass would have returned
+  them, so a short chunk still ends the read where it ends.
+  `tests/bulk.rs` covers both.
 
 Tests: `just test-ad1` runs the upstream suites (crafted fixtures from the
 independent `testfix` encoder, malformed input) and `tests/lovelycarve.rs`
