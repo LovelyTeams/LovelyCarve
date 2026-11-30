@@ -1,6 +1,7 @@
 //! Image adapter, cache and integrity regressions.
 
 use super::*;
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Barrier;
 use std::time::Duration;

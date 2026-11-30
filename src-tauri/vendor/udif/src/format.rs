@@ -370,8 +370,10 @@ impl MishHeader {
         // The field at offset 36 (block_descriptor_count) often contains the partition index
         let actual_block_count = cursor.read_u32::<BigEndian>()?;
 
-        // Parse block runs (40 bytes each)
-        let mut block_runs = Vec::with_capacity(actual_block_count as usize);
+        // Parse block runs (40 bytes each). The count comes from the file, so
+        // reserve no more runs than the data can hold.
+        let mut block_runs =
+            Vec::with_capacity((actual_block_count as usize).min((data.len() - 204) / 40));
         for _ in 0..actual_block_count {
             let mut run_data = [0u8; 40];
             cursor.read_exact(&mut run_data)?;

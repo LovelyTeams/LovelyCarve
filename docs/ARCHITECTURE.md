@@ -256,7 +256,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 | Parallels PHDI | vendored `phdi` | XML / .hdd bundle、v2 Plain / Sparse / Split / 差分父链；直接逻辑随机读、所有父链文件稳定性与指纹，见 [PHDI](formats/PHDI.md) |
 | BitLocker | `core::evidence::crypto::{bitlocker, bde_image}` + `vendor/bitlocker` | 纯 Rust 密码/恢复密码/明文密钥/BEK/VMK/FVEK；六种 AES、Vista、EOW；经共用的 `encrypted_image` 解锁为单卷明文视图，直接读取分区，无 DLL 或临时整卷转储；验证边界见 [BITLOCKER](formats/BITLOCKER.md) |
 | VHD / VHDX | `core::evidence::readers::vhd_image` → `vendor/vhd` / `vendor/vhdx` | 纯 Rust 固定/动态盘随机读取。VHDX 支持内存日志重放与校验过的相对路径父链，见 [VHD / VHDX](formats/VHD.md) |
-| DMG | vendored `udif` + `hfsplus` | UDIF 容器与 HFS+ |
+| DMG | `core::evidence::image::dmg` → vendored `udif` + `hfsplus` | UDIF 容器与 HFS+；打开时校验数据分叉与主校验和，主分区由 `udif::PartitionReader` 按块表即时解码，不预先解压、不生成临时文件；读取完整覆盖的压缩块直接解码进调用方缓冲区（大读取最多四路并行），只读到一部分的块解码一次进 32 MiB 的块缓存；块表重叠、越出分区或文件以及 ADC 块在打开时拒绝，解码失败的块按读取故障记入坏区 |
 | Xiaomi HDR1 firmware / UBI | `core::evidence::partitions::xiaomi_firmware` + `filesystem::volumes::ubi` → `vendor/ubidump` | HDR1 旧版与扩展分段表按字节寻址；UBI 命名卷重组为可读文件，内嵌 SquashFS 通过有界 seek 读者浏览，原始容器字节保持不变；边界见 [UBI](formats/UBI.md) |
 | Android / MIUI backup | `core::evidence::readers::mi_bak` | `.ab` / `.bak` 解码为逻辑 TAR 树，原始字节源仍保留备份头和压缩数据；见 [Android 备份](formats/ANDROID_BACKUP.md) |
 | LDBK | `core::evidence::readers::ldplayer_image` | 解包后按多分区盘处理 |
@@ -451,7 +451,7 @@ CLI 的 `vss ls` / `vss open` 在同一进程（案件后台进程、shell 或 b
 `ewf::EwfReader::open_sources_lazy`（v1 按需页表、v2 全表），分段名按 `discover_segments` 的规则在同目录中查找；
 分段 RAW 沿用 `smraw` 的命名族规则并要求从第一段打开；VMDK 二进制文件直接解析，文本描述符的区段经
 `VmdkFileReader::open_descriptor` 的打开回调读取，快照父链按 `parentFileNameHint` 在同目录查找；VHD 经 `open_reader`，
-VHDX 的差分父盘、QCOW 的 backing 文件同样在同目录解析；VDI 走 `positioned-io2`。DMG 与本机一致解压主分区到关闭即删的临时文件。
+VHDX 的差分父盘、QCOW 的 backing 文件同样在同目录解析；VDI 走 `positioned-io2`。DMG 与本机一致按块表即时解码主分区，块数据经父检材的范围读取取得。
 需要整文件映射或自行打开主机文件的逻辑容器（ZIP、7z、TAR、AD1、Android 备份、CUE、Parallels、PMFX）与加密 QCOW
 以 `unsupportedFormat` 拒绝。嵌套镜像的 `ImageInfo.nested` 记录来源，`on_disk_bytes` 为打开的容器文件之和，
 `source_file_stability_snapshots_at_open` 返回父检材的源文件快照，所以哈希与导出期间父检材源文件变化同样以 `sourceChanged` 失败，

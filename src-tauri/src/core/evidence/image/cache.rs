@@ -112,10 +112,10 @@ impl SharedBlockCache {
     }
 }
 
-/// Located block read cache for FFI-backed images (EWF / VMDK / VHDX / PMFX),
-/// where every miss costs a decompress / sparse-map lookup. Plain mmap-backed
-/// sources (Raw / Dmg / Docker) skip the cache — they are already zero-copy
-/// page-cache reads. Keyed by 64 KiB-aligned block index with a clock (second-
+/// Located block read cache for FFI-backed images (EWF / VMDK / VHDX / PMFX /
+/// DMG), where every miss costs a decompress / sparse-map lookup. Plain
+/// mmap-backed sources (Raw / Docker) skip the cache — they are already
+/// zero-copy page-cache reads. Keyed by 64 KiB-aligned block index with a clock (second-
 /// chance) eviction policy. Guarded by [`SharedBlockCache`], kept separate from
 /// any lock serialising the underlying reader so a cache hit never waits on an
 /// unrelated in-flight decompress.

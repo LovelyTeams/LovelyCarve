@@ -206,6 +206,105 @@ fn unreadable_parent_ranges_become_bad_regions_of_the_nested_image() {
     assert!(nested.has_bad_region_in_range(4096, 1));
 }
 
+/// A DMG holding a small free partition and a main HFS partition of patterned
+/// bytes with an all-zero stretch, compressed in 256 KiB runs.
+fn dmg_fixture(checksums: bool) -> (Vec<u8>, Vec<u8>) {
+    let mut main = (0..3 * 1024 * 1024 + 1000u32)
+        .map(|value| ((value / 3) % 251) as u8 ^ (value >> 12) as u8)
+        .collect::<Vec<_>>();
+    main[600_000..1_200_000].fill(0);
+    let mut dmg = Vec::new();
+    let mut writer = udif::DmgWriter::new(std::io::Cursor::new(&mut dmg))
+        .chunk_size(256 * 1024)
+        .skip_checksums(!checksums);
+    writer
+        .add_partition("Apple_Free", &[7; 4096])
+        .expect("free partition");
+    writer
+        .add_partition("Apple_HFS", &main)
+        .expect("main partition");
+    writer.finish().expect("finish DMG");
+    let mut reader = udif::DmgReader::new(std::io::Cursor::new(&dmg)).expect("parse DMG");
+    let id = reader.main_partition_id().expect("main partition");
+    let mut extracted = Vec::new();
+    reader
+        .decompress_partition_to(id, &mut extracted)
+        .expect("extract main partition");
+    (dmg, extracted)
+}
+
+#[test]
+fn dmg_images_read_their_main_partition_on_demand_from_host_and_nested_files() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let parent = parent_image(&temporary);
+    let (dmg, extracted) = dmg_fixture(true);
+    let path = temporary.path().join("image.dmg");
+    std::fs::write(&path, &dmg).expect("write DMG");
+
+    let host = DiskImage::open(&path).expect("open host DMG");
+    assert_eq!(host.info().source_format, ImageFormat::Dmg);
+    assert_eq!(host.len(), extracted.len() as u64);
+    assert_eq!(host.on_disk_bytes, Some(dmg.len() as u64));
+    // A hash-sized read decodes every run straight into the buffer.
+    let mut whole = vec![0xA5u8; 16 * 1024 * 1024];
+    let filled = host.read_into(0, &mut whole).expect("bulk read");
+    assert_eq!(&whole[..filled], &extracted[..]);
+    for (offset, len) in [
+        (0, 512),
+        (262_143, 3),
+        (600_000, 70_000),
+        (1_000_000, 2_000_000),
+    ] {
+        assert_eq!(
+            host.read_range(offset, len).expect("host read"),
+            &extracted[offset as usize..offset as usize + len],
+            "{offset:#x}"
+        );
+    }
+
+    let nested = open_nested(
+        "image.dmg",
+        vec![MemoryFile::new("image.dmg", dmg)],
+        &parent,
+    )
+    .expect("open nested DMG");
+    assert_eq!(nested.info().source_format, ImageFormat::Dmg);
+    assert_same_bytes(&host, &nested);
+}
+
+#[test]
+fn unreadable_dmg_runs_become_bad_regions_of_the_partition() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let parent = parent_image(&temporary);
+    let (dmg, extracted) = dmg_fixture(false);
+    let reader = udif::DmgReader::new(std::io::Cursor::new(&dmg)).expect("parse DMG");
+    let id = reader.main_partition_id().expect("main partition");
+    let second = reader
+        .partitions()
+        .iter()
+        .find(|partition| partition.id == id)
+        .map(|partition| partition.block_map.block_runs[1].clone())
+        .expect("second run of the main partition");
+    let stored = second.compressed_offset + 10;
+    let file = MemoryFile::with_unreadable("image.dmg", dmg, stored..stored + 1);
+    let nested = open_nested("image.dmg", vec![file], &parent).expect("open nested DMG");
+
+    let (read, faults) = nested
+        .read_range_traced(0, extracted.len())
+        .expect("tolerant read");
+    let run = 256 * 1024;
+    assert_eq!(
+        faults,
+        vec![BadRegion {
+            offset: run as u64,
+            len: run as u64
+        }]
+    );
+    assert!(read[run..2 * run].iter().all(|byte| *byte == 0));
+    assert_eq!(&read[..run], &extracted[..run]);
+    assert_eq!(&read[2 * run..], &extracted[2 * run..]);
+}
+
 #[test]
 fn logical_containers_are_refused_explicitly() {
     let temporary = tempfile::tempdir().expect("tempdir");

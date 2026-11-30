@@ -149,54 +149,6 @@ pub(super) fn is_dmg_path(path: &Path) -> anyhow::Result<bool> {
     Ok(&magic == b"koly")
 }
 
-/// Open a DMG and decompress its main HFS+ / HFSX / APFS partition into a
-/// tempfile. The tempfile is mmap'd and held alive inside the returned
-/// `ImageSource::Dmg` variant; downstream code (partition detection,
-/// volume adapters, hex view) treats the extracted bytes as a plain RAW
-/// image.
-///
-/// Decompression runs sequentially — `udif`'s `parallel` feature is left
-/// off in the vendored Cargo.toml because we already use rayon elsewhere
-/// for carving and an extra worker pool here would only oversubscribe.
-pub(super) fn open_dmg(path: &Path) -> anyhow::Result<ImageSource> {
-    let mut archive = udif::DmgArchive::open(path)
-        .with_context(|| format!("failed to open DMG: {}", path.display()))?;
-
-    let partition_id = archive.main_partition_id().with_context(|| {
-        format!(
-            "DMG has no main HFS+/HFSX/APFS partition: {}",
-            path.display()
-        )
-    })?;
-
-    let mut tmp =
-        tempfile::tempfile().with_context(|| "failed to create tempfile for DMG extraction")?;
-
-    let extracted = archive
-        .extract_partition_to(partition_id, &mut tmp)
-        .with_context(|| {
-            format!(
-                "failed to decompress DMG main partition: {}",
-                path.display()
-            )
-        })?;
-    tmp.flush()?;
-
-    let mmap = unsafe { Mmap::map(&tmp)? };
-    let mmap_len = mmap.len() as u64;
-    if mmap_len == 0 {
-        anyhow::bail!(
-            "DMG main partition decompressed to 0 bytes (extracted={extracted}): {}",
-            path.display()
-        );
-    }
-    Ok(ImageSource::Dmg {
-        mmap,
-        size_bytes: mmap_len,
-        _tempfile: tmp,
-    })
-}
-
 pub(super) fn is_ewf_extension(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),

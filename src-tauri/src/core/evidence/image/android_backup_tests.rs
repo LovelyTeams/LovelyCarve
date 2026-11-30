@@ -2,6 +2,7 @@ use super::*;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{file_stat, read_file_range};
 use flate2::{write::ZlibEncoder, Compression};
+use std::io::Write;
 
 fn backup(version: u8, compressed: bool) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());

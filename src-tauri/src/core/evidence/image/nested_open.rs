@@ -362,34 +362,6 @@ fn flat_extent_descriptor(container: &NestedContainer) -> anyhow::Result<Option<
     Ok(None)
 }
 
-/// Decompress a nested DMG's main HFS+ / HFSX / APFS partition into a
-/// delete-on-close temporary file, as [`open_dmg`] does for host files.
-fn open_nested_dmg(file: Arc<dyn NestedFile>) -> anyhow::Result<ImageSource> {
-    let name = file.name().to_owned();
-    let mut reader = udif::DmgReader::new(NestedCursor::new(file))
-        .with_context(|| format!("failed to open DMG: {name}"))?;
-    let partition_id = reader
-        .main_partition_id()
-        .with_context(|| format!("DMG has no main HFS+/HFSX/APFS partition: {name}"))?;
-    let mut temporary =
-        tempfile::tempfile().context("failed to create tempfile for DMG extraction")?;
-    let extracted = reader
-        .decompress_partition_to(partition_id, &mut temporary)
-        .with_context(|| format!("failed to decompress DMG main partition: {name}"))?;
-    temporary.flush()?;
-    let mmap = unsafe { Mmap::map(&temporary)? };
-    let size_bytes = mmap.len() as u64;
-    anyhow::ensure!(
-        size_bytes > 0,
-        "DMG main partition decompressed to 0 bytes (extracted={extracted}): {name}"
-    );
-    Ok(ImageSource::Dmg {
-        mmap,
-        size_bytes,
-        _tempfile: temporary,
-    })
-}
-
 #[cfg(test)]
 #[path = "nested_open_tests.rs"]
 mod tests;

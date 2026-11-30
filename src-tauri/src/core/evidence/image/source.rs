@@ -52,19 +52,12 @@ pub(super) enum ImageSource {
         sector_size: usize,
         format: ImageFormat,
     },
-    /// Apple disk image (UDIF / DMG). The container's main HFS+ / HFSX /
-    /// APFS partition is decompressed into a tempfile at open time and
-    /// mmap'd here — every downstream layer (partition detection,
-    /// volume adapters, hex view) sees the extracted bytes as if they were
-    /// a plain RAW image. `_tempfile` keeps the file alive on disk for as
-    /// long as `mmap` is borrowing it; `Mmap`'s docs require the backing
-    /// file to outlive the mapping, otherwise the reader dereferences a
-    /// pointer to a deleted handle. It is an anonymous delete-on-close file,
-    /// so the OS removes it even if the process exits without dropping it.
+    /// Apple disk image (UDIF / DMG): its main HFS+ / HFSX / APFS partition,
+    /// decoded on demand from the block map through `&self`. Every
+    /// downstream layer (partition detection, volume adapters, hex view)
+    /// sees the partition's bytes as if they were a plain RAW image.
     Dmg {
-        mmap: Mmap,
-        size_bytes: u64,
-        _tempfile: File,
+        reader: Box<DmgPartition>,
     },
     Pmfx {
         reader: ReaderPool<PmfxImage>,
@@ -219,9 +212,9 @@ impl std::fmt::Debug for ImageSource {
                 .field("sector_size", sector_size)
                 .field("format", format)
                 .finish(),
-            Self::Dmg { size_bytes, .. } => f
+            Self::Dmg { reader } => f
                 .debug_struct("Dmg")
-                .field("size_bytes", size_bytes)
+                .field("size_bytes", &reader.len())
                 .finish(),
             Self::Pmfx {
                 size_bytes,
@@ -339,7 +332,7 @@ impl ImageSource {
             Self::Phdi { reader } => reader.media_size(),
             Self::Vdi { size_bytes, .. } => *size_bytes,
             Self::VhdFamily { size_bytes, .. } => *size_bytes,
-            Self::Dmg { size_bytes, .. } => *size_bytes,
+            Self::Dmg { reader } => reader.len(),
             Self::Pmfx { size_bytes, .. } => *size_bytes,
             Self::Assembled { size_bytes, .. } => *size_bytes,
             Self::Docker { image } => image.outer_len(),
@@ -367,6 +360,7 @@ impl ImageSource {
             | Self::Vdi { .. }
             | Self::VhdFamily { .. }
             | Self::Pmfx { .. }
+            | Self::Dmg { .. }
             // Every miss is a filesystem read inside the parent evidence.
             | Self::NestedRaw { .. }
             | Self::NestedQcow2 { .. } => true,
@@ -374,8 +368,6 @@ impl ImageSource {
             | Self::Raw { .. }
             | Self::SplitRaw { .. }
             | Self::Cue { .. }
-
-            | Self::Dmg { .. }
             | Self::Assembled { .. }
             | Self::Docker { .. }
             | Self::Tar { .. }
@@ -464,12 +456,9 @@ impl ImageSource {
                     .with_context(|| format!("failed to read PHDI at offset {start}"))?;
                 Ok((filled, Vec::new()))
             }
-            Self::Dmg { mmap, .. } => {
-                let start = usize::try_from(start)
-                    .context("image offset does not fit in memory address space")?;
-                dst.copy_from_slice(&mmap[start..start + available]);
-                Ok((available, Vec::new()))
-            }
+            Self::Dmg { reader } => Ok(tolerant_fill(start, dst, |off, dst| {
+                Ok(reader.read_at(off, dst)?)
+            })),
             Self::Ewf { reader, .. } => Ok(tolerant_fill(start, dst, |off, dst| {
                 reader.read_at(off, dst)
             })),
@@ -583,10 +572,12 @@ impl ImageSource {
                 Ok((buffer, Vec::new()))
             }
             Self::Cue { image } => Ok((image.read(start, available)?, Vec::new())),
-            Self::Dmg { mmap, .. } => {
-                let start = usize::try_from(start)
-                    .context("image offset does not fit in memory address space")?;
-                Ok((mmap[start..start + available].to_vec(), Vec::new()))
+            Self::Dmg { reader } => {
+                let mut buf = vec![0u8; available];
+                let (filled, faults) =
+                    tolerant_fill(start, &mut buf, |off, dst| Ok(reader.read_at(off, dst)?));
+                buf.truncate(filled);
+                Ok((buf, faults))
             }
             Self::Ewf { reader, .. } => {
                 let mut buf = vec![0u8; available];

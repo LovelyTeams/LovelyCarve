@@ -44,7 +44,7 @@
 | `rsqlite-vfs` | `0.2.0` | [3d8318430bac](https://github.com/Spxg/sqlite-wasm-rs/commit/3d8318430bacd7d6a1aafdf5b5e54fb0fee8d451) | 升级 0.1.1 → 0.2.0；文件表、文件内容和错误槽使用 Arc/Mutex，注册操作串行化；应用改用新导入 API。 |
 | `rufs` | `0.6.0` | [36bc35a5fb9e](https://github.com/realchonk/fuse-ufs/commit/36bc35a5fb9e05e214fa3d9619822763d7d8cb9b) | 同步 bincode-next 3.1.1 和 MSRV 1.90；保留 Windows 只读移植和解码器 API。 |
 | `sqlite-core` | `0.12.0` | [df511309e086](https://github.com/SecurityRonin/sqlite-forensic/commit/df511309e086825fb194ea8a721e94bbd0033fe0) | 来源记录与上游最新提交一致，保留现有本地补丁。 |
-| `udif` | `0.4.2` | [3a73ee28fdab](https://github.com/Dil4rd/dpp/commit/3a73ee28fdab192fcdfbe8edcad7b520867f2417) | 升级 0.3.4 → 0.4.2；采用上游有边界的块解码及纯 Rust XZ。 |
+| `udif` | `0.4.2` | [3a73ee28fdab](https://github.com/Dil4rd/dpp/commit/3a73ee28fdab192fcdfbe8edcad7b520867f2417) | 升级 0.3.4 → 0.4.2；采用上游有边界的块解码及纯 Rust XZ。本地新增 `partition` 模块按块表按需读取分区（`PartitionReader`、`ReadAt`），数据分叉校验和分段流式计算，mish 块数预留受数据长度限制，见 `udif/LOVELYCARVE.md`。 |
 | `vdi` | `0.2.0` | [f1f88806c260](https://github.com/cohaereo/vdi-rs/commit/f1f88806c26042de342d1fbcb7f286590686e2fc) | 发布版本已最新；保留稀疏块、边界检查和 positioned I/O 重写。 |
 | `veracrypt` | `0.3.0` | [e3883a5b347f](https://github.com/SecurityRonin/veracrypt-forensic/commit/e3883a5b347f50b51de70ca08655b2fd4b0885b2) | 2026-11-24 以 VeraCrypt 源码为准改写：BLAKE2s / Argon2id、TrueCrypt 迭代次数、Camellia / Kuznyechik 及全部级联、密钥文件、隐藏 / 备份 / 系统加密卷头、并行头部搜索与按偏移读取；见 LOVELYCARVE.md 与 [VERACRYPT](../../docs/formats/VERACRYPT.md)。 |
 | `vhd` | `0.1.4` | [2835523fe39c](https://github.com/SecurityRonin/vhd-forensic/commit/2835523fe39c16740133dc8d51932cad46bcc4b6) | 来源记录与上游最新提交一致，保留现有本地补丁。 |

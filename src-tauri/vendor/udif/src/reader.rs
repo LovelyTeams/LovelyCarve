@@ -9,12 +9,15 @@ use std::path::Path;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::checksum::{has_checksum, verify_crc32};
+use crate::checksum::{extract_crc32, has_checksum, verify_crc32};
 use crate::error::{DppError, Result};
 use crate::format::{BlockType, KolyHeader, MishHeader, PartitionEntry};
 
 /// Sector size in bytes
 const SECTOR_SIZE: u64 = 512;
+
+/// Bytes of the data fork read at a time for its checksum.
+const CRC_PIECE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Read from a decoder until the buffer is full or EOF.
 /// Unlike `read()`, this loops to handle decoders that return partial data.
@@ -50,7 +53,7 @@ pub(crate) fn decode_exact<R: Read>(reader: &mut R, buf: &mut [u8], format: &str
 /// Decode an LZFSE block, failing if its length disagrees with the block map.
 ///
 /// PROVISIONAL(anomaly-channel): should become a reported partial recovery.
-fn decode_lzfse_exact(compressed: &[u8], buf: &mut [u8]) -> Result<()> {
+pub(crate) fn decode_lzfse_exact(compressed: &[u8], buf: &mut [u8]) -> Result<()> {
     let mut decoded = Vec::with_capacity(buf.len());
     let n = lzfse_rust::decode_bytes(compressed, &mut decoded)
         .map_err(|e| DppError::Decompression(format!("LZFSE: {e:?}")))?;
@@ -102,7 +105,18 @@ impl<R: Read + Seek> DmgReader<R> {
             Self::verify_data_fork_checksum(&mut reader, &koly)?;
         }
 
-        // Read and parse plist
+        // Read and parse plist. Its length comes from the trailer, so check
+        // that it lies inside the file before allocating for it.
+        let file_len = reader.seek(SeekFrom::End(0))?;
+        if koly
+            .plist_offset
+            .checked_add(koly.plist_length)
+            .is_none_or(|end| end > file_len)
+        {
+            return Err(DppError::InvalidKolyHeader(
+                "plist lies beyond the end of the file".into(),
+            ));
+        }
         reader.seek(SeekFrom::Start(koly.plist_offset))?;
         let mut plist_data = vec![0u8; koly.plist_length as usize];
         reader.read_exact(&mut plist_data)?;
@@ -121,21 +135,31 @@ impl<R: Read + Seek> DmgReader<R> {
         })
     }
 
-    /// Verify the data fork checksum
+    /// Verify the data fork checksum, streaming the fork through the CRC in
+    /// pieces rather than holding all of it in memory.
     fn verify_data_fork_checksum(reader: &mut R, koly: &KolyHeader) -> Result<()> {
         // Skip if no checksum is set
         if !has_checksum(koly.data_checksum_type, &koly.data_checksum) {
             return Ok(());
         }
 
-        // Read the data fork
         reader.seek(SeekFrom::Start(koly.data_fork_offset))?;
-        let mut data_fork = vec![0u8; koly.data_fork_length as usize];
-        reader.read_exact(&mut data_fork)?;
+        let mut hasher = crc32fast::Hasher::new();
+        let mut piece = vec![0u8; koly.data_fork_length.min(CRC_PIECE_BYTES) as usize];
+        let mut remaining = koly.data_fork_length;
+        while remaining > 0 {
+            let take = remaining.min(piece.len() as u64) as usize;
+            reader.read_exact(&mut piece[..take])?;
+            hasher.update(&piece[..take]);
+            remaining -= take as u64;
+        }
 
-        // Verify checksum
-        verify_crc32(koly.data_checksum_type, &koly.data_checksum, &data_fork)
-            .map_err(|(expected, actual)| DppError::ChecksumMismatch { expected, actual })
+        let expected = extract_crc32(&koly.data_checksum);
+        let actual = hasher.finalize();
+        if expected != actual {
+            return Err(DppError::ChecksumMismatch { expected, actual });
+        }
+        Ok(())
     }
 
     /// Verify the master checksum (CRC32 of all mish checksums concatenated)

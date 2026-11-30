@@ -42,12 +42,14 @@
 pub mod checksum;
 pub mod error;
 pub mod format;
+pub mod partition;
 pub mod reader;
 pub mod writer;
 
 pub use checksum::{CHECKSUM_TYPE_CRC32, CHECKSUM_TYPE_NONE, crc32};
 pub use error::{DppError, Result};
 pub use format::{BlockType, KolyHeader, MishHeader, PartitionEntry};
+pub use partition::{PartitionReader, ReadAt};
 pub use reader::{CompressionInfo, DmgReader, DmgReaderOptions, DmgStats, is_dmg, open};
 pub use writer::{CompressionMethod, DmgWriter, create, create_from_data, create_from_file};
 

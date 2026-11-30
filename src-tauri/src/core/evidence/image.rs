@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -383,6 +383,9 @@ use source::*;
 
 mod detect;
 use detect::*;
+
+mod dmg;
+use dmg::*;
 
 mod open;
 

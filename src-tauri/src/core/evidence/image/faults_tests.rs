@@ -1,6 +1,7 @@
 //! Sector fault isolation and container audit regressions.
 
 use super::*;
+use std::io::Write;
 
 #[test]
 fn tolerant_fill_isolates_errors_anywhere_in_the_request() {
