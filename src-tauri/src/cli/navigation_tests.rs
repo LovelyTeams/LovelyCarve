@@ -636,13 +636,17 @@ fn logical_volume_files_are_indexed_found_and_searched_once() {
                 )
                 .await;
                 exec.background.wait(&state).await.unwrap();
-                let indexed = |listing: Value| -> Vec<Value> {
-                    listing["items"]
+                // Indexed volumes by key. The two partitions are indexed at the
+                // same time and listed in the order their builds finished.
+                let indexed = |listing: Value| -> Vec<String> {
+                    let mut keys: Vec<_> = listing["items"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .map(|row| row["volumeKey"].clone())
-                        .collect()
+                        .map(|row| row["volumeKey"].as_str().unwrap().to_owned())
+                        .collect();
+                    keys.sort();
+                    keys
                 };
                 let paths = |listing: Value| -> Vec<String> {
                     listing["items"]
@@ -685,7 +689,7 @@ fn logical_volume_files_are_indexed_found_and_searched_once() {
 
                 // The LVM partition's index holds its logical volume, which
                 // has no index of its own.
-                let partitions = vec![json!("part:0"), json!("part:1")];
+                let partitions = ["part:0", "part:1"];
                 assert_eq!(indexed(run(&exec, &["index", "ls"]).await), partitions);
                 assert_eq!(
                     paths(run(&exec, &["find", "inline"]).await),
