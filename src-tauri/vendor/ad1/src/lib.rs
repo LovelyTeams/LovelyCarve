@@ -23,6 +23,7 @@ mod segment;
 #[cfg(feature = "testfix")]
 pub mod testfix;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
@@ -50,8 +51,11 @@ const MAX_ENTRIES: usize = 5_000_000;
 /// Largest accepted zlib chunk size (64 MiB; the format's typical value is 64 KiB).
 const MAX_CHUNK_SIZE: u32 = 64 * 1024 * 1024;
 /// Upper bound on one read of the stored bytes of consecutive chunks, unless a
-/// single chunk is larger.
-const MAX_STORED_READ: u64 = 4 * 1024 * 1024;
+/// single chunk is larger. Also the largest stored-bytes buffer a thread keeps
+/// between reads.
+const MAX_STORED_READ: u64 = 2 * 1024 * 1024;
+/// Largest page for a partly read chunk that a thread keeps between reads.
+const MAX_KEPT_PAGE: usize = 256 * 1024;
 /// Reads of at least this many bytes decode their chunks in up to
 /// [`MAX_JOBS`] parallel jobs.
 const PARALLEL_MIN_BYTES: usize = 2 * 1024 * 1024;
@@ -338,6 +342,20 @@ impl Ad1Reader {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<(usize, bool), Ad1Error> {
+        with_scratch(|scratch| self.read_chunks_with(chunks, (first, last), offset, buf, scratch))
+    }
+
+    /// [`Self::read_chunks`] of chunks `first..=last` with this thread's
+    /// buffers.
+    fn read_chunks_with(
+        &self,
+        chunks: &Chunks<'_, impl Fn(u64) -> u64>,
+        (first, last): (u64, u64),
+        offset: u64,
+        buf: &mut [u8],
+        scratch: &mut Scratch,
+    ) -> Result<(usize, bool), Ad1Error> {
+        let Scratch { stored, page } = scratch;
         let (addr, cs) = (chunks.addr, chunks.chunk_size);
         let non_monotonic = |chunk: u64| {
             Ad1Error::Malformed(format!(
@@ -349,7 +367,6 @@ impl Ad1Reader {
         let mut produced = 0usize;
         let mut cur = offset;
         let mut ci = first;
-        let mut scratch = Vec::new();
         while cur < end && ci <= last {
             // The stored bytes of the chunks from `ci` lie back to back: fetch
             // up to MAX_STORED_READ of them with one read.
@@ -364,7 +381,11 @@ impl Ad1Reader {
             {
                 next += 1;
             }
-            let stored = self.segments.read(base, (addr(next) - base) as usize)?;
+            let len = (addr(next) - base) as usize;
+            // Bounded by the image size before the buffer grows for it.
+            self.segments.check_len(len)?;
+            grow(stored, len);
+            self.segments.read_into(base, &mut stored[..len])?;
             for chunk in ci..next {
                 let comp =
                     &stored[(addr(chunk) - base) as usize..(addr(chunk + 1) - base) as usize];
@@ -381,10 +402,11 @@ impl Ad1Reader {
                     // The read starts at the chunk: inflate straight into it.
                     inflate_into(comp, &mut buf[produced..produced + want])?
                 } else {
-                    scratch.resize(self.chunk_size as usize, 0);
-                    let decoded = inflate_into(comp, &mut scratch)?;
+                    grow(page, self.chunk_size as usize);
+                    let page = &mut page[..self.chunk_size as usize];
+                    let decoded = inflate_into(comp, page)?;
                     let n = decoded.saturating_sub(from).min(want);
-                    buf[produced..produced + n].copy_from_slice(&scratch[from..from + n]);
+                    buf[produced..produced + n].copy_from_slice(&page[from..from + n]);
                     n
                 };
                 produced += n;
@@ -418,16 +440,73 @@ fn hex_preview(buf: &[u8]) -> String {
     s
 }
 
+thread_local! {
+    /// This thread's zlib inflater, reset for every chunk. A new inflater
+    /// allocates its state and 32 KiB window (one block of about 45 KiB with
+    /// the zlib-rs backend), and with many threads decoding chunks those
+    /// allocations queue on the process heap.
+    static INFLATER: Cell<Option<Decompress>> = const { Cell::new(None) };
+    /// This thread's buffers for reading chunks.
+    static SCRATCH: Cell<Scratch> = const {
+        Cell::new(Scratch {
+            stored: Vec::new(),
+            page: Vec::new(),
+        })
+    };
+}
+
+/// Buffers a thread keeps between reads, so that a read allocates nothing per
+/// run of chunks.
+#[derive(Default)]
+struct Scratch {
+    /// The stored bytes of a run of chunks, kept up to [`MAX_STORED_READ`].
+    stored: Vec<u8>,
+    /// A chunk the read starts inside, kept up to [`MAX_KEPT_PAGE`].
+    page: Vec<u8>,
+}
+
+/// Run `operation` with this thread's buffers. They are out of their cell
+/// meanwhile, so a nested use on the same thread allocates its own.
+fn with_scratch<T>(operation: impl FnOnce(&mut Scratch) -> T) -> T {
+    let mut scratch = SCRATCH.with(Cell::take);
+    let result = operation(&mut scratch);
+    if scratch.stored.capacity() > MAX_STORED_READ as usize {
+        scratch.stored = Vec::new();
+    }
+    if scratch.page.capacity() > MAX_KEPT_PAGE {
+        scratch.page = Vec::new();
+    }
+    SCRATCH.with(|cell| cell.set(scratch));
+    result
+}
+
+/// Make `buffer` at least `len` bytes long, growing its capacity to exactly
+/// `len` so that a buffer at the keep limit is not dropped for an amortised
+/// overshoot.
+fn grow(buffer: &mut Vec<u8>, len: usize) {
+    if buffer.len() < len {
+        buffer.reserve_exact(len - buffer.len());
+        buffer.resize(len, 0);
+    }
+}
+
 /// Inflate one zlib chunk into `out` with a single `Finish` call and return the
 /// bytes produced. Output stops at `out.len()` (decompression-bomb guard), and
 /// a stream that ends or runs out of input early decodes short, as reading it
 /// to its end did.
 fn inflate_into(comp: &[u8], out: &mut [u8]) -> Result<usize, Ad1Error> {
-    let mut inflater = Decompress::new(true);
-    inflater
-        .decompress(comp, out, FlushDecompress::Finish)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    Ok(inflater.total_out() as usize)
+    let mut inflater = match INFLATER.with(Cell::take) {
+        Some(mut inflater) => {
+            inflater.reset(true);
+            inflater
+        }
+        None => Decompress::new(true),
+    };
+    let status = inflater.decompress(comp, out, FlushDecompress::Finish);
+    let decoded = inflater.total_out() as usize;
+    INFLATER.with(|cell| cell.set(Some(inflater)));
+    status.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    Ok(decoded)
 }
 
 /// Read-ahead for the tree walk. An item's header, name and metadata records

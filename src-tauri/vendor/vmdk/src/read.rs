@@ -3,10 +3,51 @@
 //! streamOptimized grains are zlib-decompressed, and (in recovery mode) damaged
 //! pointers resolve through the redundant grain directory (see `recovery.rs`).
 
+use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom};
+
+use flate2::Decompress;
 
 use crate::header::SECTOR_SIZE;
 use crate::{bytes, diag, sesparse, FormatState, VmdkReader};
+
+/// Largest grain buffer a thread keeps between reads.
+const MAX_KEPT_GRAIN_BUFFER: usize = 1024 * 1024;
+
+thread_local! {
+    /// This thread's zlib inflater, reset for every grain. A new inflater
+    /// allocates its state and 32 KiB window (one block of about 45 KiB with
+    /// the zlib-rs backend), and with many threads decoding grains those
+    /// allocations queue on the process heap.
+    static INFLATER: Cell<Option<Decompress>> = const { Cell::new(None) };
+    /// This thread's buffers for compressed grains.
+    static GRAIN_BUFFERS: Cell<GrainBuffers> = const {
+        Cell::new(GrainBuffers {
+            stored: Vec::new(),
+            page: Vec::new(),
+        })
+    };
+}
+
+/// Buffers a thread keeps between compressed-grain reads, each up to
+/// [`MAX_KEPT_GRAIN_BUFFER`].
+#[derive(Default)]
+struct GrainBuffers {
+    /// A grain's compressed bytes.
+    stored: Vec<u8>,
+    /// A decoded grain that a read covers only in part.
+    page: Vec<u8>,
+}
+
+/// Make `buffer` at least `len` bytes long, growing its capacity to exactly
+/// `len` so that a buffer at the keep limit is not dropped for an amortised
+/// overshoot.
+fn grow(buffer: &mut Vec<u8>, len: usize) {
+    if buffer.len() < len {
+        buffer.reserve_exact(len - buffer.len());
+        buffer.resize(len, 0);
+    }
+}
 
 /// Where the bytes for a virtual offset live.
 pub(crate) enum GrainLookup {
@@ -227,15 +268,44 @@ impl<R: Read + Seek> VmdkReader<R> {
                 "grain size exceeds the address space",
             )
         })?;
-        let mut compressed = vec![0u8; data_size as usize];
-        self.read_exact_at(data_offset, &mut compressed)?;
+        let mut buffers = GRAIN_BUFFERS.with(Cell::take);
+        let read = self.read_compressed_grain_with(
+            buf,
+            (data_offset, data_size as usize),
+            offset_in_grain,
+            grain_len,
+            &mut buffers,
+        );
+        for buffer in [&mut buffers.stored, &mut buffers.page] {
+            if buffer.capacity() > MAX_KEPT_GRAIN_BUFFER {
+                *buffer = Vec::new();
+            }
+        }
+        GRAIN_BUFFERS.with(|cell| cell.set(buffers));
+        read
+    }
+
+    /// [`Self::read_compressed_grain`] of the `(offset, size)` stored bytes
+    /// with this thread's grain buffers.
+    fn read_compressed_grain_with(
+        &mut self,
+        buf: &mut [u8],
+        (data_offset, data_size): (u64, usize),
+        offset_in_grain: u64,
+        grain_len: usize,
+        buffers: &mut GrainBuffers,
+    ) -> io::Result<usize> {
+        grow(&mut buffers.stored, data_size);
+        let compressed = &mut buffers.stored[..data_size];
+        self.read_exact_at(data_offset, compressed)?;
 
         // A read of the whole grain decodes straight into the caller's buffer.
         if offset_in_grain == 0 && buf.len() == grain_len {
-            return inflate_grain(&compressed, buf);
+            return inflate_grain(compressed, buf);
         }
-        let mut grain_data = vec![0u8; grain_len];
-        let decoded = inflate_grain(&compressed, &mut grain_data)?;
+        grow(&mut buffers.page, grain_len);
+        let grain_data = &mut buffers.page[..grain_len];
+        let decoded = inflate_grain(compressed, grain_data)?;
 
         let start = offset_in_grain as usize;
         let end = (start + buf.len()).min(decoded);
@@ -254,11 +324,28 @@ impl<R: Read + Seek> VmdkReader<R> {
 /// expansion is materialised. A stream that ends early decodes short, as when
 /// it was read to its end.
 fn inflate_grain(compressed: &[u8], grain: &mut [u8]) -> io::Result<usize> {
-    use flate2::{Decompress, FlushDecompress, Status};
+    let mut inflater = match INFLATER.with(Cell::take) {
+        Some(mut inflater) => {
+            inflater.reset(true);
+            inflater
+        }
+        None => Decompress::new(true),
+    };
+    let decoded = inflate_grain_with(&mut inflater, compressed, grain);
+    INFLATER.with(|cell| cell.set(Some(inflater)));
+    decoded
+}
+
+/// [`inflate_grain`] with a freshly reset `inflater`.
+fn inflate_grain_with(
+    inflater: &mut Decompress,
+    compressed: &[u8],
+    grain: &mut [u8],
+) -> io::Result<usize> {
+    use flate2::{FlushDecompress, Status};
 
     let corrupt =
         |error: flate2::DecompressError| io::Error::new(io::ErrorKind::InvalidInput, error);
-    let mut inflater = Decompress::new(true);
     let status = inflater
         .decompress(compressed, grain, FlushDecompress::Finish)
         .map_err(corrupt)?;

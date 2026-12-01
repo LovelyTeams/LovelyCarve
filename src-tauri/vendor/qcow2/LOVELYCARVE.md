@@ -43,6 +43,15 @@ LGPL-3.0-or-later; its format document is GFDL-1.3-or-later.
   2 MiB, and only partial compressed clusters use the decoded cache. `read_at`
   splits reads of 2 MiB and more at cluster boundaries into up to four rayon
   jobs; `read_at_cancellable` stays on the calling thread.
+- Each thread keeps one raw DEFLATE inflater, reset for every cluster, and its
+  buffer for stored compressed bytes (kept up to 2 MiB), instead of a new
+  inflater per cluster (one block of about 45 KiB with the host's `zlib-rs`
+  backend) and a new buffer per read; with many threads decoding, those
+  allocations queued on the Windows process heap. 32 threads reading 1 MiB at a
+  time through readers of their own went from 7 316 to 10 566 MiB/s (62 % →
+  90 % CPU per thread). Reads of 64 KiB do not gain: positioned-io's
+  `ReadAt for File` maps a view of the file for every read on Windows, which
+  keeps 32 threads at about 22 % CPU.
 - Host opens chains and compressed disks automatically; image_load exposes
   transient qcowPassword / qcowKeyHex for CLI and typed IPC consumers.
 

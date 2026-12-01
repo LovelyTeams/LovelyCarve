@@ -35,6 +35,7 @@ mod error;
 
 pub use error::{CmpfsError, Result};
 
+use std::cell::Cell;
 use std::io::Read;
 
 /// Extended attribute holding the compression header.
@@ -195,7 +196,12 @@ fn decompress_inline(compression_type: u32, payload: &[u8], size: usize) -> Resu
         // "uncompressed data in xattr" — xnu `bsd/sys/decmpfs.h`, `CMP_Type1`.
         // The only type xnu names, and it carries no marker byte.
         1 => Ok(payload.to_vec()),
-        3 => decode_zlib(payload, size),
+        3 => {
+            // One byte more than the file, for the overflow check.
+            let mut out = Vec::with_capacity(size + 1);
+            decode_zlib(payload, size, &mut out)?;
+            Ok(out)
+        }
         7 => decode_lzvn(payload, size),
         // PROVISIONAL: apfs-fuse alone covers type 9, and asserts the marker
         // rather than testing it. Verified here so an unexpected byte fails
@@ -241,7 +247,8 @@ fn zlib_resource_fork(rsrc: &[u8], size: usize) -> Result<Vec<u8>> {
         )));
     }
 
-    let mut out = Vec::with_capacity(size);
+    // One byte more than the file, for the last block's overflow check.
+    let mut out = Vec::with_capacity(size + 1);
     for k in 0..count {
         let entry = table
             .checked_add(4)
@@ -255,14 +262,14 @@ fn zlib_resource_fork(rsrc: &[u8], size: usize) -> Result<Vec<u8>> {
 
         let block = slice_block(rsrc, start, length)?;
         let expected = block_len(size, k);
-        let decoded = decode_zlib(block, expected)?;
-        if decoded.len() != expected {
+        let before = out.len();
+        decode_zlib(block, expected, &mut out)?;
+        let decoded = out.len() - before;
+        if decoded != expected {
             return Err(CmpfsError::CorruptedData(format!(
-                "block {k} decoded {} bytes, expected {expected}",
-                decoded.len()
+                "block {k} decoded {decoded} bytes, expected {expected}"
             )));
         }
-        out.extend_from_slice(&decoded);
     }
     Ok(out)
 }
@@ -323,30 +330,62 @@ fn offset_table_resource_fork(compression_type: u32, rsrc: &[u8], size: usize) -
 
 // --- codecs ----------------------------------------------------------------
 
-/// zlib, or stored bytes behind a marker.
+thread_local! {
+    /// This thread's zlib inflater, reset for every block. A new inflater
+    /// allocates its state and 32 KiB window (one block of about 45 KiB with
+    /// the zlib-rs backend), and with many threads decoding blocks those
+    /// allocations queue on the process heap.
+    static INFLATER: Cell<Option<flate2::Decompress>> = const { Cell::new(None) };
+    /// This thread's LZFSE ring decoder, kept between blocks. A new one
+    /// allocates a 512 KiB output ring and its literal and match buffers for
+    /// every 64 KiB block.
+    static LZFSE: Cell<Option<lzfse_rust::LzfseRingDecoder>> = const { Cell::new(None) };
+}
+
+/// zlib, or stored bytes behind a marker, appended to `out`: the block's bytes
+/// up to `expected + 1`.
 ///
 /// RFC 1950 fixes the low nibble of the zlib CMF byte at 8, so a byte whose
 /// low nibble is `0xf` cannot open a zlib stream. libarchive writes exactly
 /// `0xff` and tests for it; apfs-fuse tests the nibble. Testing the nibble
 /// accepts both.
-fn decode_zlib(data: &[u8], expected: usize) -> Result<Vec<u8>> {
+fn decode_zlib(data: &[u8], expected: usize, out: &mut Vec<u8>) -> Result<()> {
     let first = *data.first().ok_or(CmpfsError::Truncated {
         need: 1,
         have: data.len(),
     })?;
     if first & 0x0f == 0x0f {
-        return Ok(data.get(1..).unwrap_or_default().to_vec());
+        out.extend_from_slice(data.get(1..).unwrap_or_default());
+        return Ok(());
     }
-    // One `Finish` call into a buffer one byte longer than expected: a block
-    // that decodes past its size shows as the extra byte, as reading the
-    // stream through `take(expected + 1)` did.
-    let mut out = vec![0u8; expected + 1];
-    let mut inflater = flate2::Decompress::new(true);
-    inflater
-        .decompress(data, &mut out, flate2::FlushDecompress::Finish)
-        .map_err(|e| CmpfsError::Decompression(format!("zlib: {e}")))?;
-    out.truncate(inflater.total_out() as usize);
-    Ok(out)
+    let mut inflater = match INFLATER.with(Cell::take) {
+        Some(mut inflater) => {
+            inflater.reset(true);
+            inflater
+        }
+        None => flate2::Decompress::new(true),
+    };
+    let result = inflate_onto(&mut inflater, data, expected, out);
+    INFLATER.with(|cell| cell.set(Some(inflater)));
+    result
+}
+
+/// Inflate `data` onto the end of `out` with one `Finish` call into
+/// `expected + 1` bytes: a block that decodes past its size shows as the extra
+/// byte, as reading the stream through `take(expected + 1)` did. Callers size
+/// `out` for the extra byte of the last block, so it never reallocates.
+fn inflate_onto(
+    inflater: &mut flate2::Decompress,
+    data: &[u8],
+    expected: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let start = out.len();
+    out.resize(start + expected + 1, 0);
+    let status = inflater.decompress(data, &mut out[start..], flate2::FlushDecompress::Finish);
+    out.truncate(start + inflater.total_out() as usize);
+    status.map_err(|e| CmpfsError::Decompression(format!("zlib: {e}")))?;
+    Ok(())
 }
 
 /// LZVN, or stored bytes behind the `0x06` marker — the LZVN end-of-stream
@@ -371,12 +410,14 @@ fn decode_lzfse(data: &[u8], expected: usize) -> Result<Vec<u8>> {
         return Ok(payload.to_vec());
     }
     let mut out = Vec::with_capacity(expected);
-    let mut decoder = lzfse_rust::LzfseRingDecoder::default();
+    // A decoder that failed is not kept: the next block starts with a new one.
+    let mut decoder = LZFSE.with(Cell::take).unwrap_or_default();
     decoder
         .reader_bytes(data)
         .take(expected as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| CmpfsError::Decompression(format!("lzfse: {e:?}")))?;
+    LZFSE.with(|cell| cell.set(Some(decoder)));
     Ok(out)
 }
 

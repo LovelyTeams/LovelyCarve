@@ -369,6 +369,14 @@ VMDK、VHD / VHDX 与 PMFX 的读取器需要 `&mut self`，`ImageSource` 为每
 实例。每个实例有自己的文件句柄与缓存，单线程读取只用第一个实例。streamOptimized
 VMDK 的压缩 grain 与 PMFX 的压缩块各在一次 zlib 调用中解压，输出以一个 grain / 块为界。
 
+按块压缩的读取器不为每块新建解压器与缓冲：EWF、AD1、QCOW2、DMG、streamOptimized VMDK、
+APFS / HFS+ 的 decmpfs 压缩文件与 btrfs 的 zlib / zstd 区段，每个线程保留一个 zlib
+inflater（或 LZFSE、zstd 解码器）与存储字节缓冲，每块只重置；PMFX 读取器需要
+`&mut self`，由读取器实例保留。新建一个 zlib inflater 在宿主使用的 zlib-rs 后端下就是
+一次约 45 KiB 的分配，超出 Windows 进程堆的无锁小块范围，很多线程同时解码时在堆锁上
+排队，CPU 大半空闲，16 个以上的线程反而不如 8 个；LZFSE 环形解码器每块还要分配 640 KiB。
+线程保留的缓冲有上限（多为 2 MiB），超出的用完即释放。
+
 源盘哈希、文件摘要和全局搜索结果的 MD5 统一使用 `core/common/hash.rs` 导出的
 `fast-md5` 后端；x86_64 / aarch64 使用内联汇编，其他架构使用库的 Rust 回退实现，
 不引入哈希 DLL。SHA-1、SHA-256 与 SM3 沿用原有实现。RustCrypto `md-5` 仅用于

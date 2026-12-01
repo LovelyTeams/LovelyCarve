@@ -1,6 +1,20 @@
 //! On-disk item decoding and compression codecs.
+use std::cell::Cell;
+
 use super::*;
 use crate::core::common::error::Failure;
+
+thread_local! {
+    /// This thread's zlib inflater, reset for every extent. A new inflater
+    /// allocates its state and 32 KiB window (one block of about 45 KiB with
+    /// the zlib-rs backend), and with many threads decoding extents those
+    /// allocations queue on the process heap.
+    static INFLATER: Cell<Option<flate2::Decompress>> = const { Cell::new(None) };
+    /// This thread's zstd frame decoder. It allocates its buffers for the
+    /// first frame and reuses them for later ones; a new decoder per extent
+    /// made many threads queue on the process heap the same way.
+    static ZSTD_FRAME: Cell<Option<ruzstd::decoding::FrameDecoder>> = const { Cell::new(None) };
+}
 
 // =============================================================================
 // Payload parsers.
@@ -131,28 +145,50 @@ pub(super) fn decompress(
             // output past `ram_bytes` shows as the extra byte, as reading the
             // stream through `take(ram_bytes + 1)` did.
             let mut out = vec![0u8; ram_bytes + 1];
-            let mut inflater = flate2::Decompress::new(true);
-            inflater
-                .decompress(data, &mut out, flate2::FlushDecompress::Finish)
-                .context("btrfs: zlib decompression failed")?;
-            out.truncate(inflater.total_out() as usize);
+            let mut inflater = match INFLATER.with(Cell::take) {
+                Some(mut inflater) => {
+                    inflater.reset(true);
+                    inflater
+                }
+                None => flate2::Decompress::new(true),
+            };
+            let status = inflater.decompress(data, &mut out, flate2::FlushDecompress::Finish);
+            let decoded = inflater.total_out() as usize;
+            INFLATER.with(|cell| cell.set(Some(inflater)));
+            status.context("btrfs: zlib decompression failed")?;
+            out.truncate(decoded);
             Ok(out)
         }
         COMPRESS_ZSTD => {
-            let mut out = Vec::with_capacity(ram_bytes);
-            let mut frame = ruzstd::decoding::FrameDecoder::new();
-            frame.set_max_window_size(128 * 1024);
-            let decoder = ruzstd::decoding::StreamingDecoder::new_with_decoder(data, frame)
-                .context("btrfs: zstd decoder init failed")?;
-            decoder
-                .take(ram_bytes as u64 + 1)
-                .read_to_end(&mut out)
-                .context("btrfs: zstd decompression failed")?;
-            Ok(out)
+            let mut frame = ZSTD_FRAME.with(Cell::take).unwrap_or_else(|| {
+                let mut frame = ruzstd::decoding::FrameDecoder::new();
+                frame.set_max_window_size(128 * 1024);
+                frame
+            });
+            let decoded = decompress_zstd(data, ram_bytes, &mut frame);
+            ZSTD_FRAME.with(|cell| cell.set(Some(frame)));
+            decoded
         }
         COMPRESS_LZO => decompress_lzo(data, ram_bytes, sector_size),
         other => bail!("btrfs: unknown compression code {other}"),
     }
+}
+
+/// One zstd frame of at most `ram_bytes + 1` bytes through `frame`, which
+/// `StreamingDecoder` re-initialises for it.
+fn decompress_zstd(
+    data: &[u8],
+    ram_bytes: usize,
+    frame: &mut ruzstd::decoding::FrameDecoder,
+) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(ram_bytes);
+    let decoder = ruzstd::decoding::StreamingDecoder::new_with_decoder(data, frame)
+        .context("btrfs: zstd decoder init failed")?;
+    decoder
+        .take(ram_bytes as u64 + 1)
+        .read_to_end(&mut out)
+        .context("btrfs: zstd decompression failed")?;
+    Ok(out)
 }
 
 pub(super) fn decompress_regular(

@@ -12,6 +12,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use positioned_io::{ReadAt, Size};
 use rayon::prelude::*;
 use std::{
+    cell::Cell,
     cmp::min,
     io::{self, Read, Seek, SeekFrom},
     sync::Arc,
@@ -26,6 +27,38 @@ const MAX_COMPRESSED_READ: u64 = 2 * 1024 * 1024;
 /// `read_at` requests at least this large run in up to [`MAX_JOBS`] jobs.
 const PARALLEL_MIN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_JOBS: usize = 4;
+
+thread_local! {
+    /// This thread's raw DEFLATE inflater, reset for every cluster. A new
+    /// inflater allocates its state and window (one block of about 45 KiB
+    /// with the zlib-rs backend), and with many threads decoding clusters
+    /// those allocations queue on the process heap.
+    static INFLATER: Cell<Option<Decompress>> = const { Cell::new(None) };
+    /// This thread's buffer for the stored bytes of compressed clusters.
+    static STORED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Run `operation` with this thread's buffer for stored compressed bytes,
+/// kept for the next read up to [`MAX_COMPRESSED_READ`]. The buffer is out of
+/// its cell meanwhile, so a nested read on the same thread allocates its own.
+fn with_stored<T>(operation: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    let mut stored = STORED.with(Cell::take);
+    let result = operation(&mut stored);
+    if stored.capacity() as u64 <= MAX_COMPRESSED_READ {
+        STORED.with(|cell| cell.set(stored));
+    }
+    result
+}
+
+/// Make `buffer` at least `len` bytes long, growing its capacity to exactly
+/// `len` so that a buffer at the keep limit is not dropped for an amortised
+/// overshoot.
+fn grow(buffer: &mut Vec<u8>, len: usize) {
+    if buffer.len() < len {
+        buffer.reserve_exact(len - buffer.len());
+        buffer.resize(len, 0);
+    }
+}
 
 enum Entry {
     Empty,
@@ -211,10 +244,12 @@ impl<I: ReadAt> Qcow2<I> {
         if let Some(bytes) = self.decoded_cache.lock()?.get(&guest_cluster) {
             return Ok(Arc::clone(bytes));
         }
-        let mut input = vec![0; size];
-        self.io.read_exact_at(position, &mut input)?;
         let mut output = vec![0; self.cluster_size() as usize];
-        inflate_cluster(&input, &mut output)?;
+        with_stored(|input| {
+            grow(input, size);
+            self.io.read_exact_at(position, &mut input[..size])?;
+            inflate_cluster(&input[..size], &mut output)
+        })?;
         let output = Arc::new(output);
         self.decoded_cache
             .lock()?
@@ -416,7 +451,19 @@ impl<I: ReadAt> Qcow2<I> {
         clusters: &mut [(u64, usize, &mut [u8])],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let mut stored = Vec::new();
+        if clusters.is_empty() {
+            return Ok(());
+        }
+        with_stored(|stored| self.decode_whole_with(clusters, cancelled, stored))
+    }
+
+    /// [`Self::decode_whole`] with the buffer for the stored bytes.
+    fn decode_whole_with(
+        &self,
+        clusters: &mut [(u64, usize, &mut [u8])],
+        cancelled: &dyn Fn() -> bool,
+        stored: &mut Vec<u8>,
+    ) -> Result<()> {
         let mut start = 0;
         while start < clusters.len() {
             let first = clusters[start].0;
@@ -434,7 +481,7 @@ impl<I: ReadAt> Qcow2<I> {
                 end += 1;
             }
             let span = (span_end - first) as usize;
-            stored.resize(span, 0);
+            grow(stored, span);
             self.io.read_exact_at(first, &mut stored[..span])?;
             for (position, size, output) in &mut clusters[start..end] {
                 let relative = (*position - first) as usize;
@@ -453,12 +500,25 @@ impl<I: ReadAt> Qcow2<I> {
 /// stream must end there: a cluster that fills before the stream ends is probed
 /// for one more byte, which marks it oversized.
 fn inflate_cluster(input: &[u8], output: &mut [u8]) -> Result<()> {
+    // QCOW uses raw DEFLATE with QEMU's 12-bit window, no zlib wrapper.
+    let mut decoder = match INFLATER.with(Cell::take) {
+        Some(mut decoder) => {
+            decoder.reset(false);
+            decoder
+        }
+        None => Decompress::new(false),
+    };
+    let result = inflate_cluster_with(&mut decoder, input, output);
+    INFLATER.with(|cell| cell.set(Some(decoder)));
+    result
+}
+
+/// [`inflate_cluster`] with a freshly reset raw DEFLATE `decoder`.
+fn inflate_cluster_with(decoder: &mut Decompress, input: &[u8], output: &mut [u8]) -> Result<()> {
     let invalid = |error: flate2::DecompressError| {
         Error::FileFormat(format!("invalid DEFLATE cluster: {error}"))
     };
     let incomplete = || Error::FileFormat("incomplete or oversized DEFLATE cluster".into());
-    // QCOW uses raw DEFLATE with QEMU's 12-bit window, no zlib wrapper.
-    let mut decoder = Decompress::new(false);
     let status = decoder
         .decompress(input, output, FlushDecompress::Finish)
         .map_err(invalid)?;

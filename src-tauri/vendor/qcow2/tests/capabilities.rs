@@ -299,6 +299,24 @@ fn corrupted_compression_is_never_published_as_complete() {
 }
 
 #[test]
+fn failed_clusters_leave_later_reads_on_the_thread_intact() {
+    // The inflater and the stored-bytes buffer are kept per thread.
+    let mut expected = fixture("plain.bin");
+    expected.resize(8192, 0);
+    for name in ["v2-deflate-short.qcow", "v2-deflate-long.qcow"] {
+        let broken = Qcow2::open(fixture(name)).unwrap();
+        assert!(broken.read_at(0, &mut [0; 8192]).is_err());
+        let qcow = Qcow2::open(fixture("v2-deflate.qcow")).unwrap();
+        let mut whole = vec![0xff; 8192];
+        assert_eq!(qcow.read_at(0, &mut whole).unwrap(), 8192);
+        assert_eq!(whole, expected);
+        let mut part = vec![0xff; 333];
+        let count = qcow.read_at(3979, &mut part).unwrap();
+        assert_eq!(&part[..count], &expected[3979..3979 + count]);
+    }
+}
+
+#[test]
 fn unsupported_features_and_named_unknown_bits_fail_explicitly() {
     for bit in [2, 4, 16, 1 << 63] {
         let mut bytes = image(3);

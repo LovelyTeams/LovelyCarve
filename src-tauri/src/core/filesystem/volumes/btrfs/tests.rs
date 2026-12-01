@@ -194,6 +194,38 @@ fn btrfs_zstd_ignores_padding_after_the_frame_and_zeroes_the_tail_sector() {
 }
 
 #[test]
+fn failed_extents_leave_later_extents_on_the_thread_intact() {
+    // The zlib inflater and the zstd frame decoder are kept per thread.
+    let expected: Vec<u8> = (0..131_072u32).map(|i| (i % 251) as u8).collect();
+    let zstd = zstd::bulk::compress(&expected, 3).unwrap();
+    let zlib = {
+        use std::io::Write as _;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&expected).unwrap();
+        encoder.finish().unwrap()
+    };
+    for (comp, extent) in [(COMPRESS_ZLIB, &zlib), (COMPRESS_ZSTD, &zstd)] {
+        let mut corrupt = extent.clone();
+        let middle = corrupt.len() / 2;
+        corrupt[middle..].fill(0xa5);
+        let truncated = &extent[..extent.len() / 3];
+        for bad in [&corrupt[..], truncated] {
+            assert_ne!(
+                decompress(comp, bad, expected.len(), 4096).ok(),
+                Some(expected.clone()),
+                "compression {comp}"
+            );
+            assert_eq!(
+                decompress(comp, extent, expected.len(), 4096).unwrap(),
+                expected,
+                "compression {comp}"
+            );
+        }
+    }
+}
+
+#[test]
 fn decode_label_strips_trailing_nuls() {
     let mut buf = [0u8; 16];
     buf[..5].copy_from_slice(b"my-fs");

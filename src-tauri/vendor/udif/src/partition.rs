@@ -7,6 +7,7 @@
 //! read only in part is decoded once into a small cache of decoded runs. Reads
 //! take `&self`, so several threads can read one partition at once.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -40,6 +41,38 @@ const MAX_STORED_READ: u64 = 2 * 1024 * 1024;
 /// them in up to four parallel jobs.
 #[cfg(feature = "parallel")]
 const PARALLEL_MIN_BYTES: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    /// This thread's zlib inflater, reset for every run. A new inflater
+    /// allocates its state and 32 KiB window (one block of about 45 KiB with
+    /// the zlib-rs backend), and with many threads decoding runs those
+    /// allocations queue on the process heap.
+    static INFLATER: Cell<Option<flate2::Decompress>> = const { Cell::new(None) };
+    /// This thread's buffer for the stored bytes of compressed runs.
+    static STORED: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Run `operation` with this thread's buffer for stored bytes, kept for the
+/// next read up to [`MAX_STORED_READ`]. The buffer is out of its cell
+/// meanwhile, so a nested read on the same thread allocates its own.
+fn with_stored<T>(operation: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    let mut stored = STORED.with(Cell::take);
+    let result = operation(&mut stored);
+    if stored.capacity() as u64 <= MAX_STORED_READ {
+        STORED.with(|cell| cell.set(stored));
+    }
+    result
+}
+
+/// Make `buffer` at least `len` bytes long, growing its capacity to exactly
+/// `len` so that a buffer at the keep limit is not dropped for an amortised
+/// overshoot.
+fn grow(buffer: &mut Vec<u8>, len: usize) {
+    if buffer.len() < len {
+        buffer.reserve_exact(len - buffer.len());
+        buffer.resize(len, 0);
+    }
+}
 
 /// Positioned reads over the bytes of a DMG file, through `&self`.
 pub trait ReadAt {
@@ -418,7 +451,18 @@ impl<S: ReadAt + Sync> PartitionReader<S> {
     /// Decode `runs` in order, fetching the stored bytes of runs that lie back
     /// to back in the source with one read.
     fn decode_group(&self, runs: &mut [(usize, &mut [u8])]) -> Result<()> {
-        let mut stored = Vec::new();
+        if runs.is_empty() {
+            return Ok(());
+        }
+        with_stored(|stored| self.decode_group_with(runs, stored))
+    }
+
+    /// [`Self::decode_group`] with the buffer for the stored bytes.
+    fn decode_group_with(
+        &self,
+        runs: &mut [(usize, &mut [u8])],
+        stored: &mut Vec<u8>,
+    ) -> Result<()> {
         let mut start = 0;
         while start < runs.len() {
             let (first_offset, first_length) = self.compressed(runs[start].0)?.1;
@@ -433,7 +477,7 @@ impl<S: ReadAt + Sync> PartitionReader<S> {
                 end += 1;
             }
             let span = (stored_end - first_offset) as usize;
-            stored.resize(span, 0);
+            grow(stored, span);
             read_exact_at(&self.source, first_offset, &mut stored[..span])?;
             for (index, destination) in &mut runs[start..end] {
                 let (codec, (offset, length)) = self.compressed(*index)?;
@@ -460,16 +504,23 @@ impl<S: ReadAt + Sync> PartitionReader<S> {
             .get(index)
             .ok_or_else(|| invalid(format!("run {index} does not exist")))?;
         let (codec, (offset, length)) = self.compressed(index)?;
-        let mut stored = vec![0u8; length as usize];
-        read_exact_at(&self.source, offset, &mut stored)?;
-        let mut decoded = vec![0u8; run.len as usize];
-        if let Err(error) = decode(codec, &stored, &mut decoded) {
-            self.remember_corrupt(index, &error);
-            return Err(error);
-        }
-        let decoded: Arc<[u8]> = decoded.into();
-        self.lock_cache()
+        let length = length as usize;
+        // Decoded in place in the buffer the cache keeps, not copied into it.
+        let mut decoded: Arc<[u8]> = std::iter::repeat_n(0u8, run.len as usize).collect();
+        let Some(target) = Arc::get_mut(&mut decoded) else {
+            return Err(invalid(format!("run {index} decodes into a shared buffer")));
+        };
+        with_stored(|stored| {
+            grow(stored, length);
+            read_exact_at(&self.source, offset, &mut stored[..length])?;
+            decode(codec, &stored[..length], target).inspect_err(|error| {
+                self.remember_corrupt(index, error);
+            })
+        })?;
+        let evicted = self
+            .lock_cache()
             .insert(index, Decoded::Bytes(Arc::clone(&decoded)));
+        drop(evicted);
         Ok(decoded)
     }
 
@@ -490,8 +541,10 @@ impl<S: ReadAt + Sync> PartitionReader<S> {
     /// I/O errors are not kept.
     fn remember_corrupt(&self, index: usize, error: &DppError) {
         if let DppError::Decompression(message) = error {
-            self.lock_cache()
+            let evicted = self
+                .lock_cache()
                 .insert(index, Decoded::Corrupt(message.as_str().into()));
+            drop(evicted);
         }
     }
 
@@ -609,11 +662,17 @@ fn decode(codec: Codec, stored: &[u8], destination: &mut [u8]) -> Result<()> {
 
 /// Inflate a zlib stream into `destination` with a single `Finish` call.
 fn inflate_exact(stored: &[u8], destination: &mut [u8]) -> Result<()> {
-    let mut inflater = flate2::Decompress::new(true);
-    inflater
-        .decompress(stored, destination, flate2::FlushDecompress::Finish)
-        .map_err(|error| DppError::Decompression(format!("zlib: {error}")))?;
+    let mut inflater = match INFLATER.with(Cell::take) {
+        Some(mut inflater) => {
+            inflater.reset(true);
+            inflater
+        }
+        None => flate2::Decompress::new(true),
+    };
+    let status = inflater.decompress(stored, destination, flate2::FlushDecompress::Finish);
     let decoded = inflater.total_out();
+    INFLATER.with(|cell| cell.set(Some(inflater)));
+    status.map_err(|error| DppError::Decompression(format!("zlib: {error}")))?;
     if decoded != destination.len() as u64 {
         return Err(DppError::Decompression(format!(
             "zlib decoded {decoded} bytes, expected {}",
@@ -666,11 +725,17 @@ impl DecodedRuns {
         Some(decoded.clone())
     }
 
-    fn insert(&mut self, index: usize, decoded: Decoded) {
+    /// Keep `decoded` for run `index`, and return the entries it pushes out.
+    /// The caller drops them once the lock is released: freeing a decoded run
+    /// returns its memory to the system, which should not hold up readers
+    /// waiting for the cache.
+    fn insert(&mut self, index: usize, decoded: Decoded) -> Vec<Decoded> {
+        let mut evicted = Vec::new();
         self.clock += 1;
         self.bytes += decoded.size();
         if let Some((previous, _)) = self.entries.insert(index, (decoded, self.clock)) {
             self.bytes -= previous.size();
+            evicted.push(previous);
         }
         while (self.bytes > CACHE_BYTES || self.entries.len() > CACHE_ENTRIES)
             && self.entries.len() > 1
@@ -681,11 +746,13 @@ impl DecodedRuns {
                 .filter(|(key, _)| **key != index)
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(key, _)| *key);
-            let Some((evicted, _)) = oldest.and_then(|key| self.entries.remove(&key)) else {
+            let Some((old, _)) = oldest.and_then(|key| self.entries.remove(&key)) else {
                 break;
             };
-            self.bytes -= evicted.size();
+            self.bytes -= old.size();
+            evicted.push(old);
         }
+        evicted
     }
 }
 

@@ -39,6 +39,18 @@ Local changes:
   rayon jobs; the results combine as one sequential pass would have returned
   them, so a short chunk still ends the read where it ends.
   `tests/bulk.rs` covers both.
+- Concurrent reads no longer queue on the process heap. Each thread keeps one
+  zlib inflater, reset for every chunk (a new one allocates its state and
+  window, one block of about 45 KiB with the host's `zlib-rs` backend), and its
+  buffers for the stored bytes of a run of chunks and for a chunk a read starts
+  inside, instead of allocating them per run (`SegmentSet::read_into`). A run
+  of stored chunks is now read in pieces of at most 2 MiB instead of 4 MiB,
+  which is also the most a thread keeps; a page above 256 KiB is not kept. With
+  a reader per thread, 32 threads reading 1 MiB at a time went from 7 619 to
+  12 840 MiB/s (56 % → 90 % CPU per thread); one thread is unchanged.
+  `tests/malformed.rs` reads intact chunks on the thread a corrupt one failed
+  on. A reader shared by many threads is still limited by its one `File` per
+  segment, on which Windows serialises positioned reads.
 
 Tests: `just test-ad1` runs the upstream suites (crafted fixtures from the
 independent `testfix` encoder, malformed input) and `tests/lovelycarve.rs`

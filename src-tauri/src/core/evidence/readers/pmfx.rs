@@ -26,6 +26,8 @@ const ALLOCATION_SIZE_MASK: u32 = 0x7fff_ffff;
 const TABLE_ALIGNMENT: u64 = 0x40;
 const L2_CACHE_LIMIT: usize = 8;
 const BLOCK_CACHE_LIMIT: usize = 8;
+/// Largest block size for which buffers the cache lets go are kept.
+const MAX_SPARE_BLOCK_SIZE: u64 = 1024 * 1024;
 const MAX_HEADER_SIZE: usize = 1024 * 1024;
 const MAX_BLOCK_SIZE: u64 = 128 * 1024 * 1024;
 const MAX_L2_TABLE_SIZE: u64 = 256 * 1024 * 1024;
@@ -77,6 +79,30 @@ pub struct PmfxImage {
     l1: Vec<u64>,
     l2_cache: HashMap<usize, Vec<u8>>,
     block_cache: HashMap<u64, Vec<u8>>,
+    reuse: Reuse,
+}
+
+/// What one block decode leaves for the next, so that a stream of blocks
+/// allocates nothing per block. A new zlib inflater is one block of about
+/// 45 KiB with the zlib-rs backend, and like the 64 KiB-class payload and
+/// block buffers it is served by the process heap's locked path: with many
+/// readers decoding at once, those allocations queue behind each other.
+#[derive(Debug, Default)]
+struct Reuse {
+    inflater: Option<Decompress>,
+    /// Stored bytes of the block being decoded.
+    payload: Vec<u8>,
+    /// Decoded blocks the cache let go, at most [`BLOCK_CACHE_LIMIT`].
+    blocks: Vec<Vec<u8>>,
+}
+
+impl Reuse {
+    /// An empty buffer for a decoded block.
+    fn block(&mut self) -> Vec<u8> {
+        let mut block = self.blocks.pop().unwrap_or_default();
+        block.clear();
+        block
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -147,6 +173,7 @@ impl PmfxImage {
             l1,
             l2_cache: HashMap::new(),
             block_cache: HashMap::new(),
+            reuse: Reuse::default(),
         })
     }
 
@@ -190,7 +217,13 @@ impl PmfxImage {
         if !self.block_cache.contains_key(&block_index) {
             let block = self.decode_block(block_index)?;
             if self.block_cache.len() >= BLOCK_CACHE_LIMIT {
-                self.block_cache.clear();
+                let evicted = self.block_cache.drain().map(|(_, block)| block);
+                // Their memory serves the next decodes, for blocks small
+                // enough that the spares add little to what the cache holds.
+                if self.header.block_size <= MAX_SPARE_BLOCK_SIZE {
+                    self.reuse.blocks.extend(evicted);
+                    self.reuse.blocks.truncate(BLOCK_CACHE_LIMIT);
+                }
             }
             self.block_cache.insert(block_index, block);
         }
@@ -208,21 +241,46 @@ impl PmfxImage {
 
         let entry = self.block_entry(block_index)?;
         if !entry.present() {
-            return Ok(vec![0; final_size]);
+            let mut block = self.reuse.block();
+            block.resize(final_size, 0);
+            return Ok(block);
         }
 
-        let mut payload = self.read_physical_payload(entry)?;
+        let mut payload = std::mem::take(&mut self.reuse.payload);
+        let decoded = self.decode_payload(block_index, entry, final_size, &mut payload);
+        self.reuse.payload = payload;
+        decoded
+    }
+
+    /// Decode the present block `block_index` with `payload` as the buffer for
+    /// its stored bytes.
+    fn decode_payload(
+        &mut self,
+        block_index: u64,
+        entry: BlockEntry,
+        final_size: usize,
+        payload: &mut Vec<u8>,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.read_physical_payload(entry, payload)?;
         if !self.header.compressed() || u64::from(entry.stored_size) == self.header.block_size {
             if payload.len() < final_size {
                 anyhow::bail!("short PMFX raw block {block_index}");
             }
             payload.truncate(final_size);
-            return Ok(payload);
+            // The stored bytes are the block: hand them over and keep a spare
+            // buffer for the next payload.
+            let spare = self.reuse.block();
+            return Ok(std::mem::replace(payload, spare));
         }
 
         let block_size = block_size_usize(self.header.block_size)?;
-        let mut decoded = vec![0u8; block_size];
-        let decoded_len = inflate_into(&payload, &mut decoded)
+        let mut decoded = self.reuse.block();
+        decoded.resize(block_size, 0);
+        let inflater = self
+            .reuse
+            .inflater
+            .get_or_insert_with(|| Decompress::new(true));
+        let decoded_len = inflate_into(inflater, payload, &mut decoded)
             .with_context(|| format!("zlib decompress PMFX block {block_index}"))?;
         if decoded_len != block_size {
             anyhow::bail!(
@@ -315,13 +373,21 @@ impl PmfxImage {
             .ok_or_else(|| anyhow!("PMFX L2 cache miss for table {l1_index}"))
     }
 
-    fn read_physical_payload(&mut self, entry: BlockEntry) -> anyhow::Result<Vec<u8>> {
+    /// Read the stored bytes of `entry` into `out`, replacing its contents.
+    fn read_physical_payload(
+        &mut self,
+        entry: BlockEntry,
+        out: &mut Vec<u8>,
+    ) -> anyhow::Result<()> {
+        out.clear();
         if !entry.present() || entry.stored_size == 0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let stored_size = payload_len_usize(self.header.block_size, entry.stored_size)?;
         if !entry.chained {
-            return self.read_exact_vec_at(entry.offset, stored_size);
+            self.check_physical_range(entry.offset, stored_size)?;
+            out.resize(stored_size, 0);
+            return read_exact_at(&mut self.file, entry.offset, out);
         }
 
         let allocation_size = usize::try_from(entry.allocation_size)
@@ -349,7 +415,7 @@ impl PmfxImage {
             fragments.push((fragment.offset, fragment.size));
         }
 
-        let mut out = Vec::with_capacity(stored_size);
+        out.reserve(stored_size);
         let inline = &head[table_len..];
         let inline_take = inline.len().min(stored_size);
         out.extend_from_slice(&inline[..inline_take]);
@@ -361,20 +427,33 @@ impl PmfxImage {
             let want = usize::try_from(fragment_size)
                 .context("PMFX chained fragment size does not fit in memory address space")?
                 .min(stored_size - out.len());
-            let chunk = self.read_exact_vec_at(fragment_offset, want)?;
-            out.extend_from_slice(&chunk);
+            if want == 0 {
+                continue;
+            }
+            self.check_physical_range(fragment_offset, want)?;
+            let start = out.len();
+            out.resize(start + want, 0);
+            read_exact_at(&mut self.file, fragment_offset, &mut out[start..])?;
         }
 
         if out.len() != stored_size {
             anyhow::bail!(Failure::corrupt("PMFX chained payload ended early"));
         }
-        Ok(out)
+        Ok(())
     }
 
     fn read_exact_vec_at(&mut self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
         if len == 0 {
             return Ok(Vec::new());
         }
+        self.check_physical_range(offset, len)?;
+        let mut buf = vec![0u8; len];
+        read_exact_at(&mut self.file, offset, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Refuse a physical read that would end past the image file.
+    fn check_physical_range(&self, offset: u64, len: usize) -> anyhow::Result<()> {
         let end = offset
             .checked_add(len as u64)
             .ok_or_else(|| anyhow!(Failure::corrupt("PMFX physical read offset overflow")))?;
@@ -384,10 +463,7 @@ impl PmfxImage {
                 self.file_len
             );
         }
-
-        let mut buf = vec![0u8; len];
-        read_exact_at(&mut self.file, offset, &mut buf)?;
-        Ok(buf)
+        Ok(())
     }
 }
 
@@ -483,9 +559,14 @@ fn read_l1(file: &mut File, header: &PmfxHeader) -> anyhow::Result<Vec<u64>> {
 
 /// Inflate one zlib stream into `output` with a single `Finish` call: no
 /// buffered reader, window copy or growing vector. Returns the decoded length,
-/// or `output.len() + 1` when the stream holds more than `output`.
-fn inflate_into(stored: &[u8], output: &mut [u8]) -> Result<usize, flate2::DecompressError> {
-    let mut inflater = Decompress::new(true);
+/// or `output.len() + 1` when the stream holds more than `output`. `inflater`
+/// is reset first, so it may come from an earlier block, failed or not.
+fn inflate_into(
+    inflater: &mut Decompress,
+    stored: &[u8],
+    output: &mut [u8],
+) -> Result<usize, flate2::DecompressError> {
+    inflater.reset(true);
     let status = inflater.decompress(stored, output, FlushDecompress::Finish)?;
     let decoded = inflater.total_out() as usize;
     if status == Status::StreamEnd || decoded < output.len() {
@@ -628,6 +709,113 @@ mod tests {
             assert_eq!(image.read_at(1024, &mut buf).expect("raw block"), 1024);
             assert_eq!(buf, block1);
         }
+    }
+
+    #[test]
+    fn reads_more_blocks_than_the_cache_holds_through_reused_buffers() {
+        let block_size = 1024usize;
+        let data: Vec<Vec<u8>> = (0..20u8)
+            .map(|index| {
+                (0..block_size)
+                    .map(|at| (at as u8).wrapping_mul(index | 1) ^ index)
+                    .collect()
+            })
+            .collect();
+        let blocks: Vec<Stored> = data
+            .iter()
+            .enumerate()
+            .map(|(index, block)| match index % 3 {
+                0 => Stored::Payload(zlib(block)),
+                1 => Stored::Payload(block.clone()),
+                _ => Stored::Absent,
+            })
+            .collect();
+        let file = synthetic_pmfx_blocks(block_size, &blocks);
+        let mut image = PmfxImage::open(file.path()).expect("open synthetic PMFX");
+        for round in 0..2 {
+            for (index, block) in data.iter().enumerate() {
+                let mut buf = vec![0xa5u8; block_size];
+                let offset = (index * block_size) as u64;
+                assert_eq!(image.read_at(offset, &mut buf).expect("read"), block_size);
+                let expected = if index % 3 == 2 {
+                    vec![0u8; block_size]
+                } else {
+                    block.clone()
+                };
+                assert_eq!(buf, expected, "round {round} block {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_zlib_block_leaves_the_next_zlib_block_intact() {
+        let block_size = 1024usize;
+        let good = vec![0x3cu8; block_size];
+        let mut corrupt = zlib(&[7u8; 1024]);
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 1;
+        let blocks = [
+            Stored::Payload(corrupt),
+            Stored::Payload(zlib(&good)),
+            Stored::Payload(zlib(&[7u8; 1025])),
+            Stored::Payload(zlib(&good)),
+        ];
+        let file = synthetic_pmfx_blocks(block_size, &blocks);
+        let mut image = PmfxImage::open(file.path()).expect("open synthetic PMFX");
+        let mut buf = vec![0u8; block_size];
+        for bad in [0u64, 2] {
+            assert!(image.read_at(bad * block_size as u64, &mut buf).is_err());
+            let next = (bad + 1) * block_size as u64;
+            assert_eq!(
+                image.read_at(next, &mut buf).expect("good block"),
+                block_size
+            );
+            assert_eq!(buf, good);
+        }
+    }
+
+    /// One block of a synthetic image: stored bytes (raw when they are a whole
+    /// block long, zlib otherwise) or no entry.
+    enum Stored {
+        Payload(Vec<u8>),
+        Absent,
+    }
+
+    /// `blocks` of `block_size` bytes each, behind one L2 table.
+    fn synthetic_pmfx_blocks(block_size: usize, blocks: &[Stored]) -> NamedTempFile {
+        let header_size = 0x100usize;
+        let l1_offset = 0x100usize;
+        let l2_offset = 0x200usize;
+        let entries = blocks.len().next_multiple_of(4);
+        let mut bytes = vec![0u8; l2_offset + entries * 16];
+
+        bytes[0..4].copy_from_slice(b"PMFX");
+        bytes[0x08..0x0a].copy_from_slice(&(header_size as u16).to_le_bytes());
+        bytes[0x0a..0x0c].copy_from_slice(&COMPRESSION_ZLIB.to_le_bytes());
+        bytes[0x10..0x14].copy_from_slice(&512u32.to_le_bytes());
+        let sectors = (blocks.len() * block_size / 512) as u64;
+        bytes[0x14..0x1c].copy_from_slice(&sectors.to_le_bytes());
+        bytes[0x1c..0x20].copy_from_slice(&((block_size / 512) as u32).to_le_bytes());
+        bytes[0x20..0x24].copy_from_slice(&(entries as u32).to_le_bytes());
+        bytes[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x28..0x2c].copy_from_slice(&(l1_offset as u32).to_le_bytes());
+        bytes[l1_offset..l1_offset + 8].copy_from_slice(&(l2_offset as u64).to_le_bytes());
+
+        for (index, block) in blocks.iter().enumerate() {
+            let Stored::Payload(payload) = block else {
+                continue;
+            };
+            let entry = l2_offset + index * 16;
+            let offset = bytes.len();
+            bytes.extend_from_slice(payload);
+            bytes[entry..entry + 8].copy_from_slice(&(offset as u64).to_le_bytes());
+            bytes[entry + 8..entry + 12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            bytes[entry + 12..entry + 16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        }
+
+        let mut file = NamedTempFile::new().expect("temp file");
+        file.write_all(&bytes).expect("write synthetic PMFX");
+        file
     }
 
     /// Two 1 KiB blocks: block 0 stored as `compressed0`, block 1 stored raw.

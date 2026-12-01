@@ -2,6 +2,7 @@
 //!
 //! Provides streaming and full decompression of DMG disk images.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -50,21 +51,42 @@ pub(crate) fn decode_exact<R: Read>(reader: &mut R, buf: &mut [u8], format: &str
     Ok(())
 }
 
+/// Largest LZFSE output buffer a thread keeps between blocks.
+const MAX_KEPT_LZFSE_OUTPUT: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    /// This thread's LZFSE decoder and output buffer. A new decoder allocates
+    /// its literal and match buffers and a new output a whole block, too large
+    /// for the process heap's lock-free path, so with many threads decoding
+    /// blocks those allocations queue behind each other.
+    static LZFSE: Cell<Option<(lzfse_rust::LzfseDecoder, Vec<u8>)>> = const { Cell::new(None) };
+}
+
 /// Decode an LZFSE block, failing if its length disagrees with the block map.
 ///
 /// PROVISIONAL(anomaly-channel): should become a reported partial recovery.
 pub(crate) fn decode_lzfse_exact(compressed: &[u8], buf: &mut [u8]) -> Result<()> {
-    let mut decoded = Vec::with_capacity(buf.len());
-    let n = lzfse_rust::decode_bytes(compressed, &mut decoded)
+    let (mut decoder, mut decoded) = LZFSE.with(Cell::take).unwrap_or_default();
+    decoded.clear();
+    decoded.reserve(buf.len());
+    // A decoder that failed is not kept: the next block starts with a new one.
+    let n = decoder
+        .decode_bytes(compressed, &mut decoded)
         .map_err(|e| DppError::Decompression(format!("LZFSE: {e:?}")))?;
-    if n as usize != buf.len() {
-        return Err(DppError::Decompression(format!(
+    let checked = if n as usize != buf.len() {
+        Err(DppError::Decompression(format!(
             "lzfse decoded {n} bytes, expected {}",
             buf.len()
-        )));
+        )))
+    } else {
+        buf.copy_from_slice(&decoded);
+        Ok(())
+    };
+    if decoded.capacity() > MAX_KEPT_LZFSE_OUTPUT {
+        decoded = Vec::new();
     }
-    buf.copy_from_slice(&decoded);
-    Ok(())
+    LZFSE.with(|cell| cell.set(Some((decoder, decoded))));
+    checked
 }
 
 /// Options for DMG reader
@@ -981,6 +1003,23 @@ mod tests {
         let err = decode_lzfse_exact(&compressed, &mut output).unwrap_err();
 
         assert!(matches!(err, DppError::Decompression(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn test_decode_lzfse_exact_reuses_its_decoder_after_bad_blocks() {
+        // The decoder and its output buffer are kept per thread.
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let compressed = lzfse_compress(&data);
+        let mut corrupt = compressed.clone();
+        let middle = corrupt.len() / 2;
+        corrupt.truncate(middle);
+        let mut output = vec![0u8; data.len()];
+        for bad in [&corrupt, &lzfse_compress(&data[..1000])] {
+            let err = decode_lzfse_exact(bad, &mut output).unwrap_err();
+            assert!(matches!(err, DppError::Decompression(_)), "got {err:?}");
+            decode_lzfse_exact(&compressed, &mut output).unwrap();
+            assert_eq!(output, data);
+        }
     }
 
     #[test]

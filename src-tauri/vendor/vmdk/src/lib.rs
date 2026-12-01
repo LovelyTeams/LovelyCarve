@@ -2552,6 +2552,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_grain_leaves_later_grain_reads_on_the_thread_intact() {
+        // The inflater and the grain buffers are kept per thread.
+        use std::io::{Read as _, Seek as _};
+        let bomb = crate::testutil::compressed_vmdk_with_bomb_grain(4 * 1024 * 1024);
+        let mut refused = VmdkReader::open(Cursor::new(bomb)).expect("open");
+        assert!(refused.read(&mut [0u8; 512]).is_err());
+
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/compressed_stream_opt.vmdk"
+        );
+        let data = std::fs::read(fixture).expect("fixture");
+        let mut reader = VmdkReader::open(Cursor::new(data)).expect("open");
+        let expected: Vec<u8> = (0..65_536u32).map(|i| (i % 64) as u8).collect();
+        let mut part = vec![0u8; 1000];
+        reader.seek(SeekFrom::Start(300)).expect("seek");
+        reader.read_exact(&mut part).expect("part of the grain");
+        assert_eq!(part, &expected[300..1300]);
+        let mut whole = vec![0u8; 65_536];
+        reader.seek(SeekFrom::Start(0)).expect("seek");
+        reader.read_exact(&mut whole).expect("whole grain");
+        assert_eq!(whole, expected);
+    }
+
+    #[test]
     fn descriptor_extent_path_cannot_escape_image_directory() {
         // A crafted descriptor must not be able to read files outside the image
         // directory via an absolute or `..`-climbing extent path.

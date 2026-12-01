@@ -193,6 +193,39 @@ fn corrupt_compressed_chunk_errors_on_read() {
 }
 
 #[test]
+fn a_corrupt_chunk_leaves_later_reads_on_the_thread_intact() {
+    // The inflater and buffers are kept per thread from read to read.
+    let built = testfix::build(testfix::sample_tree());
+    let off = item_offset(&built.bytes, "a.bin");
+    let zlib_addr = rd_u64(&built.bytes, phys(off) + 0x18);
+    let chunk0 = rd_u64(&built.bytes, phys(zlib_addr) + 0x08);
+    let expected = built
+        .expected
+        .iter()
+        .find(|e| e.path == "root/sub/a.bin")
+        .and_then(|e| e.data.clone())
+        .unwrap();
+    let mut bytes = built.bytes;
+    bytes[phys(chunk0)] = 0xff;
+    bytes[phys(chunk0) + 1] = 0xff;
+    let (_d, p) = write_one(&bytes);
+    let r = Ad1Reader::open(&p).unwrap();
+    let entry = r
+        .entries()
+        .iter()
+        .find(|e| e.path == "root/sub/a.bin")
+        .unwrap();
+    let chunk = testfix::CHUNK_SIZE as usize;
+    let mut buf = vec![0u8; 3 * chunk];
+    assert!(r.read_at(entry, 0, &mut buf).is_err());
+    for offset in [chunk + 100, chunk] {
+        let read = r.read_at(entry, offset as u64, &mut buf).unwrap();
+        assert_eq!(read, (3 * chunk).min(expected.len() - offset));
+        assert_eq!(&buf[..read], &expected[offset..offset + read]);
+    }
+}
+
+#[test]
 fn non_monotonic_chunk_addresses_are_rejected() {
     let built = testfix::build(testfix::sample_tree());
     let off = item_offset(&built.bytes, "a.bin");

@@ -36,6 +36,14 @@ Local modifications:
   been decoded is refused as before (decompression bomb); one that ends early
   decodes short, as before. On 8 018 real 64 KiB grains compressed at the
   default zlib level, decoding went from about 530 to 645 MiB/s.
+- Each thread keeps one zlib inflater, reset for every compressed grain, and
+  its buffers for a grain's compressed bytes and for a grain read only in part
+  (each kept up to 1 MiB), instead of new ones per grain: a new inflater is
+  one block of about 45 KiB with the host's `zlib-rs` backend, and with many
+  threads decoding, those allocations queued on the Windows process heap.
+  With a reader per thread, 32 threads reading 64 KiB at a time from a
+  streamOptimized disk went from 7 798 to 10 618 MiB/s (66 % → 84 % CPU per
+  thread).
 
 - A read of an uncompressed grain (sparse or seSparse) continues over the
   following grains while each is stored directly after the previous one in

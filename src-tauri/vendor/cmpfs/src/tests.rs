@@ -248,6 +248,45 @@ fn type_4_block_count_must_match_size() {
     ));
 }
 
+/// The inflater is kept per thread: blocks that decode long or fail must not
+/// affect the files decoded after them.
+#[test]
+fn zlib_blocks_that_decode_long_or_fail_leave_later_files_intact() {
+    let data: Vec<u8> = (0..2 * BLOCK_SIZE).map(|i| (i % 253) as u8).collect();
+    let attr = header(4, data.len() as u64);
+    let good: Vec<Vec<u8>> = data.chunks(BLOCK_SIZE).map(zlib).collect();
+
+    let mut long = data[..BLOCK_SIZE].to_vec();
+    long.push(9);
+    let oversized = zlib_fork(&[zlib(&long), good[1].clone()]);
+    match decompress(&attr, Some(&oversized)) {
+        Err(CmpfsError::CorruptedData(message)) => {
+            assert_eq!(message, "block 0 decoded 65537 bytes, expected 65536");
+        }
+        other => panic!("oversized block decoded as {other:?}"),
+    }
+
+    let mut corrupt = good[1].clone();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    let failed = zlib_fork(&[good[0].clone(), corrupt]);
+    assert!(matches!(
+        decompress(&attr, Some(&failed)),
+        Err(CmpfsError::Decompression(_))
+    ));
+
+    let mut inline = header(3, 18);
+    inline.extend_from_slice(&zlib(b"exactly nineteen ch"));
+    match decompress(&inline, None) {
+        Err(CmpfsError::CorruptedData(message)) => {
+            assert_eq!(message, "decompressed 19 bytes, header declared 18");
+        }
+        other => panic!("long inline stream decoded as {other:?}"),
+    }
+
+    assert_eq!(decompress(&attr, Some(&zlib_fork(&good))).unwrap(), data);
+}
+
 /// Build a type 8/10/12 fork: a table of little-endian offsets at the
 /// start, each block running to the next offset.
 fn offset_fork(blocks: &[Vec<u8>]) -> Vec<u8> {
@@ -326,6 +365,35 @@ fn type_12_resource_fork_lzfse() {
         decompress(&attr, Some(&offset_fork(&blocks))).unwrap(),
         data
     );
+}
+
+/// The LZFSE decoder is kept per thread: blocks that decode long or fail must
+/// not affect the files decoded after them.
+#[test]
+fn lzfse_blocks_that_decode_long_or_fail_leave_later_files_intact() {
+    let lzfse = |data: &[u8]| {
+        let mut out = Vec::new();
+        lzfse_rust::encode_bytes(data, &mut out).unwrap();
+        out
+    };
+    let data: Vec<u8> = (0..2 * BLOCK_SIZE).map(|i| (i % 241) as u8).collect();
+    let attr = header(12, data.len() as u64);
+    let good: Vec<Vec<u8>> = data.chunks(BLOCK_SIZE).map(lzfse).collect();
+
+    let mut long = data[..BLOCK_SIZE].to_vec();
+    long.extend_from_slice(&[9; 100]);
+    let oversized = offset_fork(&[lzfse(&long), good[1].clone()]);
+    assert!(matches!(
+        decompress(&attr, Some(&oversized)),
+        Err(CmpfsError::CorruptedData(_))
+    ));
+
+    let mut truncated = good[1].clone();
+    truncated.truncate(truncated.len() / 2);
+    let failed = offset_fork(&[good[0].clone(), truncated]);
+    assert!(decompress(&attr, Some(&failed)).is_err());
+
+    assert_eq!(decompress(&attr, Some(&offset_fork(&good))).unwrap(), data);
 }
 
 #[test]

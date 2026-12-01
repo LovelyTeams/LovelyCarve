@@ -149,13 +149,29 @@ impl SegmentSet {
         if len == 0 {
             return Ok(Vec::new());
         }
+        self.check_len(len)?;
+        let mut out = vec![0u8; len];
+        self.read_into(offset, &mut out)?;
+        Ok(out)
+    }
+
+    /// Refuse a read of more bytes than the image holds, before anything is
+    /// allocated for it.
+    pub(crate) fn check_len(&self, len: usize) -> Result<(), Ad1Error> {
         if len as u64 > self.capacity {
             return Err(Ad1Error::Malformed(format!(
                 "read of {len} bytes exceeds image data size {}",
                 self.capacity
             )));
         }
-        let mut out = vec![0u8; len];
+        Ok(())
+    }
+
+    /// Fill `out` from logical `offset`, spanning segments, with the errors of
+    /// [`Self::read`].
+    pub(crate) fn read_into(&self, offset: u64, out: &mut [u8]) -> Result<(), Ad1Error> {
+        self.check_len(out.len())?;
+        let len = out.len();
         let mut filled = 0usize;
         let mut off = offset;
         while filled < len {
@@ -184,7 +200,7 @@ impl SegmentSet {
             filled += want;
             off += want as u64;
         }
-        Ok(out)
+        Ok(())
     }
 }
 
