@@ -604,6 +604,10 @@ name = "benchmark_volume_index"
 path = "examples/catalog/benchmark_volume_index.rs"
 
 [[example]]
+name = "compare_volume_index"
+path = "examples/catalog/compare_volume_index.rs"
+
+[[example]]
 name = "fs_dispatch_smoke"
 path = "examples/filesystem/fs_dispatch_smoke.rs"
 

@@ -1,9 +1,24 @@
 //! The application's side of the columnar volume index.
 //!
-//! The file format, its builder and its reader live in the `volume_index`
-//! crate, which knows nothing about the application's types. This module
-//! turns an [`FsNode`] into the fields the builder stores and back, and builds
-//! an index file from a `.dirz` snapshot.
+//! The file format, its builder, its reader and the column tests behind
+//! every query live in the `volume_index` crate, which knows nothing about
+//! the application's types. This module turns an [`FsNode`] into the fields
+//! the builder stores and back, builds an index file from a `.dirz`
+//! snapshot, and answers the catalog's queries from an index: listings and
+//! lookups in `lookup`, directory pages in `directory`, flat listings and
+//! the generic file query in `flat`.
+
+mod directory;
+mod filters;
+mod flat;
+mod lookup;
+
+pub use directory::indexed_page;
+pub use flat::{flat_ext_counts, flat_page, query_files};
+pub use lookup::{
+    category_summary, child_counts, children, children_page, node_id_for_meta_addr, node_row,
+    node_row_by_path, subtree_has_file, subtree_has_files,
+};
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -12,7 +27,7 @@ use std::path::Path;
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 use volume_index::{
-    BuildStats, BuiltIndex, Entry, EntryFields, EntryKind, IndexBuilder, IndexError, IndexIdentity,
+    BuildStats, BuiltIndex, Entry, EntryFields, IndexBuilder, IndexError, IndexIdentity,
     VolumeIndex,
 };
 
@@ -20,7 +35,7 @@ use crate::core::catalog::filedb::filedb_store::IndexSource;
 use crate::core::catalog::snapshot::volume_snapshot::{self, PartialOutput, SnapshotEntry};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::meta_addr;
-use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
+use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb};
 
 /// How often a snapshot import reports progress and polls cancellation.
 const PROGRESS_EVERY: u64 = 4_096;
@@ -44,12 +59,7 @@ pub fn entry_fields(node: &FsNode) -> EntryFields<'_> {
         id: &node.id,
         name: &node.name,
         parent_id: node.parent_id.as_deref(),
-        kind: match node.kind {
-            NodeKind::Dir => EntryKind::Dir,
-            NodeKind::File => EntryKind::File,
-            NodeKind::Symlink => EntryKind::Symlink,
-            NodeKind::Unallocated => EntryKind::Unallocated,
-        },
+        kind: filters::entry_kind(node.kind),
         size: node.size,
         deleted: node.deleted,
         inode: node.inode,
@@ -77,12 +87,7 @@ pub fn node_of(entry: Entry<'_>) -> FsNode {
         id: entry.id.to_string(),
         name: entry.name.to_string(),
         parent_id: entry.parent_id.map(str::to_string),
-        kind: match entry.kind {
-            EntryKind::Dir => NodeKind::Dir,
-            EntryKind::File => NodeKind::File,
-            EntryKind::Symlink => NodeKind::Symlink,
-            EntryKind::Unallocated => NodeKind::Unallocated,
-        },
+        kind: filters::node_kind(entry.kind),
         size: entry.size,
         deleted: entry.deleted,
         inode: entry.inode,
@@ -96,6 +101,17 @@ pub fn node_of(entry: Entry<'_>) -> FsNode {
         link_target: entry.link_target.map(str::to_string),
         has_snapshot: entry.has_snapshot,
     }
+}
+
+/// The node of `row`, as the walk produced it.
+pub(crate) fn node_at(index: &VolumeIndex, row: u32) -> anyhow::Result<FsNode> {
+    Ok(node_of(index.entry(row)?))
+}
+
+/// Opens the index at `path` for reading. Only the header and the section
+/// table are checked; [`open_verified`] also reads the data.
+pub fn open(path: &Path) -> anyhow::Result<VolumeIndex> {
+    VolumeIndex::open(path).with_context(|| format!("open volume index {}", path.display()))
 }
 
 /// The identity an index of `source` carries.
@@ -252,6 +268,9 @@ pub fn open_verified(path: &Path) -> anyhow::Result<VolumeIndex> {
 }
 
 #[cfg(test)]
+mod compare_tests;
+
+#[cfg(test)]
 mod tests {
     use rusqlite::Connection;
 
@@ -260,6 +279,7 @@ mod tests {
         entry, source, write_snapshot_file, write_snapshot_file_with_header,
     };
     use crate::core::catalog::filedb::{filedb_file, filedb_store};
+    use crate::core::filesystem::tree::fs_tree::NodeKind;
 
     /// A volume with the row shapes that need more than plain columns: a
     /// deleted directory, a symlink, a named stream, timestamps in several

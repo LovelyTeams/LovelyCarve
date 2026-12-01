@@ -32,6 +32,36 @@ elements, or raw bytes. `src/format.rs` lists the sections and the header;
 A column equal to another one is stored once (two table entries name the same
 bytes), and a column in which every row has the default is left out.
 
+## Queries
+
+A query selects rows, then orders them. Both read columns only; a row is
+rebuilt (`VolumeIndex::entry`) for the rows a caller returns, not to test one.
+
+- `Scope` says which rows are looked at and what a row's path is meanwhile:
+  the whole volume (paths within the volume), the subtree of a directory
+  (paths relative to it) or the rows listed directly under one (`/` and the
+  name).
+- `Filter` is a set of column tests: kind, deleted, size, time windows,
+  extension, name (substring, prefix, `*`/`?` wildcard, glob), keyword and
+  path rules, link target, inode. `VolumeIndex::select` returns the rows it
+  keeps, ascending. Tests on names and paths run on the lowercase strings; a
+  filter that reads paths builds them along the pre-order walk instead of
+  climbing to the root for each row, and one that does not is tested on
+  several threads once the range is large.
+- `Sort` is a key (`SortKey`), a direction and "directories first". Every key
+  is a number read from a column (a rank for names, paths and extensions),
+  refined by text only where numbers tie, with the node id rank and the row as
+  the last words, so an order is total and reproducible. `page` picks one page
+  without ordering the rest; `sorted` orders everything; `position_after`
+  finds where a page continues after a row.
+- Lookups are binary searches in the stored orders: `rows_by_nid`,
+  `children_by_name`, `rows_by_path` (component by component, through the
+  path exceptions), `row_by_meta_addr`. `directories_in` and
+  `extension_counts_in` summarise a row range.
+
+What a filter and an order mean is fixed by the tests in `src/tests/query.rs`,
+which evaluate both row by row on rebuilt entries and compare.
+
 ## Guarantees
 
 - Every field handed to `IndexBuilder::push`, and the row's path, reads back

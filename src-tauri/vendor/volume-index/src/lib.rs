@@ -35,4 +35,7 @@ pub use entry::{DirStats, Entry, EntryFields, EntryKind, IndexIdentity, IndexSum
 pub use error::IndexError;
 pub use format::{FILE_EXTENSION, FORMAT_VERSION, MAX_ROWS};
 pub use natural::natural_cmp;
-pub use reader::{Children, Parent, SectionInfo, VolumeIndex};
+pub use reader::{
+    Children, ExtensionRule, Filter, KindRule, KindSet, NameRule, Parent, PathRule, Scope,
+    SectionInfo, Sort, SortKey, TimeSource, TimeWindow, VolumeIndex,
+};

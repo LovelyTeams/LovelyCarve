@@ -206,6 +206,87 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// Length of a display timestamp, `YYYY-MM-DD HH:MM:SS`.
+pub(crate) const DISPLAY_LEN: usize = 19;
+
+/// Where the digits of a display timestamp sit.
+const DISPLAY_DIGITS: [usize; 14] = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18];
+
+/// The display form of a timestamp text: its date and time to the second,
+/// with a space between them. `None` when the text does not start with a
+/// date, a `T` or a space, and a time. Only the layout is checked, so
+/// `2024-13-40T25:00:00+08:00` has a display form too.
+pub(crate) fn display_of_text(text: &str) -> Option<[u8; DISPLAY_LEN]> {
+    let head = text.as_bytes().first_chunk::<DISPLAY_LEN>()?;
+    let shaped = head[4] == b'-'
+        && head[7] == b'-'
+        && matches!(head[10], b'T' | b' ')
+        && head[13] == b':'
+        && head[16] == b':'
+        && DISPLAY_DIGITS
+            .iter()
+            .all(|&place| head[place].is_ascii_digit());
+    shaped.then(|| {
+        let mut display = *head;
+        display[10] = b' ';
+        display
+    })
+}
+
+/// The display form of a column value: what [`display_of_text`] gives for
+/// its text.
+pub(crate) fn display_of_nanos(nanos: i64) -> [u8; DISPLAY_LEN] {
+    let seconds = nanos.div_euclid(NANOS_PER_SECOND);
+    let (year, month, day) = civil_from_days(seconds.div_euclid(SECONDS_PER_DAY));
+    let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
+    let mut display = *b"0000-00-00 00:00:00";
+    let mut put = |at: usize, width: usize, value: i64| {
+        let mut rest = value;
+        for slot in display[at..at + width].iter_mut().rev() {
+            *slot = b'0' + (rest.rem_euclid(10)) as u8;
+            rest /= 10;
+        }
+    };
+    put(0, 4, year);
+    put(5, 2, month);
+    put(8, 2, day);
+    put(11, 2, second_of_day / 3_600);
+    put(14, 2, second_of_day % 3_600 / 60);
+    put(17, 2, second_of_day % 60);
+    display
+}
+
+/// The wall-clock second a display timestamp names, counted from 1970.
+/// `None` unless `text` is exactly a display timestamp of a real date and
+/// time: such texts order as their seconds do, so a bound that converts can
+/// be compared with column values as a number.
+pub(crate) fn seconds_of_display(text: &str) -> Option<i64> {
+    let head: &[u8; DISPLAY_LEN] = text.as_bytes().try_into().ok()?;
+    if head[10] != b' ' || display_of_text(text).is_none() {
+        return None;
+    }
+    let pair =
+        |place: usize| i64::from(head[place] - b'0') * 10 + i64::from(head[place + 1] - b'0');
+    let year = pair(0) * 100 + pair(2);
+    let (month, day) = (pair(5), pair(8));
+    let (hour, minute, second) = (pair(11), pair(14), pair(17));
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * SECONDS_PER_DAY + hour * 3_600 + minute * 60 + second)
+}
+
+/// The wall-clock second of a column value.
+pub(crate) fn seconds_of_nanos(nanos: i64) -> i64 {
+    nanos.div_euclid(NANOS_PER_SECOND)
+}
+
 /// How many fraction digits a column writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fraction {

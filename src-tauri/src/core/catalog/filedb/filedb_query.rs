@@ -443,7 +443,7 @@ fn child_count_total(conn: &Connection, parent_id: &str) -> anyhow::Result<usize
     usize::try_from(count).context("filedb child count exceeds platform usize")
 }
 
-fn cursor_for_node(node: &FsNode) -> String {
+pub(crate) fn cursor_for_node(node: &FsNode) -> String {
     format!(
         "{}:{}",
         hex::encode(node.name.as_bytes()),
@@ -451,7 +451,7 @@ fn cursor_for_node(node: &FsNode) -> String {
     )
 }
 
-fn decode_cursor(cursor: &str) -> anyhow::Result<(String, String)> {
+pub(crate) fn decode_cursor(cursor: &str) -> anyhow::Result<(String, String)> {
     let (name_hex, id_hex) = cursor
         .split_once(':')
         .context(Failure::invalid_input("invalid filedb node page cursor"))?;

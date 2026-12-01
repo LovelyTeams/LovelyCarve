@@ -67,7 +67,7 @@ fn walk(node: FsNode) -> FsWalkEntry {
 
 /// A Docker container root stays visible as a navigation and mount entry,
 /// even before its layers are composed.
-fn is_docker_container_root(id: &str) -> bool {
+pub(crate) fn is_docker_container_root(id: &str) -> bool {
     matches!(
         parse_host_docker_id(id),
         Some(HostDockerNodeId::Container { path, .. }) if path.is_empty()
@@ -86,7 +86,7 @@ pub fn empty_dir_candidates(nodes: &[FsNode]) -> Vec<String> {
         .map(|node| node.id.clone())
         .collect()
 }
-fn decode(cursor: Option<&str>) -> anyhow::Result<Option<FsNode>> {
+pub(crate) fn decode(cursor: Option<&str>) -> anyhow::Result<Option<FsNode>> {
     cursor
         .map(|cursor| {
             anyhow::ensure!(cursor.len() <= 65536, "目录分页游标过长");
@@ -94,7 +94,11 @@ fn decode(cursor: Option<&str>) -> anyhow::Result<Option<FsNode>> {
         })
         .transpose()
 }
-fn finish(mut items: Vec<FsNode>, total: usize, limit: usize) -> anyhow::Result<NodePage> {
+pub(crate) fn finish(
+    mut items: Vec<FsNode>,
+    total: usize,
+    limit: usize,
+) -> anyhow::Result<NodePage> {
     let more = items.len() > limit;
     items.truncate(limit);
     let next_cursor = if more {

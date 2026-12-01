@@ -365,17 +365,32 @@ pub fn flat_ext_of(node: &FsNode) -> String {
     extension.to_lowercase()
 }
 
-/// Chinese and English type-filter labels, including virtual unallocated spans.
-fn kind_filter_labels(node: &FsNode) -> (&'static str, &'static str) {
-    if node.id.starts_with("diskgap:") || node.id.starts_with("unalloc:") {
-        return ("未分配空间", "unallocated space");
-    }
-    match node.kind {
+/// Node id prefixes of the virtual unallocated spans. The type filter labels
+/// them on their own, whatever their node kind.
+pub(crate) const UNALLOCATED_SPAN_ID_PREFIXES: [&str; 2] = ["diskgap:", "unalloc:"];
+
+/// Chinese and English type-filter labels of a virtual unallocated span.
+pub(crate) const UNALLOCATED_SPAN_LABELS: (&str, &str) = ("未分配空间", "unallocated space");
+
+/// Chinese and English type-filter labels of a node kind.
+pub(crate) fn kind_labels(kind: NodeKind) -> (&'static str, &'static str) {
+    match kind {
         NodeKind::Dir => ("目录", "folder"),
         NodeKind::File => ("文件", "file"),
         NodeKind::Symlink => ("符号链接", "symbolic link"),
         NodeKind::Unallocated => ("未分配", "unallocated"),
     }
+}
+
+/// Chinese and English type-filter labels, including virtual unallocated spans.
+fn kind_filter_labels(node: &FsNode) -> (&'static str, &'static str) {
+    if UNALLOCATED_SPAN_ID_PREFIXES
+        .iter()
+        .any(|prefix| node.id.starts_with(prefix))
+    {
+        return UNALLOCATED_SPAN_LABELS;
+    }
+    kind_labels(node.kind)
 }
 
 #[cfg(test)]

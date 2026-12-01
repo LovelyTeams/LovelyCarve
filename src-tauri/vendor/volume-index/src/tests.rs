@@ -1,6 +1,7 @@
 //! Whole-index tests: build, read back, compare with a brute-force recount.
 
 mod fixture;
+mod query;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

@@ -6,8 +6,15 @@
 //! instead of a panic. [`VolumeIndex::verify`] is the full check.
 
 mod backing;
+mod query;
+mod resolve;
 mod sections;
 mod verify;
+
+pub use query::{
+    ExtensionRule, Filter, KindRule, KindSet, NameRule, PathRule, Scope, Sort, SortKey, TimeSource,
+    TimeWindow,
+};
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -195,11 +202,7 @@ impl VolumeIndex {
         let link_target = if flags & flag::HAS_LINK == 0 {
             None
         } else {
-            Some(exception_text(
-                self.u32s(self.spans.link_rows),
-                &self.strings(self.spans.links)?,
-                row,
-            )?)
+            Some(self.link_target(row)?)
         };
         let mut timestamps = [const { None }; 5];
         for (field, slot) in TimeField::ALL.into_iter().zip(&mut timestamps) {
@@ -259,10 +262,7 @@ impl VolumeIndex {
             return Ok(None);
         }
         if self.flags_of(row)? & flag::HAS_TIME_EXCEPTION != 0 {
-            let keys: &[u64] = typed(self.bytes(), self.spans.time_keys);
-            let key = (u64::from(row) << 3) | field as u64;
-            if let Ok(at) = keys.binary_search(&key) {
-                let text = self.strings(self.spans.time_texts)?.str_of(at)?;
+            if let Some(text) = self.time_exception(row, field)? {
                 return Ok(Some(Cow::Borrowed(text)));
             }
         }
@@ -406,14 +406,19 @@ impl VolumeIndex {
     /// links, a directory listed twice) this is the first one the walk
     /// produced; for a directory, the row its children hang under.
     pub fn row_by_nid(&self, nid: &str) -> Result<Option<u32>, IndexError> {
+        Ok(self.rows_by_nid(nid)?.first().copied())
+    }
+
+    /// Every row carrying node id `nid`, the one the walk produced first
+    /// leading.
+    pub fn rows_by_nid(&self, nid: &str) -> Result<&[u32], IndexError> {
         let order = self.u32s(self.spans.by_nid);
         let nids = self.strings(self.spans.nids)?;
         let key = nid.as_bytes();
-        let at = first_not_before(order, |row| Ok(nids.bytes_of(row as usize)? < key))?;
-        match order.get(at) {
-            Some(&row) if nids.bytes_of(row as usize)? == key => Ok(Some(row)),
-            _ => Ok(None),
-        }
+        let start = first_not_before(order, |row| Ok(nids.bytes_of(row as usize)? < key))?;
+        let rest = order.get(start..).unwrap_or_default();
+        let len = leading_run(rest, |row| Ok(nids.bytes_of(row as usize)? == key))?;
+        Ok(rest.get(..len).unwrap_or_default())
     }
 
     /// The child of `parent` (`None` is the volume root) whose lowercase name
@@ -447,7 +452,7 @@ impl VolumeIndex {
         };
         let start = first_not_before(order, |row| Ok(key_of(row)? < wanted))?;
         let rest = order.get(start..).unwrap_or_default();
-        let len = first_not_before(rest, |row| Ok(key_of(row)? <= wanted))?;
+        let len = leading_run(rest, |row| Ok(key_of(row)? == wanted))?;
         Ok(rest.get(..len).unwrap_or_default())
     }
 
@@ -495,6 +500,48 @@ impl VolumeIndex {
                 Ok((name, count))
             })
             .collect()
+    }
+
+    /// How many files with each lowercase extension `rows` hold, in byte
+    /// order of the extension; the empty extension counts files without one.
+    /// Only extensions with at least one file are listed. Directories,
+    /// symlinks and unallocated rows are not counted.
+    pub fn extension_counts_in(&self, rows: Range<u32>) -> Result<Vec<(&str, u64)>, IndexError> {
+        let names = self.strings(self.spans.extensions)?;
+        let flags: &[u16] = typed(self.bytes(), self.spans.flags);
+        let ids = self.u32s(self.spans.ext_id);
+        let mut counts = vec![0u64; names.len() + 1];
+        let rows = rows.start as usize..(rows.end.min(self.rows)) as usize;
+        let range = |column_len: usize| rows.start.min(column_len)..rows.end.min(column_len);
+        for (&row_flags, &id) in flags
+            .get(range(flags.len()))
+            .unwrap_or_default()
+            .iter()
+            .zip(ids.get(range(ids.len())).unwrap_or_default())
+        {
+            if EntryKind::from_bits(row_flags) == EntryKind::File {
+                if let Some(count) = counts.get_mut(id as usize) {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, count)| count > 0)
+            .map(|(id, count)| {
+                let name = match id.checked_sub(1) {
+                    None => "",
+                    Some(at) => names.str_of(at)?,
+                };
+                Ok((name, count))
+            })
+            .collect()
+    }
+
+    /// The size of `row` in bytes.
+    pub fn size(&self, row: u32) -> Result<u64, IndexError> {
+        Ok(self.u64_at(self.spans.size, self.index_of(row)?))
     }
 
     /// Child counts of the directory at `row`; `None` when it is no directory.
@@ -550,6 +597,26 @@ impl VolumeIndex {
             .ok_or_else(|| IndexError::corrupt("flags column is cut short"))
     }
 
+    /// The text kept for one timestamp of `row` because its column does not
+    /// spell it; `None` when the column does.
+    fn time_exception(&self, row: u32, field: TimeField) -> Result<Option<&str>, IndexError> {
+        let keys: &[u64] = typed(self.bytes(), self.spans.time_keys);
+        let key = (u64::from(row) << 3) | field as u64;
+        match keys.binary_search(&key) {
+            Ok(at) => self.strings(self.spans.time_texts)?.str_of(at).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The link target of a row whose flags say it has one.
+    fn link_target(&self, row: u32) -> Result<&str, IndexError> {
+        exception_text(
+            self.u32s(self.spans.link_rows),
+            &self.strings(self.spans.links)?,
+            row,
+        )
+    }
+
     /// The kind and text of the path exception of `row`.
     fn path_exception(&self, row: u32) -> Result<(u8, &str), IndexError> {
         let at = self
@@ -583,6 +650,30 @@ fn first_not_before(
         }
     }
     Ok(low)
+}
+
+/// How many rows at the start of `order` are `same`, given that the ones
+/// that are come first. A run is nearly always one row long, so it is probed
+/// at doubling distances from its start: a short run costs a few
+/// comparisons, a run of a million a few dozen.
+fn leading_run(
+    order: &[u32],
+    mut same: impl FnMut(u32) -> Result<bool, IndexError>,
+) -> Result<usize, IndexError> {
+    let mut known = 0usize;
+    let mut step = 1usize;
+    // `order[..known]` is in the run; the next probe is `step` rows on.
+    while let Some(&row) = order.get(known + step - 1) {
+        if !same(row)? {
+            break;
+        }
+        known += step;
+        step *= 2;
+    }
+    let unknown = order
+        .get(known..(known + step - 1).min(order.len()))
+        .unwrap_or_default();
+    Ok(known + first_not_before(unknown, same)?)
 }
 
 /// The text an exception table keeps for `row`: `rows` lists the rows that
