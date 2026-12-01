@@ -98,6 +98,8 @@ Use the repository-root `Justfile` as the task entry point. Do not replace an ex
 - `just pack` / `just repack`: create or recreate the portable Windows archive without QR/OCR; use `just pack-full` / `just repack-full` for a full-featured build.
 - `cd src-tauri; cargo sort -w`: sort Rust manifests after dependency edits; this is allowed directly because no `just` recipe currently wraps it.
 - `just bench-filedb-store`: synthetic filedb metadata-index benchmark (`release-fast` profile).
+- `just test-volume-index` / `just clippy-volume-index`: test / lint the columnar volume index crate (`src-tauri/vendor/volume-index`: file format, builder, reader).
+- `just bench-volume-index --snapshot-path <tree.dirz>` (or `--image <path> [--volume <key>]`): build the columnar volume index and the SQLite one from the same snapshot and report timings and sizes (`release-fast` profile).
 - `just update-fe` / `just update-rust` / `just update-plugins`: refresh dependencies within reviewed manifest constraints.
 - `just update-tauri`: update the frontend and backend Tauri package families together; their patch versions need not match.
 - `just update-file-viewer <version> [args]`: update both viewer packages to the same exact version and refresh offline assets.
@@ -257,6 +259,7 @@ Use this minimum local verification matrix:
 - Plugin workspace changes (`plugins/`): `just fmt`, `just clippy-plugins`, `just test-plugins`; SDK changes also need the Rust checks above, since the host depends on the SDK.
 - Component workspace changes (`src-tauri/components/`): `just fmt`, `just clippy-components`, `just test-components` and `just test-cli`; `abi` changes also need the Rust checks above, since the host depends on it.
 - Vendored reader changes: `just fmt` plus the corresponding `just test-*` recipe, or `just test-vendor <directory>` when none exists; host integration changes also need Rust checks. Use reader lint recipes where available.
+- Volume index crate changes (`src-tauri/vendor/volume-index`): `just fmt`, `just clippy-volume-index`, `just test-volume-index`, and the Rust checks above, since the host depends on the crate.
 - CLI command/workflow changes: relevant Rust checks plus `just test-cli`, or `just smoke-cli <executable>` when verifying an already-built binary; run `just update-cli-skill` when commands, options or their descriptions change, and update the skill's hand-written pages when a workflow changes.
 - Documentation-only changes: check relative links, referenced paths, recipe names and descriptions against the current implementation; application builds are not required.
 

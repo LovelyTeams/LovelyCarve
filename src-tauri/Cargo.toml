@@ -268,6 +268,8 @@ vhd = { package = "vhd-core", path = "vendor/vhd" }
 vhdx = { package = "vhdx-core", path = "vendor/vhdx" }
 vmdk = { package = "vmdk-core", path = "vendor/vmdk", features = ["full-encoding", "trace"] }
 vmfs-reader = { path = "vendor/vmfs-reader" }
+# Columnar index of one volume's file tree: builder and memory-mapped reader.
+volume-index = { package = "volume-index-core", path = "vendor/volume-index" }
 vsc = { package = "vsc-core", path = "vendor/vsc" }
 vxfs-reader = { path = "vendor/vxfs-reader" }
 xdvdfs-reader = { path = "vendor/xdvdfs-reader" }
@@ -380,6 +382,11 @@ opt-level = 3
 [profile.dev.package.simd-adler32]
 opt-level = 3
 [profile.dev.package.crc32fast]
+opt-level = 3
+
+# An index build sorts every row of a volume by id and by name; unoptimised,
+# that alone takes many seconds on a large volume.
+[profile.dev.package.volume-index-core]
 opt-level = 3
 
 [profile.release]
@@ -554,6 +561,11 @@ opt-level = 3
 [profile.release.package.notatin]
 opt-level = 3
 
+# Volume index builds sort every row, and its queries scan whole columns. The
+# sort is generic code instantiated in this crate, so the override covers it.
+[profile.release.package.volume-index-core]
+opt-level = 3
+
 # Performance-oriented comparison profile for parser, decompression, hash,
 # and snapshot benchmarks. The shipping `release` profile remains size-first
 # until representative evidence workloads justify changing that default.
@@ -586,6 +598,10 @@ path = "examples/catalog/benchmark_filedb_store.rs"
 [[example]]
 name = "benchmark_flat_page"
 path = "examples/catalog/benchmark_flat_page.rs"
+
+[[example]]
+name = "benchmark_volume_index"
+path = "examples/catalog/benchmark_volume_index.rs"
 
 [[example]]
 name = "fs_dispatch_smoke"

@@ -86,7 +86,7 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 | 工作 | 入口 |
 | --- | --- |
 | 前端 | `dev-fe`、`typecheck`、`test-fe`、`build-fe`、`ipc-check`、`frontend-structure-check`、`i18n-check` |
-| 后端 | `fmt`、`check`、`clippy`、`test [名称及 Cargo 参数]`、`check-examples`；原生组件用 `build-components [--release] [--features ocr / ocr-cuda]`、`test-components`、`clippy-components` |
+| 后端 | `fmt`、`check`、`clippy`、`test [名称及 Cargo 参数]`、`check-examples`；原生组件用 `build-components [--release] [--features ocr / ocr-cuda]`、`test-components`、`clippy-components`；列式卷索引 crate 用 `test-volume-index`、`clippy-volume-index` |
 | Windows 桌面 | `dev`、`build`、`build-release`、`pack`、`repack`；含 QR/OCR 的版本使用对应的 `*-full` |
 | macOS 桌面 | `build-macos`，生成含推理组件和内置插件的 DMG |
 | Linux 桌面 | `build-linux`，生成含推理组件和内置插件的 AppImage |
@@ -94,7 +94,7 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 | Python 读取库 | `develop-python`、`build-python`、`test-python`、`fmt-python`、`clippy-python`；使用 uv 管理解释器，默认 Python 3.15，详见 [Python 文档](../python/README.md) |
 | 插件 | `build-plugins [--release]`、`pack-plugins`（为本平台生成每个工作区插件的 `.lcpkg`）、`market-index [目录] [标题]`（为插件包目录写出插件市场的 `index-v2.json`）、`test-plugins`、`clippy-plugins` |
 | 读取器 | `test-vendor <目录>`、`test-ewf`、`test-vmdk`、`test-vhd`、`test-vhdx`、`test-minix` / `clippy-minix`、`generate-minix-fixtures`、`test-udf` / `clippy-udf`、`generate-udf-fixtures`、`test-qcow2` / `clippy-qcow2`、`generate-qcow-fixtures`、`test-vdi`、`test-phdi` / `clippy-phdi`、`test-smraw` / `clippy-smraw`、`test-gzipf` / `clippy-gzipf`、`clippy-ubi`、`test-bitlocker` / `clippy-bitlocker`、`test-xts-mode` / `clippy-xts-mode`、`test-elephant-diffuser` / `clippy-elephant-diffuser`、`test-luks` / `clippy-luks`、`test-veracrypt` / `clippy-veracrypt`、`test-filevault` / `clippy-filevault`、`test-vsc` / `clippy-vsc`、`test-refs` / `clippy-refs` / `test-refs-oracle`、`test-ad1`、`test-sqlite-core`、`test-ios-backup`、`test-apfs` / `clippy-apfs`、`clippy-hfsplus` |
-| 探针与性能 | `run-example`、`run-example-fast`、`bench-filedb-store`、`probe-refs`、`probe-vsc`、`compare-vsc` |
+| 探针与性能 | `run-example`、`run-example-fast`、`bench-filedb-store`、`bench-volume-index`、`probe-refs`、`probe-vsc`、`compare-vsc` |
 | 依赖更新 | `update-fe`、`update-rust`、`update-plugins`、`update-tauri`、`update-file-viewer <版本>` |
 | 资源维护 | `icons`、`qr-env`、`build-opencv-contrib`、`qr-test <图片>` |
 
@@ -175,6 +175,7 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 
 ```text
 just bench-filedb-store
+just bench-volume-index --snapshot-path <tree.dirz>
 just run-example-fast probe_partitions <image-path>
 just run-example probe_carve <image-path>
 ```

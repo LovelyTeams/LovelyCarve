@@ -146,6 +146,7 @@ fmt:
     cd src-tauri/vendor/veracrypt && cargo fmt
     cd src-tauri/vendor/kdbx && cargo fmt
     cd src-tauri/vendor/vsc && cargo fmt
+    cd src-tauri/vendor/volume-index && cargo fmt
     cd src-tauri/vendor/gzipf && cargo fmt
     cd src-tauri/vendor/smraw && cargo fmt
     cd src-tauri/vendor/phdi && cargo fmt
@@ -1037,6 +1038,24 @@ run-example-fast name *args:
 [working-directory("src-tauri")]
 bench-filedb-store entries="1000000" *args:
     @{{ cargo_env }}cargo run --jobs 1 --no-default-features --profile release-fast --example benchmark_filedb_store -- --entries {{ entries }} {{ args }}
+
+# Benchmark the columnar volume index against the SQLite one with release-fast; pass --snapshot-path or --image.
+[group("tools")]
+[working-directory("src-tauri")]
+bench-volume-index *args:
+    @{{ cargo_env }}cargo run --no-default-features --profile release-fast --example benchmark_volume_index -- {{ args }}
+
+# Test the columnar volume index crate: file format, builder and reader.
+[group("backend")]
+[working-directory("src-tauri/vendor/volume-index")]
+test-volume-index *args:
+    cargo test {{ args }}
+
+# Lint the columnar volume index crate and its tests.
+[group("backend")]
+[working-directory("src-tauri/vendor/volume-index")]
+clippy-volume-index *args:
+    cargo clippy --all-targets {{ args }} -- -D warnings
 
 # Show the resolved Visual Studio and OpenCV paths.
 [group("opencv")]

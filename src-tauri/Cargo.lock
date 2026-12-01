@@ -3690,6 +3690,7 @@ dependencies = [
  "vhdx-core",
  "vmdk-core",
  "vmfs-reader",
+ "volume-index-core",
  "vsc-core",
  "vxfs-reader",
  "widestring 0.4.3",
@@ -7590,6 +7591,17 @@ name = "vmfs-reader"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "volume-index-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "memmap2",
+ "rayon",
+ "thiserror 2.0.21",
+ "zerocopy",
 ]
 
 [[package]]

@@ -1046,6 +1046,15 @@ from_apps/data_types/pairs/text/show_delete），两级勾选走 `(from_app, typ
 每个卷一个索引文件（`application_id = 0x4C434958`，"LCIX"），由快照一次建成后发布，之后只读；
 `user_version` 是结构版本（`filedb_file::SCHEMA_VERSION`），读者拒绝其它版本的文件。
 
+**列式卷索引（尚未接入）。** `src-tauri/vendor/volume-index` 是准备取代 SQLite 卷索引的格式与引擎：
+一卷一个不可变文件，一段就是一列，行按目录树先序排列，同一目录的子项按「自然序名称, nid」排。
+子树因此是一段连续的行，子项沿 `subtree_end` 逐个取出，路径由父链还原而不落盘。
+按节点 id、元数据地址、名称和「父目录 + 小写名」查找，都是在各自排好序的行序上二分；文件里没有哈希表，
+建立与查找的耗时不取决于检材里名称的分布。文件内容只由行决定，与行到达的先后无关（共用同一节点 id 的行除外）。
+`core::catalog::volume_index` 负责 `FsNode` 与索引行之间的转换，并能把一份 `.dirz` 建成索引文件
+（`build_from_snapshot`）。目前浏览、全显、搜索与时间线仍只读 SQLite 索引，这套索引只由测试和
+`just bench-volume-index` 使用；格式说明见该 crate 的 `README.md`。
+
 **表结构。** `filedb` 一行对应一个目录项，`ordinal` 是 rowid：`nid`/`pid` 为节点与父节点 id；
 `name`/`name_low` 与 `full_path`/`full_path_low` 成对保存原文与小写副本，大小写不敏感的名称/路径查询
 只走小写副本列的索引，从不在读时 `LOWER()`；`kind`（datatype）、`extension`、`size`、`mtime`/`atime`/
