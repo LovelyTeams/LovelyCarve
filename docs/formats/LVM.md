@@ -14,6 +14,7 @@ LVM2 元数据与线性逻辑卷由纯 Rust 代码解析，文件系统读取与
 | metadata ring 回绕 | 在 MDA 尾部拆分，并从 MDA+512 继续读取，拼接后校验 text CRC；保留两段原始来源 |
 | ignored / precommit | ignored 不参与；未知 flags 拒绝；后续 raw locations 不冒充已提交副本 |
 | PV 匹配 | 标签 compact UUID 匹配格式化 UUID；同大小 PV 不混淆，每个成员用自身 geometry |
+| PV 大小 | 物理扩展区按已提交文本的 `pe_start`、`pe_count` 与 extent size 定位，必须全部落在分区内，超出时整个 PV 拒绝读取（检材截断，或分区只是阵列的一个成员）。标签记录的设备大小只在 pvcreate、vgcreate、vgextend 时写入，卷组中的 PV 经 `pvresize` 缩小或扩大后即过时，不用它限制读取。检测时标签记录的大小超过所在容器，只有已提交元数据的扩展区全部落在容器内才识别为 PV，阵列成员开头的阵列 PV 标签因此不识别，成员仍参与 RAID 重组。标签大小超过分区、文本 `dev_size` 超过分区或小于 PE 区终点时记入诊断 |
 | 文本语法 | 共享有界 grammar：注释、引号、转义、混合数组与块；重复字段/卷 UUID、无效 UUID、负数/溢出、缺失字段拒绝；引号中的关键词/括号不影响结构 |
 | 空 VG | 无 logical_volumes 的有效 VG 可读取元数据与空 LV 列表 |
 | VG/PV/LV/segment/stripe 元数据 | VG 名称/UUID/seqno/extent size，PV 名称/UUID/device/dev_size/pe_start/pe_count，LV 名称/UUID、全部 segments 与 stripes |
@@ -120,7 +121,7 @@ CLI 的 `raid detect --member <别名>`（可重复）可限定参与组装的�
 - `core/evidence/raid/lvm_meta.rs`、`members.rs` 和 `lvm_stack.rs`：跨镜像与 md 阵列读取相同模型，选择最新定义、验证成员完整性，跨 PV 的 LV 组装为合成检材；`LinearLvSource` 不返回静默截断。
 - `just run-example probe_lvm_active <image>`：输出经过校验的当前 VG/PV/LV/segment、文本来源与副本诊断。`probe_lvm_meta` 保留历史 ring 的调查用途，其扫描结果不用于激活卷。
 
-合成测试覆盖四个标签 sector、CRC 已知向量（独立用 Python zlib seed/final-XOR 转换核对）、label/MDA/text 损坏、ignored/未知 flags、历史和 precommitted 高 seqno、wrapped active text、8 MiB 外备份及同 seqno 冲突、同大小 PV UUID、空 VG、注释/引号/转义、重复 key、段计数/覆盖/数值范围、缺失/重复成员、UUID 重命名与最新副本、4Kn 固定 sector 单位、跨段 full/range/stream/seek，以及 short read。
+合成测试覆盖四个标签 sector、CRC 已知向量（独立用 Python zlib seed/final-XOR 转换核对）、label/MDA/text 损坏、ignored/未知 flags、历史和 precommitted 高 seqno、wrapped active text、8 MiB 外备份及同 seqno 冲突、同大小 PV UUID、pvresize 后过时的标签大小（缩小与扩大，含跨检材组装）及超出分区的 PE 区、空 VG、注释/引号/转义、重复 key、段计数/覆盖/数值范围、缺失/重复成员、UUID 重命名与最新副本、4Kn 固定 sector 单位、跨段 full/range/stream/seek，以及 short read。
 
 应用回归包含 raw LV 的读取 / stat / 流式读取、碎片 ext 卷的目录 / 内联 / 间接块 / 属性 / 符号链接及来源 runs、碎片 NTFS 正文与删除 runs、Btrfs tree-node 和 XFS cursor 跨段。Btrfs 与 XFS 这里验证的是映射读取路由，没有完整的真实文件系统镜像；`LOVELYCARVE_XFS_LVM_TEST` 是可选的外部 XFS 检材回归，未设置时跳过实际读取。测试夹具由本项目代码生成，ext 应用回归复用仓库中的 `audit_ext.bin`，没有下载或提交 libvslvm 样本。
 

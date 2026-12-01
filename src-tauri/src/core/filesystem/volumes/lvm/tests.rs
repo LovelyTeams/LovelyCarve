@@ -82,6 +82,38 @@ fn lvm_raw_nodes_share_read_stream_range_and_original_runs() {
 }
 
 #[test]
+fn lvm_shrunk_pv_with_a_stale_label_size_lists_and_reads_its_volumes() {
+    use crate::core::filesystem::tree::fs_tree::children_for_image;
+    // After pvresize shrinks a PV and its partition, the label still records
+    // the original device size, which is larger than the evidence.
+    let text = test_support::text().replace("dev_size = 256", "dev_size = 255");
+    let mut bytes = test_support::image(&text, 1, false);
+    let original_size = 3 * bytes.len() as u64;
+    test_support::set_label_size(&mut bytes, 1, original_size);
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&bytes).unwrap();
+    let image = Arc::new(EvidenceSession::open(file.path()).unwrap());
+    assert_eq!(image.partitions[0].kind, PartitionKind::Lvm);
+    let nodes = children_for_image(&image, "part:0").unwrap();
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.name.as_str(), node.size))
+            .collect::<Vec<_>>(),
+        [
+            ("lvm:0:0", "root", 16384),
+            ("unalloc:lvm:0:0x12000:0xa000", "未使用空间1", 0xa000),
+            ("unalloc:lvm:0:0x1e000:0x2000", "未使用空间2", 0x2000),
+        ]
+    );
+    let mut session = FsSession::new(&image);
+    assert_eq!(
+        session.read_file_limited("lvm:0:0", usize::MAX).unwrap(),
+        [vec![0x11; 8192], vec![0x22; 8192]].concat()
+    );
+}
+
+#[test]
 fn lvm_4kn_geometry_uses_fixed_512_byte_metadata_units() {
     let mut file = tempfile::NamedTempFile::new().unwrap();
     file.write_all(&test_support::image(&test_support::text(), 3, false))

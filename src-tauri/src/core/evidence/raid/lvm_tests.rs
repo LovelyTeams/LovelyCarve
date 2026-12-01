@@ -2,15 +2,23 @@ use super::*;
 use crate::core::evidence::partitions::lvm2::{header::checksum, test_support::*};
 use std::io::Write;
 
-fn member(text: &str, identifier: &str) -> (tempfile::NamedTempFile, Arc<DiskImage>) {
+fn member_bytes(text: &str, identifier: &str) -> Vec<u8> {
     let mut bytes = image(text, 1, false);
     bytes[544..576].copy_from_slice(identifier.as_bytes());
     let crc = checksum(&bytes[532..1024]);
     bytes[528..532].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+fn open_member(bytes: &[u8]) -> (tempfile::NamedTempFile, Arc<DiskImage>) {
     let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(&bytes).unwrap();
+    file.write_all(bytes).unwrap();
     let image = Arc::new(DiskImage::open(file.path()).unwrap());
     (file, image)
+}
+
+fn member(text: &str, identifier: &str) -> (tempfile::NamedTempFile, Arc<DiskImage>) {
+    open_member(&member_bytes(text, identifier))
 }
 
 #[test]
@@ -46,6 +54,36 @@ fn lvm_cross_image_same_size_pvs_preserve_complete_logical_bytes() {
     assert!(materialise_logical_volumes(&sources, &missing).is_empty());
     let first_only = PvSources::from_images(&images[..1]);
     assert!(materialise_logical_volumes(&first_only, &groups).is_empty());
+}
+
+#[test]
+fn lvm_cross_image_grown_pvs_are_bounded_by_partitions_not_label_sizes() {
+    // growpart + pvresize rewrite only the text metadata: both labels still
+    // record a device smaller than the extents the text describes.
+    let text = text().replace("\"pv1\", 0", "\"pv0\", 0");
+    let members = [PV_ID, OTHER_PV_ID].map(|identifier| {
+        let mut bytes = member_bytes(&text, identifier);
+        set_label_size(&mut bytes, 1, 96 * 1024);
+        open_member(&bytes)
+    });
+    let images = members.each_ref().map(|(_, image)| image.clone());
+    let metadata: Vec<_> = images
+        .iter()
+        .map(|image| {
+            lvm_meta::read_pv_metadata(image, &image.partitions[0])
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let mut diagnostics = Vec::new();
+    let groups = group_pvs_into_vgs(&metadata, &mut diagnostics);
+    let volumes = materialise_logical_volumes(&PvSources::from_images(&images), &groups);
+    assert_eq!(diagnostics, Vec::<String>::new());
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(
+        volumes[0].read_at(0, usize::MAX).unwrap(),
+        [vec![0x11; 8192], vec![0x22; 8192]].concat()
+    );
 }
 
 #[test]

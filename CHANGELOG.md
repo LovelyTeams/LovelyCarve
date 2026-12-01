@@ -59,6 +59,7 @@
 - Windows 安装版与便携版启动时不再记录「IPC custom protocol failed」警告：内容安全策略只放行 `https://ipc.localhost` 与 `https://asset.localhost`，而窗口实际使用 `http://` 源，前后端调用因此全部退回较慢的 postMessage 通道（二进制结果按 JSON 数组传输）。同一原因使视频、音频预览报「内置播放器无法解码」，大于 16 MiB 的文档预览无法加载，现已恢复。
 - Docker / OCI 镜像归档：层里缺少父目录条目时（部分构建工具只写改动的文件），其中的文件现在能从目录树打开；硬链接显示目标文件的大小；上层用文件替换目录时，低层目录里的文件不再残留在合并视图中。
 - 磁盘镜像中的 Docker 容器：设备号采用新编码的字符设备不再被当作 whiteout 删除低层路径。
+- 用 `pvresize` 调整过大小的 LVM 物理卷可以打开了。卷组中的 PV 调整大小时只改写文本元数据，PV 标签仍记录调整前的设备大小：缩小 PV 与分区后，标签记录的大小超过分区，分区打开时报「LVM PV size exceeds source partition」；扩大后（如 `growpart` 加 `pvresize`），文本记录的 PE 区超出标签记录的大小，报「LVM text PE geometry disagrees with physical volume header」，跨检材组装的逻辑卷同样失败。现在以已提交的文本元数据为准，只要求物理扩展区全部落在分区内；超出分区的 PV（检材截断，或分区只是阵列的一个成员）仍然拒绝读取。
 - LVM 逻辑卷的文件只在所在分区的索引中出现一次：逻辑卷不再单独建立快照与索引。此前 CLI 对逻辑卷内的地址执行 `index build` 会另建一份逻辑卷索引，之后全局搜索与 `find` 把这些文件扫描、列出两遍，按分区勾选的全局搜索也会连带这份索引。CLI 的 `index build` / `index rm` 现在作用于该分区的索引；`find` 在含逻辑卷的检材上不再以「没有可查询的已发布索引」失败，`find --under` 与 `grep` 可以限定在逻辑卷内，此前 `grep` 在逻辑卷范围内不扫描任何文件。
 
 ## [1.5.0] - 2026-11-28

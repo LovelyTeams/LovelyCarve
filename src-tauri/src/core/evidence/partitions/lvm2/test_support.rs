@@ -55,6 +55,14 @@ pub(crate) fn put_label(bytes: &mut [u8], sector: usize, areas: &[(usize, usize)
     label[16..20].copy_from_slice(&crc.to_le_bytes());
 }
 
+/// Rewrite the device size a label records, as `pvresize` leaves it stale.
+pub(crate) fn set_label_size(bytes: &mut [u8], sector: usize, size: u64) {
+    let label = &mut bytes[sector * 512..sector * 512 + 512];
+    label[64..72].copy_from_slice(&size.to_le_bytes());
+    let crc = checksum(&label[20..]);
+    label[16..20].copy_from_slice(&crc.to_le_bytes());
+}
+
 pub(crate) fn put_metadata(bytes: &mut [u8], area: usize, size: usize, offset: usize, text: &[u8]) {
     let first = text.len().min(size - offset);
     bytes[area + offset..area + offset + first].copy_from_slice(&text[..first]);

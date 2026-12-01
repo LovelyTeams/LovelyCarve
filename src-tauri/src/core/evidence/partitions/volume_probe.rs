@@ -642,16 +642,7 @@ impl VolumeProbe for LvmProbe {
     }
 
     fn probe(&self, ctx: &DetectCtx<'_>) -> Result<Option<VolumeProbeHit>> {
-        if LVM2_SCAN_OFFSETS.iter().any(|&offset| {
-            ctx.head.get(offset..offset + 512).is_some_and(|label| {
-                crate::core::evidence::partitions::lvm2::header::parse_label(
-                    label,
-                    offset as u64,
-                    ctx.size,
-                )
-                .is_ok()
-            })
-        }) {
+        if super::lvm2::has_physical_volume(ctx) {
             Ok(Some(VolumeProbeHit::new(
                 self.name(),
                 PartitionKind::Lvm,

@@ -199,6 +199,66 @@ fn lvm_bounds_unsupported_types_and_non_512_disk_geometry() {
 }
 
 #[test]
+fn lvm_resized_pv_reads_by_committed_text_geometry_not_label_size() {
+    let expected = [vec![0x11; 8192], vec![0x22; 8192]].concat();
+    // Shrunk: the label still records the original, larger device, and the
+    // hand-written dev_size ends one sector before the last extent.
+    let mut bytes = image(
+        &text().replace("dev_size = 256", "dev_size = 255"),
+        1,
+        false,
+    );
+    let original_size = 3 * bytes.len() as u64;
+    set_label_size(&mut bytes, 1, original_size);
+    // Grown: pvresize rewrote the text but left the smaller label size.
+    let mut grown = image(&text(), 1, false);
+    set_label_size(&mut grown, 1, 96 * 1024);
+    for (bytes, diagnostics) in [
+        (
+            bytes,
+            vec![
+                "PV label records 393216 bytes, more than the 131072-byte partition",
+                "PV physical extents end at byte 131072, past the 130560-byte metadata dev_size",
+            ],
+        ),
+        (grown, vec![]),
+    ] {
+        let source = BufSource(bytes);
+        let metadata = read_metadata(&source, 0, source.size()).unwrap();
+        assert_eq!(metadata.diagnostics, diagnostics);
+        let group = &metadata.volume_group;
+        let layout = linear_layout(
+            group,
+            &group.logical_volumes[0],
+            &group.physical_volumes[1],
+            0,
+            source.size(),
+        )
+        .unwrap();
+        assert_eq!(layout.read(&source, 0, usize::MAX).unwrap(), expected);
+    }
+}
+
+#[test]
+fn lvm_extents_past_the_partition_fail_even_with_a_matching_label() {
+    // A truncated PV, or the first member of a striped array: label and text
+    // both describe more extents than the evidence holds.
+    let text = text()
+        .replace("dev_size = 256", "dev_size = 384")
+        .replace("pe_count = 16", "pe_count = 32");
+    let mut bytes = image(&text, 1, false);
+    set_label_size(&mut bytes, 1, 192 * 1024);
+    let source = BufSource(bytes);
+    let error = read_metadata(&source, 0, source.size()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "LVM physical extents end at byte 196608, past the 131072-byte partition: \
+         the device is truncated or is one member of an array"
+    );
+    assert!(lv_regions_from_source(&source, 0, source.size()).is_empty());
+}
+
+#[test]
 fn lvm_seek_and_read_at_have_independent_positions_and_checked_bounds() {
     assert_eq!(checksum(b"123456789"), 0x4991_cf02);
     let source = BufSource(image(&text(), 1, false));

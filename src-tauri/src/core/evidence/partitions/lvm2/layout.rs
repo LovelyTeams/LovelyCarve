@@ -20,6 +20,10 @@ pub struct LinearLayout {
 }
 
 /// Resolve every segment against one PV. Other members require VG assembly.
+///
+/// The PE area must fit `partition_size`, the bytes the evidence holds for
+/// this PV. The metadata `dev_size` is not a bound: it records the device
+/// size when the metadata was written and can disagree after a resize.
 pub fn linear_layout(
     group: &VolumeGroup,
     volume: &LogicalVolume,
@@ -43,16 +47,7 @@ pub fn linear_layout(
         .checked_mul(extent_bytes)
         .and_then(|size| pe_start.checked_add(size))
         .context(Failure::corrupt("LVM PV extent range overflow"))?;
-    if pv_end > partition_size
-        || pv
-            .size_sectors
-            .checked_mul(512)
-            .is_none_or(|size| pv_end > size)
-        || pv
-            .size_sectors
-            .checked_mul(512)
-            .is_none_or(|size| size > partition_size)
-    {
+    if pv_end > partition_size {
         bail!("LVM PV extent geometry exceeds partition");
     }
     let mut segments = Vec::new();

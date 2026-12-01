@@ -86,11 +86,14 @@ fn read_exact(
 }
 
 /// Validate a label at any of the first four *512-byte* sectors.
-pub fn parse_label(
-    bytes: &[u8],
-    label_offset: u64,
-    partition_size: u64,
-) -> Result<PhysicalVolumeHeader> {
+///
+/// The label's device size is the size recorded when the label was last
+/// written (pvcreate, vgcreate, vgextend). `pvresize` of a PV that belongs to
+/// a VG rewrites only the text metadata, so after a resize the label can
+/// record a larger or a smaller device than the one it sits on. It is
+/// therefore not compared with the container here; [`read_metadata`] checks
+/// the committed geometry against the partition.
+pub fn parse_label(bytes: &[u8], label_offset: u64) -> Result<PhysicalVolumeHeader> {
     if label_offset >= 2048
         || !label_offset.is_multiple_of(512)
         || bytes.len() != 512
@@ -115,8 +118,8 @@ pub fn parse_label(
         bail!(Failure::corrupt("LVM invalid PV identifier"));
     }
     let size_bytes = u64_at(bytes, offset + 32)?;
-    if size_bytes == 0 || size_bytes > partition_size {
-        bail!("LVM PV size exceeds source partition");
+    if size_bytes == 0 {
+        bail!(Failure::corrupt("LVM zero PV size"));
     }
     let mut position = offset + 40;
     let mut lists = Vec::new();
@@ -189,7 +192,7 @@ pub fn read_metadata(
         if label.get(..8) != Some(b"LABELONE") {
             continue;
         }
-        match parse_label(label, start as u64, partition_size) {
+        match parse_label(label, start as u64) {
             Ok(parsed) => {
                 header = Some(parsed);
                 break;
@@ -203,6 +206,12 @@ pub fn read_metadata(
             diagnostics.join("; ")
         ))
     })?;
+    if header.size_bytes > partition_size {
+        diagnostics.push(format!(
+            "PV label records {} bytes, more than the {partition_size}-byte partition",
+            header.size_bytes
+        ));
+    }
     let mut selected: Option<(VolumeGroup, Vec<Area>)> = None;
     for area in &header.metadata_areas {
         match read_metadata_area(source, partition_offset, partition_size, area) {
@@ -260,33 +269,57 @@ pub fn read_metadata(
         .and_then(|size| size.checked_mul(512))
         .and_then(|size| start.checked_add(size))
         .context(Failure::corrupt("LVM PE area overflow"))?;
+    let device_size = pv
+        .size_sectors
+        .checked_mul(512)
+        .context(Failure::corrupt("LVM PV size overflow"))?;
     if header.data_areas.len() != 1 {
         bail!(Failure::unsupported(
             "LVM multiple data areas are unsupported"
         ));
     }
     let data_area = &header.data_areas[0];
-    let data_end = if data_area.size == 0 {
-        header.size_bytes
-    } else {
-        data_area
-            .offset
-            .checked_add(data_area.size)
-            .context(Failure::corrupt("LVM data area overflow"))?
+    // A zero-size data area runs to the end of the device, whose size the
+    // label may record stale (see `parse_label`); only an explicit size
+    // bounds the extents.
+    let data_end = match data_area.size {
+        0 => None,
+        size => Some(
+            data_area
+                .offset
+                .checked_add(size)
+                .context(Failure::corrupt("LVM data area overflow"))?,
+        ),
     };
     if start != data_area.offset
-        || end > data_end
+        || data_end.is_some_and(|data_end| end > data_end)
         || start < 2048
-        || pv
-            .size_sectors
-            .checked_mul(512)
-            .is_none_or(|size| size > header.size_bytes || end > size)
         || header
             .metadata_areas
             .iter()
             .any(|area| area.offset < end && area.offset + area.size > start)
     {
         bail!("LVM text PE geometry disagrees with physical volume header");
+    }
+    // The committed text describes the PV as it is now, so its extents must
+    // lie inside the evidence. Extents that run past the partition belong to
+    // a truncated device, or to an array of which this partition is only one
+    // member; reading them from here would return other bytes.
+    if end > partition_size {
+        bail!(Failure::corrupt(format!(
+            "LVM physical extents end at byte {end}, past the {partition_size}-byte partition: \
+             the device is truncated or is one member of an array"
+        )));
+    }
+    if device_size > partition_size {
+        diagnostics.push(format!(
+            "PV metadata dev_size is {device_size} bytes, more than the {partition_size}-byte partition"
+        ));
+    }
+    if end > device_size {
+        diagnostics.push(format!(
+            "PV physical extents end at byte {end}, past the {device_size}-byte metadata dev_size"
+        ));
     }
     Ok(Metadata {
         header,

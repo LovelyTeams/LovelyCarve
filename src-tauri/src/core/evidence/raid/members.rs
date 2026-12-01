@@ -161,12 +161,14 @@ pub(super) fn group_pvs_into_vgs(
                             identifier: lv.identifier.clone(),
                             segments: vec![single],
                         };
+                        // Bound by the partition, not the size the PV label
+                        // records: that one goes stale after `pvresize`.
                         let layout = crate::core::evidence::partitions::lvm2::layout::linear_layout(
                             group,
                             &volume,
                             pv_definition,
                             pv.partition_byte_offset,
-                            pv.partition_byte_length.min(pv.pv_size_bytes),
+                            pv.partition_byte_length,
                         );
                         let layout = match layout {
                             Ok(layout) => layout,
