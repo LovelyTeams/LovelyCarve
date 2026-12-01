@@ -32,7 +32,7 @@ Rust 实现位于 `src-tauri/vendor/qcow2`；宿主仍保留 `ImageFormat::Qcow2
 | # | libqcow API | 本地对应 / 边界 |
 | --- | --- | --- |
 | 1 | `libqcow_get_version` | Cargo package version / 来源固定提交 |
-| 2 | `libqcow_get_access_flags_read` | File::open，仅读取 API |
+| 2 | `libqcow_get_access_flags_read` | `ImageFile::open` 只读打开，仅读取 API |
 | 3 | `libqcow_get_access_flags_read_write` | 不提供写模式；上游声明不代表支持写镜像 |
 | 4 | `libqcow_get_access_flags_write` | 同上 |
 | 5 | `libqcow_get_codepage` | 无全局 codepage；Windows 严格 UTF-8、Unix 原路径字节 |
@@ -97,6 +97,10 @@ Rust 实现位于 `src-tauri/vendor/qcow2`；宿主仍保留 `ImageFormat::Qcow2
   一次读取父源对应范围，整簇落在请求内的压缩簇直接解压进调用方缓冲区，存储上前后相接的压缩簇
   一次读入（每次至多 2 MiB）；只读到一部分的压缩簇经 decoded cache。`read_at` 至少 2 MiB 的读取
   按簇边界分成至多 4 个任务并行执行；`read_at_cancellable` 保持单线程。
+- `open_path` 打开的镜像及父链中的每个文件（QCOW 或 RAW）都是 `ImageFile`：Windows 上用
+  `seek_read` 按偏移读取，很多线程同时读取时在所有句柄都忙时按路径再打开一个（每个文件至多 16 个），
+  新句柄仅在文件长度、修改时间与创建时间仍与首次打开时一致时使用，句柄都忙时按线程分散等待；
+  其他平台用一个描述符并发 `pread`。`Size` 与 `File` 一致：普通文件报告打开时的长度，其他文件为 `None`。
 - dirty bit 的 refcount 不参与只读逻辑寻址，原标记留在 info；corrupt bit 拒绝。
   兼容/auto-clear 位保留，不执行修复。扩展长度/重复/父名称边界均受检；未知兼容扩展跳过。
 - cancellation predicate 在每段读取前后及每个压缩簇解码后检查；单次 I/O 或解码内部不能抢占，

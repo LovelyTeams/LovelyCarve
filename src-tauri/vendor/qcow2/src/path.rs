@@ -1,8 +1,8 @@
 //! Host backing-chain resolution, with stable ownership and finite depth.
-use crate::{check_signature, EncryptionKey, Error, Qcow2, Result};
-use std::{collections::HashSet, fs::File, path::Path, sync::Arc};
+use crate::{check_signature, EncryptionKey, Error, ImageFile, Qcow2, Result};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
-pub(crate) fn open(path: &Path, key: Option<EncryptionKey>) -> Result<Qcow2<File>> {
+pub(crate) fn open(path: &Path, key: Option<EncryptionKey>) -> Result<Qcow2<ImageFile>> {
     open_chain(path, key.as_ref(), &mut HashSet::new())
 }
 
@@ -10,14 +10,14 @@ fn open_chain(
     path: &Path,
     key: Option<&EncryptionKey>,
     seen: &mut HashSet<std::path::PathBuf>,
-) -> Result<Qcow2<File>> {
+) -> Result<Qcow2<ImageFile>> {
     let canonical = path.canonicalize()?;
     if seen.len() >= 32 || !seen.insert(canonical.clone()) {
         return Err(Error::FileFormat(
             "backing chain cycle or depth exceeds 32".into(),
         ));
     }
-    let file = File::open(&canonical)?;
+    let file = ImageFile::open(&canonical)?;
     let mut image = match key {
         Some(key) => Qcow2::open_with_key(file, key.clone())?,
         None => Qcow2::open(file)?,
@@ -33,10 +33,14 @@ fn open_chain(
                 .ok_or_else(|| Error::FileFormat("image has no parent directory".into()))?
                 .join(name)
         };
-        let parent_file = File::open(&parent_path).map_err(|error| Error::BackingFile {
-            path: parent_path.clone(),
-            error,
-        })?;
+        // Opened by its canonical path, which further handles reopen.
+        let parent_file = parent_path
+            .canonicalize()
+            .and_then(ImageFile::open)
+            .map_err(|error| Error::BackingFile {
+                path: parent_path.clone(),
+                error,
+            })?;
         let is_qcow = match image.header.backing_format.as_deref() {
             Some("raw") => false,
             Some("qcow" | "qcow2") => true,
@@ -51,8 +55,7 @@ fn open_chain(
             drop(parent_file);
             image.set_backing(Arc::new(open_chain(&parent_path, key, seen)?))?;
         } else {
-            let canonical_parent = parent_path.canonicalize()?;
-            if seen.len() >= 32 || !seen.insert(canonical_parent) {
+            if seen.len() >= 32 || !seen.insert(parent_file.path().to_path_buf()) {
                 return Err(Error::FileFormat(
                     "backing chain cycle or depth exceeds 32".into(),
                 ));

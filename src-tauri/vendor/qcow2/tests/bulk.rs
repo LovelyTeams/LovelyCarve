@@ -222,14 +222,15 @@ fn many_threads_read_the_same_bytes() {
     });
 }
 
-#[test]
-fn unallocated_clusters_read_the_backing_file_and_zero_clusters_do_not() {
-    let fixture = fixture(Some("base.raw"));
-    let mut qcow = Qcow2::open(fixture.image).unwrap();
-    let backing: Vec<u8> = (0..GUEST_CLUSTERS * CLUSTER - 3000)
+/// A RAW backing file 3000 bytes shorter than the guest.
+fn backing_bytes() -> Vec<u8> {
+    (0..GUEST_CLUSTERS * CLUSTER - 3000)
         .map(|offset| (offset % 241) as u8)
-        .collect();
-    qcow.set_backing(Arc::new(backing.clone())).unwrap();
+        .collect()
+}
+
+/// The guest bytes of `fixture` over `backing`.
+fn with_backing(fixture: &Fixture, backing: &[u8]) -> Vec<u8> {
     let mut expected = fixture.guest.clone();
     for index in (0..GUEST_CLUSTERS).filter(|index| kind(*index) == Kind::Unallocated) {
         let start = index * CLUSTER;
@@ -238,12 +239,47 @@ fn unallocated_clusters_read_the_backing_file_and_zero_clusters_do_not() {
             expected[start..end].copy_from_slice(&backing[start..end]);
         }
     }
+    expected
+}
+
+#[test]
+fn unallocated_clusters_read_the_backing_file_and_zero_clusters_do_not() {
+    let fixture = fixture(Some("base.raw"));
+    let backing = backing_bytes();
+    let expected = with_backing(&fixture, &backing);
+    let mut qcow = Qcow2::open(fixture.image).unwrap();
+    qcow.set_backing(Arc::new(backing)).unwrap();
     assert_eq!(read(&qcow, 0, expected.len()), expected);
     assert_eq!(
         read(&qcow, 750 * CLUSTER, CLUSTER),
         vec![0; CLUSTER],
         "zero cluster"
     );
+}
+
+#[test]
+fn an_image_opened_by_path_serves_many_threads_with_its_backing_file() {
+    let fixture = fixture(Some("base.raw"));
+    let backing = backing_bytes();
+    let expected = with_backing(&fixture, &backing);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("base.raw"), &backing).unwrap();
+    std::fs::write(directory.path().join("top.qcow2"), &fixture.image).unwrap();
+    let qcow = Qcow2::open_path(directory.path().join("top.qcow2")).unwrap();
+    // More threads than an image file opens handles, so some reads wait.
+    std::thread::scope(|scope| {
+        for worker in 0..24usize {
+            let (qcow, expected) = (&qcow, &expected);
+            scope.spawn(move || {
+                for step in 0..60usize {
+                    let position = (worker * 7919 + step * 104_729) * 37 % expected.len();
+                    let length = [4096, 65_536, 300_000, 2_500_000][step % 4];
+                    let end = (position + length).min(expected.len());
+                    assert_eq!(read(qcow, position, length), &expected[position..end]);
+                }
+            });
+        }
+    });
 }
 
 /// A source whose positioned reads are counted.

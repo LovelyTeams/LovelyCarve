@@ -49,12 +49,37 @@ Local changes:
   a reader per thread, 32 threads reading 1 MiB at a time went from 7 619 to
   12 840 MiB/s (56 % → 90 % CPU per thread); one thread is unchanged.
   `tests/malformed.rs` reads intact chunks on the thread a corrupt one failed
-  on. A reader shared by many threads is still limited by its one `File` per
-  segment, on which Windows serialises positioned reads.
+  on.
+- Every segment is a `SegmentFile` (`src/file.rs`) instead of one `File`.
+  Windows serialises reads on one synchronous file object even when each
+  carries its own offset, and a duplicated handle shares the file object, so
+  a reader shared by many threads (as the application shares one) queued on
+  each segment's handle. A read takes the first handle that is not busy and,
+  when all are busy, the path opens again for another, at most 16 per
+  segment, as `ewf::SegmentFile` does. A reopened handle is used only while
+  the file keeps the length, modification and creation time seen at open.
+  When all handles are busy, a read waits on the handle its thread was given
+  rather than on the first. Single-threaded use keeps one handle, and other
+  platforms keep one descriptor for `pread`. Measured 2026-12-01 (warm cache,
+  i9-13980HX with 32 threads, one shared reader, sequential reads with every
+  thread busy for 1.5 s, before and after alternating, medians of three;
+  MiB/s and CPU use per thread) on a 1 GiB file in 64 KiB zlib chunks:
+
+  | threads | 1 | 8 | 16 | 32 |
+  | --- | ---: | ---: | ---: | ---: |
+  | 64 KiB reads | 639 → 639 | 2 674 (59 %) → 4 312 (97 %) | 2 612 (29 %) → 6 764 (94 %) | 2 577 (15 %) → 9 730 (83 %) |
+  | 1 MiB reads | 711 → 712 | 4 828 → 4 885 | 6 724 (77 %) → 8 176 (98 %) | 6 342 (37 %) → 12 835 (96 %) |
+
+  A shared reader now keeps up with readers of their own, which had their own
+  handles already and are unchanged (32 threads reading 64 KiB: 9 978 →
+  9 953 MiB/s). One pass over a 4 GiB file in two segments, 32 threads:
+  64 KiB reads 3 164 → 9 529 MiB/s, 1 MiB reads 6 543 → 12 339.
 
 Tests: `just test-ad1` runs the upstream suites (crafted fixtures from the
 independent `testfix` encoder, malformed input) and `tests/lovelycarve.rs`
 for the changes above; `AD1_USERBSS=<userbss.ad1> just test-ad1` adds the
 upstream stored-hash oracle on a real FTK image (see `docs/validation.md`).
+The `file` unit tests read one segment from 24 threads and refuse to reopen a
+segment that changed after it was opened.
 `just test ad1` covers the application loader, adapter and the end-to-end
 `DiskImage::open` path. No real AD1 sample is committed.

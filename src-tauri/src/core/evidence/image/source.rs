@@ -34,8 +34,10 @@ pub(super) enum ImageSource {
         reader: ReaderPool<VmdkHandle>,
         size_bytes: u64,
     },
+    /// The image and its backing chain are `ImageFile`s, which open further
+    /// handles while many threads read them.
     Qcow2 {
-        reader: qcow2::Qcow2<File>,
+        reader: qcow2::Qcow2<qcow2::ImageFile>,
         size_bytes: u64,
     },
     Phdi {

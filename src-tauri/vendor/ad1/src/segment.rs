@@ -9,11 +9,12 @@
 //!
 //! Reads are positioned (`pread` / `ReadFile` at an offset) rather than
 //! seek-then-read on a shared cursor, so one reader serves concurrent callers
-//! without a lock.
+//! without a lock; on Windows a segment opens further handles for them
+//! ([`SegmentFile`]).
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use crate::file::SegmentFile;
 use crate::Ad1Error;
 
 /// Bytes skipped at the start of every segment (header / margin).
@@ -26,7 +27,7 @@ const MAX_SEGMENTS: u32 = 65_536;
 
 #[derive(Debug)]
 struct Seg {
-    file: File,
+    file: SegmentFile,
     /// Usable bytes in this segment = file length − [`MARGIN`].
     data_len: u64,
 }
@@ -83,12 +84,11 @@ impl SegmentSet {
             } else {
                 format!("{base}{i}")
             };
-            match File::open(&path) {
-                Ok(f) => {
-                    let len = f.metadata().map_or(0, |m| m.len());
-                    let data_len = len.saturating_sub(MARGIN);
+            match SegmentFile::open(Path::new(&path)) {
+                Ok(file) => {
+                    let data_len = file.len().saturating_sub(MARGIN);
                     capacity += data_len;
-                    segs.push(Some(Seg { file: f, data_len }));
+                    segs.push(Some(Seg { file, data_len }));
                 }
                 Err(_) => segs.push(None),
             }
@@ -196,45 +196,11 @@ impl SegmentSet {
             }
             let avail = (seg.data_len - within) as usize;
             let want = (len - filled).min(avail);
-            read_exact_at(&seg.file, &mut out[filled..filled + want], within + MARGIN)?;
+            seg.file
+                .read_exact_at(&mut out[filled..filled + want], within + MARGIN)?;
             filled += want;
             off += want as u64;
         }
         Ok(())
     }
-}
-
-/// Fill `buf` from `offset` without touching a shared file cursor.
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-}
-
-/// Fill `buf` from `offset` without touching a shared file cursor.
-#[cfg(windows)]
-fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    use std::os::windows::fs::FileExt;
-    while !buf.is_empty() {
-        match file.seek_read(buf, offset) {
-            Ok(0) => return Err(Error::from(ErrorKind::UnexpectedEof)),
-            Ok(read) => {
-                let rest = std::mem::take(&mut buf);
-                buf = &mut rest[read..];
-                offset += read as u64;
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-/// Positioned reads are only wired up for Unix and Windows.
-#[cfg(not(any(unix, windows)))]
-fn read_exact_at(_file: &File, _buf: &mut [u8], _offset: u64) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "positioned reads are not available on this platform",
-    ))
 }

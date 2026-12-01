@@ -49,9 +49,48 @@ LGPL-3.0-or-later; its format document is GFDL-1.3-or-later.
   backend) and a new buffer per read; with many threads decoding, those
   allocations queued on the Windows process heap. 32 threads reading 1 MiB at a
   time through readers of their own went from 7 316 to 10 566 MiB/s (62 % →
-  90 % CPU per thread). Reads of 64 KiB do not gain: positioned-io's
-  `ReadAt for File` maps a view of the file for every read on Windows, which
-  keeps 32 threads at about 22 % CPU.
+  90 % CPU per thread). Reads of 64 KiB gained only with the next change.
+- `open_path` / `open_path_with_key` open the image and every file of its
+  backing chain, QCOW or RAW, as an `ImageFile` (`src/file.rs`) instead of a
+  `File`. positioned-io's `ReadAt for File` maps a view of the file for every
+  read on Windows, after asking the file for its length; `ImageFile` reads
+  with `seek_read` (`pread` elsewhere). Windows also serialises reads on one
+  synchronous file object even when each carries its own offset, and a
+  duplicated handle shares the file object, so a read takes the first handle
+  that is not busy and, when all are busy, the path opens again for another,
+  at most 16, as `ewf::SegmentFile` does. A reopened handle is used only while
+  the file keeps the length, modification and creation time seen at open.
+  When all handles are busy, a read waits on the handle its thread was given
+  rather than on the first. Single-threaded use keeps one handle. `Size`
+  reports the length of a regular file at open and `None` for other files,
+  as `Size for File` does. Mapping the whole file once instead was measured
+  and not taken: it is faster only while the pages stay mapped, a single
+  pass over the image spends much of its time in page faults, and a read
+  error would end the process instead of returning an error.
+
+  Measured 2026-12-01: warm cache, i9-13980HX (8 P + 16 E cores, 32 threads),
+  one reader shared by every thread as the host shares one, sequential reads
+  with every thread busy for 1.5 s, before and after alternating, medians of
+  three; MiB/s and CPU use per thread. A 1 GiB guest of 64 KiB DEFLATE
+  clusters (2.35:1), and a pass over 4 GiB of plain clusters, each byte read
+  once:
+
+  | threads | 1 | 8 | 16 | 32 |
+  | --- | ---: | ---: | ---: | ---: |
+  | DEFLATE, 64 KiB reads | 590 → 689 | 3 372 → 4 899 | 3 340 (58 %) → 7 953 (96 %) | 3 274 (30 %) → 12 129 (89 %) |
+  | DEFLATE, 1 MiB reads | 627 → 703 | 4 510 → 5 108 | 7 422 → 8 539 | 10 792 → 13 580 |
+  | plain, 64 KiB reads, one pass | 1 927 → 5 232 | 3 704 → 14 117 | 3 695 → 13 712 | 3 890 → 13 627 |
+  | plain, 1 MiB reads, one pass | 2 537 → 6 395 | 8 350 → 17 912 | 8 391 → 18 204 | 9 557 → 17 446 |
+
+  Readers of their own: 32 threads reading 64 KiB went from 2 752 (21 %) to
+  12 081 MiB/s (90 %). Plain clusters stop at the system cache's copy rate
+  from 8 threads on, with 8, 16 or 32 handles alike. One pass over 4 GiB of
+  DEFLATE clusters with 32 threads reading 64 KiB: 10 385 MiB/s over the
+  handles, 7 818 over one mapping of the file (48 % of its time in the
+  kernel), 3 165 before; over plain clusters 13 627 and 4 240 (95 % kernel).
+  With 8 handles and every waiting read queued on the first, as in EWF, 32
+  threads reading 64 KiB through a shared reader got 10 344 MiB/s (73 % CPU);
+  16 handles with waiting reads spread over them got 11 895 (90 %).
 - Host opens chains and compressed disks automatically; image_load exposes
   transient qcowPassword / qcowKeyHex for CLI and typed IPC consumers.
 
@@ -64,6 +103,9 @@ QCOW1 L2 bits are bounded to 1–21. No repair/write, historical snapshot view,
 QCOW LUKS payload, external data file, extended L2 or Zstd decoding.
 
 `just test-qcow2`, `just clippy-qcow2`, `just test qcow --lib --jobs 1`.
+`tests/bulk.rs` reads an image and its RAW backing file opened by path from 24
+threads; the `file` unit tests read one file from 24 threads and refuse to
+reopen a file that changed after it was opened.
 Invented independent Python zlib/OpenSSL fixtures, hashes and regeneration
 instructions are in tests/data. No real QCOW evidence or compiled libqcow
 differential oracle was supplied; these are not claimed as verified.

@@ -13,11 +13,13 @@
 //! logical offsets handled internally by `segment::SegmentSet` (private).
 //!
 //! [`Ad1Reader`] is `Send + Sync`: segment files are read with positioned
-//! reads, so one reader serves concurrent callers.
+//! reads, so one reader serves concurrent callers, and on Windows a segment
+//! opens further handles for them.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod file;
 mod segment;
 
 #[cfg(feature = "testfix")]

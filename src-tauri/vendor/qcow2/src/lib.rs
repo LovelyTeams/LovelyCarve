@@ -5,12 +5,14 @@ mod crypto;
 mod error;
 mod extension;
 mod feature;
+mod file;
 mod header;
 mod int;
 mod path;
 mod read;
 pub use crypto::EncryptionKey;
 pub use error::Error;
+pub use file::ImageFile;
 use lru::LruCache;
 use positioned_io::{ReadAt, Size};
 pub use read::Reader;
@@ -198,8 +200,9 @@ pub fn check_signature(io: &impl ReadAt) -> std::io::Result<bool> {
         Err(error) => Err(error),
     }
 }
-impl Qcow2<std::fs::File> {
-    /// Resolve relative RAW/QCOW backing files with cycle/depth checks.
+impl Qcow2<ImageFile> {
+    /// Resolve relative RAW/QCOW backing files with cycle/depth checks. Every
+    /// file in the chain is an [`ImageFile`], read by many threads at once.
     pub fn open_path(path: impl AsRef<Path>) -> Result<Self> {
         path::open(path.as_ref(), None)
     }
