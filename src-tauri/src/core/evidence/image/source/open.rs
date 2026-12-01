@@ -331,10 +331,7 @@ impl ImageSource {
         }
 
         if extension.as_deref() == Some("vdi") || has_vdi_signature(path)? {
-            let file = File::open(path)
-                .with_context(|| format!("failed to open VDI image: {}", path.display()))?;
-            let reader = vdi::VdiDisk::open(file)
-                .with_context(|| format!("failed to parse VDI image: {}", path.display()))?;
+            let reader = crate::core::evidence::readers::vdi_image::open_vdi(path)?;
             let size_bytes = reader.disk_size();
             let sector_size = usize::try_from(reader.sector_size())
                 .context("VDI sector size does not fit this platform")?;

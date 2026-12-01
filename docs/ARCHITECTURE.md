@@ -368,7 +368,9 @@ QCOW / QCOW2 与 AD1 的读取器同样由很多线程共用（`ImageSource::Qco
 各持有一个）。按路径打开的 QCOW 镜像及其父链中的每个文件是 `qcow2::ImageFile`，AD1 的
 每个分段是 `ad1` 内部的 `SegmentFile`，做法与 EWF 分卷相同，每个文件至多 16 个句柄。positioned-io 为
 `File` 实现的读取在 Windows 上每次都映射一个文件视图、先查询文件长度，QCOW2 因此不再
-经由它读取。整个文件只映射一次的方案也测过：页面已在进程中映射时更快，但单遍读完镜像时
+经由它读取。VDI 读取器经 positioned-io2 读取，它为 `File` 的实现与此相同；`ImageSource::Vdi`
+也由很多线程共用一个读取器，宿主因此把 `qcow2::ImageFile` 包装成 positioned-io2 的 `ReadAt`
+交给 `vdi`（`core/evidence/readers/vdi_image.rs`）。整个文件只映射一次的方案也测过：页面已在进程中映射时更快，但单遍读完镜像时
 大量时间耗在缺页上，读取出错时还会直接终止进程，所以没有采用。
 
 VMDK、VHD / VHDX 与 PMFX 的读取器需要 `&mut self`，`ImageSource` 为每份检材持有

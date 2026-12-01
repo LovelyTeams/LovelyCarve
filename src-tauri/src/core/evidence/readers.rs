@@ -17,6 +17,7 @@ pub mod pmfx;
 pub(in crate::core::evidence) mod reader_pool;
 pub mod sevenz_image;
 pub mod tar_image;
+pub(in crate::core::evidence) mod vdi_image;
 pub mod vhd_image;
 pub mod vmdk_image;
 pub mod vmdk_sparse;

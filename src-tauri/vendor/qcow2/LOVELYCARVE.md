@@ -91,7 +91,9 @@ LGPL-3.0-or-later; its format document is GFDL-1.3-or-later.
   With 8 handles and every waiting read queued on the first, as EWF had it
   then, 32 threads reading 64 KiB through a shared reader got 10 344 MiB/s
   (73 % CPU); 16 handles with waiting reads spread over them got 11 895
-  (90 %), and 32 handles no more.
+  (90 %), and 32 handles no more. The host reads VDI images through
+  `ImageFile` too (`core/evidence/readers/vdi_image.rs`), behind
+  positioned-io2's `ReadAt`.
 - Host opens chains and compressed disks automatically; image_load exposes
   transient qcowPassword / qcowKeyHex for CLI and typed IPC consumers.
 
