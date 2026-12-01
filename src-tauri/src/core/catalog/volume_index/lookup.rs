@@ -43,7 +43,7 @@ impl Listing {
 
 /// The directory row whose children are the rows listed under node id `nid`:
 /// the first directory row carrying it.
-fn directory_row(index: &VolumeIndex, nid: &str) -> anyhow::Result<Option<u32>> {
+pub(crate) fn directory_row(index: &VolumeIndex, nid: &str) -> anyhow::Result<Option<u32>> {
     for &row in index.rows_by_nid(nid)? {
         if index.kind(row)? == EntryKind::Dir {
             return Ok(Some(row));

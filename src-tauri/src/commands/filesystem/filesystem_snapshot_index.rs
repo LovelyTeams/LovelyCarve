@@ -1,13 +1,14 @@
 //! Shared helpers for serving filesystem browsing commands from volume index
 //! files: the active case's published indexes, or the caseless session
-//! indexes. Both are standalone read-only SQLite files (`core::catalog::filedb::filedb_file`).
+//! indexes. Both are standalone read-only files, opened for each query
+//! (`core::catalog::volume_index`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::core::casework::case::CaseState;
-use crate::core::catalog::filedb::{filedb_query, filedb_subtree};
 use crate::core::catalog::snapshot::volume_snapshot::volume_size_for_key;
+use crate::core::catalog::volume_index::{self, IndexReader};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 use crate::state::AppState;
@@ -18,6 +19,13 @@ pub(crate) struct SnapshotIndexTarget {
     pub(crate) index: PathBuf,
     pub(crate) volume_key: String,
     pub(crate) vol_id: i64,
+}
+
+impl SnapshotIndexTarget {
+    /// Opens the index for one query.
+    pub(crate) fn open(&self) -> anyhow::Result<IndexReader> {
+        volume_index::open(&self.index)
+    }
 }
 
 /// Which published volumes may serve a query.
@@ -122,7 +130,7 @@ pub(crate) fn query_snapshot_index_children(
     parent_id: &str,
 ) -> anyhow::Result<Option<Vec<FsNode>>> {
     for target in targets {
-        if let Some(nodes) = filedb_query::children(&target.index, parent_id)? {
+        if let Some(nodes) = volume_index::children(&target.open()?, parent_id)? {
             return Ok(Some(nodes));
         }
     }
@@ -135,12 +143,12 @@ pub(crate) fn query_snapshot_index_child_counts(
 ) -> anyhow::Result<HashMap<String, u64>> {
     let mut counts = HashMap::with_capacity(parent_ids.len());
     for target in targets {
-        let indexed = filedb_query::child_counts(&target.index, parent_ids)?;
+        let indexed = volume_index::child_counts(&target.open()?, parent_ids)?;
         for parent_id in parent_ids {
             if counts.contains_key(parent_id) {
                 continue;
             }
-            let lookup_key = filedb_query::parent_key(parent_id);
+            let lookup_key = volume_index::parent_key(parent_id);
             if let Some(count) = indexed.get(lookup_key) {
                 counts.insert(parent_id.clone(), count.count);
             }
@@ -150,8 +158,7 @@ pub(crate) fn query_snapshot_index_child_counts(
 }
 
 /// Subtree emptiness per directory; the first index that can judge a
-/// directory decides it. Each index is read over one connection for the
-/// whole batch.
+/// directory decides it. Each index is opened once for the whole batch.
 pub(crate) fn query_snapshot_index_subtree_empties(
     targets: &[SnapshotIndexTarget],
     parent_ids: &[String],
@@ -162,7 +169,7 @@ pub(crate) fn query_snapshot_index_subtree_empties(
         if pending.is_empty() {
             break;
         }
-        for (parent_id, has_file) in filedb_subtree::subtree_has_files(&target.index, &pending)? {
+        for (parent_id, has_file) in volume_index::subtree_has_files(&target.open()?, &pending)? {
             empties.insert(parent_id, !has_file);
         }
         pending.retain(|parent_id| !empties.contains_key(parent_id));

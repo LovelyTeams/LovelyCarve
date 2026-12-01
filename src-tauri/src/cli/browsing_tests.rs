@@ -4,11 +4,24 @@ fn insensitive(_: String) -> std::future::Ready<Result<bool, CliError>> {
 }
 use crate::{
     commands::filesystem::filesystem_page::fs_node_page_from_filedb,
-    core::catalog::filedb::{
-        filedb_query,
-        filedb_store::test_support::{build_test_index, entry},
+    core::catalog::{
+        filedb::filedb_store::test_support::{build_test_index, entry},
+        volume_index::{self, NodePage},
     },
 };
+
+/// One page of the children of `parent` from the test index at `index`.
+fn indexed_children(
+    index: &std::path::Path,
+    parent: &str,
+    cursor: Option<&str>,
+    limit: usize,
+) -> NodePage {
+    let index = volume_index::open(index).unwrap();
+    volume_index::children_page(&index, parent, cursor, Some(limit))
+        .unwrap()
+        .unwrap()
+}
 
 #[tokio::test]
 async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_ids() {
@@ -258,9 +271,7 @@ async fn index_pages_cover_large_directories_and_preserve_walk_limits() {
     ));
     let index = build_test_index(directory.path(), "part:0", &entries);
     let mut page = |parent: String, cursor: Option<String>, limit| {
-        let result = filedb_query::children_page(&index, &parent, cursor.as_deref(), Some(limit))
-            .unwrap()
-            .unwrap();
+        let result = indexed_children(&index, &parent, cursor.as_deref(), limit);
         std::future::ready(Ok(fs_node_page_from_filedb(result)))
     };
     let current = vec![("volume".into(), "part:0".into())];
@@ -366,11 +377,12 @@ async fn duplicate_names_on_separate_index_pages_remain_ambiguous() {
     ));
     let index = build_test_index(directory.path(), "part:0", &entries);
     let mut page = |parent: String, cursor: Option<String>, limit| {
-        std::future::ready(Ok(fs_node_page_from_filedb(
-            filedb_query::children_page(&index, &parent, cursor.as_deref(), Some(limit))
-                .unwrap()
-                .unwrap(),
-        )))
+        std::future::ready(Ok(fs_node_page_from_filedb(indexed_children(
+            &index,
+            &parent,
+            cursor.as_deref(),
+            limit,
+        ))))
     };
     let error = resolve(
         &[("volume".into(), "part:0".into())],
@@ -419,11 +431,12 @@ async fn exact_names_win_over_folded_matches_across_pages() {
     }
     let index = build_test_index(directory.path(), "part:0", &entries);
     let mut page = |parent: String, cursor: Option<String>, limit| {
-        std::future::ready(Ok(fs_node_page_from_filedb(
-            filedb_query::children_page(&index, &parent, cursor.as_deref(), Some(limit))
-                .unwrap()
-                .unwrap(),
-        )))
+        std::future::ready(Ok(fs_node_page_from_filedb(indexed_children(
+            &index,
+            &parent,
+            cursor.as_deref(),
+            limit,
+        ))))
     };
     let current = vec![("volume".into(), "part:0".into())];
     for name in ["FILE.txt", "file.txt"] {
@@ -505,11 +518,7 @@ async fn unindexed_id_lookup_pages_duplicate_volumes_without_visiting_other_part
             .unwrap()
         } else {
             assert_ne!(parent, "part:0", "ID must route to the requested partition");
-            fs_node_page_from_filedb(
-                filedb_query::children_page(&index, &parent, cursor.as_deref(), Some(limit))
-                    .unwrap()
-                    .unwrap(),
-            )
+            fs_node_page_from_filedb(indexed_children(&index, &parent, cursor.as_deref(), limit))
         };
         std::future::ready(Ok(result))
     };

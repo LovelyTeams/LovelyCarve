@@ -21,8 +21,7 @@ use crate::app::error::AppError;
 use crate::commands::filesystem::filesystem_snapshot_index::{
     index_targets, IndexCoverage, SnapshotIndexTarget,
 };
-use crate::core::catalog::filedb::filedb_file;
-use crate::core::catalog::filedb::filedb_query::{self, FileFilter};
+use crate::core::catalog::volume_index::{self, FileFilter, FileHit};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_all::{self, FsEntry};
 use crate::core::filesystem::meta_addr::FileQuery;
@@ -102,8 +101,8 @@ fn add_index_coverage(
     image_id: &str,
 ) -> anyhow::Result<()> {
     for target in targets {
-        let connection = filedb_file::open_reader(&target.index)?;
-        let metadata = filedb_file::read_meta(&connection)?;
+        let index = target.open()?;
+        let metadata = volume_index::meta(&index)?;
         anyhow::ensure!(
             metadata.image_id == image_id && metadata.volume_key == target.volume_key,
             "published index identity mismatch"
@@ -111,7 +110,7 @@ fn add_index_coverage(
         for volume in volumes.iter_mut() {
             let path_prefix = if volume.volume_key == target.volume_key {
                 None
-            } else if let Some(row) = filedb_query::node_row(&connection, &volume.volume_key)? {
+            } else if let Some(row) = volume_index::node_row(&index, &volume.volume_key)? {
                 Some(format!("{}/", row.full_path.trim_end_matches('/')))
             } else {
                 continue;
@@ -159,7 +158,7 @@ pub async fn filedb_query_files(
     image_id: ImageId,
     volume_key: Option<VolumeKey>,
     filter: FileFilter,
-) -> Result<Vec<filedb_query::FileHit>, AppError> {
+) -> Result<Vec<FileHit>, AppError> {
     let image = loaded_image_app_error(&state, &image_id).await?;
     let filter = filter.normalized();
     let available = index_targets(&state, &image, &image_id, IndexCoverage::Any).await;
@@ -187,11 +186,11 @@ fn query_indexes(
     image_id: &str,
     targets: &[SnapshotIndexTarget],
     filter: &FileFilter,
-) -> Result<Vec<filedb_query::FileHit>, AppError> {
+) -> Result<Vec<FileHit>, AppError> {
     let mut hits = Vec::new();
     for target in targets {
-        let connection = filedb_file::open_reader(&target.index).map_err(AppError::from)?;
-        let metadata = filedb_file::read_meta(&connection).map_err(AppError::from)?;
+        let index = target.open().map_err(AppError::from)?;
+        let metadata = volume_index::meta(&index).map_err(AppError::from)?;
         if metadata.image_id != image_id || metadata.volume_key != target.volume_key {
             return Err(AppError::source_changed("索引来源身份与当前查询不一致"));
         }
@@ -199,7 +198,7 @@ fn query_indexes(
             return Err(AppError::resource_limit("索引覆盖不完整；请重新构建完整索引后查询，不能据此判断文件不存在")
                 .with_context_value(serde_json::json!({"reason":"incompleteIndex", "imageId":image_id, "volumeKey":target.volume_key})));
         }
-        hits.extend(filedb_query::query_files(&target.index, filter).map_err(AppError::from)?);
+        hits.extend(volume_index::query_files(&index, filter).map_err(AppError::from)?);
     }
     Ok(hits)
 }
@@ -226,8 +225,8 @@ pub async fn filedb_resolve_meta_addr(
             .iter()
             .filter(|target| target.vol_id == query.vol_id)
         {
-            if let Some(nid) = filedb_query::node_id_for_meta_addr(
-                &target.index,
+            if let Some(nid) = volume_index::node_id_for_meta_addr(
+                &target.open()?,
                 meta_addr,
                 meta_addr_high,
                 full_path.as_deref(),
@@ -314,7 +313,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             hits,
-            vec![filedb_query::FileHit {
+            vec![FileHit {
                 nid: "file-a".into(),
                 name: "a.conf".into(),
                 full_path: "/root/a.conf".into(),

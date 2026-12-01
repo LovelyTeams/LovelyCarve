@@ -170,17 +170,19 @@ fn run(
     skip: usize,
     limit: usize,
 ) -> Option<FlatIndexPage> {
-    flat_page(FlatPageQuery {
+    flat_page(
         index,
-        volume_key: "part:0",
-        parent_id,
-        filter,
-        sort,
-        skip,
-        limit,
-        force_window: false,
-        window_floor: 0,
-    })
+        &FlatPageQuery {
+            volume_key: "part:0",
+            parent_id,
+            filter,
+            sort,
+            skip,
+            limit,
+            force_window: false,
+            window_floor: 0,
+        },
+    )
     .expect("flat page")
 }
 
@@ -237,17 +239,19 @@ fn volume_scope_with_deleted_dirs_returns_window_and_reports_them() {
 fn window_floor_bounds_the_window_from_below() {
     let dir = seeded();
     // 根范围因 d-gone 走窗口模式;floor=2 时窗口从全局第 2 行取到 skip+limit。
-    let page = flat_page(FlatPageQuery {
-        index: dir.path(),
-        volume_key: "part:0",
-        parent_id: "part:0",
-        filter: &FlatFileFilter::default(),
-        sort: FlatSort::default(),
-        skip: 4,
-        limit: 2,
-        force_window: false,
-        window_floor: 2,
-    })
+    let page = flat_page(
+        dir.path(),
+        &FlatPageQuery {
+            volume_key: "part:0",
+            parent_id: "part:0",
+            filter: &FlatFileFilter::default(),
+            sort: FlatSort::default(),
+            skip: 4,
+            limit: 2,
+            force_window: false,
+            window_floor: 2,
+        },
+    )
     .expect("flat page")
     .expect("covered");
     assert!(page.windowed);
@@ -272,17 +276,19 @@ fn short_pages_report_the_total_from_their_rows() {
     assert_eq!(ids(&tail), vec!["f8"]);
     assert_eq!(tail.total, 4);
     // 根范围因 d-gone 走窗口模式:窗口 [8, 13) 只取到末尾两行。
-    let window = flat_page(FlatPageQuery {
-        index: dir.path(),
-        volume_key: "part:0",
-        parent_id: "part:0",
-        filter: &FlatFileFilter::default(),
-        sort: FlatSort::default(),
-        skip: 8,
-        limit: 5,
-        force_window: false,
-        window_floor: 8,
-    })
+    let window = flat_page(
+        dir.path(),
+        &FlatPageQuery {
+            volume_key: "part:0",
+            parent_id: "part:0",
+            filter: &FlatFileFilter::default(),
+            sort: FlatSort::default(),
+            skip: 8,
+            limit: 5,
+            force_window: false,
+            window_floor: 8,
+        },
+    )
     .expect("flat page")
     .expect("covered");
     assert!(window.windowed);

@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::app::error::AppError;
 use crate::core::casework::{case::EvidenceRef, case_ledger_volumes::VolumeRecord};
-use crate::core::catalog::filedb::filedb_file;
+use crate::core::catalog::volume_index;
 use crate::core::common::ids::ImageId;
 use crate::core::evidence::image::DiskImage;
 use crate::core::filesystem::{
@@ -108,8 +108,7 @@ fn restore_indexed_session(
 }
 
 fn verified_index(record: &VolumeRecord, path: &std::path::Path) -> anyhow::Result<()> {
-    let connection = filedb_file::open_reader(path)?;
-    let meta = filedb_file::read_meta(&connection)?;
+    let meta = volume_index::meta(&volume_index::open(path)?)?;
     anyhow::ensure!(
         record.index_is_current()
             && meta.image_id == record.image_id

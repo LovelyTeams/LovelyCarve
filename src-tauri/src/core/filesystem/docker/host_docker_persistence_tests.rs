@@ -3,8 +3,8 @@
 use super::*;
 use crate::core::casework::case::test_support::case_with_evidence;
 use crate::core::casework::case::CaseState;
-use crate::core::catalog::filedb::filedb_query;
 use crate::core::catalog::host_docker_index::{self, CaseTarget, PrepareMode, PreparedContainer};
+use crate::core::catalog::volume_index;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use std::path::Path;
 
@@ -110,7 +110,7 @@ fn selected_container_persists_and_reopens_without_composing_siblings() {
     assert!(built.ready && built.persisted);
     let record = case.volume(&image.id, &root).expect("published").clone();
     let index = case.index_path(&record).expect("indexed volume");
-    let original = filedb_query::children(&index, &root)
+    let original = volume_index::children(&volume_index::open(&index).expect("open"), &root)
         .expect("query")
         .expect("indexed");
     assert_eq!(original.len(), 1);

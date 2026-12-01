@@ -52,6 +52,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::casework::case_ledger_volumes::{indexed_volumes, IndexedVolume};
 use crate::core::casework::tag_store;
+use crate::core::catalog::volume_index::{self, FileScope, IndexReader};
 use crate::core::evidence::image::ImageFormat;
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -63,7 +64,6 @@ use crate::core::search::global_search_scan::{
 };
 use crate::core::search::global_search_store::{GlobalSearchHit, HitWriter};
 use crate::core::search::keyword::keyword_search::{MatcherSet, SearchEncoding};
-use crate::core::{catalog::filedb::filedb_file, catalog::filedb::filedb_query};
 
 /// 落库批次大小（控制单事务与单次查询可见延迟）。
 const HIT_FLUSH_EVERY: usize = 500;
@@ -200,14 +200,6 @@ pub struct GlobalSearchSummary {
     pub files_total: u64,
     pub read_errors: u64,
     pub truncated: bool,
-}
-
-/// 树节点范围项解析出的子树:卷键 + `full_path_low` 半开区间
-/// `[目录, 目录 + "/\u{10FFFF}")`。
-struct SubtreeScope {
-    volume_key: String,
-    low: String,
-    high: String,
 }
 
 #[cfg(test)]

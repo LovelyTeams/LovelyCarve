@@ -5,7 +5,7 @@ use super::{browsing, exec::Exec, CliError};
 use crate::{
     commands::filesystem::filesystem_snapshot_index::{index_targets, IndexCoverage},
     core::{
-        catalog::filedb::{filedb_file, filedb_query},
+        catalog::volume_index,
         common::ids::ImageId,
         filesystem::{
             evidence_session::EvidenceSession,
@@ -39,11 +39,11 @@ pub(super) async fn locate_node(
         let target = node_id.to_owned();
         let indexed = tokio::task::spawn_blocking(move || {
             for index in targets {
-                let connection = filedb_file::open_reader(&index.index)?;
+                let index = index.open()?;
                 let mut parent = target.clone();
                 let mut chain = Vec::new();
                 let mut visited = HashSet::new();
-                while let Some(row) = filedb_query::node_row(&connection, &parent)? {
+                while let Some(row) = volume_index::node_row(&index, &parent)? {
                     anyhow::ensure!(visited.insert(row.nid.clone()), "节点索引父链存在循环");
                     anyhow::ensure!(chain.len() < 1024, "节点索引父链过深");
                     chain.push((row.name, row.nid));

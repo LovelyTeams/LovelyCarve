@@ -8,7 +8,7 @@
 //! 次查询的窗口函数。前端翻页只改 `skip`,不再有任何流式事件。
 //!
 //! 数据源解析顺序与 `fs_children` 一致:案件卷索引 → 会话卷索引
-//! → 内存卷快照 → 实时遍历。索引路径是 SQL 分页(`core::catalog::filedb::filedb_flat`);
+//! → 内存卷快照 → 实时遍历。索引路径由 `core::catalog::volume_index` 取页;
 //! 快照 / 实时路径先物化起点子树内的文件行,再用 `core::catalog::flat_query` 的同一
 //! 套谓词、比较器切页——三条路径对同一查询给出同一结果。索引与快照都不
 //! 下探已删除目录,其子树在这里实时拼接(结果进 `FlatWalkCache`)。
@@ -23,12 +23,12 @@ use serde::Serialize;
 use crate::commands::filesystem::filesystem_snapshot_index::{
     case_index_targets, session_index_targets, IndexCoverage, SnapshotIndexTarget,
 };
-use crate::core::catalog::filedb::filedb_flat::{self, FlatIndexPage, FlatPageQuery};
 use crate::core::catalog::flat_query::{
     flat_ext_of, flat_filter_keeps, FlatFileFilter, FlatPageAssembler, FlatSort, FlatSortKey,
     FsFlatPage, FLAT_PAGE_DEFAULT_SIZE, FLAT_PAGE_MAX_SIZE, FLAT_WALK_SAFETY_CAP,
 };
 use crate::core::catalog::snapshot::volume_snapshot::VolumeSnapshot;
+use crate::core::catalog::volume_index::{self, FlatIndexPage, FlatPageQuery};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode, FsWalkEntry, NodeKind};
 use crate::state::{AppState, FlatWalkCache, FlatWalkKind, FlatWalkRows};
@@ -271,16 +271,20 @@ fn compute_flat_page(
         .map(|rows| rows.entries.len())
         .unwrap_or(0);
     for target in &sources.index_targets {
-        let indexed = filedb_flat::flat_page(FlatPageQuery {
-            index: &target.index,
-            volume_key: &target.volume_key,
-            parent_id: &request.parent_id,
-            filter: &request.filter,
-            sort: request.sort,
-            skip: request.skip,
-            limit: request.limit,
-            force_window,
-            window_floor: request.skip.saturating_sub(spliced_hint),
+        let indexed = target.open().and_then(|index| {
+            volume_index::flat_page(
+                &index,
+                &FlatPageQuery {
+                    volume_key: &target.volume_key,
+                    parent_id: &request.parent_id,
+                    filter: &request.filter,
+                    sort: request.sort,
+                    skip: request.skip,
+                    limit: request.limit,
+                    force_window,
+                    window_floor: request.skip.saturating_sub(spliced_hint),
+                },
+            )
         });
         match indexed {
             Ok(Some(page)) => index_pages.push(page),
@@ -546,7 +550,10 @@ fn compute_ext_counts(
     let mut summary = FsFlatExtCounts::default();
     let mut index_hit = false;
     for target in &sources.index_targets {
-        match filedb_flat::flat_ext_counts(&target.index, &target.volume_key, parent_id) {
+        let indexed = target
+            .open()
+            .and_then(|index| volume_index::flat_ext_counts(&index, &target.volume_key, parent_id));
+        match indexed {
             Ok(Some(counts)) => {
                 index_hit = true;
                 for (extension, count) in counts.counts {

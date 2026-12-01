@@ -41,8 +41,6 @@ use crate::core::filesystem::tree::fs_tree::FsWalkEntry;
 
 /// 一次索引侧全显分页查询。
 pub struct FlatPageQuery<'a> {
-    /// 卷索引文件。
-    pub index: &'a Path,
     pub volume_key: &'a str,
     pub parent_id: &'a str,
     pub filter: &'a FlatFileFilter,
@@ -220,8 +218,8 @@ fn count_rows(conn: &Connection, sql: &str, binds: &[Value]) -> anyhow::Result<u
 
 /// 索引侧的一页全显:[`page_sql`] 取行;总数来自同一 WHERE 的 COUNT,页没
 /// 取满时直接由行数推出。
-pub fn flat_page(query: FlatPageQuery<'_>) -> anyhow::Result<Option<FlatIndexPage>> {
-    let conn = filedb_file::open_reader(query.index)?;
+pub fn flat_page(index: &Path, query: &FlatPageQuery<'_>) -> anyhow::Result<Option<FlatIndexPage>> {
+    let conn = filedb_file::open_reader(index)?;
     let Some(scope) = resolve_scope(&conn, query.volume_key, query.parent_id)? else {
         return Ok(None);
     };

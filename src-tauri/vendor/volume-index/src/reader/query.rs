@@ -746,6 +746,32 @@ impl VolumeIndex {
         Ok(())
     }
 
+    /// Calls `visit` with every row below the directory row `root`, in row
+    /// order, and the row's path within the volume: the subtree's part of
+    /// what [`Self::walk_paths`] reports for the whole volume.
+    pub fn walk_paths_below<E: From<IndexError>>(
+        &self,
+        root: u32,
+        mut visit: impl FnMut(u32, &str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.index_of(root)?;
+        let rows = self.subtree(root);
+        // The walk starts as if it had just reached `root` from the top.
+        let mut walker = PathWalker::new(self, None, Case::AsStored)?;
+        walker.buffer = self.path(root)?;
+        walker.open.push(Open {
+            end: rows.end,
+            len: walker.buffer.len(),
+            whole: None,
+        });
+        for row in rows {
+            if let Some(path) = walker.visit(row, true)? {
+                visit(row, path)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The path of `row` relative to the directory row `root`: what
     /// [`Self::walk_paths`] reports for it in the subtree of `root`. With
     /// `None` it is the row's path within the volume.

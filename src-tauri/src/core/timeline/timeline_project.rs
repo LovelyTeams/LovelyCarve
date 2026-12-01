@@ -29,6 +29,7 @@
 //! 只在记录表格里按墙上时间排序展示。
 
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,7 +46,7 @@ use crate::core::{
         legacy_store,
         record_query::{self, TimePointSource},
     },
-    catalog::filedb::filedb_file,
+    catalog::volume_index,
 };
 
 /// 重建批次大小:流式落库大检材,批间检查取消/回报进度。
@@ -124,40 +125,36 @@ fn file_watermark(volumes: &[IndexedVolume]) -> String {
 fn file_rows_total(volumes: &[IndexedVolume]) -> anyhow::Result<u64> {
     let mut total = 0u64;
     for volume in volumes {
-        let conn = filedb_file::open_reader(&volume.index)?;
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM filedb", [], |row| row.get(0))?;
-        total += u64::try_from(count).context("filedb row count is negative")?;
+        total += volume_index::row_count(&volume_index::open(&volume.index)?)?;
     }
     Ok(total)
 }
 
-/// 流式遍历各卷索引的文件行。`cancel` 置位即停止迭代(返回 true)。
+/// Hands every row of every volume's index to `visit`, as volume key, node
+/// id, path, modification time and whether it is deleted. Stops, and returns
+/// `true`, once `cancel` is set.
 fn visit_file_rows(
     volumes: &[IndexedVolume],
     cancel: &CancellationToken,
     mut visit: impl FnMut(&str, &str, &str, Option<&str>, bool) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
     for volume in volumes {
-        let conn = filedb_file::open_reader(&volume.index)?;
-        let mut statement =
-            conn.prepare("SELECT nid, full_path, mtime, is_delete FROM filedb ORDER BY ordinal")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
+        let index = volume_index::open(&volume.index)?;
+        let flow = volume_index::visit_rows(&index, &mut |row| {
             if cancel.is_cancelled() {
-                return Ok(true);
+                return Ok(ControlFlow::Break(()));
             }
-            let nid = row.get::<_, String>(0)?;
-            let full_path = row.get::<_, String>(1)?;
-            let mtime = row.get::<_, Option<String>>(2)?;
-            // filedb is_delete:2=在世,1=已删除 → timeline delete 镜像。
-            let deleted = row.get::<_, i64>(3)? == 1;
             visit(
                 &volume.volume_key,
-                &nid,
-                &full_path,
-                mtime.as_deref(),
-                deleted,
+                row.nid,
+                row.path,
+                row.modified,
+                row.deleted,
             )?;
+            Ok(ControlFlow::Continue(()))
+        })?;
+        if flow.is_break() {
+            return Ok(true);
         }
     }
     Ok(false)

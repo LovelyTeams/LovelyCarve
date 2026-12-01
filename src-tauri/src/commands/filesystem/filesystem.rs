@@ -16,10 +16,10 @@ use crate::commands::filesystem::filesystem_snapshot_index::{
     case_index_targets, index_targets, query_snapshot_index_child_counts,
     query_snapshot_index_children, IndexCoverage, SnapshotIndexTarget,
 };
+use crate::core::catalog::volume_index;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode};
 use crate::core::filesystem::volumes::apfs::has_live_apfs_roots;
-use crate::core::{catalog::filedb::filedb_file, catalog::filedb::filedb_query};
 use crate::state::AppState;
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
@@ -168,8 +168,8 @@ pub async fn fs_children_page(
         let cursor_for_index = cursor.clone();
         let indexed = tokio::task::spawn_blocking(move || {
             for target in targets {
-                if let Some(page) = filedb_query::children_page(
-                    &target.index,
+                if let Some(page) = volume_index::children_page(
+                    &target.open()?,
                     &parent_id_for_index,
                     cursor_for_index.as_deref(),
                     page_size,
@@ -506,13 +506,13 @@ fn locate_node(
     // 分区/根节点，不在索引中）。
     let mut located = None;
     for target in targets {
-        let conn = filedb_file::open_reader(&target.index)?;
-        if let Some(row) = filedb_query::node_row(&conn, node_id)? {
-            located = Some((target, conn, row));
+        let index = target.open()?;
+        if let Some(row) = volume_index::node_row(&index, node_id)? {
+            located = Some((target, index, row));
             break;
         }
     }
-    let Some((target, conn, row)) = located else {
+    let Some((target, index, row)) = located else {
         anyhow::bail!("节点不在文件索引中");
     };
     let volume_key = target.volume_key.clone();
@@ -524,7 +524,7 @@ fn locate_node(
         kind: row.kind,
     }];
     for _ in 0..64 {
-        let Some(parent) = filedb_query::node_row(&conn, &top_parent)? else {
+        let Some(parent) = volume_index::node_row(&index, &top_parent)? else {
             break;
         };
         chain.push(FsLocateNode {

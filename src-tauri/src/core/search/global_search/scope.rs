@@ -1,4 +1,7 @@
 //! scope implementation.
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+
 use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -76,11 +79,12 @@ pub(super) fn for_each_source(
         )
     };
 
-    // 索引发布后不再修改:只读打开,不与任何写者排队。
-    let mut indexes: Vec<(IndexedVolume, rusqlite::Connection)> = Vec::new();
+    // A published index never changes: it is opened read-only, and no writer
+    // is waited for.
+    let mut indexes: Vec<(IndexedVolume, IndexReader)> = Vec::new();
     for volume in indexed_volumes(params.case_dir, params.image_id)? {
-        let conn = filedb_file::open_reader(&volume.index)?;
-        indexes.push((volume, conn));
+        let index = volume_index::open(&volume.index)?;
+        indexes.push((volume, index));
     }
     // A partition scope names volume indexes by their key. A partition's index
     // holds the logical volumes inside it, so `part:N` covers them; one logical
@@ -94,64 +98,51 @@ pub(super) fn for_each_source(
                 .any(|selected| selected == volume_key)
     };
 
-    // 树节点范围：先逐项定位到所在卷（文件 → 单个节点；目录 → 子树前缀）。
-    let mut subtrees: Vec<SubtreeScope> = Vec::new();
-    let mut single_nodes: HashSet<String> = HashSet::new();
+    // A tree-node scope: every item is located in the volume that holds it,
+    // a file as that one node, a directory as everything below it.
+    let mut tree_scopes: HashMap<String, FileScope> = HashMap::new();
     for node_or_path in &options.scope.tree_nodes {
-        resolve_tree_node(&indexes, node_or_path, &mut subtrees, &mut single_nodes)?;
+        resolve_tree_node(&indexes, node_or_path, &mut tree_scopes)?;
     }
-    let tree_scoped = !subtrees.is_empty() || !single_nodes.is_empty();
+    let tree_scoped = !options.scope.tree_nodes.is_empty();
 
-    for (volume, conn) in &indexes {
+    for (volume, index) in &indexes {
         if !in_scope(&volume.volume_key) {
             continue;
         }
-        let mut stmt = conn.prepare(
-            "SELECT nid, name, size, full_path, full_path_low, is_delete FROM filedb
-             WHERE kind = 'file' AND nid NOT LIKE 'unalloc:%' AND nid NOT LIKE 'diskgap:%'",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                ScanSource {
-                    node_id: row.get(0)?,
-                    read_id: None,
-                    name: row.get(1)?,
-                    size_bytes: row.get::<_, i64>(2)?.max(0) as u64,
-                    path: row.get(3)?,
-                    volume_key: volume.volume_key.clone(),
-                    source_kind: "file",
-                },
-                row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
-            ))
+        let tree_scope = tree_scopes.get(&volume.volume_key);
+        if tree_scoped && tree_scope.is_none() {
+            // No item of the scope lies in this volume.
+            continue;
+        }
+        let flow = volume_index::visit_files(index, tree_scope, &mut |file| {
+            if file.deleted && !options.search_deleted {
+                return Ok(ControlFlow::Continue(()));
+            }
+            // A tag scope keeps only the nodes carrying a chosen tag.
+            if tag_allowed
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(file.nid))
+            {
+                return Ok(ControlFlow::Continue(()));
+            }
+            let source = ScanSource {
+                node_id: file.nid.to_string(),
+                read_id: host_docker_read_id(params.image, file.nid),
+                name: file.name.to_string(),
+                size_bytes: file.size,
+                path: file.path.to_string(),
+                volume_key: volume.volume_key.clone(),
+                source_kind: "file",
+            };
+            Ok(if emit(source) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
         })?;
-        for row in rows {
-            let (mut source, path_low, is_delete) = row?;
-            // 已删除过滤（1 = 已删除, 2 = 在世）。
-            if is_delete == 1 && !options.search_deleted {
-                continue;
-            }
-            // 标签范围：只留带所选标签的节点。
-            if let Some(allowed) = &tag_allowed {
-                if !allowed.contains(&source.node_id) {
-                    continue;
-                }
-            }
-            // 树节点范围：单文件命中 或 落在同卷任一子树前缀内。
-            if tree_scoped {
-                let in_subtree = subtrees.iter().any(|subtree| {
-                    subtree.volume_key == volume.volume_key
-                        && path_low.as_str() >= subtree.low.as_str()
-                        && path_low.as_str() < subtree.high.as_str()
-                });
-                if !in_subtree && !single_nodes.contains(&source.node_id) {
-                    continue;
-                }
-            }
-            source.read_id = host_docker_read_id(params.image, &source.node_id);
-            if !emit(source) {
-                return Ok(());
-            }
+        if flow.is_break() {
+            return Ok(());
         }
     }
 
@@ -204,36 +195,33 @@ pub(super) fn for_each_source(
     Ok(())
 }
 
-/// 解析一个树节点范围项：文件 → `single_nodes`；目录 → `subtrees`。项可以
-/// 是节点 id（树勾选）或以 `/` 开头的卷内路径（「按目录」输入，大小写不敏感，
-/// 多个卷有同一路径时取卷键序第一个）。在所有已索引卷里定位——分区范围之外
-/// 的卷上的项只是扫不到，不算错；哪个卷都找不到时报错：勾选来自这棵树，解析
-/// 失败说明索引已过期。
+/// Locates one item of a tree-node scope and adds it to the scope of the
+/// volume that holds it: a file as itself, anything else as a directory.
+/// The item is a node id (a ticked tree node) or a path within a volume
+/// starting with `/` (typed, compared without case; when several volumes
+/// have the path, the first in volume key order). Every indexed volume is
+/// looked at: an item on a volume outside the partition scope is simply not
+/// scanned. An item no volume holds is an error, since the ticks come from
+/// this tree and a miss means the index is out of date.
 pub(super) fn resolve_tree_node(
-    indexes: &[(IndexedVolume, rusqlite::Connection)],
+    indexes: &[(IndexedVolume, IndexReader)],
     node_or_path: &str,
-    subtrees: &mut Vec<SubtreeScope>,
-    single_nodes: &mut HashSet<String>,
+    tree_scopes: &mut HashMap<String, FileScope>,
 ) -> anyhow::Result<()> {
-    for (volume, conn) in indexes {
+    for (volume, index) in indexes {
         let row = if node_or_path.starts_with('/') {
-            filedb_query::node_row_by_path(conn, node_or_path)?
+            volume_index::node_row_by_path(index, node_or_path)?
         } else {
-            filedb_query::node_row(conn, node_or_path)?
+            volume_index::node_row(index, node_or_path)?
         };
         let Some(row) = row else {
             continue;
         };
+        let scope = tree_scopes.entry(volume.volume_key.clone()).or_default();
         if row.kind == "file" {
-            single_nodes.insert(row.nid);
+            scope.files.insert(row.nid);
         } else {
-            let low = row.full_path.to_lowercase();
-            let high = format!("{low}/\u{10FFFF}");
-            subtrees.push(SubtreeScope {
-                volume_key: volume.volume_key.clone(),
-                low,
-                high,
-            });
+            scope.directories.push(row.nid);
         }
         return Ok(());
     }

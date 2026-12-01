@@ -586,10 +586,8 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
         case_index_targets, IndexCoverage,
     };
     use crate::core::casework::case::test_support::case_with_evidence;
-    use crate::core::catalog::filedb::{
-        filedb_query,
-        filedb_store::{self, IndexSource},
-    };
+    use crate::core::catalog::filedb::filedb_store::{self, IndexSource};
+    use crate::core::catalog::volume_index;
     use volume_snapshot::{
         SnapshotEntry, SnapshotHeader, VolumeSnapshot, VolumeSnapshotBuilt, SNAPSHOT_SCHEMA,
     };
@@ -679,7 +677,7 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
     let old_targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(old_targets.len(), 1);
     assert_eq!(
-        filedb_query::children(&old_targets[0].index, "zip:")
+        volume_index::children(&old_targets[0].open().unwrap(), "zip:")
             .unwrap()
             .unwrap()[0]
             .kind,
@@ -740,7 +738,7 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
     retire_outdated_backup_views(&mut case, &image).unwrap();
     let targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(targets.len(), 1);
-    assert!(filedb_query::children(&targets[0].index, "zip:")
+    assert!(volume_index::children(&targets[0].open().unwrap(), "zip:")
         .unwrap()
         .unwrap()
         .iter()

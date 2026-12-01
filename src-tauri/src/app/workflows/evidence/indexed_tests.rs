@@ -1,5 +1,6 @@
 use super::*;
-use crate::core::catalog::filedb::{filedb_file::IndexMeta, filedb_query};
+use crate::core::catalog::filedb::filedb_file;
+use crate::core::catalog::volume_index::IndexMeta;
 use crate::core::evidence::image::{ImageFormat, INDEX_ONLY_READ_ERROR};
 use crate::core::filesystem::tree::fs_tree;
 
@@ -11,8 +12,7 @@ async fn offline_case_publishes_stable_runtime_and_serves_indexed_pages_and_filt
     };
     use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
     use crate::core::catalog::{
-        directory_query::{self, DirectoryQuery},
-        snapshot::volume_snapshot::SnapshotEntry,
+        directory_query::DirectoryQuery, snapshot::volume_snapshot::SnapshotEntry,
     };
     let directory = tempfile::tempdir()?;
     let mut case = case_with_evidence(directory.path(), "saved-image");
@@ -66,15 +66,16 @@ async fn offline_case_publishes_stable_runtime_and_serves_indexed_pages_and_filt
     assert_eq!(targets.len(), 1);
     let mut query = DirectoryQuery::default();
     query.filter.extensions = vec!["txt".into()];
-    let page = directory_query::indexed_page(&targets[0].index, "part:0", &query, None, 1)?
-        .expect("indexed page");
+    let index = targets[0].open()?;
+    let page =
+        volume_index::indexed_page(&index, "part:0", &query, None, 1)?.expect("indexed page");
     assert_eq!(
         (page.items[0].id.as_str(), page.total, page.next_cursor),
         (node.id.as_str(), Some(1), None)
     );
     query.filter.size_ge = Some(100);
     assert!(
-        directory_query::indexed_page(&targets[0].index, "part:0", &query, None, 1)?
+        volume_index::indexed_page(&index, "part:0", &query, None, 1)?
             .expect("filtered page")
             .items
             .is_empty()
@@ -178,7 +179,7 @@ fn offline_indexes_restore_saved_identity_and_directory_without_source_bytes() -
             .collect::<Vec<_>>(),
         vec!["part:0"]
     );
-    let indexed = filedb_query::children(&index, "part:0")?
+    let indexed = volume_index::children(&volume_index::open(&index)?, "part:0")?
         .ok_or_else(|| anyhow::anyhow!("expected indexed children"))?;
     assert_eq!(
         indexed

@@ -150,7 +150,6 @@ impl Indexes<'_> {
     ) -> anyhow::Result<()> {
         let (sqlite, columnar, volume_key) = (self.sqlite, self.columnar, self.volume_key);
         let request = FlatPageQuery {
-            index: sqlite,
             volume_key,
             parent_id: parent,
             filter,
@@ -174,19 +173,7 @@ impl Indexes<'_> {
         self.compare(
             query,
             comparable,
-            || {
-                shape(filedb_flat::flat_page(FlatPageQuery {
-                    index: request.index,
-                    volume_key: request.volume_key,
-                    parent_id: request.parent_id,
-                    filter: request.filter,
-                    sort: request.sort,
-                    skip: request.skip,
-                    limit: request.limit,
-                    force_window: request.force_window,
-                    window_floor: request.window_floor,
-                })?)
-            },
+            || shape(filedb_flat::flat_page(sqlite, &request)?),
             || {
                 let index = bridge::open(columnar)?;
                 shape(bridge::flat_page(&index, &request)?)
@@ -261,7 +248,8 @@ fn run(indexes: &mut Indexes<'_>, index: &VolumeIndex) -> anyhow::Result<()> {
         }
     }
     let biggest_id = index.nid(biggest.0)?.to_string();
-    let system = bridge::node_row_by_path(index, "/Windows/System32")?.map(|row| row.nid);
+    let system =
+        bridge::node_row_by_path(&bridge::open(columnar)?, "/Windows/System32")?.map(|row| row.nid);
     let none = FlatFileFilter::default();
     let keyword = |text: &str| {
         FlatFileFilter {

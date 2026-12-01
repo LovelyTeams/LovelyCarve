@@ -431,17 +431,19 @@ fn run_query(
     limit: usize,
     window_floor: usize,
 ) -> anyhow::Result<filedb_flat::FlatIndexPage> {
-    filedb_flat::flat_page(FlatPageQuery {
+    filedb_flat::flat_page(
         index,
-        volume_key,
-        parent_id,
-        filter,
-        sort,
-        skip,
-        limit,
-        force_window: false,
-        window_floor,
-    })?
+        &FlatPageQuery {
+            volume_key,
+            parent_id,
+            filter,
+            sort,
+            skip,
+            limit,
+            force_window: false,
+            window_floor,
+        },
+    )?
     .with_context(|| format!("flat page should be covered for parent {parent_id}"))
 }
 

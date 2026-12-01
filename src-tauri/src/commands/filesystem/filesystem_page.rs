@@ -7,7 +7,7 @@ use ::hex::{decode as hex_decode, encode as hex_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::app::error::AppError;
-use crate::core::catalog::filedb::filedb_query;
+use crate::core::catalog::volume_index::NodePage;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 
 const FS_NODE_PAGE_DEFAULT_SIZE: usize = 500;
@@ -29,7 +29,7 @@ pub struct FsNodePage {
     pub truncated: bool,
 }
 
-pub(crate) fn fs_node_page_from_filedb(page: filedb_query::NodePage) -> FsNodePage {
+pub(crate) fn fs_node_page_from_filedb(page: NodePage) -> FsNodePage {
     FsNodePage {
         items: page.items,
         next_cursor: page.next_cursor,

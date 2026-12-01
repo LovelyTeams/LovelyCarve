@@ -1,23 +1,49 @@
-//! The application's side of the columnar volume index.
+//! The application's side of the volume index.
 //!
-//! The file format, its builder, its reader and the column tests behind
-//! every query live in the `volume_index` crate, which knows nothing about
-//! the application's types. This module turns an [`FsNode`] into the fields
-//! the builder stores and back, builds an index file from a `.dirz`
-//! snapshot, and answers the catalog's queries from an index: listings and
-//! lookups in `lookup`, directory pages in `directory`, flat listings and
-//! the generic file query in `flat`.
+//! The columnar file format, its builder, its reader and the column tests
+//! behind every query live in the `volume_index` crate, which knows nothing
+//! about the application's types. This module turns an [`FsNode`] into the
+//! fields the builder stores and back, builds an index file from a `.dirz`
+//! snapshot, and is where the rest of the application asks an index
+//! anything: [`open`] gives an [`IndexReader`], and the functions re-exported
+//! from `reader` answer from it. Nothing outside the catalog opens an index
+//! file itself.
+//!
+//! A reader is over a columnar index or over a SQLite index of the earlier
+//! format. The columnar answers are in `lookup` (listings, counts, node
+//! lookups), `directory` (directory pages), `flat` (flat listings and the
+//! generic file query) and `scan` (every row for the timeline, the files a
+//! search reads). The two engines answer alike, except where the columnar
+//! index follows the tree:
+//!
+//! * a directory's subtree is the rows hanging under it, not the rows whose
+//!   lowercase path starts with its own, so two directories whose names
+//!   differ in case only do not hold each other's files;
+//! * below a directory, a keyword or path filter reads paths relative to
+//!   that directory, as a live walk does;
+//! * whether a subtree holds a file is read from counts kept per directory,
+//!   so it is known for subtrees of any size;
+//! * rows sharing a node id (the names of one hard-linked file) tie in every
+//!   order, and come in row order.
 
 mod directory;
 mod filters;
 mod flat;
 mod lookup;
+mod reader;
+mod scan;
+mod types;
 
-pub use directory::indexed_page;
-pub use flat::{flat_ext_counts, flat_page, query_files};
-pub use lookup::{
-    category_summary, child_counts, children, children_page, node_id_for_meta_addr, node_row,
-    node_row_by_path, subtree_has_file, subtree_has_files,
+pub use reader::{
+    category_summary, child_counts, children, children_page, flat_ext_counts, flat_page,
+    indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path, node_with_parent, open,
+    query_files, row_count, subtree_has_file, subtree_has_files, visit_files, visit_rows,
+    IndexReader,
+};
+pub(crate) use types::parent_key;
+pub use types::{
+    ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery,
+    IndexMeta, IndexSource, IndexedFile, IndexedRow, NodePage, NodeRow,
 };
 
 use std::borrow::Cow;
@@ -31,7 +57,6 @@ use volume_index::{
     VolumeIndex,
 };
 
-use crate::core::catalog::filedb::filedb_store::IndexSource;
 use crate::core::catalog::snapshot::volume_snapshot::{self, PartialOutput, SnapshotEntry};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::meta_addr;
@@ -108,9 +133,9 @@ pub(crate) fn node_at(index: &VolumeIndex, row: u32) -> anyhow::Result<FsNode> {
     Ok(node_of(index.entry(row)?))
 }
 
-/// Opens the index at `path` for reading. Only the header and the section
-/// table are checked; [`open_verified`] also reads the data.
-pub fn open(path: &Path) -> anyhow::Result<VolumeIndex> {
+/// Opens the columnar index at `path` for reading. Only the header and the
+/// section table are checked; [`open_verified`] also reads the data.
+pub fn open_columnar(path: &Path) -> anyhow::Result<VolumeIndex> {
     VolumeIndex::open(path).with_context(|| format!("open volume index {}", path.display()))
 }
 
@@ -265,6 +290,40 @@ pub fn open_verified(path: &Path) -> anyhow::Result<VolumeIndex> {
         .verify()
         .with_context(|| format!("verify volume index {}", path.display()))?;
     Ok(index)
+}
+
+/// Test volumes as columnar index files.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    use volume_index::{IndexBuilder, FILE_EXTENSION};
+
+    use super::{finish_index, identity_of, push_entry, write_index};
+    use crate::core::casework::case_paths::volume_segment;
+    use crate::core::catalog::filedb::filedb_store::test_support::source;
+    use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+
+    /// Builds `entries` into `<dir>/index-<volume>.lcx` and returns its path.
+    /// The index says it is of the `img` test image, like the SQLite test
+    /// indexes.
+    pub(crate) fn build_columnar_index(
+        dir: &Path,
+        volume_key: &str,
+        entries: &[SnapshotEntry],
+    ) -> PathBuf {
+        let path = dir.join(format!(
+            "index-{}.{FILE_EXTENSION}",
+            volume_segment(volume_key)
+        ));
+        let mut builder = IndexBuilder::new(identity_of(&source(volume_key), 1024));
+        for entry in entries {
+            push_entry(&mut builder, entry).expect("push entry");
+        }
+        let built = finish_index(builder, false, None).expect("lay out index");
+        write_index(&built, &path).expect("write index");
+        path
+    }
 }
 
 #[cfg(test)]

@@ -243,6 +243,20 @@ fn walked_paths_are_the_rebuilt_ones() {
             .map(|row| (row, index.relative_path(row, Some(root)).expect("path")))
             .collect();
         assert_eq!(walked, rebuilt, "below row {root}");
+
+        // The same rows with their paths within the volume.
+        let mut walked = Vec::new();
+        index
+            .walk_paths_below(root, |row, path| {
+                walked.push((row, path.to_string()));
+                Ok::<(), crate::IndexError>(())
+            })
+            .expect("walk");
+        let rebuilt: Vec<(u32, String)> = index
+            .subtree(root)
+            .map(|row| (row, index.path(row).expect("path")))
+            .collect();
+        assert_eq!(walked, rebuilt, "within the volume, below row {root}");
     }
     let relative = |id: &str| {
         index

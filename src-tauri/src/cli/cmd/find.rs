@@ -17,7 +17,7 @@ use crate::{
     },
     commands::search::global_search::{global_search_hits_page, global_search_start},
     core::{
-        catalog::filedb::filedb_query::FileFilter,
+        catalog::volume_index::FileFilter,
         filesystem::meta_addr::{IS_DELETE_DELETED, IS_DELETE_LIVE},
     },
 };

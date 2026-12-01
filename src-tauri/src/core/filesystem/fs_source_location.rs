@@ -1,10 +1,8 @@
 //! Resolve plugin provenance against live evidence or verified offline indexes.
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-use rusqlite::OptionalExtension;
-
 use {
-    crate::core::catalog::filedb::{filedb_file, filedb_query},
+    crate::core::catalog::volume_index,
     crate::core::filesystem::evidence_session::EvidenceSession,
     crate::core::filesystem::fs_all::{self, FsAll},
     crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, NodeKind},
@@ -96,8 +94,8 @@ pub fn indexed_source_chain(
         .indexed_roots()
         .ok_or_else(|| anyhow::anyhow!("当前检材不是离线索引会话"))?;
     for index in indexes {
-        let connection = filedb_file::open_reader(index)?;
-        let metadata = filedb_file::read_meta(&connection)?;
+        let index = volume_index::open(index)?;
+        let metadata = volume_index::meta(&index)?;
         let Some(boundary) = roots.iter().find(|node| node.id == metadata.volume_key) else {
             continue;
         };
@@ -105,19 +103,7 @@ pub fn indexed_source_chain(
         let mut parent = root.to_owned();
         while parent != boundary.id {
             anyhow::ensure!(ancestors.len() < 256, "来源卷祖先链过深或包含循环");
-            let row = connection
-                .query_row(
-                    "SELECT node_json, pid FROM filedb WHERE nid = ?1",
-                    [&parent],
-                    |row| {
-                        Ok((
-                            filedb_query::deserialize_node(row, 0)?,
-                            row.get::<_, String>(1)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((node, parent_id)) = row else {
+            let Some((node, parent_id)) = volume_index::node_with_parent(&index, &parent)? else {
                 break;
             };
             anyhow::ensure!(
@@ -136,7 +122,7 @@ pub fn indexed_source_chain(
         }
         ancestors.reverse();
         let mut children = |parent: &str| {
-            filedb_query::children(index, parent)?.ok_or_else(|| {
+            volume_index::children(&index, parent)?.ok_or_else(|| {
                 anyhow::anyhow!("此目录未收录在已有索引中，请恢复源镜像后重试：{parent}")
             })
         };
@@ -429,8 +415,7 @@ mod tests {
     fn reported_offline_server_index_locates_passwd() -> anyhow::Result<()> {
         let index =
             PathBuf::from(std::env::var_os("LOVELYCARVE_LOCATE_INDEX_TEST").expect("index path"));
-        let connection = filedb_file::open_reader(&index)?;
-        let metadata = filedb_file::read_meta(&connection)?;
+        let metadata = volume_index::meta(&volume_index::open(&index)?)?;
         let boundary = FsNode {
             id: metadata.volume_key.clone(),
             name: "分区1".into(),

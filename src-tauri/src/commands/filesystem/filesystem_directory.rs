@@ -7,7 +7,7 @@ use crate::host::State;
 use crate::{
     core::{
         catalog::directory_query::{self, DirectoryQuery},
-        catalog::filedb::filedb_query::NodePage,
+        catalog::volume_index::{self, NodePage},
         common::ids::{ImageId, NodeId},
     },
     state::AppState,
@@ -48,8 +48,8 @@ pub(crate) async fn page(
         let cursor = cursor.clone();
         move || -> anyhow::Result<Option<NodePage>> {
             for target in targets {
-                if let Some(page) = directory_query::indexed_page(
-                    &target.index,
+                if let Some(page) = volume_index::indexed_page(
+                    &target.open()?,
                     &parent_id,
                     &query,
                     cursor.as_deref(),
