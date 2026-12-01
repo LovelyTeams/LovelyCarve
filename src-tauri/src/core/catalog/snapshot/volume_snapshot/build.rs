@@ -1,43 +1,55 @@
-//! build implementation.
+//! Walking a volume: every file and directory, handed to a [`RowSink`].
 use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 
-/// Walk the whole subtree rooted at `volume_key` and stream it to
-/// `out_path` as a zstd JSON-lines `.dirz` file.
-///
-/// The walk drives [`children_for_image`] exactly as the live FS tree does,
-/// so every recorded node id round-trips. Each entry is written to the
-/// encoder as it is produced (bounded memory). Deleted entries are recorded
-/// as leaves but not descended into — recovered ids don't round-trip back
-/// through the dispatcher (same rule as `fs_tree::export_dir`).
-///
-/// Cancellation: polled between siblings; on cancel (or any error) the
-/// partial file is removed by [`PartialOutput`] and the error returned.
-/// `on_progress` is called with the running entry count every
-/// [`PROGRESS_EVERY`] entries; the caller is responsible for throttling any
-/// downstream event emission.
-pub fn build_volume_snapshot(
-    image: &Arc<EvidenceSession>,
-    volume_key: &str,
-    out_path: &Path,
-    max_entries: usize,
-    built_at: String,
-    cancel: &CancellationToken,
-    on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
-    // A member device's filesystem is indexed through its first member, a
-    // logical volume through the partition that holds it.
+/// A member device's filesystem is indexed through its first member, a
+/// logical volume through the partition that holds it.
+fn ensure_walkable(image: &Arc<EvidenceSession>, volume_key: &str) -> anyhow::Result<()> {
     crate::core::filesystem::tree::fs_tree::ensure_not_member_device(image, volume_key)?;
     if let Some(partition) = logical_volume_partition(volume_key) {
         anyhow::bail!(Failure::invalid_input(format!(
             "逻辑卷 {volume_key} 随所在分区 {partition} 建立索引"
         )));
     }
+    Ok(())
+}
+
+/// A specialised walk failed part-way: the generic walk starts over, from an
+/// empty sink.
+fn fall_back(
+    sink: &mut dyn RowSink,
+    volume_key: &str,
+    filesystem: &str,
+    error: &anyhow::Error,
+) -> anyhow::Result<()> {
+    tracing::warn!(
+        "snapshot: {filesystem} fast path failed for {volume_key} ({error}); \
+         falling back to generic walk"
+    );
+    sink.restart()
+}
+
+/// Walks the whole tree below `volume_key` and hands every row to `sink`.
+///
+/// The walk drives `children_for_image` exactly as the live tree does, so
+/// every recorded node id round-trips. Deleted entries are recorded as leaves
+/// but not descended into — recovered ids don't round-trip back through the
+/// dispatcher (same rule as `fs_tree::export_dir`).
+///
+/// Cancellation is polled between siblings and ends the walk with an error.
+/// `on_progress` is called with the running entry count every
+/// [`PROGRESS_EVERY`] entries; the caller throttles any event it emits.
+pub fn walk_volume(
+    image: &Arc<EvidenceSession>,
+    volume_key: &str,
+    sink: &mut dyn RowSink,
+    max_entries: usize,
+    cancel: &CancellationToken,
+    on_progress: &mut dyn FnMut(u64),
+) -> anyhow::Result<WalkOutcome> {
+    ensure_walkable(image, volume_key)?;
     let image = image.filesystem_session(volume_key);
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     // NTFS volumes take a dedicated fast path: one sequential `$MFT` scan plus
     // an in-memory tree rebuild from `$FILE_NAME` parent references, instead of
@@ -48,13 +60,11 @@ pub fn build_volume_snapshot(
     if let Some(opened) = open_ntfs_volume_for_key(image, volume_key) {
         match opened {
             Ok(volume) => {
-                return build_ntfs_volume_snapshot(
-                    image,
+                return walk_ntfs_volume(
                     &volume,
                     volume_key,
-                    out_path,
+                    sink,
                     max_entries,
-                    built_at,
                     cancel,
                     on_progress,
                 );
@@ -79,23 +89,17 @@ pub fn build_volume_snapshot(
     )
     .is_some()
     {
-        match crate::core::catalog::snapshot::volume_snapshot_apfs::build_apfs_volume_snapshot(
+        match crate::core::catalog::snapshot::volume_snapshot_apfs::walk_apfs_volume(
             image,
             volume_key,
-            out_path,
+            sink,
             max_entries,
-            built_at.clone(),
             cancel,
             on_progress,
         ) {
-            Ok(built) => return Ok(built),
+            Ok(outcome) => return Ok(outcome),
             Err(err) if cancel.is_cancelled() => return Err(err),
-            Err(err) => {
-                tracing::warn!(
-                    "snapshot: APFS fast path failed for {volume_key} ({err}); \
-                     falling back to generic walk"
-                );
-            }
+            Err(err) => fall_back(sink, volume_key, "APFS", &err)?,
         }
     }
 
@@ -110,23 +114,17 @@ pub fn build_volume_snapshot(
     )
     .is_some()
     {
-        match crate::core::catalog::snapshot::volume_snapshot_btrfs::build_btrfs_volume_snapshot(
+        match crate::core::catalog::snapshot::volume_snapshot_btrfs::walk_btrfs_volume(
             image,
             volume_key,
-            out_path,
+            sink,
             max_entries,
-            built_at.clone(),
             cancel,
             on_progress,
         ) {
-            Ok(built) => return Ok(built),
+            Ok(outcome) => return Ok(outcome),
             Err(err) if cancel.is_cancelled() => return Err(err),
-            Err(err) => {
-                tracing::warn!(
-                    "snapshot: btrfs fast path failed for {volume_key} ({err}); \
-                     falling back to generic walk"
-                );
-            }
+            Err(err) => fall_back(sink, volume_key, "btrfs", &err)?,
         }
     }
 
@@ -135,39 +133,19 @@ pub fn build_volume_snapshot(
     if crate::core::catalog::snapshot::volume_snapshot_refs::refs_fast_path_available(
         image, volume_key,
     ) {
-        match crate::core::catalog::snapshot::volume_snapshot_refs::build_refs_volume_snapshot(
+        match crate::core::catalog::snapshot::volume_snapshot_refs::walk_refs_volume(
             image,
             volume_key,
-            out_path,
+            sink,
             max_entries,
-            built_at.clone(),
             cancel,
             on_progress,
         ) {
-            Ok(built) => return Ok(built),
+            Ok(outcome) => return Ok(outcome),
             Err(err) if cancel.is_cancelled() => return Err(err),
-            Err(err) => {
-                tracing::warn!(
-                    "snapshot: ReFS fast path failed for {volume_key} ({err}); \
-                     falling back to generic walk"
-                );
-            }
+            Err(err) => fall_back(sink, volume_key, "ReFS", &err)?,
         }
     }
-
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.id.clone(),
-        source_volume_size: volume_size_for_key(image, volume_key),
-        built_at,
-    };
-
-    let output = PartialOutput::new(out_path);
-    let file = File::create(out_path)?;
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
-    write_snapshot_header(&mut encoder, &header)?;
-    let mut scratch: Vec<u8> = Vec::new();
 
     // Explicit-stack DFS: each item is a directory to expand, paired with the
     // path that leads to it. Seeded with the volume root. The walker caches
@@ -212,7 +190,7 @@ pub fn build_volume_snapshot(
                 node: child,
                 path: child_path,
             };
-            write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+            sink.push(&line)?;
             entry_count += 1;
             if entry_count.is_multiple_of(PROGRESS_EVERY) {
                 on_progress(entry_count);
@@ -223,9 +201,53 @@ pub fn build_volume_snapshot(
         }
     }
 
-    encoder.finish()?;
-    output.keep();
     on_progress(entry_count);
+    Ok(WalkOutcome {
+        entry_count,
+        truncated,
+    })
+}
+
+/// Walks `volume_key` into a `.dirz` file at `out_path`.
+///
+/// Nothing the application runs writes a `.dirz` any more: an index is built
+/// straight from the walk (`core::catalog::volume_index::walk_volume_index`).
+/// This stays for the tests, examples and benchmarks that compare against the
+/// earlier format. On cancellation or any error the partial file is removed
+/// by [`PartialOutput`].
+pub fn build_volume_snapshot(
+    image: &Arc<EvidenceSession>,
+    volume_key: &str,
+    out_path: &Path,
+    max_entries: usize,
+    built_at: String,
+    cancel: &CancellationToken,
+    on_progress: &mut dyn FnMut(u64),
+) -> anyhow::Result<VolumeSnapshotBuilt> {
+    ensure_walkable(image, volume_key)?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let header = SnapshotHeader {
+        schema_version: SNAPSHOT_SCHEMA,
+        volume_key: volume_key.into(),
+        image_id: image.filesystem_session(volume_key).id.clone(),
+        source_volume_size: source_volume_size(image, volume_key),
+        built_at,
+    };
+
+    let output = PartialOutput::new(out_path);
+    let mut sink = DirzSink::create(out_path, &header)?;
+    let outcome = walk_volume(
+        image,
+        volume_key,
+        &mut sink,
+        max_entries,
+        cancel,
+        on_progress,
+    )?;
+    sink.finish()?;
+    output.keep();
 
     let file_name = out_path
         .file_name()
@@ -235,40 +257,29 @@ pub fn build_volume_snapshot(
     Ok(VolumeSnapshotBuilt {
         header,
         file_name,
-        entry_count,
-        truncated,
+        entry_count: outcome.entry_count,
+        truncated: outcome.truncated,
     })
 }
 
-/// NTFS fast path for [`build_volume_snapshot`]: scan the whole `$MFT` once,
-/// then rebuild the directory tree in memory from `$FILE_NAME` parent
-/// references via [`write_tree_snapshot`]. See [`NtfsVolume::scan_tree_edges`].
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_ntfs_volume_snapshot(
-    image: &Arc<EvidenceSession>,
+/// NTFS fast path of [`walk_volume`]: scan the whole `$MFT` once, then
+/// rebuild the directory tree in memory from `$FILE_NAME` parent references
+/// via [`emit_tree`]. See [`NtfsVolume::scan_tree_edges`].
+fn walk_ntfs_volume(
     volume: &NtfsVolume<'_>,
     volume_key: &str,
-    out_path: &Path,
+    sink: &mut dyn RowSink,
     max_entries: usize,
-    built_at: String,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.id.clone(),
-        source_volume_size: volume_size_for_key(image, volume_key),
-        built_at,
-    };
-
+) -> anyhow::Result<WalkOutcome> {
     let (edges, ads_streams, scan_truncated) =
         volume.scan_tree_edges(max_entries, cancel, on_progress)?;
-    write_tree_snapshot(
+    emit_tree(
         edges,
         ads_streams,
-        header,
-        out_path,
+        volume_key,
+        sink,
         max_entries,
         NTFS_ROOT_RECORD,
         scan_truncated,
@@ -282,9 +293,9 @@ pub(super) fn build_ntfs_volume_snapshot(
 /// `ntfs:…` node id, matching what a live root listing returns.
 pub(super) const NTFS_ROOT_RECORD: u64 = 5;
 
-/// Assemble a directory tree from a flat list of [`NtfsTreeEdge`]s and stream
-/// it to `out_path` as a `.dirz` file. Pure given its inputs (no NTFS access),
-/// so it is unit-tested with synthetic edges.
+/// Assemble a directory tree from a flat list of [`NtfsTreeEdge`]s and hand
+/// its rows to `sink`. Pure given its inputs (no NTFS access), so it is
+/// unit-tested with synthetic edges.
 ///
 /// Edges are grouped by parent record, each group sorted dirs-first then by
 /// case-insensitive name (matching the live listing's order), and the tree is
@@ -298,18 +309,18 @@ pub(super) const NTFS_ROOT_RECORD: u64 = 5;
 /// pseudo-file row is emitted directly beneath it per stream — the NTFS analog
 /// of the ReFS file-snapshot rows (see [`crate::core::catalog::snapshot::volume_snapshot_refs`]).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn write_tree_snapshot(
+pub(super) fn emit_tree(
     edges: Vec<NtfsTreeEdge>,
     ads_streams: Vec<NtfsAdsStream>,
-    header: SnapshotHeader,
-    out_path: &Path,
+    volume_key: &str,
+    sink: &mut dyn RowSink,
     max_entries: usize,
     root_record: u64,
     scan_truncated: bool,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
-    let volume_key = header.volume_key.to_string();
+) -> anyhow::Result<WalkOutcome> {
+    let volume_key = volume_key.to_string();
 
     let mut by_parent: HashMap<u64, Vec<usize>> = HashMap::new();
     for (idx, edge) in edges.iter().enumerate() {
@@ -338,12 +349,6 @@ pub(super) fn write_tree_snapshot(
             .or_default()
             .push(stream);
     }
-
-    let output = PartialOutput::new(out_path);
-    let file = File::create(out_path)?;
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
-    write_snapshot_header(&mut encoder, &header)?;
-    let mut scratch: Vec<u8> = Vec::new();
 
     // Explicit-stack DFS from the volume root. Each item is a directory record
     // to expand, paired with the path that leads to it.
@@ -402,7 +407,7 @@ pub(super) fn write_tree_snapshot(
                 node,
                 path: child_path.clone(),
             };
-            write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+            sink.push(&line)?;
             entry_count += 1;
             if entry_count.is_multiple_of(PROGRESS_EVERY) {
                 on_progress(entry_count);
@@ -440,7 +445,7 @@ pub(super) fn write_tree_snapshot(
                         path: format!("{child_path}:{}", stream.name),
                         node: ads_node,
                     };
-                    write_snapshot_entry(&mut encoder, &ads_line, &mut scratch)?;
+                    sink.push(&ads_line)?;
                     entry_count += 1;
                 }
             }
@@ -483,23 +488,13 @@ pub(super) fn write_tree_snapshot(
                 path: format!("/:{}", stream.name),
                 node: ads_node,
             };
-            write_snapshot_entry(&mut encoder, &ads_line, &mut scratch)?;
+            sink.push(&ads_line)?;
             entry_count += 1;
         }
     }
 
-    encoder.finish()?;
-    output.keep();
     on_progress(entry_count);
-
-    let file_name = out_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| snapshot_file_name(header.image_id.as_str(), &volume_key));
-
-    Ok(VolumeSnapshotBuilt {
-        header,
-        file_name,
+    Ok(WalkOutcome {
         entry_count,
         truncated,
     })

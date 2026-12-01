@@ -3,8 +3,8 @@
 //! The columnar file format, its builder, its reader and the column tests
 //! behind every query live in the `volume_index` crate, which knows nothing
 //! about the application's types. This module turns an [`FsNode`] into the
-//! fields the builder stores and back, builds an index file from a `.dirz`
-//! snapshot, and is where the rest of the application asks an index
+//! fields the builder stores and back, builds a volume's index from a walk
+//! of it (`build`), and is where the rest of the application asks an index
 //! anything: [`open`] gives an [`IndexReader`], and the functions re-exported
 //! from `reader` answer from it. Nothing outside the catalog opens an index
 //! file itself.
@@ -26,6 +26,7 @@
 //! * rows sharing a node id (the names of one hard-linked file) tie in every
 //!   order, and come in row order.
 
+mod build;
 mod directory;
 mod filters;
 mod flat;
@@ -34,10 +35,14 @@ mod reader;
 mod scan;
 mod types;
 
+pub use build::{
+    index_entries, staged_index_path, walk_volume_index, write_or_keep, write_verified,
+    IndexOutput, WalkedIndex,
+};
 pub use reader::{
     category_summary, child_counts, children, children_page, flat_ext_counts, flat_page,
     indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path, node_with_parent, open,
-    query_files, row_count, subtree_has_file, subtree_has_files, visit_files, visit_rows,
+    query_files, row_count, subtree_has_file, subtree_has_files, verify, visit_files, visit_rows,
     IndexReader,
 };
 pub(crate) use types::parent_key;
@@ -52,9 +57,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
+pub use volume_index::VolumeIndex;
 use volume_index::{
     BuildStats, BuiltIndex, Entry, EntryFields, IndexBuilder, IndexError, IndexIdentity,
-    VolumeIndex,
 };
 
 use crate::core::catalog::snapshot::volume_snapshot::{self, PartialOutput, SnapshotEntry};

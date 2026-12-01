@@ -13,6 +13,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anyhow::Context;
 use rusqlite::Connection;
 use volume_index::{VolumeIndex, FILE_EXTENSION};
 
@@ -80,6 +81,20 @@ pub fn meta(reader: &IndexReader) -> anyhow::Result<IndexMeta> {
                 indexed_at: identity.indexed_at.clone(),
             })
         }
+    }
+}
+
+/// Runs the full check on the index: every section's checksum, the tree
+/// shape, the strings and the row orders. Opening an index checks its header
+/// and section table only. An index of the earlier SQLite format carries
+/// nothing to check it against, so it does not pass.
+pub fn verify(reader: &IndexReader) -> anyhow::Result<()> {
+    match reader {
+        IndexReader::Sqlite(sqlite) => anyhow::bail!(
+            "index {} is of the earlier format and cannot be verified",
+            sqlite.path.display()
+        ),
+        IndexReader::Columnar(index) => index.verify().context("verify volume index"),
     }
 }
 

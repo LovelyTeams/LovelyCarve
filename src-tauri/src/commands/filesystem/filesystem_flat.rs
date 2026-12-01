@@ -1,17 +1,21 @@
-//! 文件全显(前端 `deepsearch` / 后端 `allowAllFiles`)IPC:`fs_flat_page`
-//! 与 `fs_flat_ext_counts`。
+//! The flat file listing ("全显": `deepsearch` in the frontend,
+//! `allowAllFiles` here): `fs_flat_page` and `fs_flat_ext_counts`.
 //!
-//! 列表请求与逐级
-//! 浏览同构,只多一个布尔——置位后起点 `pid` 从「列一层」变成「以该节点
-//! 为根递归平铺」;`keyword` / `skip` / `limit` / `sort` / `sortdesc` / 表达式
-//! 过滤原样叠加;响应一次带回行与总数(`{data, count}`),总数来自与行同一
-//! 次查询的窗口函数。前端翻页只改 `skip`,不再有任何流式事件。
+//! A flat request has the shape of a directory request plus one flag: with
+//! it set, the start `pid` is not listed one level deep but flattened
+//! recursively. `keyword` / `skip` / `limit` / `sort` / `sortdesc` and the
+//! expression filters apply as usual, and one response carries the rows and
+//! their total (`{data, count}`), both from the same query. Paging only
+//! changes `skip`; there are no streamed events.
 //!
-//! 数据源解析顺序与 `fs_children` 一致:案件卷索引 → 会话卷索引
-//! → 内存卷快照 → 实时遍历。索引路径由 `core::catalog::volume_index` 取页;
-//! 快照 / 实时路径先物化起点子树内的文件行,再用 `core::catalog::flat_query` 的同一
-//! 套谓词、比较器切页——三条路径对同一查询给出同一结果。索引与快照都不
-//! 下探已删除目录,其子树在这里实时拼接(结果进 `FlatWalkCache`)。
+//! Sources are resolved in the order `fs_children` uses: the case's volume
+//! indexes, the session's volume indexes, then a live walk. An index answers
+//! a page itself (`core::catalog::volume_index`); the live path first
+//! collects the file rows below the start and then cuts the page with the
+//! predicates and comparators of `core::catalog::flat_query`, so both paths
+//! give the same result for the same query. A walk never descends into a
+//! deleted directory, so an index holds none of their subtrees: those are
+//! spliced in live here (and kept in `FlatWalkCache`).
 
 use crate::core::common::ids::{ImageId, NodeId};
 use std::collections::BTreeMap;
@@ -27,7 +31,6 @@ use crate::core::catalog::flat_query::{
     flat_ext_of, flat_filter_keeps, FlatFileFilter, FlatPageAssembler, FlatSort, FlatSortKey,
     FsFlatPage, FLAT_PAGE_DEFAULT_SIZE, FLAT_PAGE_MAX_SIZE, FLAT_WALK_SAFETY_CAP,
 };
-use crate::core::catalog::snapshot::volume_snapshot::VolumeSnapshot;
 use crate::core::catalog::volume_index::{self, FlatIndexPage, FlatPageQuery};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode, FsWalkEntry, NodeKind};
@@ -42,12 +45,11 @@ pub struct FsFlatExtCounts {
     pub total: u64,
 }
 
-/// 一次全显查询解析出的数据源。索引目标可能不止一个(起点是镜像根时每个
-/// 卷各一个),快照最多一个(快照按卷划分,镜像根没有覆盖快照)。
+/// The sources one flat query resolved to. There may be several index
+/// targets: one per volume when the start is the image root.
 struct FlatSources {
     offline_truncated: bool,
     index_targets: Vec<SnapshotIndexTarget>,
-    snapshot: Option<Arc<VolumeSnapshot>>,
 }
 
 /// 归一化后的一次全显请求。
@@ -118,7 +120,7 @@ pub async fn fs_flat_page(
             .lock()
             .invalidate(&image_id, &parent_id);
     }
-    let sources = resolve_sources(&state, &image, &image_id, &parent_id).await;
+    let sources = resolve_sources(&state, &image, &image_id).await;
     let cache = Arc::clone(&state.flat_walk_cache);
     let started = std::time::Instant::now();
     let result =
@@ -151,7 +153,7 @@ pub async fn fs_flat_ext_counts(
     parent_id: NodeId,
 ) -> Result<FsFlatExtCounts, AppError> {
     let image = loaded_image_app_error(&state, &image_id).await?;
-    let sources = resolve_sources(&state, &image, &image_id, &parent_id).await;
+    let sources = resolve_sources(&state, &image, &image_id).await;
     let cache = Arc::clone(&state.flat_walk_cache);
     let image_id_for_task = image_id.clone();
     let parent_id_for_task = parent_id.clone();
@@ -175,75 +177,53 @@ pub async fn fs_flat_ext_counts(
     result
 }
 
-/// 与 `fs_children` 同序解析数据源。只有完整(未截断)的索引 / 快照才能回答
-/// 全显:截断的快照记录了它从未展开的目录,平铺时无法与真正的空目录区分,
-/// 会悄悄丢掉整棵子树——取证列表不能接受,退回实时遍历。
-/// 离线会话只显示已索引文件,允许截断索引但明确标记覆盖不完整,不实时补读。
+/// Resolves the sources in the order `fs_children` uses. Only a complete
+/// index (a walk not cut short) may answer a flat listing: a truncated walk
+/// recorded directories it never expanded, which cannot be told from empty
+/// ones, so whole subtrees would silently go missing — not acceptable in a
+/// forensic listing, and the query walks live instead. An offline session
+/// shows indexed files only: it takes truncated indexes too, marks the
+/// coverage as incomplete and reads nothing live.
 async fn resolve_sources(
     state: &State<'_, AppState>,
     image: &EvidenceSession,
     image_id: &str,
-    parent_id: &str,
 ) -> FlatSources {
-    let (index_targets, snapshot, has_case, offline_truncated) = {
+    let case_sources = {
         let active = state.active_case.lock().await;
-        let has_case = active.is_some();
-        let index_targets = active
-            .as_ref()
-            .map(|case| {
-                case_index_targets(
-                    case,
-                    image,
-                    image_id,
-                    if image.is_index_only() {
-                        IndexCoverage::Any
-                    } else {
-                        IndexCoverage::Complete
-                    },
-                )
-            })
-            .unwrap_or_default();
-        let snapshot = active.as_ref().and_then(|case| {
-            let snapshot = case.covering_snapshot(image_id, parent_id)?;
-            case.volume(image_id, snapshot.header.volume_key.as_str())
-                .is_some_and(|record| !record.truncated)
-                .then_some(snapshot)
-        });
-        let offline_truncated = image.is_index_only()
-            && active.as_ref().is_some_and(|case| {
-                case.volumes().iter().any(|record| {
+        active.as_ref().map(|case| {
+            let index_targets = case_index_targets(
+                case,
+                image,
+                image_id,
+                if image.is_index_only() {
+                    IndexCoverage::Any
+                } else {
+                    IndexCoverage::Complete
+                },
+            );
+            let offline_truncated = image.is_index_only()
+                && case.volumes().iter().any(|record| {
                     record.image_id == image_id
                         && (record.truncated
                             || !index_targets
                                 .iter()
                                 .any(|target| target.volume_key == record.volume_key))
-                })
-            });
-        (index_targets, snapshot, has_case, offline_truncated)
+                });
+            FlatSources {
+                offline_truncated,
+                index_targets,
+            }
+        })
     };
-    // 开着案件时案件是唯一权威:案件快照覆盖但截断的起点必须实时遍历,不能
-    // 再被会话快照回答。
-    if has_case {
-        return FlatSources {
-            offline_truncated,
-            index_targets,
-            snapshot,
-        };
+    // With a case open the case alone decides: a start its index covers only
+    // in part is walked live, never answered by a session index.
+    if let Some(sources) = case_sources {
+        return sources;
     }
-    let index_targets =
-        session_index_targets(state, image, image_id, IndexCoverage::Complete).await;
-    let snapshot = {
-        let sessions = state.session_snapshots.lock().await;
-        crate::app::workflows::snapshot::snapshot_session::covering_session_snapshot(
-            &sessions, image_id, parent_id,
-        )
-        .filter(|snapshot| !snapshot.truncated)
-        .and_then(|snapshot| snapshot.body.clone())
-    };
     FlatSources {
         offline_truncated: false,
-        index_targets,
-        snapshot,
+        index_targets: session_index_targets(state, image, image_id, IndexCoverage::Complete).await,
     }
 }
 
@@ -347,39 +327,6 @@ fn compute_flat_page(
             "此目录未收录在已有索引中，源镜像不可用。",
         ));
     }
-    if let Some(snapshot) = &sources.snapshot {
-        if let Some((entries, mut truncated)) =
-            snapshot.flat_descendants(&request.parent_id, FLAT_WALK_SAFETY_CAP)
-        {
-            let deleted_dirs: Vec<(String, String)> = entries
-                .iter()
-                .filter(|entry| entry.node.kind == NodeKind::Dir && entry.node.deleted)
-                .map(|entry| (entry.node.id.clone(), entry.path.clone()))
-                .collect();
-            let mut rows: Vec<FsWalkEntry> = entries
-                .into_iter()
-                .filter(|entry| is_flat_row(&entry.node))
-                .collect();
-            if !deleted_dirs.is_empty() && !truncated {
-                let spliced = deleted_splice_rows(
-                    image,
-                    &request.image_id,
-                    &request.parent_id,
-                    deleted_dirs,
-                    cache,
-                )?;
-                rows.extend(spliced.entries.iter().cloned());
-                truncated |= spliced.truncated;
-            }
-            tracing::debug!(
-                "fs_flat_page snapshot-hit image={} parent={} rows={}",
-                request.image_id,
-                request.parent_id,
-                rows.len()
-            );
-            return Ok(page_from_rows(&rows, request, truncated));
-        }
-    }
 
     let walked = subtree_walk_rows(image, &request.image_id, &request.parent_id, cache)?;
     tracing::debug!(
@@ -424,10 +371,12 @@ fn page_from_rows(rows: &[FsWalkEntry], request: &FlatRequest, truncated: bool) 
     }
 }
 
-/// 已删除目录子树的实时拼接行。索引 / 快照的构建器从不下探已删目录,而
-/// 逐级浏览能实时列出它们可恢复的子项——全显必须同样可达。按起点缓存,
-/// 报出的已删目录集合一变即重走。路径 = 已删目录相对起点的路径 + 子项
-/// 相对该目录的路径。
+/// The rows spliced in live for the subtrees of deleted directories. The
+/// walk behind an index never descends into a deleted directory, while
+/// browsing level by level lists their recoverable children live — the flat
+/// listing must reach them too. Cached per start; walked again as soon as the
+/// reported set of deleted directories changes. A row's path is the deleted
+/// directory's path relative to the start, plus the row's path below it.
 fn deleted_splice_rows(
     image: &Arc<EvidenceSession>,
     image_id: &str,
@@ -485,8 +434,9 @@ fn deleted_splice_rows(
     Ok(rows)
 }
 
-/// 索引与快照都不可用时的回退:实时遍历起点子树,只留文件行,结果按起点
-/// 缓存供翻页 / 排序 / 过滤复用。5,000,000 条安全阀命中即截断。
+/// The fallback when no index can answer: walk the subtree below the start
+/// live and keep its file rows, cached per start for paging, sorting and
+/// filtering. The walk is cut at the 5,000,000-row safety cap.
 fn subtree_walk_rows(
     image: &Arc<EvidenceSession>,
     image_id: &str,
@@ -575,24 +525,6 @@ fn compute_ext_counts(
     }
     if index_hit {
         return Ok(summary);
-    }
-
-    if let Some(snapshot) = &sources.snapshot {
-        if let Some((entries, truncated)) =
-            snapshot.flat_descendants(parent_id, FLAT_WALK_SAFETY_CAP)
-        {
-            let deleted_dirs: Vec<(String, String)> = entries
-                .iter()
-                .filter(|entry| entry.node.kind == NodeKind::Dir && entry.node.deleted)
-                .map(|entry| (entry.node.id.clone(), entry.path.clone()))
-                .collect();
-            add_rows_to_histogram(&entries, &mut summary);
-            if !deleted_dirs.is_empty() && !truncated {
-                let spliced = deleted_splice_rows(image, image_id, parent_id, deleted_dirs, cache)?;
-                add_rows_to_histogram(&spliced.entries, &mut summary);
-            }
-            return Ok(summary);
-        }
     }
 
     let walked = subtree_walk_rows(image, image_id, parent_id, cache)?;

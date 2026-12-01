@@ -1,11 +1,16 @@
-//! 打开案件时的自愈(幂等,干净的案件是空操作):
+//! Healing a case when it opens (idempotent; a clean case is a no-op):
 //!
-//! - 清空 `staging/`(上次崩溃留下的半成品);
-//! - 删除不属于任何检材的检材目录;
-//! - 快照文件缺失的卷记录删除;索引文件缺失的卷记录下线索引;
-//! - 回收卷目录里记录之外的旧代文件,删除没有记录的卷目录。
+//! - `staging/` is emptied (what a crash left half built);
+//! - evidence directories that belong to no evidence are removed;
+//! - volume rows of the earlier two-file layout are deleted: this build
+//!   serves none of them, so those volumes are walked again;
+//! - volume records whose index file is gone, or is not an index this build
+//!   reads, are deleted;
+//! - files in a volume directory that no record names are reclaimed, and
+//!   volume directories without a record are removed.
 //!
-//! 每一步失败都只记日志:自愈不能让案件打不开,残留留到下次打开再清。
+//! A step that fails only logs: healing must never keep a case from opening,
+//! and what is left over is cleaned up the next time.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +18,7 @@ use super::{remove_file_quietly, CaseState};
 use crate::core::casework::case_ledger;
 use crate::core::casework::case_ledger_volumes::{self as ledger_volumes, VolumeRecord};
 use crate::core::casework::case_paths;
+use crate::core::catalog::volume_index;
 
 pub(super) fn heal_case(case: &mut CaseState) {
     let staging = case_paths::staging_dir(&case.dir);
@@ -47,33 +53,39 @@ fn remove_orphan_evidence_dirs(case: &CaseState) {
     }
 }
 
+/// Why a record's index file cannot serve its volume, when it cannot. Only
+/// the header and the section table are read.
+fn unusable_index(case: &CaseState, record: &VolumeRecord) -> Option<String> {
+    let path = case.index_path(record);
+    if !path.is_file() {
+        return Some("index file missing".to_string());
+    }
+    volume_index::open(&path)
+        .err()
+        .map(|error| format!("{error:#}"))
+}
+
 fn repair_volume_records(case: &mut CaseState) {
-    let mut missing_snapshots = Vec::new();
-    let mut missing_indexes = Vec::new();
-    for record in &case.volumes {
-        if !case.snapshot_path(record).is_file() {
-            missing_snapshots.push((record.image_id.clone(), record.volume_key.clone()));
-        } else if case
-            .index_path(record)
-            .is_some_and(|index_path| !index_path.is_file())
-        {
-            missing_indexes.push((record.image_id.clone(), record.volume_key.clone()));
-        }
-    }
-    if missing_snapshots.is_empty() && missing_indexes.is_empty() {
-        return;
-    }
+    let unusable: Vec<(String, String, String)> = case
+        .volumes
+        .iter()
+        .filter_map(|record| {
+            let reason = unusable_index(case, record)?;
+            Some((record.image_id.clone(), record.volume_key.clone(), reason))
+        })
+        .collect();
     let repaired = case_ledger::write_transaction(&case.ledger).and_then(|tx| {
-        for (image_id, volume_key) in &missing_snapshots {
-            tracing::warn!("case: heal: snapshot file missing for {image_id}/{volume_key}");
+        match ledger_volumes::delete_unserved(&tx) {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(
+                "case: heal: dropped {count} volume records of the earlier snapshot layout"
+            ),
+            Err(error) => tracing::warn!("case: heal: drop earlier volume records: {error:#}"),
+        }
+        for (image_id, volume_key, reason) in &unusable {
+            tracing::warn!("case: heal: dropping volume {image_id}/{volume_key}: {reason}");
             if let Err(error) = ledger_volumes::delete(&tx, image_id, volume_key) {
                 tracing::warn!("case: heal: drop volume {image_id}/{volume_key}: {error:#}");
-            }
-        }
-        for (image_id, volume_key) in &missing_indexes {
-            tracing::warn!("case: heal: index file missing for {image_id}/{volume_key}");
-            if let Err(error) = ledger_volumes::clear_index(&tx, image_id, volume_key) {
-                tracing::warn!("case: heal: clear index {image_id}/{volume_key}: {error:#}");
             }
         }
         tx.commit()
@@ -107,20 +119,11 @@ fn collect_retired_volume_files(case: &CaseState) {
                 }
                 continue;
             };
-            let referenced: HashSet<&str> = std::iter::once(volume.snapshot_file.as_str())
-                .chain(volume.index_file.as_deref())
-                .collect();
             let Ok(files) = std::fs::read_dir(entry.path()) else {
                 continue;
             };
             for file in files.flatten() {
-                let file_name = file.file_name().to_string_lossy().into_owned();
-                let owner = file_name
-                    .strip_suffix("-wal")
-                    .or_else(|| file_name.strip_suffix("-shm"))
-                    .or_else(|| file_name.strip_suffix("-journal"))
-                    .unwrap_or(&file_name);
-                if !referenced.contains(owner) {
+                if file.file_name().to_string_lossy() != volume.index_file.as_str() {
                     remove_file_quietly(&file.path(), "retired volume file");
                 }
             }

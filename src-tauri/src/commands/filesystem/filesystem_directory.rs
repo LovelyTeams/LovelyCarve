@@ -1,5 +1,5 @@
-//! Filtered directory pages, using the volume indexes before the snapshot/live
-//! fallback, and the snapshot-backed "is this subtree empty?" lookup that the
+//! Filtered directory pages, using the volume indexes before the live
+//! fallback, and the index-backed "is this subtree empty?" lookup that the
 //! "hide empty directories" filter shares with `fs_subtree_empty_dirs`.
 use std::collections::{HashMap, HashSet};
 
@@ -91,10 +91,9 @@ pub(crate) async fn page(
     .map_err(AppError::from)
 }
 
-/// Whether each directory's subtree holds no file, from the active case's
-/// in-memory snapshot bodies, then the volume indexes, then (without a case)
-/// the session snapshot bodies. Directories no source can judge are omitted.
-/// Reads snapshots and indexes only, never the filesystem.
+/// Whether each directory's subtree holds no file, from the volume indexes
+/// (the active case's, or the caseless session's). Directories no index can
+/// judge are omitted. Reads indexes only, never the filesystem.
 pub(crate) async fn subtree_empty_dirs(
     state: &AppState,
     image_id: &ImageId,
@@ -104,62 +103,20 @@ pub(crate) async fn subtree_empty_dirs(
         let images = state.images.lock().await;
         images.get(image_id).cloned()
     };
-    let mut empties = HashMap::with_capacity(parent_ids.len());
-    // In-memory case bodies first (volumes whose index could not be built).
-    let mut missing_parent_ids = Vec::with_capacity(parent_ids.len());
-    let has_case = {
-        let active = state.active_case.lock().await;
-        match active.as_ref() {
-            Some(case) => {
-                for parent_id in parent_ids {
-                    match case.snapshot_subtree_empty(image_id, &parent_id) {
-                        Some(empty) => {
-                            empties.insert(parent_id, empty);
-                        }
-                        None => missing_parent_ids.push(parent_id),
-                    }
-                }
-                true
-            }
-            None => {
-                missing_parent_ids = parent_ids;
-                false
-            }
-        }
+    let Some(image) = image else {
+        return Ok(HashMap::new());
     };
-    // Then the volume indexes (case or caseless session).
-    if let Some(image) = image.as_deref() {
-        let targets = index_targets(state, image, image_id, IndexCoverage::Any).await;
-        if !targets.is_empty() && !missing_parent_ids.is_empty() {
-            let parent_ids_for_index = missing_parent_ids.clone();
-            let indexed_empties = tokio::task::spawn_blocking(move || {
-                query_snapshot_index_subtree_empties(&targets, &parent_ids_for_index)
-            })
-            .await
-            .map_err(|err| AppError::task_panicked("fs_subtree_empty_dirs index", err))?;
-            match indexed_empties {
-                Ok(indexed_empties) => {
-                    empties.extend(indexed_empties);
-                    missing_parent_ids.retain(|parent_id| !empties.contains_key(parent_id));
-                }
-                Err(err) => {
-                    tracing::warn!("fs_subtree_empty_dirs index err image={image_id}: {err}");
-                }
-            }
-        }
+    let targets = index_targets(state, &image, image_id, IndexCoverage::Any).await;
+    if targets.is_empty() || parent_ids.is_empty() {
+        return Ok(HashMap::new());
     }
-    // Caseless in-memory session bodies last.
-    if !has_case {
-        let sessions = state.session_snapshots.lock().await;
-        for parent_id in missing_parent_ids {
-            if let Some(empty) =
-                crate::app::workflows::snapshot::snapshot_session::session_subtree_empty(
-                    &sessions, image_id, &parent_id,
-                )
-            {
-                empties.insert(parent_id, empty);
-            }
-        }
-    }
-    Ok(empties)
+    let indexed_empties = tokio::task::spawn_blocking(move || {
+        query_snapshot_index_subtree_empties(&targets, &parent_ids)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("fs_subtree_empty_dirs index", err))?;
+    Ok(indexed_empties.unwrap_or_else(|err| {
+        tracing::warn!("fs_subtree_empty_dirs index err image={image_id}: {err}");
+        HashMap::new()
+    }))
 }

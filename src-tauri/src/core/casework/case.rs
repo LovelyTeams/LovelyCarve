@@ -1,19 +1,25 @@
-//! 活动案件:台账连接、台账行的读缓存、卷文件的发布与回收。
+//! The active case: the ledger connection, a read cache of ledger rows, and
+//! the publication and reclamation of volume files.
 //!
-//! 一个案件就是一个目录(布局见 [`crate::core::casework::case_paths`]),身份与一切登记
-//! 都在台账 `case.db` 里;[`CaseState`] 只缓存台账中的检材与卷记录,外加索引
-//! 不可用时回退用的内存快照体。同一时间只有一个活动案件
-//! (`AppState::active_case`)。
+//! A case is one directory (laid out in [`crate::core::casework::case_paths`]);
+//! its identity and every registration live in the ledger `case.db`.
+//! [`CaseState`] caches the ledger's evidence and volume records, and holds
+//! the volume indexes whose file could not be written. One case is active at
+//! a time (`AppState::active_case`).
 //!
-//! 生命周期:[`create_case`] 建目录、加进程锁、建台账;[`open_case`] 加锁、
-//! 校验台账、载入缓存并自愈(`case_heal.rs`:清空 `staging/`、删除不属于任何
-//! 检材的目录、回收记录之外的旧代卷文件、修正指向缺失文件的记录);[`CaseState::close`] 记审计
-//! 后释放连接与锁;[`remove_case`] 只删除案件自己的文件,目录里的其它内容
-//! 原样保留。
+//! Life cycle: [`create_case`] makes the directory, takes the process lock
+//! and creates the ledger; [`open_case`] takes the lock, checks the ledger,
+//! loads the cache and heals the case (`case_heal.rs`: empties `staging/`,
+//! removes directories that belong to no evidence, drops volume records this
+//! build cannot serve or whose file is gone, reclaims volume files no record
+//! names); [`CaseState::close`] journals and then releases the connection and
+//! the lock; [`remove_case`] deletes the case's own files only and leaves
+//! everything else in the directory as it is.
 //!
-//! 案件内容的每一次变化(建案、开关、改名、锁定、检材增删)都与对应的审计
-//! 记录在同一个台账事务里提交(`core::casework::case_journal`)。线上形态的类型在
-//! `case_types.rs`。
+//! Every change to a case (creation, opening and closing, renaming, locking,
+//! adding and removing evidence) commits in the same ledger transaction as
+//! its audit record (`core::casework::case_journal`). The wire types are in
+//! `case_types.rs`.
 
 mod evidence;
 mod volumes;
@@ -31,11 +37,11 @@ use crate::core::casework::case_ledger_evidence::{
     self as ledger_evidence, EvidenceRecord, Registration,
 };
 use crate::core::casework::case_ledger_volumes::{
-    self as ledger_volumes, IndexOutcome, SnapshotOutcome, SnapshotPublication, VolumeRecord,
+    self as ledger_volumes, PublishOutcome, VolumePublication, VolumeRecord,
 };
 use crate::core::casework::case_lock::CaseLock;
 use crate::core::casework::case_paths;
-use crate::core::catalog::snapshot::volume_snapshot::VolumeSnapshot;
+use crate::core::catalog::volume_index::VolumeIndex;
 use crate::core::common::error::Failure;
 use crate::core::common::ids::VolumeRef;
 
@@ -47,19 +53,20 @@ mod types;
 pub use guard::{CaseLocked, LockedEdit};
 use types::{evidence_ref_from_record, source_format_name};
 pub use types::{
-    snapshot_ref, CaseInfo, CreateCaseOptions, EvidenceRef, EvidenceRegistration,
-    EvidenceRemovalCleanup, SnapshotInfo, SnapshotPublish, SnapshotRef,
+    memory_snapshot_ref, snapshot_ref, CaseInfo, CreateCaseOptions, EvidenceRef,
+    EvidenceRegistration, EvidenceRemovalCleanup, SnapshotInfo, SnapshotRef, VolumePublish,
 };
 
-/// 活动案件。
+/// The active case.
 pub struct CaseState {
     pub dir: PathBuf,
     ledger: Connection,
     profile: CaseProfile,
     evidence: Vec<EvidenceRecord>,
     volumes: Vec<VolumeRecord>,
-    /// 索引不可用时回退用的内存快照体,按检材与卷。
-    pub snapshots: HashMap<VolumeRef, Arc<VolumeSnapshot>>,
+    /// Indexes whose file could not be written, by evidence and volume
+    /// (`case/volumes.rs`).
+    memory_indexes: HashMap<VolumeRef, Arc<VolumeIndex>>,
     _lock: CaseLock,
 }
 
@@ -72,7 +79,7 @@ impl std::fmt::Debug for CaseState {
             .field("name", &self.profile.name)
             .field("evidence", &self.evidence.len())
             .field("volumes", &self.volumes.len())
-            .field("loaded_snapshots", &self.snapshots.len())
+            .field("memory_indexes", &self.memory_indexes.len())
             .finish_non_exhaustive()
     }
 }
@@ -292,7 +299,7 @@ pub fn create_case(dir: &Path, options: CreateCaseOptions) -> anyhow::Result<Cas
         profile,
         evidence: Vec::new(),
         volumes: Vec::new(),
-        snapshots: HashMap::new(),
+        memory_indexes: HashMap::new(),
         _lock: lock,
     };
     let detail = serde_json::json!({
@@ -313,7 +320,7 @@ pub fn create_case(dir: &Path, options: CreateCaseOptions) -> anyhow::Result<Cas
     Ok(case)
 }
 
-/// 打开 `dir` 里的已有案件。快照体不在这里加载,由命令层按需安装。
+/// Opens the case in `dir`.
 pub fn open_case(dir: &Path) -> anyhow::Result<CaseState> {
     let ledger_path = case_paths::ledger_path(dir);
     if !ledger_path.is_file() {
@@ -337,7 +344,7 @@ pub fn open_case(dir: &Path) -> anyhow::Result<CaseState> {
         profile,
         evidence,
         volumes,
-        snapshots: HashMap::new(),
+        memory_indexes: HashMap::new(),
         _lock: lock,
     };
     heal::heal_case(&mut case);
@@ -394,43 +401,19 @@ pub fn peek_case(dir: &Path) -> anyhow::Result<CaseProfile> {
 /// 否则并发加载会造出重复 id。
 pub use crate::core::common::evidence_path::evidence_path_key;
 
-/// 一份暂存快照对应的发布信息。卷目录里的文件名由
-/// [`CaseState::publish_snapshot`] 移入时填写。
-pub fn snapshot_publication(
-    vol_id: i64,
-    built: &crate::core::catalog::snapshot::volume_snapshot::VolumeSnapshotBuilt,
-    fingerprint: &str,
-) -> SnapshotPublication {
-    SnapshotPublication {
-        image_id: built.header.image_id.to_string(),
-        volume_key: built.header.volume_key.to_string(),
-        vol_id,
-        source_size: built.header.source_volume_size,
-        fingerprint: fingerprint.to_string(),
-        snapshot_file: String::new(),
-        built_at: built.header.built_at.clone(),
-        entry_count: built.entry_count,
-        truncated: built.truncated,
-    }
-}
-
 #[path = "case_heal.rs"]
 mod heal;
 
-/// 测试用案件:建案、登记检材、发布带真实索引的卷。
+/// Cases for tests: a new case, registered evidence, volumes published with
+/// a real index.
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
 
-    use super::{
-        create_case, snapshot_publication, CaseState, CreateCaseOptions, EvidenceRef,
-        SnapshotPublish,
-    };
-    use crate::core::casework::case_paths;
-    use crate::core::catalog::filedb::filedb_store::{self, IndexSource};
-    use crate::core::catalog::snapshot::volume_snapshot::{
-        SnapshotEntry, SnapshotHeader, VolumeSnapshotBuilt, SNAPSHOT_SCHEMA,
-    };
+    use super::{create_case, CaseState, CreateCaseOptions, EvidenceRef, VolumePublish};
+    use crate::core::casework::case_ledger_volumes::VolumePublication;
+    use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+    use crate::core::catalog::volume_index::{self, IndexSource};
     use crate::core::evidence::image::ImageFormat;
 
     /// A new case in `dir` with the evidence `image_id` registered.
@@ -458,8 +441,8 @@ pub(crate) mod test_support {
         case
     }
 
-    /// Publishes a (placeholder) snapshot of `volume_key` built at `built_at`
-    /// and the index imported from `entries`; returns the index path.
+    /// Publishes the index of `entries` as the walk of `volume_key` that
+    /// started at `built_at`; returns the index path.
     pub(crate) fn publish_volume(
         case: &mut CaseState,
         image_id: &str,
@@ -467,46 +450,38 @@ pub(crate) mod test_support {
         built_at: &str,
         entries: &[SnapshotEntry],
     ) -> PathBuf {
-        let staged = case
-            .staging_dir()
-            .join(format!("{}.dirz", case_paths::volume_segment(volume_key)));
-        std::fs::write(&staged, b"dirz").expect("stage snapshot");
-        let built = VolumeSnapshotBuilt {
-            header: SnapshotHeader {
-                schema_version: SNAPSHOT_SCHEMA,
-                volume_key: volume_key.into(),
-                image_id: image_id.into(),
-                source_volume_size: 1,
-                built_at: built_at.to_string(),
-            },
-            file_name: String::new(),
-            entry_count: entries.len() as u64,
+        let source = IndexSource {
+            image_id,
+            volume_key,
+            vol_id: 0,
+            built_at,
+            fingerprint: "fp",
             truncated: false,
         };
-        assert!(matches!(
-            case.publish_snapshot(&staged, snapshot_publication(0, &built, "fp"))
-                .expect("publish snapshot"),
-            SnapshotPublish::Published(_)
-        ));
-        let staged_index = filedb_store::staged_index_path(&case.staging_dir(), volume_key);
-        filedb_store::build_index_from_entries(
-            entries,
-            &staged_index,
-            &IndexSource {
-                image_id,
-                volume_key,
-                vol_id: 0,
-                built_at,
-                fingerprint: "fp",
-                truncated: false,
-            },
-        )
-        .expect("build index");
-        assert!(case
-            .publish_index(image_id, volume_key, built_at, &staged_index)
-            .expect("publish index"));
-        let record = case.volume(image_id, volume_key).expect("volume record");
-        case.index_path(record).expect("index path")
+        let built =
+            volume_index::index_entries(entries.iter().cloned(), &source, 1).expect("lay out");
+        let staged = volume_index::staged_index_path(&case.staging_dir(), volume_key);
+        volume_index::write_verified(&built, &staged).expect("write index");
+        let published = case
+            .publish_volume(
+                &staged,
+                VolumePublication {
+                    image_id: image_id.to_string(),
+                    volume_key: volume_key.to_string(),
+                    vol_id: 0,
+                    source_size: 1,
+                    fingerprint: "fp".to_string(),
+                    index_file: String::new(),
+                    built_at: built_at.to_string(),
+                    entry_count: entries.len() as u64,
+                    truncated: false,
+                },
+            )
+            .expect("publish volume");
+        let VolumePublish::Published(record) = published else {
+            panic!("the volume publishes");
+        };
+        case.index_path(&record)
     }
 }
 

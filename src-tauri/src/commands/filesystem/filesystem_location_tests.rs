@@ -1,9 +1,10 @@
 //! Regression coverage for indexed navigation and its non-indexed root boundary.
 
 use super::{locate_node, FsLocateNode, FsLocateResult};
-use crate::commands::filesystem::filesystem_snapshot_index::SnapshotIndexTarget;
-use crate::core::catalog::filedb::filedb_store::{self, test_support::entry};
+use crate::commands::filesystem::filesystem_snapshot_index::{IndexLocation, SnapshotIndexTarget};
+use crate::core::catalog::filedb::filedb_store::test_support::entry;
 use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+use crate::core::catalog::volume_index::test_support::build_columnar_index;
 use crate::core::evidence::image::{Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
@@ -37,17 +38,13 @@ fn fixture() -> (tempfile::TempDir, Arc<EvidenceSession>) {
     (case, Arc::new(EvidenceSession::from(image)))
 }
 
-/// Builds `entries` into a `part:0` index file named `name` under `dir`.
+/// Builds `entries` into a `part:0` index file in the directory `name`
+/// under `dir`.
 fn index_of(dir: &Path, name: &str, entries: &[SnapshotEntry]) -> Vec<SnapshotIndexTarget> {
-    let index = dir.join(format!("{name}.db"));
-    filedb_store::build_index_from_entries(
-        entries,
-        &index,
-        &filedb_store::test_support::source("part:0"),
-    )
-    .expect("build index");
+    let directory = dir.join(name);
+    std::fs::create_dir_all(&directory).expect("index directory");
     vec![SnapshotIndexTarget {
-        index,
+        index: IndexLocation::File(build_columnar_index(&directory, "part:0", entries)),
         volume_key: "part:0".into(),
         vol_id: 0,
     }]
@@ -118,7 +115,7 @@ fn indexed_directory_location_retains_the_target_directory() {
 }
 
 #[test]
-fn absent_indexed_target_reports_missing_node_instead_of_sqlite_error() {
+fn absent_indexed_target_reports_a_missing_node() {
     let (case, image) = fixture();
     let targets = index_of(
         case.path(),

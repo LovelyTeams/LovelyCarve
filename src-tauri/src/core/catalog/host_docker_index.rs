@@ -3,30 +3,27 @@
 //! mappings without walking OverlayFS again. Incomplete writes are never ready.
 //!
 //! The source mapping lives in the evidence cache (`evidence/<uid>/cache/docker`).
-//! The container's directory snapshot and its file index are built in the case
-//! staging directory outside the case lock and published through [`CaseState`]
-//! like any other volume ([`publish`]).
+//! The container's index is built in the case staging directory outside the
+//! case lock and published through [`CaseState`] like any other volume
+//! ([`publish`]).
 
 use crate::core::common::error::Failure;
 use crate::core::filesystem::docker::mapping_cache::{load_mapping, mapping_path, save_mapping};
 
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::Deserialize;
 
-use tempfile::NamedTempFile;
-
-use crate::core::casework::case::{snapshot_publication, CaseState, SnapshotPublish};
-use crate::core::casework::case_ledger_volumes::{SnapshotPublication, VolumeRecord};
-use crate::core::catalog::filedb::filedb_store::{self, IndexSource};
+use crate::core::casework::case::{CaseState, VolumePublish};
+use crate::core::casework::case_ledger_volumes::{VolumePublication, VolumeRecord};
+use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+use crate::core::catalog::volume_index::{self, IndexSource};
 use crate::core::filesystem::docker::host_docker::{self, HostDockerNodeId};
 use crate::core::filesystem::docker::host_docker_overlay::MergedContainerFs;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::{casework::case_paths, catalog::snapshot::volume_snapshot, filesystem::fs_all};
-use volume_snapshot::{SnapshotHeader, VolumeSnapshotBuilt, SNAPSHOT_SCHEMA};
+use crate::core::{casework::case_paths, filesystem::fs_all};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,8 +36,7 @@ pub enum PrepareMode {
 #[derive(Debug, Clone)]
 pub struct PublishedVolume {
     pub record: VolumeRecord,
-    pub snapshot_path: PathBuf,
-    pub index_path: Option<PathBuf>,
+    pub index_path: PathBuf,
 }
 
 /// The case side of a prepare, captured under the case lock so that the build
@@ -49,7 +45,7 @@ pub struct PublishedVolume {
 pub struct CaseTarget {
     /// Source mapping cache, `evidence/<uid>/cache/docker`.
     pub cache_dir: PathBuf,
-    /// Where a new snapshot and index are built before publication.
+    /// Where a new index is built before publication.
     pub staging_dir: PathBuf,
     pub published: Option<PublishedVolume>,
 }
@@ -57,7 +53,6 @@ pub struct CaseTarget {
 impl CaseTarget {
     pub fn of(case: &CaseState, image_id: &str, root: &str) -> Self {
         let published = case.volume(image_id, root).map(|record| PublishedVolume {
-            snapshot_path: case.snapshot_path(record),
             index_path: case.index_path(record),
             record: record.clone(),
         });
@@ -69,25 +64,22 @@ impl CaseTarget {
     }
 }
 
-/// A freshly built snapshot and index in the case staging directory, waiting
-/// for [`publish`]. Dropping it unpublished removes both files.
+/// A freshly built index in the case staging directory, waiting for
+/// [`publish`]. Dropping it unpublished removes the file.
 #[derive(Debug)]
 pub struct StagedContainer {
-    snapshot: PathBuf,
     index: PathBuf,
-    publication: SnapshotPublication,
+    publication: VolumePublication,
 }
 
 impl Drop for StagedContainer {
     fn drop(&mut self) {
-        // Published files have been moved away; only leftovers remain here.
-        for path in [&self.snapshot, &self.index] {
-            if let Err(error) = case_paths::remove_database_files(path) {
-                tracing::debug!(
-                    "Docker staging cleanup of {} deferred: {error}",
-                    path.display()
-                );
-            }
+        // A published file has been moved away; only a leftover remains here.
+        if let Err(error) = case_paths::remove_database_files(&self.index) {
+            tracing::debug!(
+                "Docker staging cleanup of {} deferred: {error}",
+                self.index.display()
+            );
         }
     }
 }
@@ -95,9 +87,9 @@ impl Drop for StagedContainer {
 pub struct PreparedContainer {
     pub ready: bool,
     pub entry_count: u64,
-    /// The case already serves a current snapshot and index of the container.
+    /// The case already serves a current index of the container.
     pub persisted: bool,
-    /// A new snapshot and index to [`publish`].
+    /// A new index to [`publish`].
     pub staged: Option<StagedContainer>,
 }
 
@@ -105,9 +97,9 @@ pub fn cache_directory(case_dir: &Path, image_id: &str) -> PathBuf {
     case_paths::cache_dir(case_dir, image_id).join("docker")
 }
 
-/// The published volume still describes this container: a complete snapshot
-/// of the same evidence with a matching entry count, and an index imported
-/// from that snapshot.
+/// The published volume still describes this container: a complete index of
+/// the same evidence with a matching entry count, whose file says it is the
+/// walk on record.
 fn published_is_current(
     published: &PublishedVolume,
     image: &EvidenceSession,
@@ -121,32 +113,28 @@ fn published_is_current(
         || record.vol_id != vol_id
         || record.source_size != image.len()
         || record.fingerprint != image.evidence_fingerprint()
-        || !record.index_is_current()
-        || !published
-            .index_path
-            .as_ref()
-            .is_some_and(|index_path| index_path.is_file())
+        || !published.index_path.is_file()
     {
         return false;
     }
-    match volume_snapshot::load_snapshot_header(&published.snapshot_path) {
-        Ok(header) => {
-            header.schema_version == SNAPSHOT_SCHEMA
-                && header.image_id == image.id
-                && header.volume_key == root
-                && header.source_volume_size == image.len()
+    let identity =
+        volume_index::open(&published.index_path).and_then(|index| volume_index::meta(&index));
+    match identity {
+        Ok(identity) => {
+            identity.image_id == image.id
+                && identity.volume_key == root
+                && identity.built_at == record.built_at
         }
         Err(error) => {
-            tracing::warn!("Docker directory snapshot for {root} will be rebuilt: {error:#}");
+            tracing::warn!("Docker container index for {root} will be rebuilt: {error:#}");
             false
         }
     }
 }
 
 /// Synchronous worker, serialized per container. A status probe never composes
-/// layers. The mapping and a current published snapshot and index must all
-/// exist before reuse; a failed build can reuse its already saved mapping on
-/// retry.
+/// layers. The mapping and a current published index must both exist before
+/// reuse; a failed build can reuse its already saved mapping on retry.
 pub fn prepare(
     image: &Arc<EvidenceSession>,
     root: &str,
@@ -237,8 +225,8 @@ pub fn prepare(
     })
 }
 
-/// Writes the container's directory snapshot into the staging directory and
-/// imports its file index next to it.
+/// Lays the container's merged tree out as an index and writes it into the
+/// staging directory.
 fn stage_volume(
     image: &EvidenceSession,
     root: &str,
@@ -249,73 +237,47 @@ fn stage_volume(
     built_at: String,
 ) -> Result<StagedContainer> {
     std::fs::create_dir_all(&case.staging_dir)?;
-    let mut temporary = NamedTempFile::new_in(&case.staging_dir)?;
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: root.into(),
-        image_id: image.id.clone(),
-        source_volume_size: image.len(),
-        built_at,
-    };
-    let mut encoder =
-        zstd::stream::write::Encoder::new(BufWriter::new(temporary.as_file_mut()), 3)?;
-    volume_snapshot::write_snapshot_header(&mut encoder, &header)?;
-    let mut scratch = Vec::new();
-    for (parent, path, node) in tree.walk_entries(container_id) {
-        let entry = volume_snapshot::SnapshotEntry { parent, node, path };
-        volume_snapshot::write_snapshot_entry(&mut encoder, &entry, &mut scratch)?;
-    }
-    encoder.finish()?.flush()?;
-    temporary.as_file().sync_all()?;
-    image.validate_source_file_stable()?;
-    let file_name = format!(
-        "{}-{}.dirz",
-        case_paths::volume_segment(root),
-        case_paths::new_token()
-    );
-    let snapshot = case.staging_dir.join(&file_name);
-    temporary.persist(&snapshot)?;
     let fingerprint = image.evidence_fingerprint();
-    let built = VolumeSnapshotBuilt {
-        header,
-        file_name,
-        entry_count: tree.entry_count(),
-        truncated: false,
-    };
-    let staged = StagedContainer {
-        index: filedb_store::staged_index_path(&case.staging_dir, root),
-        publication: snapshot_publication(vol_id, &built, &fingerprint),
-        snapshot,
-    };
-    filedb_store::build_index(
-        &staged.snapshot,
-        &staged.index,
+    let built = volume_index::index_entries(
+        tree.walk_entries(container_id)
+            .map(|(parent, path, node)| SnapshotEntry { parent, node, path }),
         &IndexSource {
             image_id: &image.id,
             volume_key: root,
             vol_id,
-            built_at: &built.header.built_at,
+            built_at: &built_at,
             fingerprint: &fingerprint,
             truncated: false,
         },
-        None,
-        None,
+        image.len(),
     )
     .context("保存 Docker 查询索引失败")?;
+    image.validate_source_file_stable()?;
+    // Declared before the write, so a failed write leaves nothing behind.
+    let staged = StagedContainer {
+        index: volume_index::staged_index_path(&case.staging_dir, root),
+        publication: VolumePublication {
+            image_id: image.id.to_string(),
+            volume_key: root.to_string(),
+            vol_id,
+            source_size: image.len(),
+            fingerprint,
+            index_file: String::new(),
+            built_at,
+            entry_count: tree.entry_count(),
+            truncated: false,
+        },
+    };
+    volume_index::write_verified(&built, &staged.index).context("保存 Docker 查询索引失败")?;
     Ok(staged)
 }
 
-/// Publishes a staged container snapshot and its index. Returns `false` when
-/// the case already holds a newer snapshot or the evidence left the case; the
-/// staged files are removed either way.
+/// Publishes a staged container index. Returns `false` when the case already
+/// holds a newer walk or the evidence left the case; the staged file is
+/// removed either way.
 pub fn publish(case: &mut CaseState, staged: StagedContainer) -> Result<bool> {
-    match case.publish_snapshot(&staged.snapshot, staged.publication.clone())? {
-        SnapshotPublish::Published(record) => case.publish_index(
-            &record.image_id,
-            &record.volume_key,
-            &record.built_at,
-            &staged.index,
-        ),
-        SnapshotPublish::Discarded => Ok(false),
+    match case.publish_volume(&staged.index, staged.publication.clone())? {
+        VolumePublish::Published(_) => Ok(true),
+        VolumePublish::Discarded => Ok(false),
     }
 }

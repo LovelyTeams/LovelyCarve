@@ -1,14 +1,14 @@
-//! Volume-snapshot orchestration for the active case.
+//! Volume-index orchestration for the active case.
 //!
-//! When evidence joins an active case every browsable volume is walked into a
-//! `.dirz` snapshot in the case `staging/` directory, published into the
-//! evidence's volume directory, then imported into a standalone index file
-//! that is published the same way (`core::casework::case`, `core::casework::case_ledger_volumes`).
-//! The walk and the import run outside the case lock; only the publications
-//! take it, briefly, on a blocking thread. Case lifecycle commands live in
-//! `app::workflows::casework`.
+//! When evidence joins an active case every browsable volume is walked, its
+//! rows are laid out as an index, and the index is written as one file in the
+//! case `staging/` directory and published into the evidence's volume
+//! directory (`core::catalog::volume_index`, `core::casework::case`,
+//! `core::casework::case_ledger_volumes`). The walk, the layout and the write
+//! run outside the case lock; only the publication takes it, briefly, on a
+//! blocking thread. Case lifecycle commands live in `app::workflows::casework`.
 //!
-//! Snapshot builds are long, cancellable background tasks: each registers a
+//! Index builds are long, cancellable background tasks: each registers a
 //! task in `AppState::tasks` under a deterministic id
 //! (`snapshot:<image_id>:<volume_key>` for auto-builds, or the caller's
 //! `task_id` for a manual rebuild) and emits [`SNAPSHOT_PROGRESS_EVENT`]
@@ -23,10 +23,10 @@ pub(crate) use registration::{
     register_and_snapshot, snapshot_already_loaded_images, snapshot_unlocked_volume,
 };
 mod build;
-pub(crate) use build::{remove_staged_file, spawn_volume_snapshot};
+pub(crate) use build::spawn_volume_snapshot;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,16 +37,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::access::loaded_image_app_error;
 use crate::app::error::AppError;
-use crate::app::workflows::snapshot::snapshot_install::{index_published_snapshot, IndexJob};
 use crate::core::casework::case::{
-    self, CaseLocked, CaseState, EvidenceRef, EvidenceRegistration, LockedEdit, SnapshotInfo,
-    SnapshotPublish,
+    CaseLocked, CaseState, EvidenceRef, EvidenceRegistration, LockedEdit, SnapshotInfo,
+    SnapshotRef, VolumePublish,
 };
 use crate::core::casework::case_ledger;
-use crate::core::casework::case_ledger_volumes::{SnapshotPublication, VolumeRecord};
+use crate::core::casework::case_ledger_volumes::{VolumePublication, VolumeRecord};
 use crate::core::casework::case_paths;
 use crate::core::catalog::snapshot::volume_snapshot::{
-    self, volume_size_for_key, DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    volume_size_for_key, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
 use crate::core::common::ids::{ImageId, VolumeKey};
 use crate::core::evidence::image::{ImageFormat, PartitionKind};
@@ -105,13 +104,6 @@ enum Admission {
     Locked(CaseLocked),
 }
 
-/// The published state of one volume, captured under the case lock.
-struct PublishedVolume {
-    record: VolumeRecord,
-    snapshot_path: PathBuf,
-    index_path: Option<PathBuf>,
-}
-
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -158,11 +150,19 @@ pub async fn snapshot_list(state: State<'_, AppState>) -> Result<Vec<SnapshotInf
         return Ok(Vec::new());
     };
     Ok(case
-        .volumes()
-        .iter()
-        .map(|record| SnapshotInfo {
-            snapshot: case::snapshot_ref(record),
-            stale: is_stale(record, &case.snapshot_path(record), &images),
+        .snapshot_refs()
+        .into_iter()
+        .map(|snapshot| {
+            // A volume served from memory has no file that could go missing.
+            let index_path = snapshot
+                .indexed
+                .then(|| case.volume(&snapshot.image_id, &snapshot.volume_key))
+                .flatten()
+                .map(|record| case.index_path(record));
+            SnapshotInfo {
+                stale: is_stale(&snapshot, index_path.as_deref(), &images),
+                snapshot,
+            }
         })
         .collect())
 }
@@ -195,21 +195,22 @@ pub async fn snapshot_drop(
     .map_err(AppError::from)
 }
 
-/// A snapshot is stale if its `.dirz` is gone, or the source volume of a
-/// currently-loaded image no longer matches the size captured at build time.
-/// When the source image isn't loaded we can't compare, so report fresh.
+/// A walked volume is stale if its index file is gone, or the source volume
+/// of a currently-loaded image no longer matches the size captured when it
+/// was walked. When the source image isn't loaded we can't compare, so report
+/// fresh.
 fn is_stale(
-    record: &VolumeRecord,
-    snapshot_path: &Path,
+    snapshot: &SnapshotRef,
+    index_path: Option<&Path>,
     images: &HashMap<ImageId, Arc<EvidenceSession>>,
 ) -> bool {
-    if !snapshot_path.is_file() {
+    if index_path.is_some_and(|path| !path.is_file()) {
         return true;
     }
-    match images.get(record.image_id.as_str()) {
+    match images.get(snapshot.image_id.as_str()) {
         Some(image) => {
             !image.is_index_only()
-                && volume_size_for_key(image, &record.volume_key) != record.source_size
+                && volume_size_for_key(image, &snapshot.volume_key) != snapshot.source_volume_size
         }
         None => false,
     }

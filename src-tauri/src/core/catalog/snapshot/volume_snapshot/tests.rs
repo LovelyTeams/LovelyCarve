@@ -466,10 +466,30 @@ fn edge(
     }
 }
 
+/// The rows [`emit_tree`] hands over for a `part:0` volume rooted at record
+/// 5, and what the walk reported.
+fn emitted_tree(
+    edges: Vec<NtfsTreeEdge>,
+    ads: Vec<NtfsAdsStream>,
+) -> (VolumeSnapshot, WalkOutcome) {
+    let mut rows: Vec<SnapshotEntry> = Vec::new();
+    let outcome = emit_tree(
+        edges,
+        ads,
+        "part:0",
+        &mut rows,
+        DEFAULT_MAX_SNAPSHOT_ENTRIES,
+        5,
+        false,
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .expect("emit");
+    (test_support::walked_snapshot("part:0", rows), outcome)
+}
+
 #[test]
 fn tree_snapshot_rebuilds_from_edges() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("part_0.dirz");
     // A small tree: root (record 5) holds dir "etc" + two files; "etc"
     // holds a file, a deleted file, and one name of a hard-linked record
     // that is also named under root. One orphan points at a parent that is
@@ -483,24 +503,10 @@ fn tree_snapshot_rebuilds_from_edges() {
         edge(200, 64, "link_b", NodeKind::File, false, "ntfs:part:0:64"),
         edge(300, 999, "orphan", NodeKind::File, false, "ntfs:part:0:999"),
     ];
-    let cancel = CancellationToken::new();
-    let built = write_tree_snapshot(
-        edges,
-        Vec::new(),
-        header(),
-        &path,
-        DEFAULT_MAX_SNAPSHOT_ENTRIES,
-        5,
-        false,
-        &cancel,
-        &mut |_| {},
-    )
-    .expect("write");
+    let (snap, built) = emitted_tree(edges, Vec::new());
     assert!(!built.truncated);
     // Six reachable edges; the orphan under parent 999 is dropped.
     assert_eq!(built.entry_count, 6);
-
-    let snap = load_snapshot(&path).expect("load");
 
     // Root listing: dirs first, then files by case-insensitive name.
     let root: Vec<String> = snap
@@ -540,8 +546,6 @@ fn tree_snapshot_rebuilds_from_edges() {
 
 #[test]
 fn tree_snapshot_bakes_ads_pseudo_rows() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("part_0.dirz");
     // root (5) → "hosts" file (record 64) carrying one named ADS.
     let edges = vec![edge(64, 5, "hosts", NodeKind::File, false, "part:0")];
     let ads = vec![NtfsAdsStream {
@@ -549,23 +553,10 @@ fn tree_snapshot_bakes_ads_pseudo_rows() {
         name: "secret".to_string(),
         size: 1234,
     }];
-    let cancel = CancellationToken::new();
-    let built = write_tree_snapshot(
-        edges,
-        ads,
-        header(),
-        &path,
-        DEFAULT_MAX_SNAPSHOT_ENTRIES,
-        5,
-        false,
-        &cancel,
-        &mut |_| {},
-    )
-    .expect("write");
+    let (snap, built) = emitted_tree(edges, ads);
     // The owner plus its one pseudo-row.
     assert_eq!(built.entry_count, 2);
 
-    let snap = load_snapshot(&path).expect("load");
     let root = snap.children("part:0").expect("root");
 
     let owner = root.iter().find(|n| n.name == "hosts").expect("owner");
@@ -601,31 +592,16 @@ fn tree_snapshot_bakes_root_directory_ads() {
     // top-level pseudo-row under the volume root key. (Regression: directory
     // ADS, especially the root's, were previously dropped by the scan + the
     // File-only gate in the builder.)
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("part_0.dirz");
     let edges = vec![edge(64, 5, "readme.txt", NodeKind::File, false, "part:0")];
     let ads = vec![NtfsAdsStream {
         record_number: 5,
         name: "多个密码记录.txt".to_string(),
         size: 23,
     }];
-    let cancel = CancellationToken::new();
-    let built = write_tree_snapshot(
-        edges,
-        ads,
-        header(),
-        &path,
-        DEFAULT_MAX_SNAPSHOT_ENTRIES,
-        5,
-        false,
-        &cancel,
-        &mut |_| {},
-    )
-    .expect("write");
+    let (snap, built) = emitted_tree(edges, ads);
     // The "readme.txt" file plus root's one stream pseudo-row.
     assert_eq!(built.entry_count, 2);
 
-    let snap = load_snapshot(&path).expect("load");
     let root = snap.children("part:0").expect("root");
 
     let ads_row = root

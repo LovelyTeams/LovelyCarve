@@ -1,9 +1,8 @@
 use super::*;
 use crate::core::casework::case_journal;
-use crate::core::catalog::snapshot::volume_snapshot::{
-    SnapshotHeader, VolumeSnapshotBuilt, SNAPSHOT_SCHEMA,
-};
+use crate::core::catalog::filedb::filedb_store::test_support::entry;
 use crate::core::evidence::image::ImageFormat;
+use crate::core::filesystem::tree::fs_tree::NodeKind;
 
 fn options(name: &str) -> CreateCaseOptions {
     CreateCaseOptions {
@@ -26,38 +25,11 @@ fn evidence(image_id: &str, path: &str) -> EvidenceRef {
     }
 }
 
-fn built(image_id: &str, volume_key: &str, built_at: &str) -> VolumeSnapshotBuilt {
-    VolumeSnapshotBuilt {
-        header: SnapshotHeader {
-            schema_version: SNAPSHOT_SCHEMA,
-            volume_key: volume_key.into(),
-            image_id: image_id.into(),
-            source_volume_size: 4096,
-            built_at: built_at.to_string(),
-        },
-        file_name: "staged.dirz".to_string(),
-        entry_count: 3,
-        truncated: false,
-    }
-}
-
-/// Stages a fake snapshot / index file and publishes both.
+/// Publishes a one-file index of `volume_key` as the walk that started at
+/// `built_at`.
 fn publish_volume(case: &mut CaseState, image_id: &str, volume_key: &str, built_at: &str) {
-    let staged = case
-        .staging_dir()
-        .join(format!("{image_id}-{volume_key}.dirz").replace(':', "_"));
-    std::fs::write(&staged, b"dirz").expect("stage snapshot");
-    let publication = snapshot_publication(0, &built(image_id, volume_key, built_at), "fp");
-    assert!(matches!(
-        case.publish_snapshot(&staged, publication)
-            .expect("publish snapshot"),
-        SnapshotPublish::Published(_)
-    ));
-    let staged_index = case.staging_dir().join("index.db");
-    std::fs::write(&staged_index, b"index").expect("stage index");
-    assert!(case
-        .publish_index(image_id, volume_key, built_at, &staged_index)
-        .expect("publish index"));
+    let file = entry(volume_key, "file-a", "a.txt", NodeKind::File, "/a.txt");
+    test_support::publish_volume(case, image_id, volume_key, built_at, &[file]);
 }
 
 fn journal_actions(case: &CaseState) -> Vec<String> {
@@ -172,21 +144,22 @@ fn published_volume_files_live_in_the_volume_directory() {
         .expect("add");
     publish_volume(&mut case, "img", "part:1", "2026-10-09T01:00:00.000Z");
     let record = case.volume("img", "part:1").expect("volume").clone();
-    assert!(record.index_is_current());
     let volume_dir = dir
         .path()
         .join("evidence")
         .join("img")
         .join("volumes")
         .join("part-1");
-    assert!(volume_dir.join(&record.snapshot_file).is_file());
+    assert!(
+        record.index_file.starts_with("index-") && record.index_file.ends_with(".lcx"),
+        "{}",
+        record.index_file
+    );
     assert_eq!(
         case.index_path(&record),
-        record
-            .index_file
-            .as_ref()
-            .map(|index_file| volume_dir.join(index_file))
+        volume_dir.join(&record.index_file)
     );
+    assert!(case.index_path(&record).is_file());
     assert_eq!(
         std::fs::read_dir(case.staging_dir())
             .expect("staging")
@@ -195,19 +168,66 @@ fn published_volume_files_live_in_the_volume_directory() {
         "published files leave staging"
     );
 
-    // A rebuild retires the previous generation's files.
-    let previous_snapshot = volume_dir.join(&record.snapshot_file);
+    // A rebuild retires the previous generation's file.
+    let previous_index = volume_dir.join(&record.index_file);
     publish_volume(&mut case, "img", "part:1", "2026-10-09T02:00:00.000Z");
-    assert!(!previous_snapshot.exists());
+    assert!(!previous_index.exists());
     assert_eq!(
         std::fs::read_dir(&volume_dir).expect("volume dir").count(),
-        2
+        1
     );
     case.close();
 
     let reopened = open_case(dir.path()).expect("open");
     assert_eq!(reopened.snapshot_refs().len(), 1);
     assert!(reopened.snapshot_refs()[0].indexed);
+}
+
+#[test]
+fn an_index_kept_in_memory_is_listed_until_a_walk_is_published() {
+    use crate::core::catalog::volume_index::{self, IndexSource};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut case = create_case(dir.path(), options("c")).expect("create");
+    case.register_evidence(&evidence("img", "/x.E01"))
+        .expect("add");
+    let kept = volume_index::index_entries(
+        [entry("part:1", "file-a", "a.txt", NodeKind::File, "/a.txt")],
+        &IndexSource {
+            image_id: "img",
+            volume_key: "part:1",
+            vol_id: 3,
+            built_at: "2026-10-09T01:00:00.000Z",
+            fingerprint: "fp",
+            truncated: false,
+        },
+        4096,
+    )
+    .expect("lay out")
+    .into_index()
+    .expect("keep");
+    case.install_memory_index(Arc::new(kept));
+    assert!(case.volumes().is_empty(), "the ledger records nothing");
+    assert_eq!(
+        case.snapshot_refs(),
+        vec![SnapshotRef {
+            image_id: "img".into(),
+            volume_key: "part:1".into(),
+            entry_count: 1,
+            truncated: false,
+            built_at: "2026-10-09T01:00:00.000Z".into(),
+            source_volume_size: 4096,
+            indexed: false,
+        }]
+    );
+    assert_eq!(case.memory_indexes("img").count(), 1);
+    assert_eq!(case.memory_indexes("other").count(), 0);
+
+    // A published walk of the volume takes over.
+    publish_volume(&mut case, "img", "part:1", "2026-10-09T02:00:00.000Z");
+    assert!(case.memory_index("img", "part:1").is_none());
+    assert_eq!(case.snapshot_refs().len(), 1);
+    assert!(case.snapshot_refs()[0].indexed);
 }
 
 #[test]
@@ -257,7 +277,19 @@ fn heal_prunes_orphans_and_repairs_records() {
     publish_volume(&mut case, "gone", "part:0", "2026-10-09T01:00:00.000Z");
     let keep = case.volume("img", "part:0").expect("keep").clone();
     let lost_index = case.volume("img", "part:1").expect("lost").clone();
-    let lost_snapshot = case.volume("gone", "part:0").expect("gone").clone();
+    let damaged_index = case.volume("gone", "part:0").expect("damaged").clone();
+    // A volume of the earlier two-file layout: a snapshot and its SQLite index.
+    case.ledger
+        .execute(
+            "INSERT INTO volume (evidence_id, volume_key, vol_id, source_size, fingerprint,
+                                 snapshot_file, built_at, entry_count, truncated,
+                                 index_file, index_built_at)
+             SELECT id, 'part:5', 5, 4096, 'fp', 'tree-old.dirz', '2026-10-08T01:00:00.000Z',
+                    3, 0, 'index-old.db', '2026-10-08T01:00:00.000Z'
+             FROM evidence WHERE uid = 'img'",
+            [],
+        )
+        .expect("an earlier volume row");
     case.close();
 
     let volume_dir = |image_id: &str, segment: &str| {
@@ -267,16 +299,21 @@ fn heal_prunes_orphans_and_repairs_records() {
             .join("volumes")
             .join(segment)
     };
-    std::fs::write(dir.path().join("staging").join("half.db"), b"x").expect("stale staging");
+    std::fs::write(dir.path().join("staging").join("half.lcx"), b"x").expect("stale staging");
     std::fs::create_dir_all(dir.path().join("evidence").join("ghost")).expect("orphan dir");
     std::fs::write(volume_dir("img", "part-0").join("index-old.db"), b"x").expect("old gen");
     std::fs::create_dir_all(volume_dir("img", "part-9")).expect("orphan volume");
-    std::fs::remove_file(
-        volume_dir("img", "part-1").join(lost_index.index_file.as_deref().expect("index")),
+    std::fs::create_dir_all(volume_dir("img", "part-5")).expect("earlier volume");
+    for file in ["tree-old.dirz", "index-old.db"] {
+        std::fs::write(volume_dir("img", "part-5").join(file), b"x").expect("earlier file");
+    }
+    std::fs::remove_file(volume_dir("img", "part-1").join(&lost_index.index_file))
+        .expect("lose index");
+    std::fs::write(
+        volume_dir("gone", "part-0").join(&damaged_index.index_file),
+        b"not a volume index",
     )
-    .expect("lose index");
-    std::fs::remove_file(volume_dir("gone", "part-0").join(&lost_snapshot.snapshot_file))
-        .expect("lose snapshot");
+    .expect("damage index");
 
     let reopened = open_case(dir.path()).expect("open heals");
     assert_eq!(
@@ -289,13 +326,23 @@ fn heal_prunes_orphans_and_repairs_records() {
     assert!(!volume_dir("img", "part-0").join("index-old.db").exists());
     assert!(!volume_dir("img", "part-9").exists());
     assert_eq!(reopened.volume("img", "part:0"), Some(&keep));
-    let repaired = reopened.volume("img", "part:1").expect("still published");
-    assert_eq!(repaired.index_file, None);
+    // A record without a readable index file is no publication: the volume
+    // is walked again when its evidence loads.
+    assert!(reopened.volume("img", "part:1").is_none());
     assert!(reopened.volume("gone", "part:0").is_none());
+    assert!(!volume_dir("img", "part-1").exists());
+    assert!(!volume_dir("gone", "part-0").exists());
+    // The earlier layout is not served, and its files are reclaimed.
+    assert!(!volume_dir("img", "part-5").exists());
+    let rows: i64 = reopened
+        .ledger
+        .query_row("SELECT COUNT(*) FROM volume", [], |row| row.get(0))
+        .expect("count volume rows");
+    assert_eq!(rows, 1);
     reopened.close();
     // Idempotent.
     let again = open_case(dir.path()).expect("open again");
-    assert_eq!(again.volumes().len(), 2);
+    assert_eq!(again.volumes(), [keep]);
 }
 
 fn refused_edit(error: anyhow::Error) -> Option<LockedEdit> {

@@ -1,6 +1,6 @@
 use super::*;
-use crate::core::catalog::filedb::filedb_file;
-use crate::core::catalog::volume_index::IndexMeta;
+use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+use crate::core::catalog::volume_index::IndexSource;
 use crate::core::evidence::image::{ImageFormat, INDEX_ONLY_READ_ERROR};
 use crate::core::filesystem::tree::fs_tree;
 
@@ -96,35 +96,20 @@ async fn offline_case_publishes_stable_runtime_and_serves_indexed_pages_and_filt
     Ok(())
 }
 
+/// A published one-file volume: its record, and its index file in `directory`.
 fn fixture(directory: &std::path::Path) -> anyhow::Result<(EvidenceRef, VolumeRecord, PathBuf)> {
-    let path = directory.join("index.db");
+    let path = directory.join("index.lcx");
     let record = VolumeRecord {
         image_id: "saved-image".into(),
         volume_key: "part:0".into(),
         vol_id: 0,
         source_size: 4096,
         fingerprint: "saved-fingerprint".into(),
-        snapshot_file: "snapshot.dirz".into(),
+        index_file: "index.lcx".into(),
         built_at: "2026-10-11T00:00:00Z".into(),
         entry_count: 1,
         truncated: false,
-        index_file: Some("index.db".into()),
-        index_built_at: Some("2026-10-11T00:00:00Z".into()),
     };
-    let connection = filedb_file::create_build_connection(&path)?;
-    filedb_file::write_meta(
-        &connection,
-        &IndexMeta {
-            image_id: record.image_id.clone(),
-            volume_key: record.volume_key.clone(),
-            vol_id: record.vol_id,
-            built_at: record.built_at.clone(),
-            fingerprint: record.fingerprint.clone(),
-            entry_count: record.entry_count,
-            truncated: record.truncated,
-            indexed_at: record.built_at.clone(),
-        },
-    )?;
     let node = FsNode {
         id: "ntfs:0:42".into(),
         name: "saved.txt".into(),
@@ -137,9 +122,23 @@ fn fixture(directory: &std::path::Path) -> anyhow::Result<(EvidenceRef, VolumeRe
         link_target: None,
         has_snapshot: false,
     };
-    connection.execute("INSERT INTO filedb (ordinal,nid,pid,name,name_low,full_path,full_path_low,kind,extension,size,is_delete,meta_addr,meta_addr_high,node_json) VALUES (0,?1,'part:0','saved.txt','saved.txt','/saved.txt','/saved.txt','file','txt',12,0,42,0,?2)", rusqlite::params![node.id, serde_json::to_string(&node)?])?;
-    connection.execute("INSERT INTO filedb_walked_dirs (pid) VALUES ('part:0')", [])?;
-    connection.close().map_err(|(_, error)| error)?;
+    let built = volume_index::index_entries(
+        [SnapshotEntry {
+            parent: "part:0".into(),
+            node,
+            path: "/saved.txt".into(),
+        }],
+        &IndexSource {
+            image_id: &record.image_id,
+            volume_key: &record.volume_key,
+            vol_id: record.vol_id,
+            built_at: &record.built_at,
+            fingerprint: &record.fingerprint,
+            truncated: record.truncated,
+        },
+        record.source_size,
+    )?;
+    volume_index::write_verified(&built, &path)?;
     let evidence = EvidenceRef {
         image_id: record.image_id.clone(),
         path: directory.join("missing.E01").display().to_string(),
@@ -220,6 +219,7 @@ fn offline_indexes_reject_stale_mismatched_missing_and_corrupt_publications() ->
 {
     let directory = tempfile::tempdir()?;
     let (evidence, record, index) = fixture(directory.path())?;
+    verified_index(&record, &index)?;
     for changed in [
         VolumeRecord {
             image_id: "different".into(),
@@ -229,22 +229,45 @@ fn offline_indexes_reject_stale_mismatched_missing_and_corrupt_publications() ->
             fingerprint: "different".into(),
             ..record.clone()
         },
+        // The index of another walk of the same volume.
         VolumeRecord {
-            index_built_at: None,
+            built_at: "2026-10-12T00:00:00Z".into(),
+            ..record.clone()
+        },
+        VolumeRecord {
+            entry_count: 2,
             ..record.clone()
         },
     ] {
         assert!(verified_index(&changed, &index).is_err());
         assert!(restore_indexed_session(evidence.clone(), &[(changed, index.clone())])?.is_none());
     }
-    let missing = directory.path().join("absent.db");
+    let missing = directory.path().join("absent.lcx");
     assert!(
         restore_indexed_session(evidence.clone(), &[(record.clone(), missing.clone())])?.is_none()
     );
     assert!(!missing.exists());
-    let corrupt = directory.path().join("corrupt.db");
-    std::fs::write(&corrupt, b"not a sqlite index")?;
-    assert!(restore_indexed_session(evidence.clone(), &[(record, corrupt)])?.is_none());
+    let corrupt = directory.path().join("corrupt.lcx");
+    std::fs::write(&corrupt, b"not a volume index")?;
+    assert!(restore_indexed_session(evidence.clone(), &[(record.clone(), corrupt)])?.is_none());
+
+    // One changed byte of a name: the header still says the right volume and
+    // the file still opens, but the section no longer matches its checksum.
+    let mut bytes = std::fs::read(&index)?;
+    let name = bytes
+        .windows(9)
+        .position(|window| window == b"saved.txt")
+        .ok_or_else(|| anyhow::anyhow!("the name is stored as text"))?;
+    bytes[name] = b'S';
+    let damaged = directory.path().join("damaged.lcx");
+    std::fs::write(&damaged, bytes)?;
+    volume_index::open(&damaged)?;
+    let error = verified_index(&record, &damaged).expect_err("a damaged section is refused");
+    assert!(
+        format!("{error:#}").contains("verify volume index"),
+        "{error:#}"
+    );
+    assert!(restore_indexed_session(evidence.clone(), &[(record, damaged)])?.is_none());
     assert!(restore_indexed_session(evidence, &[])?.is_none());
     Ok(())
 }

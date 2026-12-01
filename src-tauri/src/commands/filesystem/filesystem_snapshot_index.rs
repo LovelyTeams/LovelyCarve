@@ -1,22 +1,42 @@
-//! Shared helpers for serving filesystem browsing commands from volume index
-//! files: the active case's published indexes, or the caseless session
-//! indexes. Both are standalone read-only files, opened for each query
-//! (`core::catalog::volume_index`).
+//! Shared helpers for serving filesystem browsing commands from volume
+//! indexes: the active case's published indexes, or the caseless session
+//! indexes. Both are read-only files opened for each query
+//! (`core::catalog::volume_index`); an index whose file could not be written
+//! is served from memory instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::core::casework::case::CaseState;
 use crate::core::catalog::snapshot::volume_snapshot::volume_size_for_key;
-use crate::core::catalog::volume_index::{self, IndexReader};
+use crate::core::catalog::volume_index::{self, IndexReader, VolumeIndex};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::FsNode;
-use crate::state::AppState;
+use crate::state::{AppState, SessionIndex};
+
+/// Where a volume index is read from.
+#[derive(Clone)]
+pub(crate) enum IndexLocation {
+    /// A published or scratch index file, opened for each query.
+    File(PathBuf),
+    /// An index whose file could not be written.
+    Memory(Arc<VolumeIndex>),
+}
+
+impl std::fmt::Debug for IndexLocation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => formatter.debug_tuple("File").field(path).finish(),
+            Self::Memory(_) => formatter.write_str("Memory"),
+        }
+    }
+}
 
 /// One volume index a browsing query can be served from.
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotIndexTarget {
-    pub(crate) index: PathBuf,
+    pub(crate) index: IndexLocation,
     pub(crate) volume_key: String,
     pub(crate) vol_id: i64,
 }
@@ -24,11 +44,14 @@ pub(crate) struct SnapshotIndexTarget {
 impl SnapshotIndexTarget {
     /// Opens the index for one query.
     pub(crate) fn open(&self) -> anyhow::Result<IndexReader> {
-        volume_index::open(&self.index)
+        match &self.index {
+            IndexLocation::File(path) => volume_index::open(path),
+            IndexLocation::Memory(index) => Ok(IndexReader::columnar(Arc::clone(index))),
+        }
     }
 }
 
-/// Which published volumes may serve a query.
+/// Which walked volumes may serve a query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IndexCoverage {
     /// Any indexed volume, including walks cut short by the entry cap.
@@ -49,34 +72,59 @@ pub(crate) async fn case_index_targets_of(
     Some(case_index_targets(case, image, image_id, coverage))
 }
 
-/// Published volume indexes of `image_id` whose source volume still matches
-/// the loaded image.
+/// The indexes of `image_id` whose source volume still matches the loaded
+/// image: those kept in memory first, then the published ones. A volume with
+/// both is served from memory, which is the later walk.
 pub(crate) fn case_index_targets(
     case: &CaseState,
     image: &EvidenceSession,
     image_id: &str,
     coverage: IndexCoverage,
 ) -> Vec<SnapshotIndexTarget> {
-    case.volumes()
+    let offline_roots = image.indexed_roots();
+    let mut targets: Vec<SnapshotIndexTarget> = Vec::new();
+    // An offline session has no source volume to walk, so nothing of it is
+    // ever kept in memory.
+    if offline_roots.is_none() {
+        for index in case.memory_indexes(image_id) {
+            let identity = index.identity();
+            if (coverage == IndexCoverage::Any || !index.summary().truncated)
+                && identity.source_volume_size == volume_size_for_key(image, &identity.volume_key)
+            {
+                targets.push(SnapshotIndexTarget {
+                    index: IndexLocation::Memory(Arc::clone(index)),
+                    volume_key: identity.volume_key.clone(),
+                    vol_id: identity.vol_id,
+                });
+            }
+        }
+        targets.sort_by(|left, right| left.volume_key.cmp(&right.volume_key));
+    }
+    let in_memory: HashSet<String> = targets
         .iter()
-        .filter(|record| {
-            record.image_id == image_id
-                && (coverage == IndexCoverage::Any || !record.truncated)
-                && if let Some(roots) = image.indexed_roots() {
-                    record.index_is_current()
-                        && roots.iter().any(|root| root.id == record.volume_key)
-                } else {
-                    record.source_size == volume_size_for_key(image, &record.volume_key)
-                }
-        })
-        .filter_map(|record| {
-            Some(SnapshotIndexTarget {
-                index: case.index_path(record)?,
+        .map(|target| target.volume_key.clone())
+        .collect();
+    targets.extend(
+        case.volumes()
+            .iter()
+            .filter(|record| {
+                record.image_id == image_id
+                    && !in_memory.contains(&record.volume_key)
+                    && (coverage == IndexCoverage::Any || !record.truncated)
+                    && match offline_roots {
+                        Some(roots) => roots.iter().any(|root| root.id == record.volume_key),
+                        None => {
+                            record.source_size == volume_size_for_key(image, &record.volume_key)
+                        }
+                    }
+            })
+            .map(|record| SnapshotIndexTarget {
+                index: IndexLocation::File(case.index_path(record)),
                 volume_key: record.volume_key.clone(),
                 vol_id: record.vol_id,
-            })
-        })
-        .collect()
+            }),
+    );
+    targets
 }
 
 /// Caseless session index targets of `image_id`; empty while a case is open.
@@ -99,15 +147,17 @@ pub(crate) async fn session_index_targets(
             {
                 return None;
             }
-            snapshot
-                .index
-                .as_ref()
-                .filter(|index| index.path.is_file())
-                .map(|index| SnapshotIndexTarget {
-                    index: index.path.clone(),
-                    volume_key: snapshot.volume_key.clone(),
-                    vol_id: index.vol_id,
-                })
+            let index = match &snapshot.index {
+                SessionIndex::File(path) => {
+                    path.is_file().then(|| IndexLocation::File(path.clone()))?
+                }
+                SessionIndex::Memory(index) => IndexLocation::Memory(Arc::clone(index)),
+            };
+            Some(SnapshotIndexTarget {
+                index,
+                volume_key: snapshot.volume_key.clone(),
+                vol_id: snapshot.vol_id,
+            })
         })
         .collect()
 }

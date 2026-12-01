@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::filesystem::filesystem_snapshot_index::IndexLocation;
 use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
 use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
 use crate::core::evidence::image::{DiskImage, ImageFormat};
@@ -58,11 +59,10 @@ fn offline_flat_pages_and_category_counts_do_not_read_unindexed_deleted_subtrees
     let sources = || FlatSources {
         offline_truncated: false,
         index_targets: vec![SnapshotIndexTarget {
-            index: index.clone(),
+            index: IndexLocation::File(index.clone()),
             volume_key: "part:0".into(),
             vol_id: 0,
         }],
-        snapshot: None,
     };
     let request = FlatRequest {
         image_id: "offline".into(),

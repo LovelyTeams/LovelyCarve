@@ -32,8 +32,8 @@ pub(super) async fn open_indexed_evidence(
         let records = case
             .volumes()
             .iter()
-            .filter(|record| record.image_id == image_id && record.index_is_current())
-            .filter_map(|record| case.index_path(record).map(|index| (record.clone(), index)))
+            .filter(|record| record.image_id == image_id)
+            .map(|record| (record.clone(), case.index_path(record)))
             .collect::<Vec<_>>();
         (case.dir.clone(), evidence, records)
     };
@@ -107,11 +107,15 @@ fn restore_indexed_session(
     Ok(Some(EvidenceSession::from_indexed_image(image, roots)))
 }
 
+/// The index at `path` is the one `record` publishes and is intact. Without
+/// the source there is nothing to read a wrong row against, so the whole
+/// file is checked: the identity in its header, then every section's
+/// checksum, the tree shape and the row orders.
 fn verified_index(record: &VolumeRecord, path: &std::path::Path) -> anyhow::Result<()> {
-    let meta = volume_index::meta(&volume_index::open(path)?)?;
+    let index = volume_index::open(path)?;
+    let meta = volume_index::meta(&index)?;
     anyhow::ensure!(
-        record.index_is_current()
-            && meta.image_id == record.image_id
+        meta.image_id == record.image_id
             && meta.volume_key == record.volume_key
             && meta.vol_id == record.vol_id
             && meta.built_at == record.built_at
@@ -120,7 +124,7 @@ fn verified_index(record: &VolumeRecord, path: &std::path::Path) -> anyhow::Resu
             && meta.truncated == record.truncated,
         "索引与案件中的当前卷记录不匹配"
     );
-    Ok(())
+    volume_index::verify(&index)
 }
 
 #[cfg(test)]

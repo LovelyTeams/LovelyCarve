@@ -1,4 +1,4 @@
-//! APFS fast path for [`crate::core::catalog::snapshot::volume_snapshot::build_volume_snapshot`].
+//! APFS fast path for [`crate::core::catalog::snapshot::volume_snapshot::walk_volume`].
 //!
 //! The generic per-directory walker is pathological on APFS: every directory
 //! listing resolves its full path from the volume root (one catalog B-tree
@@ -11,14 +11,11 @@
 //! This module mirrors the NTFS `$MFT` fast path instead: per volume, one
 //! streaming pass over the whole catalog B-tree (the OMAP preloaded into a
 //! map) collects every inode and directory record, then the tree is rebuilt
-//! in memory and streamed to the `.dirz` file. Output is identical to what
+//! in memory and its rows handed to the sink. Output is identical to what
 //! the generic walker records — same node ids, parent keys, paths, ordering
-//! rules and timestamps — so snapshot consumers can't tell the difference.
+//! rules and timestamps — so index consumers can't tell the difference.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::BufWriter;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::anyhow;
@@ -27,8 +24,7 @@ use apfs::CatalogRecord;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::catalog::snapshot::volume_snapshot::{
-    snapshot_file_name, volume_size_for_key, write_snapshot_entry, write_snapshot_header,
-    SnapshotEntry, SnapshotHeader, VolumeSnapshotBuilt, PROGRESS_EVERY, SNAPSHOT_SCHEMA,
+    RowSink, SnapshotEntry, WalkOutcome, PROGRESS_EVERY,
 };
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::{Partition, PartitionKind};
@@ -72,37 +68,21 @@ struct DirentEdge {
     kind: NodeKind,
 }
 
-/// Build a `.dirz` snapshot of an APFS container with one catalog scan per
-/// volume. Same contract as the generic builder: cancellation finalises and
-/// removes the partial file and bails with "snapshot build cancelled"; a
-/// volume that fails to open or scan is logged and skipped (its subtree
+/// Walks an APFS container with one catalog scan per volume. Same contract
+/// as the generic walk: cancellation bails with "snapshot build cancelled";
+/// a volume that fails to open or scan is logged and skipped (its subtree
 /// stays uncovered, so browsing falls back to live listings); `max_entries`
 /// flips `truncated`.
-pub(crate) fn build_apfs_volume_snapshot(
+pub(crate) fn walk_apfs_volume(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
-    out_path: &Path,
+    sink: &mut dyn RowSink,
     max_entries: usize,
-    built_at: String,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
+) -> anyhow::Result<WalkOutcome> {
     let partition = apfs_container_for_key(image, volume_key)
         .ok_or_else(|| anyhow!("not an APFS container key: {volume_key}"))?;
-
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.id.clone(),
-        source_volume_size: volume_size_for_key(image, volume_key),
-        built_at,
-    };
-
-    let output = crate::core::catalog::snapshot::volume_snapshot::PartialOutput::new(out_path);
-    let file = File::create(out_path)?;
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
-    write_snapshot_header(&mut encoder, &header)?;
-    let mut scratch: Vec<u8> = Vec::new();
 
     // The container root listing the generic walker records: one node per
     // APFS volume, plus the whole-volume "$未分配簇" leaf (APFS has no
@@ -127,7 +107,7 @@ pub(crate) fn build_apfs_volume_snapshot(
             node: root_node.clone(),
             path: root_path.clone(),
         };
-        write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+        sink.push(&line)?;
         entry_count += 1;
         if entry_count.is_multiple_of(PROGRESS_EVERY) {
             on_progress(entry_count);
@@ -303,7 +283,7 @@ pub(crate) fn build_apfs_volume_snapshot(
                     node,
                     path: format!("{root_path}{rel_path}"),
                 };
-                write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+                sink.push(&line)?;
                 entry_count += 1;
                 if entry_count.is_multiple_of(PROGRESS_EVERY) {
                     on_progress(entry_count);
@@ -315,18 +295,8 @@ pub(crate) fn build_apfs_volume_snapshot(
         }
     }
 
-    encoder.finish()?;
-    output.keep();
     on_progress(entry_count);
-
-    let file_name = out_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| snapshot_file_name(header.image_id.as_str(), volume_key));
-
-    Ok(VolumeSnapshotBuilt {
-        header,
-        file_name,
+    Ok(WalkOutcome {
         entry_count,
         truncated,
     })
@@ -335,7 +305,7 @@ pub(crate) fn build_apfs_volume_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::load_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     #[test]
@@ -357,19 +327,10 @@ mod tests {
             .find(|partition| partition.kind == PartitionKind::ApfsContainer)
             .unwrap();
         let key = format!("part:{}", partition.id);
-        let output = directory.path().join("snapshot.dirz");
         let cancel = CancellationToken::new();
-        build_apfs_volume_snapshot(
-            &image,
-            &key,
-            &output,
-            100,
-            "2026-10-13T00:00:00Z".into(),
-            &cancel,
-            &mut |_| {},
-        )
-        .unwrap();
-        let snapshot = load_snapshot(&output).unwrap();
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        walk_apfs_volume(&image, &key, &mut rows, 100, &cancel, &mut |_| {}).unwrap();
+        let snapshot = walked_snapshot(&key, rows);
         let root = apfs_node_id(partition.id, 0, "");
         let live = children_for_image(&image, &root).unwrap();
         let stored = snapshot.children(&root).unwrap();
@@ -393,26 +354,18 @@ mod tests {
             Some("../plain.bin")
         );
         cancel.cancel();
-        let cancelled_output = directory.path().join("cancelled.dirz");
-        assert!(build_apfs_volume_snapshot(
-            &image,
-            &key,
-            &cancelled_output,
-            100,
-            "2026-10-13T00:00:00Z".into(),
-            &cancel,
-            &mut |_| {}
-        )
-        .is_err());
-        assert!(!cancelled_output.exists());
+        let mut cancelled_rows: Vec<SnapshotEntry> = Vec::new();
+        assert!(
+            walk_apfs_volume(&image, &key, &mut cancelled_rows, 100, &cancel, &mut |_| {}).is_err()
+        );
     }
 
     /// Env-gated equivalence guard: `LOVELYCARVE_APFS_SNAPSHOT_TEST` points at
-    /// an image with an APFS container. Builds a fast-path snapshot and checks
+    /// an image with an APFS container. Runs the fast-path walk and checks
     /// that, for the container root and a bounded breadth-first sample of
-    /// directories, the snapshot listing is JSON-identical to the live
+    /// directories, the walked listing is JSON-identical to the live
     /// `children_for_image` listing — the exact property `fs_children` relies
-    /// on when serving from a snapshot.
+    /// on when serving from an index.
     #[test]
     fn fast_path_matches_live_listings_when_env_path_is_set() {
         let Some(path) = std::env::var_os("LOVELYCARVE_APFS_SNAPSHOT_TEST") else {
@@ -427,21 +380,19 @@ mod tests {
             .expect("expected an APFS container partition");
         let volume_key = format!("part:{}", partition.id);
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("apfs.dirz");
         let cancel = CancellationToken::new();
-        let built = build_apfs_volume_snapshot(
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        let walked = walk_apfs_volume(
             &image,
             &volume_key,
-            &out,
+            &mut rows,
             crate::core::catalog::snapshot::volume_snapshot::DEFAULT_MAX_SNAPSHOT_ENTRIES,
-            "2026-06-12T00:00:00Z".to_string(),
             &cancel,
             &mut |_| {},
         )
-        .expect("fast path build should succeed");
-        assert!(built.entry_count > 0);
-        let snapshot = load_snapshot(&out).expect("snapshot should load");
+        .expect("fast path walk should succeed");
+        assert!(walked.entry_count > 0);
+        let snapshot = walked_snapshot(&volume_key, rows);
 
         // Breadth-first sample: the root plus the first directories discovered,
         // bounded so the live side stays fast on a big volume.

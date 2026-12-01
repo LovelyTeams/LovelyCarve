@@ -44,6 +44,57 @@ pub(crate) fn write_snapshot_entry<W: Write>(
     Ok(())
 }
 
+/// Writes the rows of a walk as a `.dirz` file: the header line, then one
+/// frame per row.
+pub(super) struct DirzSink<'p> {
+    path: &'p Path,
+    header: &'p SnapshotHeader,
+    encoder: Option<zstd::stream::write::Encoder<'static, BufWriter<File>>>,
+    scratch: Vec<u8>,
+}
+
+impl<'p> DirzSink<'p> {
+    /// Creates (or truncates) the file at `path` and writes `header` to it.
+    pub(super) fn create(path: &'p Path, header: &'p SnapshotHeader) -> anyhow::Result<Self> {
+        let mut sink = Self {
+            path,
+            header,
+            encoder: None,
+            scratch: Vec::new(),
+        };
+        sink.restart()?;
+        Ok(sink)
+    }
+
+    /// Ends the compressed stream and flushes the file.
+    pub(super) fn finish(mut self) -> anyhow::Result<()> {
+        if let Some(encoder) = self.encoder.take() {
+            encoder.finish()?.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl RowSink for DirzSink<'_> {
+    fn push(&mut self, entry: &SnapshotEntry) -> anyhow::Result<()> {
+        let encoder = self
+            .encoder
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("snapshot file {} is closed", self.path.display()))?;
+        write_snapshot_entry(encoder, entry, &mut self.scratch)
+    }
+
+    fn restart(&mut self) -> anyhow::Result<()> {
+        // The handle closes before the file is truncated.
+        self.encoder = None;
+        let file = File::create(self.path)?;
+        let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
+        write_snapshot_header(&mut encoder, self.header)?;
+        self.encoder = Some(encoder);
+        Ok(())
+    }
+}
+
 /// Read just the header line of a `.dirz` file — used to list snapshots
 /// without paying to parse every entry.
 pub fn load_snapshot_header(path: &Path) -> anyhow::Result<SnapshotHeader> {

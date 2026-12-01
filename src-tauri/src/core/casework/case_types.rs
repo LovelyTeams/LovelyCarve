@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::casework::case_ledger_evidence::EvidenceRecord;
 use crate::core::casework::case_ledger_volumes::VolumeRecord;
 use crate::core::casework::case_paths;
+use crate::core::catalog::volume_index::VolumeIndex;
 use crate::core::evidence::image::ImageFormat;
 /// 案件里的一个检材(前端线上形态)。`evidence_type` 是自动识别回写的结论;
 /// `platform` 是生效的平台:检验人手动指定的平台,没有时取自动识别结论。
@@ -30,7 +31,9 @@ pub struct EvidenceRef {
     pub parent_image_id: Option<String>,
 }
 
-/// 一个卷的发布状态(前端线上形态)。`indexed` 表示有可服务的文件系统索引。
+/// The state of one walked volume (wire form). `indexed` says its index is
+/// published as a file; `false` is a volume whose index could not be written
+/// and is served from memory until the case closes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotRef {
     pub image_id: String,
@@ -90,12 +93,29 @@ pub enum EvidenceRegistration {
     SourceTaken { existing_image_id: String },
 }
 
-/// 快照发布结果(见 [`CaseState::publish_snapshot`])。
+/// What [`CaseState::publish_volume`](super::CaseState::publish_volume) did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SnapshotPublish {
+pub enum VolumePublish {
     Published(VolumeRecord),
-    /// 案件里已有更新的快照,或检材已不在案件中;暂存文件已删除。
+    /// The case already holds a newer walk of the volume, or the evidence
+    /// left the case; the staged file was removed.
     Discarded,
+}
+
+/// The wire form of a volume whose index is kept in memory because its file
+/// could not be written: listed, but not `indexed`.
+pub fn memory_snapshot_ref(index: &VolumeIndex) -> SnapshotRef {
+    let identity = index.identity();
+    let summary = index.summary();
+    SnapshotRef {
+        image_id: identity.image_id.clone(),
+        volume_key: identity.volume_key.clone(),
+        entry_count: summary.entry_count,
+        truncated: summary.truncated,
+        built_at: identity.built_at.clone(),
+        source_volume_size: identity.source_volume_size,
+        indexed: false,
+    }
 }
 
 /// 检材移除后的文件清理,在案件锁外的阻塞线程上执行。
@@ -158,7 +178,8 @@ pub(super) fn evidence_ref_from_record(record: &EvidenceRecord) -> Option<Eviden
     })
 }
 
-/// The wire form of a volume record.
+/// The wire form of a volume record. A record is the publication of an
+/// index, so every one of them is `indexed`.
 pub fn snapshot_ref(record: &VolumeRecord) -> SnapshotRef {
     SnapshotRef {
         image_id: record.image_id.clone(),
@@ -167,6 +188,6 @@ pub fn snapshot_ref(record: &VolumeRecord) -> SnapshotRef {
         truncated: record.truncated,
         built_at: record.built_at.clone(),
         source_volume_size: record.source_size,
-        indexed: record.index_file.is_some(),
+        indexed: true,
     }
 }

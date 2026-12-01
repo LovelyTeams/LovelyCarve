@@ -77,7 +77,8 @@ fn main() -> anyhow::Result<()> {
         .len();
     let memory_after_write = process_memory_sample();
 
-    let index_path = case_dir.join(case_paths::index_file_name(&case_paths::new_token()));
+    // A SQLite index: the case layout's own index name is a columnar file now.
+    let index_path = case_dir.join(format!("index-{}.db", case_paths::new_token()));
     let started = Instant::now();
     let rows = filedb_store::build_index(
         &snapshot_path,

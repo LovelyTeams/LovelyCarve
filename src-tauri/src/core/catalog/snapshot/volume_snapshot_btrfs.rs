@@ -1,4 +1,4 @@
-//! Btrfs fast path for [`crate::core::catalog::snapshot::volume_snapshot::build_volume_snapshot`].
+//! Btrfs fast path for [`crate::core::catalog::snapshot::volume_snapshot::walk_volume`].
 //!
 //! The generic per-directory walker is pathological on Btrfs: every directory
 //! listing re-runs `BtrfsVolume::open` (primary superblock read, a full chunk
@@ -14,9 +14,9 @@
 //! volume is opened once, and each subvolume the walk descends into gets ONE
 //! streaming pass over its whole FS tree (every tree node read exactly once,
 //! inode items and directory entries collected in the same pass). The
-//! directory tree is then rebuilt in memory and streamed to the `.dirz`
-//! file. Output is identical to what the generic walker records — same node
-//! ids, parent keys, paths, ordering rules and timestamps — so snapshot
+//! directory tree is then rebuilt in memory and its rows handed to the
+//! sink. Output is identical to what the generic walker records — same node
+//! ids, parent keys, paths, ordering rules and timestamps — so index
 //! consumers can't tell the difference.
 //!
 //! Error stance: a subvolume scan reads strictly more blocks than the
@@ -24,24 +24,20 @@
 //! where live listings still succeed. Any scan failure therefore aborts the
 //! whole fast path with `Err` — recording a partial listing under a covered
 //! parent key would silently hide evidence with no live fallback — and
-//! [`build_volume_snapshot`](crate::core::catalog::snapshot::volume_snapshot::build_volume_snapshot)
+//! [`walk_volume`](crate::core::catalog::snapshot::volume_snapshot::walk_volume)
 //! falls back to the generic walker, which degrades per directory instead.
 //! Only a dangling subvolume mount (a `ROOT_ITEM` dir entry whose target the
 //! root tree no longer knows) is skipped entry-by-entry, exactly like the
 //! live listing.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::BufWriter;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::anyhow;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::catalog::snapshot::volume_snapshot::{
-    snapshot_file_name, volume_size_for_key, write_snapshot_entry, write_snapshot_header,
-    SnapshotEntry, SnapshotHeader, VolumeSnapshotBuilt, PROGRESS_EVERY, SNAPSHOT_SCHEMA,
+    RowSink, SnapshotEntry, WalkOutcome, PROGRESS_EVERY,
 };
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::{Partition, PartitionKind};
@@ -90,9 +86,9 @@ struct SubvolScans<'v, 'a> {
     volume: &'v BtrfsVolume<'a>,
     cache: HashMap<u64, SubvolData>,
     budget: usize,
-    /// Set when a scan stopped early on the budget; the builder ORs it into
-    /// the snapshot's `truncated` flag so uncaptured subtrees fall back to
-    /// live listings.
+    /// Set when a scan stopped early on the budget; the walk ORs it into
+    /// its `truncated` flag so uncaptured subtrees fall back to live
+    /// listings.
     truncated: bool,
 }
 
@@ -224,12 +220,12 @@ fn listing(
     Ok(nodes)
 }
 
-/// Record one directory's listing into the `.dirz` stream and queue its
-/// subdirectories. Returns `false` when the `max_entries` cap was hit (the
-/// caller flips `truncated` and stops).
+/// Hand one directory's listing to the sink and queue its subdirectories.
+/// Returns `false` when the `max_entries` cap was hit (the caller flips
+/// `truncated` and stops).
 #[allow(clippy::too_many_arguments)]
-fn write_listing(
-    encoder: &mut zstd::stream::write::Encoder<'static, BufWriter<File>>,
+fn emit_listing(
+    sink: &mut dyn RowSink,
     nodes: Vec<FsNode>,
     parent_key: &str,
     parent_path: &str,
@@ -237,7 +233,6 @@ fn write_listing(
     entry_count: &mut u64,
     visited: &mut HashSet<String>,
     stack: &mut Vec<(String, String)>,
-    scratch: &mut Vec<u8>,
     on_progress: &mut dyn FnMut(u64),
 ) -> anyhow::Result<bool> {
     for node in nodes {
@@ -257,7 +252,7 @@ fn write_listing(
             node,
             path,
         };
-        write_snapshot_entry(encoder, &line, scratch)?;
+        sink.push(&line)?;
         *entry_count += 1;
         if (*entry_count).is_multiple_of(PROGRESS_EVERY) {
             on_progress(*entry_count);
@@ -269,38 +264,23 @@ fn write_listing(
     Ok(true)
 }
 
-/// Build a `.dirz` snapshot of a Btrfs partition with one FS-tree scan per
-/// descended subvolume. Same cancellation contract as the generic builder
-/// (partial file finalised + removed, "snapshot build cancelled" error);
-/// `max_entries` flips `truncated` (on either the write side or the scan
-/// budget). Any scan failure aborts with `Err` so the caller falls back to
-/// the generic walker — this path never records a listing it knows is
-/// incomplete (see the module doc).
-pub(crate) fn build_btrfs_volume_snapshot(
+/// Walks a Btrfs partition with one FS-tree scan per descended subvolume.
+/// Same cancellation contract as the generic walk ("snapshot build
+/// cancelled" error); `max_entries` flips `truncated` (on either the emit
+/// side or the scan budget). Any scan failure aborts with `Err` so the caller
+/// falls back to the generic walker — this path never records a listing it
+/// knows is incomplete (see the module doc).
+pub(crate) fn walk_btrfs_volume(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
-    out_path: &Path,
+    sink: &mut dyn RowSink,
     max_entries: usize,
-    built_at: String,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
+) -> anyhow::Result<WalkOutcome> {
     let partition = btrfs_partition_for_key(image, volume_key)
         .ok_or_else(|| anyhow!("not a btrfs volume key: {volume_key}"))?;
     let volume = open_btrfs_source(image, BtrfsSource::Partition(partition.id))?;
-
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.id.clone(),
-        source_volume_size: volume_size_for_key(image, volume_key),
-        built_at,
-    };
-
-    let output = crate::core::catalog::snapshot::volume_snapshot::PartialOutput::new(out_path);
-    let file = File::create(out_path)?;
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
-    write_snapshot_header(&mut encoder, &header)?;
 
     let mut scans = SubvolScans {
         volume: &volume,
@@ -316,9 +296,6 @@ pub(crate) fn build_btrfs_volume_snapshot(
     let mut stack: Vec<(String, String)> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     visited.insert(volume_key.to_string());
-    // Reused per-entry bincode encode buffer, threaded through both
-    // `write_listing` calls (root + each descended directory).
-    let mut scratch: Vec<u8> = Vec::new();
 
     // The partition root listing the generic walker records: the default
     // subvolume's root children plus independent subvolume roots (exactly
@@ -340,8 +317,8 @@ pub(crate) fn build_btrfs_volume_snapshot(
             nodes.extend(fs_unalloc_nodes(image, &partition));
             nodes
         };
-        if !write_listing(
-            &mut encoder,
+        if !emit_listing(
+            sink,
             root_nodes,
             volume_key,
             "",
@@ -349,7 +326,6 @@ pub(crate) fn build_btrfs_volume_snapshot(
             &mut entry_count,
             &mut visited,
             &mut stack,
-            &mut scratch,
             on_progress,
         )? {
             truncated = true;
@@ -370,8 +346,8 @@ pub(crate) fn build_btrfs_volume_snapshot(
                 let mut tick = || on_progress(count);
                 listing(&volume, &mut scans, subvol, dir_inode, cancel, &mut tick)?
             };
-            if !write_listing(
-                &mut encoder,
+            if !emit_listing(
+                sink,
                 children,
                 &dir_id,
                 &dir_path,
@@ -379,7 +355,6 @@ pub(crate) fn build_btrfs_volume_snapshot(
                 &mut entry_count,
                 &mut visited,
                 &mut stack,
-                &mut scratch,
                 on_progress,
             )? {
                 truncated = true;
@@ -391,18 +366,8 @@ pub(crate) fn build_btrfs_volume_snapshot(
     build?;
     truncated |= scans.truncated;
 
-    encoder.finish()?;
-    output.keep();
     on_progress(entry_count);
-
-    let file_name = out_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| snapshot_file_name(header.image_id.as_str(), volume_key));
-
-    Ok(VolumeSnapshotBuilt {
-        header,
-        file_name,
+    Ok(WalkOutcome {
         entry_count,
         truncated,
     })
@@ -411,15 +376,15 @@ pub(crate) fn build_btrfs_volume_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::load_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     /// Env-gated equivalence guard: `LOVELYCARVE_BTRFS_SNAPSHOT_TEST` points
-    /// at an image with a Btrfs partition. Builds a fast-path snapshot and
+    /// at an image with a Btrfs partition. Runs the fast-path walk and
     /// checks that, for the partition root and a bounded breadth-first sample
-    /// of directories, the snapshot listing is JSON-identical to the live
+    /// of directories, the walked listing is JSON-identical to the live
     /// `children_for_image` listing — the exact property `fs_children` relies
-    /// on when serving from a snapshot.
+    /// on when serving from an index.
     #[test]
     fn fast_path_matches_live_listings_when_env_path_is_set() {
         let Some(path) = std::env::var_os("LOVELYCARVE_BTRFS_SNAPSHOT_TEST") else {
@@ -434,21 +399,19 @@ mod tests {
             .expect("expected a btrfs partition");
         let volume_key = format!("part:{}", partition.id);
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("btrfs.dirz");
         let cancel = CancellationToken::new();
-        let built = build_btrfs_volume_snapshot(
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        let walked = walk_btrfs_volume(
             &image,
             &volume_key,
-            &out,
+            &mut rows,
             crate::core::catalog::snapshot::volume_snapshot::DEFAULT_MAX_SNAPSHOT_ENTRIES,
-            "2026-06-12T00:00:00Z".to_string(),
             &cancel,
             &mut |_| {},
         )
-        .expect("fast path build should succeed");
-        assert!(built.entry_count > 0);
-        let snapshot = load_snapshot(&out).expect("snapshot should load");
+        .expect("fast path walk should succeed");
+        assert!(walked.entry_count > 0);
+        let snapshot = walked_snapshot(&volume_key, rows);
 
         // Breadth-first sample: the root plus the first directories
         // discovered, bounded so the live side stays fast on a big volume.

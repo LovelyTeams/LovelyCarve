@@ -1,26 +1,33 @@
-//! 案件目录布局:案件内每个文件与目录的名字只在这里定义。
+//! The layout of a case directory: every file and directory name inside a
+//! case is defined here and nowhere else.
 //!
 //! ```text
-//! <案件目录>/
-//!   case.db                    案件台账(core::casework::case_ledger):身份、检材、卷发布、任务、标签、审计
-//!   case.lock                  进程独占锁(core::casework::case_lock)
-//!   staging/                   构建中的快照与索引;打开案件时清空
-//!   evidence/<uid>/            一检材一目录,uid = 检材 image id;移除检材即删除该目录
-//!     facts.db                 文件哈希与类型识别(core::casework::facts_store)
-//!     records.db               插件运行与类型化记录(core::analysis::results::record_store)
-//!     analysis.db              旧版插件结果,只读展示(core::analysis::results::legacy_store)
-//!     timeline.db              时间线投影(core::timeline::timeline_store)
-//!     search.db                全局搜索任务与命中(core::search::global_search_store)
-//!     cache/                   可随时删除的缓存(Docker 容器来源映射、ZIP 备份展开清单等)
-//!     volumes/<卷名>/          一卷一目录
-//!       tree-<token>.dirz      卷快照(目录树交换格式)
-//!       index-<token>.db       由快照导入的文件系统索引,发布后不再修改
+//! <case directory>/
+//!   case.db                    the ledger (core::casework::case_ledger): identity, evidence,
+//!                              volume publications, tasks, tags, audit
+//!   case.lock                  the process lock (core::casework::case_lock)
+//!   staging/                   indexes being built; emptied when the case opens
+//!   evidence/<uid>/            one directory per evidence, uid = its image id; removed with it
+//!     facts.db                 file hashes and type identification (core::casework::facts_store)
+//!     records.db               plugin runs and typed records (core::analysis::results::record_store)
+//!     analysis.db              plugin results of earlier versions, read-only
+//!                              (core::analysis::results::legacy_store)
+//!     timeline.db              the timeline projection (core::timeline::timeline_store)
+//!     search.db                global search runs and hits (core::search::global_search_store)
+//!     cache/                   caches that may be deleted at any time (Docker container source
+//!                              mappings, expanded ZIP backup listings, ...)
+//!     volumes/<volume>/        one directory per volume
+//!       index-<token>.lcx      the volume index: the rows of one walk, never modified
+//!                              once published (core::catalog::volume_index)
 //! ```
 //!
-//! 拆库按「写者」而不是按业务领域:SQLite 在 WAL 下读写互不阻塞,冲突只发生
-//! 在同一个库文件的两个写者之间。台账只承受毫秒级短事务;与文件数量同阶的
-//! 数据落在检材目录下,每个库只有一类写者——卷索引在 `staging/` 里建成独立
-//! 文件后整体发布,发布后只读,导入再久也不占任何共享库的写锁。
+//! Databases are split by writer, not by subject: under WAL, SQLite readers
+//! and writers do not block each other, so contention only arises between two
+//! writers of one file. The ledger takes millisecond transactions only. Data
+//! that grows with the number of files lives under the evidence directory,
+//! where every database has one kind of writer. A volume index is not a
+//! database at all: it is laid out in memory, written to `staging/` as one
+//! file and published whole, read-only from then on.
 
 use std::path::{Path, PathBuf};
 
@@ -37,12 +44,9 @@ pub const VOLUMES_DIR: &str = "volumes";
 /// 检材目录下的可丢弃缓存目录。
 pub const CACHE_DIR: &str = "cache";
 
-/// 卷快照文件名前缀与扩展名(`tree-<token>.dirz`)。
-pub const SNAPSHOT_PREFIX: &str = "tree-";
-pub const SNAPSHOT_EXTENSION: &str = "dirz";
-/// 卷索引文件名前缀与扩展名(`index-<token>.db`)。
+/// Prefix and extension of a volume index file (`index-<token>.lcx`).
 pub const INDEX_PREFIX: &str = "index-";
-pub const INDEX_EXTENSION: &str = "db";
+pub const INDEX_EXTENSION: &str = volume_index::FILE_EXTENSION;
 
 /// 卷目录名的长度上限。更长的卷键(Docker 容器根)截断后接哈希,控制整条
 /// 路径长度。
@@ -161,10 +165,6 @@ pub fn new_token() -> String {
     token[..8].to_string()
 }
 
-pub fn snapshot_file_name(token: &str) -> String {
-    format!("{SNAPSHOT_PREFIX}{token}.{SNAPSHOT_EXTENSION}")
-}
-
 pub fn index_file_name(token: &str) -> String {
     format!("{INDEX_PREFIX}{token}.{INDEX_EXTENSION}")
 }
@@ -245,7 +245,6 @@ mod tests {
     fn generated_file_names_carry_the_token() {
         let token = new_token();
         assert_eq!(token.len(), 8);
-        assert_eq!(snapshot_file_name("ab12cd34"), "tree-ab12cd34.dirz");
-        assert_eq!(index_file_name("ab12cd34"), "index-ab12cd34.db");
+        assert_eq!(index_file_name("ab12cd34"), "index-ab12cd34.lcx");
     }
 }

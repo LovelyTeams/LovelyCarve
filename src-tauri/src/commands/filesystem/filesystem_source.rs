@@ -11,7 +11,9 @@ use {
     crate::app::access::loaded_image_app_error,
     crate::app::error::AppError,
     crate::commands::filesystem::filesystem::{FsLocateNode, FsLocateResult},
-    crate::commands::filesystem::filesystem_snapshot_index::{index_targets, IndexCoverage},
+    crate::commands::filesystem::filesystem_snapshot_index::{
+        index_targets, IndexCoverage, IndexLocation,
+    },
 };
 
 /// Locate a root-relative plugin source using live directories or verified offline indexes.
@@ -27,7 +29,11 @@ pub async fn fs_source_locate(
         index_targets(&state, &image, &image_id, IndexCoverage::Any)
             .await
             .into_iter()
-            .map(|target| target.index)
+            // An offline session is served from published files only.
+            .filter_map(|target| match target.index {
+                IndexLocation::File(path) => Some(path),
+                IndexLocation::Memory(_) => None,
+            })
             .collect::<Vec<_>>()
     } else {
         Vec::new()

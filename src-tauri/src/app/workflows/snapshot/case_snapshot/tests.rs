@@ -1,8 +1,29 @@
 use super::*;
+use crate::core::catalog::snapshot::volume_snapshot::{
+    self, test_support::walked_snapshot, SnapshotEntry, VolumeSnapshot, WalkOutcome,
+};
 use crate::core::evidence::image::DiskImage;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
 use std::fs::File;
 use std::io::Write;
+
+/// The listings a walk of `volume_key` hands over, capped at 1000 rows, and
+/// what the walk reported.
+fn walked(
+    image: &Arc<EvidenceSession>,
+    volume_key: &str,
+) -> anyhow::Result<(VolumeSnapshot, WalkOutcome)> {
+    let mut rows: Vec<SnapshotEntry> = Vec::new();
+    let outcome = volume_snapshot::walk_volume(
+        image,
+        volume_key,
+        &mut rows,
+        1000,
+        &CancellationToken::new(),
+        &mut |_| {},
+    )?;
+    Ok((walked_snapshot(volume_key, rows), outcome))
+}
 
 #[test]
 fn bcachefs_snapshot_keeps_same_inode_numbers_in_separate_native_views() {
@@ -19,19 +40,8 @@ fn bcachefs_snapshot_keeps_same_inode_numbers_in_separate_native_views() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("bcachefs.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -63,19 +73,8 @@ fn nilfs2_auto_snapshot_preserves_aliases_and_posix_time_roles() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("nilfs2.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -110,19 +109,8 @@ fn ocfs2_auto_snapshot_preserves_aliases_and_posix_time_roles() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("ocfs2.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -157,19 +145,8 @@ fn gfs2_auto_snapshot_preserves_aliases_and_posix_time_roles() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("gfs2.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -204,19 +181,8 @@ fn befs_auto_snapshot_preserves_native_paths_aliases_and_recorded_time_roles() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("befs.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -261,21 +227,8 @@ fn amiga_auto_snapshot_preserves_alias_edges_and_local_dates() {
         let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
         assert_eq!(browsable_volume_keys(&image), keys);
         for key in keys {
-            let output = directory
-                .path()
-                .join(format!("{}.dirz", key.replace(':', "_")));
-            let built = volume_snapshot::build_volume_snapshot(
-                &image,
-                key,
-                &output,
-                1000,
-                "2026-01-01T00:00:00Z".into(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            )
-            .unwrap();
+            let (snapshot, built) = walked(&image, key).unwrap();
             assert!(!built.truncated);
-            let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
             let live = fs_tree::children_for_image(&image, key).unwrap();
             assert_eq!(
                 serde_json::to_value(snapshot.children(key).unwrap()).unwrap(),
@@ -315,19 +268,8 @@ fn reiserfs_auto_snapshot_preserves_native_names_and_hardlink_edges() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("reiserfs.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -357,19 +299,8 @@ fn classic_hfs_auto_snapshot_preserves_native_paths_and_local_timestamps() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("hfs.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -400,19 +331,8 @@ fn jfs_auto_snapshot_preserves_native_names_multiple_iags_and_hardlink_edges() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("jfs.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -441,19 +361,8 @@ fn minix_auto_snapshot_preserves_native_paths_and_hardlink_identity() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("minix.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -481,19 +390,8 @@ fn udf_auto_snapshot_preserves_live_tree_and_persisted_node_identity() {
     std::fs::write(&source, bytes).unwrap();
     let image = Arc::new(EvidenceSession::from(DiskImage::open(&source).unwrap()));
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let output = directory.path().join("udf.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
-        &image,
-        "part:0",
-        &output,
-        1000,
-        "2026-01-01T00:00:00Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let (snapshot, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let snapshot = volume_snapshot::load_snapshot(&output).unwrap();
     let live = fs_tree::children_for_image(&image, "part:0").unwrap();
     assert_eq!(
         serde_json::to_value(snapshot.children("part:0").unwrap()).unwrap(),
@@ -586,11 +484,7 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
         case_index_targets, IndexCoverage,
     };
     use crate::core::casework::case::test_support::case_with_evidence;
-    use crate::core::catalog::filedb::filedb_store::{self, IndexSource};
-    use crate::core::catalog::volume_index;
-    use volume_snapshot::{
-        SnapshotEntry, SnapshotHeader, VolumeSnapshot, VolumeSnapshotBuilt, SNAPSHOT_SCHEMA,
-    };
+    use crate::core::catalog::volume_index::{self, IndexSource};
 
     let (_source, mut disk) = backup_view_fixture(ImageFormat::Zip);
     // Reproduce the pre-expansion fingerprint without changing source identity.
@@ -630,36 +524,22 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
             path: "/phone.zip/QQ(com.tencent.mobileqq).BAK".into(),
         },
     ];
-    let built_at = "2026-01-01T00:00:00.000Z";
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
+    let publication = |built_at: &str, fingerprint: &str, entry_count: u64| VolumePublication {
+        image_id: image.id.to_string(),
         volume_key: "root".into(),
-        image_id: image.id.clone().into(),
-        source_volume_size: image.len(),
-        built_at: built_at.into(),
-    };
-    let staged = case.staging_dir().join("old.dirz");
-    let mut encoder = zstd::stream::write::Encoder::new(File::create(&staged).unwrap(), 1).unwrap();
-    volume_snapshot::write_snapshot_header(&mut encoder, &header).unwrap();
-    for entry in &entries {
-        volume_snapshot::write_snapshot_entry(&mut encoder, entry, &mut Vec::new()).unwrap();
-    }
-    encoder.finish().unwrap();
-    let old = VolumeSnapshotBuilt {
-        header: header.clone(),
-        file_name: String::new(),
-        entry_count: entries.len() as u64,
+        vol_id: 0,
+        source_size: image.len(),
+        fingerprint: fingerprint.to_string(),
+        index_file: String::new(),
+        built_at: built_at.to_string(),
+        entry_count,
         truncated: false,
     };
-    case.publish_snapshot(
-        &staged,
-        case::snapshot_publication(0, &old, &legacy_fingerprint),
-    )
-    .unwrap();
-    let old_index = case.staging_dir().join("old.db");
-    filedb_store::build_index_from_entries(
-        &entries,
-        &old_index,
+
+    // What a build before the expansion published: the backup as one file.
+    let built_at = "2026-01-01T00:00:00.000Z";
+    let old = volume_index::index_entries(
+        entries.iter().cloned(),
         &IndexSource {
             image_id: &image.id,
             volume_key: "root",
@@ -668,12 +548,21 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
             fingerprint: &legacy_fingerprint,
             truncated: false,
         },
+        image.len(),
     )
     .unwrap();
-    assert!(case
-        .publish_index(&image.id, "root", built_at, &old_index)
-        .unwrap());
-    case.install_snapshot(Arc::new(VolumeSnapshot::new(header, entries.to_vec())));
+    let staged = volume_index::staged_index_path(&case.staging_dir(), "root");
+    volume_index::write_verified(&old, &staged).unwrap();
+    assert!(matches!(
+        case.publish_volume(
+            &staged,
+            publication(built_at, &legacy_fingerprint, entries.len() as u64)
+        )
+        .unwrap(),
+        VolumePublish::Published(_)
+    ));
+    // An index of the same projection kept in memory goes with it.
+    case.install_memory_index(Arc::new(old.into_index().unwrap()));
     let old_targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(old_targets.len(), 1);
     assert_eq!(
@@ -686,7 +575,7 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
 
     retire_outdated_backup_views(&mut case, &image).unwrap();
     assert!(case_index_targets(&case, &image, &image.id, IndexCoverage::Any).is_empty());
-    assert!(case.covering_snapshot(&image.id, "zip:").is_none());
+    assert!(case.memory_index(&image.id, "root").is_none());
     let live = fs_tree::children_for_image(&image, "zip:")
         .unwrap()
         .into_iter()
@@ -697,44 +586,35 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
         serde_json::to_value(&node).unwrap()
     );
 
-    let staged = case.staging_dir().join("rebuilt.dirz");
-    let built = volume_snapshot::build_volume_snapshot(
+    // A walk of the expanded view lists the backup as a directory.
+    let rebuilt_at = "2026-10-15T00:00:00.000Z";
+    let walked = volume_index::walk_volume_index(
         &image,
-        "root",
-        &staged,
-        100,
-        "2026-10-15T00:00:00.000Z".into(),
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
-    let snapshot = volume_snapshot::load_snapshot(&staged).unwrap();
-    assert!(snapshot
-        .children("zip:")
-        .unwrap()
-        .iter()
-        .any(|entry| entry.id == node.id && entry.name == node.name && entry.kind == node.kind));
-    let staged_index = case.staging_dir().join("rebuilt.db");
-    filedb_store::build_index(
-        &staged,
-        &staged_index,
         &IndexSource {
             image_id: &image.id,
             volume_key: "root",
             vol_id: 0,
-            built_at: &built.header.built_at,
+            built_at: rebuilt_at,
             fingerprint: &fingerprint,
             truncated: false,
         },
-        None,
-        None,
+        100,
+        &CancellationToken::new(),
+        &mut |_| {},
+        &mut |_| {},
     )
     .unwrap();
-    case.publish_snapshot(&staged, case::snapshot_publication(0, &built, &fingerprint))
-        .unwrap();
-    assert!(case
-        .publish_index(&image.id, "root", &built.header.built_at, &staged_index)
-        .unwrap());
+    assert_eq!(walked.source_volume_size, image.len());
+    let staged = volume_index::staged_index_path(&case.staging_dir(), "root");
+    volume_index::write_verified(&walked.built, &staged).unwrap();
+    assert!(matches!(
+        case.publish_volume(
+            &staged,
+            publication(rebuilt_at, &fingerprint, walked.entry_count)
+        )
+        .unwrap(),
+        VolumePublish::Published(_)
+    ));
     retire_outdated_backup_views(&mut case, &image).unwrap();
     let targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(targets.len(), 1);
@@ -752,22 +632,8 @@ fn assembled_btrfs_set_is_indexed_once_through_its_first_device() {
         directory.path(),
     );
     assert_eq!(browsable_volume_keys(&image), vec!["part:0"]);
-    let snapshot = |volume_key: &str| {
-        volume_snapshot::build_volume_snapshot(
-            &image,
-            volume_key,
-            &directory
-                .path()
-                .join(format!("{}.dirz", volume_key.replace(':', "-"))),
-            1000,
-            "2026-01-01T00:00:00Z".into(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-    };
-    let built = snapshot("part:0").unwrap();
+    let (index, built) = walked(&image, "part:0").unwrap();
     assert!(!built.truncated);
-    let index = volume_snapshot::load_snapshot(&directory.path().join("part-0.dirz")).unwrap();
     let files: Vec<_> = index
         .children("part:0")
         .unwrap()
@@ -776,7 +642,7 @@ fn assembled_btrfs_set_is_indexed_once_through_its_first_device() {
         .map(|node| node.name.clone())
         .collect();
     assert_eq!(files, vec!["hello.txt"]);
-    let error = snapshot("part:1").unwrap_err();
+    let error = walked(&image, "part:1").unwrap_err();
     assert!(format!("{error:#}").contains("part:0"), "{error:#}");
 }
 

@@ -109,7 +109,7 @@ fn selected_container_persists_and_reopens_without_composing_siblings() {
         prepare_in(&mut case, &image, &root, PrepareMode::Build, BUILT_AT).expect("persist");
     assert!(built.ready && built.persisted);
     let record = case.volume(&image.id, &root).expect("published").clone();
-    let index = case.index_path(&record).expect("indexed volume");
+    let index = case.index_path(&record);
     let original = volume_index::children(&volume_index::open(&index).expect("open"), &root)
         .expect("query")
         .expect("indexed");
@@ -146,7 +146,7 @@ fn selected_container_persists_and_reopens_without_composing_siblings() {
 }
 
 #[test]
-fn failed_snapshot_write_is_not_ready_and_can_retry() {
+fn failed_index_write_is_not_ready_and_can_retry() {
     let fixture = fixture();
     let case_dir = fixture.path().join("case");
     let image = image_with_containers(&fixture.path().join("source"), true);
@@ -185,7 +185,7 @@ fn failed_snapshot_write_is_not_ready_and_can_retry() {
 }
 
 #[test]
-fn corrupt_mapping_or_missing_snapshot_requires_rebuild() {
+fn corrupt_mapping_or_unreadable_index_requires_rebuild() {
     let fixture = fixture();
     let source = fixture.path().join("source");
     let case_dir = fixture.path().join("case");
@@ -208,7 +208,7 @@ fn corrupt_mapping_or_missing_snapshot_requires_rebuild() {
             .ready
     );
     let record = case.volume(&image.id, &root).expect("published").clone();
-    std::fs::remove_file(case.snapshot_path(&record)).expect("remove snapshot");
+    std::fs::write(case.index_path(&record), b"not a volume index").expect("damage index");
     assert!(
         !prepare_in(&mut case, &image, &root, PrepareMode::Status, "probe")
             .expect("status")
@@ -225,7 +225,7 @@ fn missing_or_stale_index_requires_rebuild() {
     let root = container_node_id("selected", "");
     prepare_in(&mut case, &image, &root, PrepareMode::Build, BUILT_AT).expect("build");
     let record = case.volume(&image.id, &root).expect("published").clone();
-    std::fs::remove_file(case.index_path(&record).expect("index")).expect("remove index");
+    std::fs::remove_file(case.index_path(&record)).expect("remove index");
     assert!(
         !prepare_in(&mut case, &image, &root, PrepareMode::Status, "probe")
             .expect("status")
@@ -241,8 +241,6 @@ fn missing_or_stale_index_requires_rebuild() {
     .expect("rebuild");
     assert!(rebuilt.ready && rebuilt.persisted);
     let current = case.volume(&image.id, &root).expect("republished");
-    assert!(current.index_is_current());
-    assert!(case
-        .index_path(current)
-        .is_some_and(|index_path| index_path.is_file()));
+    assert_eq!(current.built_at, "2026-09-19T00:00:01.000Z");
+    assert!(case.index_path(current).is_file());
 }

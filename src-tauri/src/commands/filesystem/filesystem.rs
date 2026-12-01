@@ -70,47 +70,8 @@ pub async fn fs_children(
             }
         }
     }
-    // Fast path: serve directly from the active case's volume snapshot when
-    // one covers this parent. Snapshot bodies are only ever installed after a
-    // freshness check, so a hit is byte-for-byte what a live listing returns —
-    // without re-walking the filesystem. A miss (parent not in the snapshot,
-    // e.g. beyond a truncation cap or no case open) falls through to live.
-    {
-        let active = state.active_case.lock().await;
-        if let Some(case) = active.as_ref() {
-            if let Some(snapshot) = case.covering_snapshot(&image_id, &parent_id) {
-                if let Some(nodes) = snapshot.children(&parent_id) {
-                    tracing::debug!(
-                        "fs_children snapshot-hit image={image_id} parent={parent_id} nodes={}",
-                        nodes.len()
-                    );
-                    return Ok(nodes);
-                }
-            }
-        }
-    }
-    // Caseless fast path: serve from the in-memory session snapshot built on
-    // image load when no case is open (or the case didn't cover this parent).
-    {
-        let sessions = state.session_snapshots.lock().await;
-        if let Some(snap) =
-            crate::app::workflows::snapshot::snapshot_session::covering_session_snapshot(
-                &sessions, &image_id, &parent_id,
-            )
-        {
-            if let Some(nodes) = snap
-                .body
-                .as_ref()
-                .and_then(|body| body.children(&parent_id))
-            {
-                tracing::debug!(
-                    "fs_children session-hit image={image_id} parent={parent_id} nodes={}",
-                    nodes.len()
-                );
-                return Ok(nodes);
-            }
-        }
-    }
+    // No index covers this parent (none built yet, a directory beyond a
+    // truncation cap, a deleted directory): list it live.
     let parent_for_log = parent_id.clone();
     let started = std::time::Instant::now();
     tracing::debug!("fs_children begin image={image_id} parent={parent_for_log}");
@@ -161,7 +122,7 @@ pub async fn fs_children_page(
     }
     // Volume index fast path. This avoids cloning and sorting a whole
     // in-memory directory vector just to return one page. A miss falls through
-    // to the in-memory/live paths.
+    // to the live path.
     let targets = index_targets(&state, &image, &image_id, IndexCoverage::Any).await;
     if !targets.is_empty() {
         let parent_id_for_index = parent_id.clone();
@@ -202,43 +163,6 @@ pub async fn fs_children_page(
             }
         }
     }
-    // Keep the same snapshot-first behaviour as `fs_children`: the paged
-    // command should not re-open the filesystem when a fresh case/session
-    // snapshot already covers this parent.
-    {
-        let active = state.active_case.lock().await;
-        if let Some(case) = active.as_ref() {
-            if let Some(snapshot) = case.covering_snapshot(&image_id, &parent_id) {
-                if let Some(nodes) = snapshot.children(&parent_id) {
-                    tracing::debug!(
-                        "fs_children_page snapshot-hit image={image_id} parent={parent_id} nodes={}",
-                        nodes.len()
-                    );
-                    return fs_node_page_from_sorted_nodes(nodes, cursor.as_deref(), page_size);
-                }
-            }
-        }
-    }
-    {
-        let sessions = state.session_snapshots.lock().await;
-        if let Some(snap) =
-            crate::app::workflows::snapshot::snapshot_session::covering_session_snapshot(
-                &sessions, &image_id, &parent_id,
-            )
-        {
-            if let Some(nodes) = snap
-                .body
-                .as_ref()
-                .and_then(|body| body.children(&parent_id))
-            {
-                tracing::debug!(
-                    "fs_children_page session-hit image={image_id} parent={parent_id} nodes={}",
-                    nodes.len()
-                );
-                return fs_node_page_from_sorted_nodes(nodes, cursor.as_deref(), page_size);
-            }
-        }
-    }
 
     let parent_for_log = parent_id.clone();
     let started = Instant::now();
@@ -265,105 +189,62 @@ pub async fn fs_children_page(
     result
 }
 
-/// Batch directory child-counts served from the active case's volume snapshot.
+/// Batch directory child-counts served from the volume indexes (the active
+/// case's, or the caseless session's).
 ///
-/// For each `parent_id` covered by an installed snapshot, returns the exact
-/// number of children the snapshot recorded (a `by_parent` length lookup, no
-/// node cloning, no filesystem I/O). Parents with no covering snapshot — no
-/// case open, still building, or beyond a truncation cap — are simply omitted
+/// For each `parent_id` an index walked, returns the exact number of children
+/// recorded for it (no node is read, no filesystem I/O). Parents no index
+/// covers — still building, or beyond a truncation cap — are simply omitted
 /// from the map, so the frontend can fall back to a bounded live probe only
 /// for those. This collapses the per-directory count fan-out (one `fs_children`
-/// per subdir) into a single call whenever a snapshot exists.
+/// per subdir) into a single call whenever an index exists.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_child_counts(
     state: State<'_, AppState>,
     image_id: ImageId,
     parent_ids: Vec<NodeId>,
 ) -> Result<HashMap<String, u64>, AppError> {
-    // The counts are keyed by plain node ids, as the snapshot indexes store them.
+    // The counts are keyed by plain node ids, as the indexes store them.
     let parent_ids: Vec<String> = parent_ids.into_iter().map(String::from).collect();
     let image = {
         let images = state.images.lock().await;
         images.get(&image_id).cloned()
     };
-    let mut counts = HashMap::with_capacity(parent_ids.len());
-    // In-memory case bodies first (volumes whose index could not be built).
-    let mut missing_parent_ids = Vec::with_capacity(parent_ids.len());
-    let has_case = {
-        let active = state.active_case.lock().await;
-        match active.as_ref() {
-            Some(case) => {
-                for parent_id in parent_ids {
-                    match case.snapshot_child_count(&image_id, &parent_id) {
-                        Some(count) => {
-                            counts.insert(parent_id, count as u64);
-                        }
-                        None => missing_parent_ids.push(parent_id),
-                    }
-                }
-                true
-            }
-            None => {
-                missing_parent_ids = parent_ids;
-                false
-            }
-        }
+    let Some(image) = image else {
+        return Ok(HashMap::new());
     };
-    // Then the volume indexes (case or caseless session).
-    if let Some(image) = image.as_deref() {
-        let targets = index_targets(&state, image, &image_id, IndexCoverage::Any).await;
-        if !targets.is_empty() && !missing_parent_ids.is_empty() {
-            let parent_ids_for_index = missing_parent_ids.clone();
-            let indexed_counts = tokio::task::spawn_blocking(move || {
-                query_snapshot_index_child_counts(&targets, &parent_ids_for_index)
-            })
-            .await
-            .map_err(|err| AppError::task_panicked("fs_child_counts index", err))?;
-            match indexed_counts {
-                Ok(indexed_counts) => {
-                    counts.extend(indexed_counts);
-                    missing_parent_ids.retain(|parent_id| !counts.contains_key(parent_id));
-                }
-                Err(err) => {
-                    tracing::warn!("fs_child_counts index err image={image_id}: {err}");
-                }
-            }
-        }
+    let targets = index_targets(&state, &image, &image_id, IndexCoverage::Any).await;
+    if targets.is_empty() || parent_ids.is_empty() {
+        return Ok(HashMap::new());
     }
-    // Caseless in-memory session bodies last.
-    if !has_case {
-        let sessions = state.session_snapshots.lock().await;
-        for parent_id in missing_parent_ids {
-            if let Some(count) =
-                crate::app::workflows::snapshot::snapshot_session::session_child_count(
-                    &sessions, &image_id, &parent_id,
-                )
-            {
-                counts.insert(parent_id, count as u64);
-            }
-        }
-    }
-    Ok(counts)
+    let indexed_counts = tokio::task::spawn_blocking(move || {
+        query_snapshot_index_child_counts(&targets, &parent_ids)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("fs_child_counts index", err))?;
+    Ok(indexed_counts.unwrap_or_else(|err| {
+        tracing::warn!("fs_child_counts index err image={image_id}: {err}");
+        HashMap::new()
+    }))
 }
 
-/// Batch "is this directory's subtree empty of files?" served from the active
-/// case's volume snapshot (or the caseless session snapshot).
+/// Batch "is this directory's subtree empty of files?" served from the volume
+/// indexes (the active case's, or the caseless session's).
 ///
-/// For each `parent_id` the snapshot can decide, returns whether its subtree
+/// For each `parent_id` an index can decide, returns whether its subtree
 /// holds nothing but (recursively) empty directories: `true` = empty of files
 /// (the directory tree's "hide empty directories" filter removes it), `false` =
-/// a real file exists somewhere beneath it. Parents the snapshot can't decide —
-/// no case open, still building, or beyond a truncation cap — are omitted, so
-/// the frontend falls back to its direct child-count signal for those. Reads
-/// snapshot indices only (no filesystem I/O); see
-/// [`crate::core::catalog::snapshot::volume_snapshot::VolumeSnapshot::subtree_has_file`].
+/// a real file exists somewhere beneath it. Parents no index can decide —
+/// still building, or beyond a truncation cap — are omitted, so the frontend
+/// falls back to its direct child-count signal for those. Reads indexes only
+/// (no filesystem I/O).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_subtree_empty_dirs(
     state: State<'_, AppState>,
     image_id: ImageId,
     parent_ids: Vec<NodeId>,
 ) -> Result<HashMap<String, bool>, AppError> {
-    // The answers are keyed by plain node ids, as the snapshot indexes store them.
+    // The answers are keyed by plain node ids, as the indexes store them.
     let parent_ids: Vec<String> = parent_ids.into_iter().map(String::from).collect();
     crate::commands::filesystem::filesystem_directory::subtree_empty_dirs(
         &state, &image_id, parent_ids,

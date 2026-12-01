@@ -1,4 +1,4 @@
-//! 全局搜索端到端基准：对真实镜像建一个案件并发布各卷的快照与索引（缓存在
+//! 全局搜索端到端基准：对真实镜像建一个案件并发布各卷的索引（缓存在
 //! 工作目录，重跑复用），再直接调用 `core::search::global_search::run_global_search`——与
 //! `global_search_start` 命令同一条引擎通路（范围解析 → 工作池扫描 → 命中
 //! 上下文 → 落库 → CalcHash），打印摘要与耗时。
@@ -22,7 +22,7 @@
 //!   --readers N          reads to keep in flight (default: the engine's target);
 //!                        equal to --workers, every worker scans all the time
 //!   --rebuild            丢弃已缓存的索引重建
-//!   --explain            打印可扫源查询的执行计划与行序样本
+//!   --explain            time the listing of scannable files and print its first rows
 //!   --check-context      搜索后逐条回读命中区间：重建上下文与扫描时截取的比对，
 //!                        并校验命中字节按其编码解码后确实匹配模式（偏移正确）
 //!   --result-digest      输出全部记录的规范化 SHA-256（忽略调度产生的 hit_seq），
@@ -36,6 +36,7 @@
 //!   --verify-max-mib N   leave files larger than N MiB out of `--verify`
 //! ```
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -43,13 +44,15 @@ use std::time::Instant;
 
 use anyhow::Context;
 use lovelycarve_lib::core::casework::case::{
-    self, CaseState, CreateCaseOptions, EvidenceRef, SnapshotPublish,
+    self, CaseState, CreateCaseOptions, EvidenceRef, VolumePublish,
 };
-use lovelycarve_lib::core::casework::case_ledger_volumes::{self, IndexedVolume};
-use lovelycarve_lib::core::catalog::filedb::filedb_store::{self, IndexSource};
+use lovelycarve_lib::core::casework::case_ledger_volumes::{
+    self, IndexedVolume, VolumePublication,
+};
 use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::{
-    build_volume_snapshot, logical_volume_partition, DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    logical_volume_partition, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
+use lovelycarve_lib::core::catalog::volume_index::{self, IndexSource};
 use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
 use lovelycarve_lib::core::filesystem::tree::fs_tree::FsSession;
@@ -58,9 +61,7 @@ use lovelycarve_lib::core::search::global_search::{
 };
 use lovelycarve_lib::core::search::global_search_store;
 use lovelycarve_lib::core::search::keyword::keyword_search::MatcherSet;
-use lovelycarve_lib::core::{
-    casework::case_ledger, casework::case_paths, catalog::filedb::filedb_file,
-};
+use lovelycarve_lib::core::{casework::case_ledger, casework::case_paths};
 use tokio_util::sync::CancellationToken;
 
 /// 基准固定的检材 id，与镜像句柄的运行时 id 无关，重跑可复用索引。
@@ -227,22 +228,24 @@ fn ensure_index(
             );
             continue;
         }
-        let staged = case.staging_dir().join(format!(
-            "{}.dirz",
-            case_paths::volume_segment(&entry.volume_key)
-        ));
         let started = Instant::now();
-        let mut on_progress = |_count: u64| {};
-        let built = match build_volume_snapshot(
+        let built_at = case_ledger::now();
+        let walked = match volume_index::walk_volume_index(
             image,
-            &entry.volume_key,
-            &staged,
+            &IndexSource {
+                image_id: BENCH_IMAGE_ID,
+                volume_key: &entry.volume_key,
+                vol_id: entry.vol_id,
+                built_at: &built_at,
+                fingerprint: &fingerprint,
+                truncated: false,
+            },
             DEFAULT_MAX_SNAPSHOT_ENTRIES,
-            case_ledger::now(),
             &cancel,
-            &mut on_progress,
+            &mut |_| {},
+            &mut |_| {},
         ) {
-            Ok(built) => built,
+            Ok(walked) => walked,
             Err(err) => {
                 println!(
                     "index:   skip {} ({:?}): {err:#}",
@@ -251,73 +254,66 @@ fn ensure_index(
                 continue;
             }
         };
-        let publication = case::snapshot_publication(entry.vol_id, &built, &fingerprint);
-        let SnapshotPublish::Published(record) = case.publish_snapshot(&staged, publication)?
-        else {
-            println!("index:   {} snapshot superseded", entry.volume_key);
-            continue;
-        };
-        let staged_index = filedb_store::staged_index_path(&case.staging_dir(), &entry.volume_key);
-        let rows = filedb_store::build_index(
-            &case.snapshot_path(&record),
-            &staged_index,
-            &IndexSource {
-                image_id: BENCH_IMAGE_ID,
-                volume_key: &entry.volume_key,
+        let staged = volume_index::staged_index_path(&case.staging_dir(), &entry.volume_key);
+        volume_index::write_verified(&walked.built, &staged)?;
+        let published = case.publish_volume(
+            &staged,
+            VolumePublication {
+                image_id: BENCH_IMAGE_ID.to_string(),
+                volume_key: entry.volume_key.clone(),
                 vol_id: entry.vol_id,
-                built_at: &record.built_at,
-                fingerprint: &fingerprint,
-                truncated: record.truncated,
+                source_size: walked.source_volume_size,
+                fingerprint: fingerprint.clone(),
+                index_file: String::new(),
+                built_at,
+                entry_count: walked.entry_count,
+                truncated: walked.truncated,
             },
-            None,
-            None,
         )?;
-        case.publish_index(
-            BENCH_IMAGE_ID,
-            &entry.volume_key,
-            &record.built_at,
-            &staged_index,
-        )?;
+        if published == VolumePublish::Discarded {
+            println!("index:   {} superseded", entry.volume_key);
+            continue;
+        }
         println!(
-            "index:   {} ({:?}) {rows} rows in {:.1}s",
+            "index:   {} ({:?}) {} rows in {:.1}s",
             entry.volume_key,
             entry.kind,
+            walked.entry_count,
             started.elapsed().as_secs_f64()
         );
     }
     Ok(())
 }
 
-/// 打印可扫源查询（与引擎 `resolve_sources` 同一条 SQL）的执行计划、耗时与
-/// 行序样本：行序决定扫描时的读取局部性。
+/// Times the listing of each volume's scannable files (what the engine's
+/// `resolve_sources` reads) and prints its first rows: the order of the rows
+/// decides how local the reads of a scan are.
 fn explain_sources(volumes: &[IndexedVolume]) -> anyhow::Result<()> {
-    let sql = "SELECT nid, name, size, full_path, full_path_low, is_delete FROM filedb
-         WHERE kind = 'file' AND nid NOT LIKE 'unalloc:%' AND nid NOT LIKE 'diskgap:%'";
     for volume in volumes {
-        let conn = filedb_file::open_reader(&volume.index)?;
-        let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-        let details: Vec<String> = plan
-            .query_map([], |row| row.get::<_, String>(3))?
-            .collect::<Result<_, _>>()?;
-        println!("explain: {} -> {}", volume.volume_key, details.join(" | "));
+        let index = volume_index::open(&volume.index)?;
         let started = Instant::now();
-        let mut stmt = conn.prepare(sql)?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(3)?))
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut rows = 0usize;
+        let mut first: Vec<(String, String)> = Vec::new();
+        // The visitor never breaks, so every file is seen.
+        let _complete = volume_index::visit_files(&index, None, &mut |file| {
+            if first.len() < 8 {
+                first.push((file.nid.to_string(), file.path.to_string()));
+            }
+            rows += 1;
+            Ok(ControlFlow::Continue(()))
+        })?;
         println!(
-            "explain: {} rows in {:.2}s; first rows:",
-            rows.len(),
+            "explain: {} {rows} rows in {:.2}s; first rows:",
+            volume.volume_key,
             started.elapsed().as_secs_f64()
         );
-        for (nid, path) in rows.iter().take(8) {
+        for (nid, path) in &first {
             println!("  {nid}  {path}");
         }
     }
     Ok(())
 }
+
 /// The SHA-256 of one file through each read path: streamed whole,
 /// `read_file_range` in 1 MiB pieces, `stream_file_range` in odd pieces
 /// (3 MiB + 17 bytes) from start to end, and the in-place reader
@@ -385,22 +381,14 @@ fn verify_ranged_reads(
 ) -> anyhow::Result<()> {
     let mut files: Vec<(String, String, u64)> = Vec::new();
     for volume in volumes {
-        let conn = filedb_file::open_reader(&volume.index)?;
-        let mut stmt = conn.prepare(
-            "SELECT nid, full_path, size FROM filedb
-             WHERE kind = 'file' AND size > 0
-             AND nid NOT LIKE 'unalloc:%' AND nid NOT LIKE 'diskgap:%'",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get::<_, i64>(2)?.max(0) as u64,
-            ))
+        let index = volume_index::open(&volume.index)?;
+        // The visitor never breaks, so every file is seen.
+        let _complete = volume_index::visit_files(&index, None, &mut |file| {
+            if file.size > 0 {
+                files.push((file.nid.to_string(), file.path.to_string(), file.size));
+            }
+            Ok(ControlFlow::Continue(()))
         })?;
-        for row in rows {
-            files.push(row?);
-        }
     }
     let stride = (files.len() / sample.max(1)).max(1);
     let picked: Vec<&(String, String, u64)> = files

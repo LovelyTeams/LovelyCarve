@@ -1,4 +1,4 @@
-//! ReFS fast path for [`crate::core::catalog::snapshot::volume_snapshot::build_volume_snapshot`].
+//! ReFS fast path for [`crate::core::catalog::snapshot::volume_snapshot::walk_volume`].
 //!
 //! The Rust volume loads the object table once, then visits each directory's
 //! metadata pages once. This module rebuilds the path tree from object IDs and
@@ -16,17 +16,13 @@
 //! duplication.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::BufWriter;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::anyhow;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::catalog::snapshot::volume_snapshot::{
-    snapshot_file_name, volume_size_for_key, write_snapshot_entry, write_snapshot_header,
-    SnapshotEntry, SnapshotHeader, VolumeSnapshotBuilt, PROGRESS_EVERY, SNAPSHOT_SCHEMA,
+    RowSink, SnapshotEntry, WalkOutcome, PROGRESS_EVERY,
 };
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::{Partition, PartitionKind};
@@ -52,33 +48,24 @@ pub(crate) fn refs_partition_for_key(
         .cloned()
 }
 
-/// Build a `.dirz` snapshot of a ReFS partition with one whole-tree metadata
-/// scan. Same contract as the generic builder: cancellation finalises and
-/// removes the partial file and bails with "snapshot build cancelled";
-/// `max_entries` flips `truncated`. Metadata parsing errors propagate to the caller.
-pub(crate) fn build_refs_volume_snapshot(
+/// Walks a ReFS partition with one whole-tree metadata scan. Same contract
+/// as the generic walk: cancellation bails with "snapshot build cancelled";
+/// `max_entries` flips `truncated`. Metadata parsing errors propagate to the
+/// caller.
+pub(crate) fn walk_refs_volume(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
-    out_path: &Path,
+    sink: &mut dyn RowSink,
     max_entries: usize,
-    built_at: String,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
+) -> anyhow::Result<WalkOutcome> {
     let partition = refs_partition_for_key(image, volume_key)
         .ok_or_else(|| anyhow!("not a ReFS volume key: {volume_key}"))?;
     let volume = RefsVolume::open_with_cancel(Arc::clone(image.disk_image()), &partition, cancel)?;
 
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.id.clone(),
-        source_volume_size: volume_size_for_key(image, volume_key),
-        built_at,
-    };
-
     // One pass over each directory's metadata pages. This is the single
-    // expensive read of the build; everything below is in-memory assembly. The
+    // expensive read of the walk; everything below is in-memory assembly. The
     // same pass also surfaces every `refsutil streamsnapshot` snapshot stream.
     on_progress(0);
     let WalkResult { entries, streams } = volume.walk_tree(cancel)?;
@@ -108,12 +95,6 @@ pub(crate) fn build_refs_volume_snapshot(
             .or_default()
             .push(stream);
     }
-
-    let output = crate::core::catalog::snapshot::volume_snapshot::PartialOutput::new(out_path);
-    let file = File::create(out_path)?;
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(file), 3)?;
-    write_snapshot_header(&mut encoder, &header)?;
-    let mut scratch: Vec<u8> = Vec::new();
 
     let mut entry_count: u64 = 0;
     let mut truncated = false;
@@ -224,7 +205,7 @@ pub(crate) fn build_refs_volume_snapshot(
                     node,
                     path: child_path.clone(),
                 };
-                write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+                sink.push(&line)?;
                 entry_count += 1;
                 if entry_count.is_multiple_of(PROGRESS_EVERY) {
                     on_progress(entry_count);
@@ -264,7 +245,7 @@ pub(crate) fn build_refs_volume_snapshot(
                             path: format!("{owner_path}:{}", stream.stream_name),
                             node: snap_node,
                         };
-                        write_snapshot_entry(&mut encoder, &snap_line, &mut scratch)?;
+                        sink.push(&snap_line)?;
                         entry_count += 1;
                     }
                 }
@@ -292,7 +273,7 @@ pub(crate) fn build_refs_volume_snapshot(
                     node,
                     path: child_path,
                 };
-                write_snapshot_entry(&mut encoder, &line, &mut scratch)?;
+                sink.push(&line)?;
                 entry_count += 1;
             }
         }
@@ -300,24 +281,14 @@ pub(crate) fn build_refs_volume_snapshot(
     })();
     build?;
 
-    encoder.finish()?;
-    output.keep();
     on_progress(entry_count);
-
-    let file_name = out_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| snapshot_file_name(header.image_id.as_str(), volume_key));
-
-    Ok(VolumeSnapshotBuilt {
-        header,
-        file_name,
+    Ok(WalkOutcome {
         entry_count,
         truncated,
     })
 }
 
-/// Select the ReFS builder by partition type; mounting happens once in the build.
+/// Select the ReFS walk by partition type; mounting happens once in the walk.
 pub(crate) fn refs_fast_path_available(image: &Arc<EvidenceSession>, volume_key: &str) -> bool {
     refs_partition_for_key(image, volume_key).is_some()
 }
@@ -325,15 +296,15 @@ pub(crate) fn refs_fast_path_available(image: &Arc<EvidenceSession>, volume_key:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::load_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     /// Env-gated equivalence guard: `LOVELYCARVE_REFS_SNAPSHOT_TEST` points at
-    /// an image with a ReFS partition. Builds a fast-path snapshot and checks
+    /// an image with a ReFS partition. Runs the fast-path walk and checks
     /// that, for the partition root and a bounded breadth-first sample of
-    /// directories, the snapshot listing is JSON-identical to the live
+    /// directories, the walked listing is JSON-identical to the live
     /// `children_for_image` listing — the exact property `fs_children` relies
-    /// on when serving from a snapshot.
+    /// on when serving from an index.
     #[test]
     fn fast_path_matches_live_listings_when_env_path_is_set() {
         let Some(path) = std::env::var_os("LOVELYCARVE_REFS_SNAPSHOT_TEST") else {
@@ -350,21 +321,19 @@ mod tests {
 
         assert!(refs_fast_path_available(&image, &volume_key));
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("refs.dirz");
         let cancel = CancellationToken::new();
-        let built = build_refs_volume_snapshot(
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        let walked = walk_refs_volume(
             &image,
             &volume_key,
-            &out,
+            &mut rows,
             crate::core::catalog::snapshot::volume_snapshot::DEFAULT_MAX_SNAPSHOT_ENTRIES,
-            "2026-06-23T00:00:00Z".to_string(),
             &cancel,
             &mut |_| {},
         )
-        .expect("fast path build should succeed");
-        assert!(built.entry_count > 0);
-        let snapshot = load_snapshot(&out).expect("snapshot should load");
+        .expect("fast path walk should succeed");
+        assert!(walked.entry_count > 0);
+        let snapshot = walked_snapshot(&volume_key, rows);
 
         const MAX_DIRS: usize = 60;
         let mut queue: Vec<String> = vec![volume_key.clone()];
@@ -486,20 +455,18 @@ mod tests {
             hex::encode("snapshot_sec".as_bytes())
         );
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("refs.dirz");
         let cancel = CancellationToken::new();
-        build_refs_volume_snapshot(
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        walk_refs_volume(
             &image,
             &volume_key,
-            &out,
+            &mut rows,
             crate::core::catalog::snapshot::volume_snapshot::DEFAULT_MAX_SNAPSHOT_ENTRIES,
-            "2026-06-23T00:00:00Z".to_string(),
             &cancel,
             &mut |_| {},
         )
-        .expect("fast path build should succeed");
-        let snapshot = load_snapshot(&out).expect("snapshot should load");
+        .expect("fast path walk should succeed");
+        let snapshot = walked_snapshot(&volume_key, rows);
 
         let listing = snapshot
             .children(&secrets_id)

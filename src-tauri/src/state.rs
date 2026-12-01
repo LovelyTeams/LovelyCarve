@@ -101,13 +101,14 @@ pub struct AppState {
     /// opened hive with its transaction logs replayed. Requests clone the Arc
     /// and lock the hive itself, so a search releases it between steps.
     pub registry_session: Arc<Mutex<Option<Arc<RegistrySession>>>>,
-    /// Volume snapshots built on image load when NO case is open, keyed by
-    /// evidence and volume ([`VolumeRef`](crate::core::common::ids::VolumeRef)). Process-local — the `.dirz` is built to a temp
-    /// file, imported into a temp index file, then deleted — so caseless
+    /// Volume indexes built on image load when NO case is open, keyed by
+    /// evidence and volume ([`VolumeRef`](crate::core::common::ids::VolumeRef)).
+    /// Process-local — each index is a scratch file in the temp directory,
+    /// or held in memory when that file cannot be written — so caseless
     /// browsing / 全显 / child-counts are served from an index just like the
     /// case path, without ever creating a case directory. Purged per-image on
     /// unload; the case takes priority and supersedes these once a case is
-    /// opened. Built and installed by `commands::casework::snapshot_session`.
+    /// opened. Built and installed by `app::workflows::snapshot::snapshot_session`.
     pub session_snapshots: SessionSnapshots,
     /// Per-session cache of media (video / audio) files materialised to a temp
     /// directory so the Tauri `asset` protocol — which serves real files with

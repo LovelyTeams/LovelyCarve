@@ -263,7 +263,10 @@ async fn targets_for(
 mod tests {
     use super::*;
     use crate::app::error::ErrorCode;
-    use crate::core::catalog::filedb::filedb_store::{self, test_support};
+    use crate::commands::filesystem::filesystem_snapshot_index::IndexLocation;
+    use crate::core::catalog::filedb::filedb_store::test_support;
+    use crate::core::catalog::volume_index::test_support::build_columnar_index;
+    use crate::core::catalog::volume_index::{index_entries, write_verified, IndexSource};
     use crate::core::filesystem::tree::fs_tree::NodeKind;
 
     #[test]
@@ -279,9 +282,9 @@ mod tests {
                 "/root/a.conf",
             ),
         ];
-        let index = test_support::build_test_index(directory.path(), "part:2", &entries);
+        let index = build_columnar_index(directory.path(), "part:2", &entries);
         let targets = [SnapshotIndexTarget {
-            index,
+            index: IndexLocation::File(index),
             volume_key: "part:2".into(),
             vol_id: 2,
         }];
@@ -333,14 +336,18 @@ mod tests {
     #[test]
     fn truncated_index_is_not_a_complete_negative_query() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("partial.db");
-        let source = filedb_store::IndexSource {
+        let path = directory.path().join("partial.lcx");
+        let source = IndexSource {
             truncated: true,
             ..test_support::source("part:0")
         };
-        filedb_store::build_index_from_entries(&test_support::entries(), &path, &source).unwrap();
+        write_verified(
+            &index_entries(test_support::entries(), &source, 1024).unwrap(),
+            &path,
+        )
+        .unwrap();
         let targets = [SnapshotIndexTarget {
-            index: path,
+            index: IndexLocation::File(path),
             volume_key: "part:0".into(),
             vol_id: 0,
         }];

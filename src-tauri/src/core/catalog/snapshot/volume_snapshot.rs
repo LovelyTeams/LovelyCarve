@@ -1,19 +1,22 @@
-//! Volume snapshots — persisted, point-in-time enumerations of a single
-//! volume's file/directory tree.
+//! Volume walks — point-in-time enumerations of a single volume's
+//! file/directory tree.
 //!
-//! A snapshot caches a volume's file/directory tree in a `.dirz` file:
-//! walking a live filesystem to list a directory is cheap
-//! per-click but expensive in aggregate (millions of records on a large
-//! NTFS volume), and the result vanishes when the process exits. A snapshot
-//! freezes the whole subtree to disk inside the case directory so that, in a
-//! later session, browsing the same volume is served from the snapshot
-//! without re-walking — while file *contents* are still read from the live
-//! image (node ids round-trip through [`crate::core::filesystem::tree::fs_tree`]).
+//! Walking a live filesystem to list a directory is cheap per-click but
+//! expensive in aggregate (millions of records on a large NTFS volume), and
+//! the result vanishes when the process exits. [`walk_volume`] enumerates the
+//! whole tree once and hands every row to a [`RowSink`]; the volume index
+//! (`core::catalog::volume_index`) is built from those rows, so that browsing
+//! the same volume later is served without re-walking — while file *contents*
+//! are still read from the live image (node ids round-trip through
+//! [`crate::core::filesystem::tree::fs_tree`]).
 //!
-//! ## On-disk format
+//! ## The `.dirz` format
 //!
-//! Each snapshot is a single zstd-compressed stream
-//! (`snapshots/<sanitized_volume_key>.dirz` under the case directory):
+//! The application no longer writes or reads `.dirz` files. The codec and
+//! [`build_volume_snapshot`] remain for the tests, examples and benchmarks
+//! that compare an index with the earlier two-file layout.
+//!
+//! A `.dirz` file is a single zstd-compressed stream:
 //!
 //! * line 0 — a [`SnapshotHeader`] as one JSON line (everything known up
 //!   front; JSON so the version gate / [`load_snapshot_header`] stay trivial);
@@ -115,6 +118,42 @@ pub struct SnapshotEntry {
     pub parent: String,
     pub node: FsNode,
     pub path: String,
+}
+
+/// Takes the rows of a volume walk.
+///
+/// A walk pushes every row it finds exactly once, a directory before the
+/// rows below it. When a specialised walk fails part-way the generic walk
+/// starts over and calls [`restart`](Self::restart) first: the sink then
+/// forgets every row it was given.
+pub trait RowSink {
+    /// Takes one row. An error ends the walk.
+    fn push(&mut self, entry: &SnapshotEntry) -> anyhow::Result<()>;
+
+    /// Forgets every row pushed so far.
+    fn restart(&mut self) -> anyhow::Result<()>;
+}
+
+/// The rows of a walk, kept in walk order.
+#[cfg(test)]
+impl RowSink for Vec<SnapshotEntry> {
+    fn push(&mut self, entry: &SnapshotEntry) -> anyhow::Result<()> {
+        Vec::push(self, entry.clone());
+        Ok(())
+    }
+
+    fn restart(&mut self) -> anyhow::Result<()> {
+        self.clear();
+        Ok(())
+    }
+}
+
+/// What a volume walk handed to its sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkOutcome {
+    pub entry_count: u64,
+    /// The walk stopped at its entry cap.
+    pub truncated: bool,
 }
 
 /// In-memory, indexed snapshot ready to answer directory listings.
@@ -410,6 +449,14 @@ pub fn volume_size_for_key(image: &EvidenceSession, volume_key: &str) -> u64 {
     image.len()
 }
 
+/// Size of the source volume a walk of `volume_key` reads: of the plaintext
+/// or firmware view when the volume has one. Recorded with an index and
+/// compared with [`volume_size_for_key`] of the loaded image to tell whether
+/// the index still describes it.
+pub fn source_volume_size(image: &Arc<EvidenceSession>, volume_key: &str) -> u64 {
+    volume_size_for_key(image.filesystem_session(volume_key), volume_key)
+}
+
 /// Deletes a partially written snapshot body when dropped, unless [`keep`]
 /// was called after the encoder finished successfully. Declare it *before*
 /// the `File` / encoder so they are dropped (and the handle closed — required
@@ -449,13 +496,36 @@ impl Drop for PartialOutput<'_> {
 
 mod build;
 mod codec;
-pub use build::build_volume_snapshot;
 #[cfg(test)]
 use build::*;
+pub use build::{build_volume_snapshot, walk_volume};
 use codec::*;
 pub use codec::{
     load_snapshot, load_snapshot_header, visit_snapshot_entries, visit_snapshot_entries_checked,
 };
+#[cfg(test)]
 pub(crate) use codec::{write_snapshot_entry, write_snapshot_header};
+
+/// Walked rows as listings, for comparing a walk with the live tree.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{SnapshotEntry, SnapshotHeader, VolumeSnapshot, SNAPSHOT_SCHEMA};
+
+    /// The rows a walk of `volume_key` handed over, grouped by the parent
+    /// they were listed under.
+    pub(crate) fn walked_snapshot(volume_key: &str, entries: Vec<SnapshotEntry>) -> VolumeSnapshot {
+        VolumeSnapshot::new(
+            SnapshotHeader {
+                schema_version: SNAPSHOT_SCHEMA,
+                volume_key: volume_key.into(),
+                image_id: "walked".into(),
+                source_volume_size: 0,
+                built_at: String::new(),
+            },
+            entries,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests;

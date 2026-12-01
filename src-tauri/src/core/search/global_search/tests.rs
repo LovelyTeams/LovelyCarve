@@ -279,11 +279,14 @@ fn tree_scope_resolves_on_the_volume_that_holds_the_node() {
     };
     assert!(resolve(missing).is_err());
     // Whole evidence: every file on every indexed volume, plus the disk gap.
+    // Files come in the row order of their index: each directory's rows in
+    // natural name order (`Note.TXT` before `docs`), a directory followed by
+    // what it holds.
     let (nodes, files_total) = resolve(GlobalSearchScope::default()).expect("all");
     assert_eq!(files_total, 6);
     assert_eq!(
         nodes[..5],
-        ["p0-a", "p0-x", "p0-root", "p1-b", "p1-note"].map(String::from)
+        ["p0-a", "p0-x", "p0-root", "p1-note", "p1-b"].map(String::from)
     );
 }
 

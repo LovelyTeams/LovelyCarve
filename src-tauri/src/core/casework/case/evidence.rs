@@ -164,7 +164,8 @@ impl CaseState {
         }
         self.evidence.retain(|record| record.uid != image_id);
         self.volumes.retain(|record| record.image_id != image_id);
-        self.snapshots.retain(|volume, _| volume.image != image_id);
+        self.memory_indexes
+            .retain(|volume, _| volume.image != image_id);
         Ok(EvidenceRemovalCleanup {
             evidence_dir: case_paths::evidence_dir(&self.dir, image_id),
         })
