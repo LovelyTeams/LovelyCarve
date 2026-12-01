@@ -52,13 +52,6 @@ fn name_query_glob_matches_frontend_matcher() {
 }
 
 #[test]
-fn name_query_like_pattern_round_trips_glob() {
-    assert_eq!(name_query_like_pattern("a%b"), "a\\%b");
-    assert_eq!(name_query_like_pattern("*.pdf"), "%.pdf");
-    assert_eq!(name_query_like_pattern("file-?.txt"), "file-_.txt");
-}
-
-#[test]
 fn filter_covers_keyword_name_path_and_kinds() {
     let mut filter = FlatFileFilter {
         keyword: Some("evi".into()),
@@ -217,20 +210,6 @@ fn filter_time_ranges_use_display_semantics() {
         display_timestamp(Some("2026-03-02T10:20:30Z")),
         Some("2026-03-02 10:20:30".to_string())
     );
-}
-
-#[test]
-fn time_range_sql_bounds_convert_to_exclusive_upper() {
-    let range = FlatTimeRange {
-        from: Some("2026-03-02 10:20:30".into()),
-        to: Some("2026-03-02 23:59:59".into()),
-    };
-    let (from, to) = time_range_sql_bounds(&range);
-    assert_eq!(from.as_deref(), Some("2026-03-02T10:20:30"));
-    assert_eq!(to.as_deref(), Some("2026-03-03T00:00:00"));
-    // 毫秒列值 …:59.9Z 落在排他上界之内。
-    assert!("2026-03-02T23:59:59.900Z" < to.unwrap().as_str());
-    assert!("2026-03-02T10:20:30.500Z" >= from.unwrap().as_str());
 }
 
 #[test]

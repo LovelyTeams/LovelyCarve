@@ -20,9 +20,10 @@ use volume_index::{EntryKind, KindSet, Scope, Sort, SortKey, VolumeIndex};
 use super::filters;
 use super::lookup::{walked_listing, Listing};
 use super::node_at;
-use crate::core::catalog::filedb::filedb_flat::{FlatExtCounts, FlatIndexPage, FlatPageQuery};
-use crate::core::catalog::filedb::filedb_query::{parent_key, FileFilter, FileHit, MAX_PAGE_SIZE};
-use crate::core::catalog::filedb::filedb_store::node_kind_as_str;
+use super::types::{
+    parent_key, FileFilter, FileHit, FlatExtCounts, FlatIndexPage, FlatPageQuery, MAX_PAGE_SIZE,
+};
+use crate::core::catalog::flat_query::kind_name;
 use crate::core::filesystem::meta_addr;
 use crate::core::filesystem::tree::fs_tree::FsWalkEntry;
 
@@ -89,8 +90,7 @@ fn childless_deleted_dirs(
 }
 
 /// One page of the flat listing `query` asks for, or the window the caller
-/// merges with other sources. `query.index` is not read: `index` is that
-/// file, opened.
+/// merges with other sources.
 pub fn flat_page(
     index: &VolumeIndex,
     query: &FlatPageQuery<'_>,
@@ -186,7 +186,7 @@ pub fn query_files(index: &VolumeIndex, filter: &FileFilter) -> anyhow::Result<V
                 nid: entry.id.to_string(),
                 name: entry.name.to_string(),
                 full_path: index.path(row)?,
-                kind: node_kind_as_str(filters::node_kind(entry.kind)).to_string(),
+                kind: kind_name(filters::node_kind(entry.kind)).to_string(),
                 size: i64::try_from(entry.size).context("file size exceeds the query range")?,
                 is_delete: meta_addr::is_delete_value(entry.deleted),
             })

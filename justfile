@@ -1033,13 +1033,7 @@ check-examples:
 run-example-fast name *args:
     @{{ cargo_env }}cargo run --jobs 1 --no-default-features --profile release-fast --example {{ name }} -- {{ args }}
 
-# Benchmark the filedb index with release-fast.
-[group("tools")]
-[working-directory("src-tauri")]
-bench-filedb-store entries="1000000" *args:
-    @{{ cargo_env }}cargo run --jobs 1 --no-default-features --profile release-fast --example benchmark_filedb_store -- --entries {{ entries }} {{ args }}
-
-# Benchmark the columnar volume index against the SQLite one with release-fast; pass --snapshot-path or --image.
+# Benchmark building and reading a volume index with release-fast; pass --image or --entries.
 [group("tools")]
 [working-directory("src-tauri")]
 bench-volume-index *args:

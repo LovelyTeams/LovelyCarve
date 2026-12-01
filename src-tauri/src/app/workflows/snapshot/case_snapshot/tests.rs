@@ -1,7 +1,6 @@
 use super::*;
-use crate::core::catalog::snapshot::volume_snapshot::{
-    self, test_support::walked_snapshot, SnapshotEntry, VolumeSnapshot, WalkOutcome,
-};
+use crate::core::catalog::snapshot::volume_snapshot::test_support::{self, WalkedListings};
+use crate::core::catalog::snapshot::volume_snapshot::{SnapshotEntry, WalkOutcome};
 use crate::core::evidence::image::DiskImage;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
 use std::fs::File;
@@ -12,17 +11,8 @@ use std::io::Write;
 fn walked(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
-) -> anyhow::Result<(VolumeSnapshot, WalkOutcome)> {
-    let mut rows: Vec<SnapshotEntry> = Vec::new();
-    let outcome = volume_snapshot::walk_volume(
-        image,
-        volume_key,
-        &mut rows,
-        1000,
-        &CancellationToken::new(),
-        &mut |_| {},
-    )?;
-    Ok((walked_snapshot(volume_key, rows), outcome))
+) -> anyhow::Result<(WalkedListings, WalkOutcome)> {
+    test_support::walk(image, volume_key, 1000)
 }
 
 #[test]
@@ -565,11 +555,9 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
     case.install_memory_index(Arc::new(old.into_index().unwrap()));
     let old_targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(old_targets.len(), 1);
+    let old_index = old_targets[0].open().unwrap();
     assert_eq!(
-        volume_index::children(&old_targets[0].open().unwrap(), "zip:")
-            .unwrap()
-            .unwrap()[0]
-            .kind,
+        volume_index::children(&old_index, "zip:").unwrap().unwrap()[0].kind,
         NodeKind::File
     );
 
@@ -618,7 +606,8 @@ fn old_file_only_backup_index_is_retired_before_browsing_and_rebuilt_as_director
     retire_outdated_backup_views(&mut case, &image).unwrap();
     let targets = case_index_targets(&case, &image, &image.id, IndexCoverage::Any);
     assert_eq!(targets.len(), 1);
-    assert!(volume_index::children(&targets[0].open().unwrap(), "zip:")
+    let rebuilt_index = targets[0].open().unwrap();
+    assert!(volume_index::children(&rebuilt_index, "zip:")
         .unwrap()
         .unwrap()
         .iter()

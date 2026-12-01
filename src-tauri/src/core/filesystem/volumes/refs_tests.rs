@@ -99,8 +99,9 @@ fn production_reader_traverses_streams_and_seeks_without_the_dll() -> Result<()>
 
 #[test]
 #[ignore = "requires REFS_RUST_SNAPSHOT_IMAGE pointing to win11refs2tsnapshots.raw"]
-fn production_snapshot_streams_keep_versions_ranges_and_partial_output_contracts() -> Result<()> {
-    use crate::core::catalog::snapshot::volume_snapshot::{build_volume_snapshot, load_snapshot};
+fn production_snapshot_streams_keep_versions_ranges_and_walk_contracts() -> Result<()> {
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walk;
+    use crate::core::catalog::snapshot::volume_snapshot::{walk_volume, SnapshotEntry};
     let path =
         std::env::var_os("REFS_RUST_SNAPSHOT_IMAGE").context("set REFS_RUST_SNAPSHOT_IMAGE")?;
     let image = Arc::new(EvidenceSession::open(path)?);
@@ -111,8 +112,8 @@ fn production_snapshot_streams_keep_versions_ranges_and_partial_output_contracts
         .context("ReFS partition")?;
     let volume = open_refs_source(&image, RefsSource::Partition(partition.id))?;
     let token = CancellationToken::new();
-    let walk = volume.walk_tree(&token)?;
-    assert_eq!((walk.entries.len(), walk.streams.len()), (304, 10));
+    let tree = volume.walk_tree(&token)?;
+    assert_eq!((tree.entries.len(), tree.streams.len()), (304, 10));
     let expected = [
         (
             "arg.txt",
@@ -175,20 +176,9 @@ fn production_snapshot_streams_keep_versions_ranges_and_partial_output_contracts
             "8be77fd5b5849abf88483fc3c56fbb0e908c5ee87409b94f5022b73b3ecd44d4",
         ),
     ];
-    let directory = tempfile::tempdir()?;
-    let output = directory.path().join("refs.dirz");
     let volume_key = format!("part:{}", partition.id);
-    let built = build_volume_snapshot(
-        &image,
-        &volume_key,
-        &output,
-        1000,
-        "2026-10-11T00:00:00Z".into(),
-        &token,
-        &mut |_| {},
-    )?;
+    let (snapshot, built) = walk(&image, &volume_key, 1000)?;
     assert!(!built.truncated);
-    let snapshot = load_snapshot(&output)?;
     let listing = snapshot
         .children(&volume.node_id_for_path("/testsnapshots"))
         .context("snapshot directory")?;
@@ -221,33 +211,19 @@ fn production_snapshot_streams_keep_versions_ranges_and_partial_output_contracts
         );
         assert!(session.read_file_range(&id, size, 16)?.is_empty());
     }
-    let truncated_output = directory.path().join("truncated.dirz");
-    assert!(
-        build_volume_snapshot(
-            &image,
-            &volume_key,
-            &truncated_output,
-            5,
-            "2026-10-11T00:00:00Z".into(),
-            &token,
-            &mut |_| {}
-        )?
-        .truncated
-    );
-    let cancelled_output = directory.path().join("cancelled.dirz");
+    assert!(walk(&image, &volume_key, 5)?.1.truncated);
     let cancelled = CancellationToken::new();
-    let result = build_volume_snapshot(
+    let mut rows: Vec<SnapshotEntry> = Vec::new();
+    let result = walk_volume(
         &image,
         &volume_key,
-        &cancelled_output,
+        &mut rows,
         1000,
-        "2026-10-11T00:00:00Z".into(),
         &cancelled,
         &mut |_| {
             cancelled.cancel();
         },
     );
     assert!(result.is_err());
-    assert!(!cancelled_output.exists());
     Ok(())
 }

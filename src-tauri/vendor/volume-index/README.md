@@ -91,12 +91,13 @@ which evaluate both row by row on rebuilt entries and compare.
 ```text
 just test-volume-index      unit and whole-index tests
 just clippy-volume-index    lints, warnings denied
-just bench-volume-index --snapshot-path <tree.dirz>
+just bench-volume-index --image <image> [--volume <key>]
 ```
 
 The benchmark lives in the application crate
-(`src-tauri/examples/catalog/benchmark_volume_index.rs`): it builds this index
-and the SQLite one from the same snapshot.
+(`src-tauri/examples/catalog/benchmark_volume_index.rs`): it walks a volume of
+an image straight into this index, as the application does, and times every
+stage.
 
 Two examples time the builder without the application, from this directory:
 

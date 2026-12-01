@@ -1,11 +1,12 @@
 //! Volume-snapshot orchestration for the active case.
 //!
-//! When evidence joins an active case every browsable volume is walked into a
-//! `.dirz` snapshot in the case `staging/` directory, published into the
-//! evidence's volume directory, then imported into a standalone index file
-//! that is published the same way (`core::casework::case`, `core::casework::case_ledger_volumes`).
-//! The walk and the import run outside the case lock; only the publications
-//! take it, briefly, on a blocking thread. Case lifecycle commands live in
+//! When evidence joins an active case every browsable volume is walked
+//! straight into a columnar index, written to the case `staging/` directory
+//! and published into the evidence's volume directory in one ledger
+//! transaction (`core::casework::case`,
+//! `core::casework::case_ledger_volumes`). The walk, the layout and the write
+//! run outside the case lock; only the publication takes it, briefly, on a
+//! blocking thread. Case lifecycle commands live in
 //! `commands::casework::case`.
 //!
 //! Snapshot builds are long, cancellable background tasks: each registers a

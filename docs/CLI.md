@@ -105,18 +105,21 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 | `evidence rm <别名>` | 从案件中移除检材及其卷索引、搜索与分析结果；先确认 |
 | `volumes [别名]` | 分区与卷：文件系统、加密状态与索引状态 |
 | `index ls` / `index build <卷>` / `index rm <卷>` | 卷索引的列表 / 构建（后台运行）/ 删除 |
+| `index export <卷> -o <文件>` | 把卷索引的每一行导出为 JSONL |
 
 **后台进程。** `case open` 为案件启动一个后台 `lovelycarve-cli` 进程，它持有案件、检材句柄、读取缓存、解锁的卷、组装的阵列、雕刻扫描和挂载。之后指向该案件的命令（以及 `shell`、`batch`）都交给它执行，原始字节分块传回，进度和事件照常显示；一次性的 `results` 读取命令例外，直接读案件文件（见[插件与分析结果](#插件与分析结果)），`analyze status` 只在没有后台进程时直接读。同一个案件同一时间只由一个进程打开；后台进程运行时不要让桌面端打开同一案件。`case close` 等待正在运行和已在排队的命令结束，取消其余任务，释放检材后退出；关闭前已经失败、但还没有报告的后台任务在此时以 `tasksFailed` 报告。等待期间后台进程照常应答：之后到达的命令（包括 `case status`）和 `case open` 立即以 `caseBackendClosing` 失败。
 
 多个客户端同时使用后台进程时，每条命令的进度和 `--events` 只包含它自己启动的任务，包括它打开检材的进度。只读查询以外的命令单独运行，它们还会收到不属于任何运行中命令的事件，例如 RAID 检测的进度和之前的命令留在后台的任务，`tasks wait` 因此显示它所等任务的进度；同时运行的只读查询收不到这类事件。客户端读取跟不上时，后台进程最多为它保留 256 条进度事件，更新的事件被丢弃，结果照常送达；一次写入 60 秒没有进展时，后台进程放弃这条连接。
 
-交给后台进程的命令（包括 `shell` 与 `batch` 中的）被 Ctrl+C / Ctrl+Break 中断时，客户端关闭连接并以 130 退出。后台进程随即放弃这条请求：还在排队的不再执行，执行中的停止，它启动的任务（`hash`、`identify`、`export`、`grep`、解锁、检材哈希与导出等）被取消，文件读取在下一个数据块处停下，被中断的单个文件导出不写出目标文件；已经开始的后台任务、其他客户端和打开的检材不受影响。中断前已经开始的修改可能已经生效，重试前先用 `case status`、`evidence ls` 等核对。仍不登记任务的导出（`bodyfile`、`export --stream`）无法中途停止，会在后台做完并写出目标文件，结果不再返回。
+交给后台进程的命令（包括 `shell` 与 `batch` 中的）被 Ctrl+C / Ctrl+Break 中断时，客户端关闭连接并以 130 退出。后台进程随即放弃这条请求：还在排队的不再执行，执行中的停止，它启动的任务（`hash`、`identify`、`export`、`grep`、解锁、检材哈希与导出等）被取消，文件读取在下一个数据块处停下，被中断的单个文件导出不写出目标文件；已经开始的后台任务、其他客户端和打开的检材不受影响。中断前已经开始的修改可能已经生效，重试前先用 `case status`、`evidence ls` 等核对。仍不登记任务的导出（`bodyfile`、`export --stream`、`index export`）无法中途停止，会在后台做完并写出目标文件，结果不再返回。
 
 没有后台进程时，每条命令打开案件和检材、执行、等待自己启动的后台任务后退出。只在进程存活期间有意义的命令——`unlock`、`raid assemble`、`carve start`、`vss open`、`mount`——此时以 `needsBackend` 拒绝：先 `case open`，或在 `shell` / `batch` 中一并执行。
 
 后台进程意外结束（崩溃、被结束、主机重启）时，记录它的文件锁随之释放：下一条命令清理残留记录并以 `caseBackendExited` 失败一次，之后的命令各自运行，直到再次 `case open`。解锁、组装、扫描和挂载属于旧进程，需要重新建立。后台进程只监听本机回环地址，用私有随机凭据认证，`case status` 不显示凭据；连接记录与日志在用户数据目录的 `cli-backends/`（测试可用 `LOVELYCARVE_BACKEND_DIR` 隔离）。主机路径在输入命令处解析为绝对路径，再交给后台进程。
 
-**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`building` 尚未完成，`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
+**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
+
+`index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断时 `truncated` 为真，结果不完整（退出码 2）。
 
 **链接。** `case link` 输出的链接按案件 uid、检材 ID 与节点 ID 指向位置，不含主机路径，例如 `lovelycarve://open?case=<案件 uid>&evidence=<检材 ID>&node=ntfs:part:0:42&offset=256&length=12`；格式与桌面端行为见使用指南的[链接](USAGE.md#链接)。`--json` 结果另给出 `path`、`nodeId`、`offset` 与 `length`。桌面端打开链接时要打开该案件，案件后台进程运行时先 `case close`。
 
@@ -159,6 +162,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | `evidence hash`、`evidence export` | `readFaultsDetected`、`syntheticBytes` |
 | `grep` | `summary.readErrors`、`summary.truncated`（有文件读不出，或搜索本身达到上限） |
 | `find` | `unindexed`（范围内有卷没有索引） |
+| `index export` | `truncated`（索引在条目上限处截断，没有包含卷的全部条目） |
 | `sqlite query` | `shortenedCells`（长文本被缩短或无效 UTF-8 被替换） |
 | `carve export` | 失败文件、合成字节、报告写入失败 |
 
@@ -192,7 +196,7 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 
 `hash` 采用容错并报告策略：读到坏扇区时仍返回摘要，结果中的 `readFaultsDetected`、`syntheticBytes`、`badRegions` 描述以零填充的源盘区间，并以 2 退出；该摘要不代表完整原文件，`truncated: false` 也不表示没有读故障。报告覆盖本次操作命中的源盘绝对区间；格式定义的稀疏零区不算读故障。`cat` 的字节流不能附带审计，因此遇到读故障时以 `readFaultsDetected` 失败（退出码 1），标准输出中可能已有部分数据，必须丢弃；需要保留容错数据与审计报告时用 `export`。
 
-浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录回退到快照或实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
+浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录回退到实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
 
 **结构化文件。** `inspect <地址>` 解析 SQLite、Realm、ZIP、CSV、可执行文件（PE / ELF / Mach-O / ar）、GGUF、Vim 交换文件、KeePass KDBX、Windows 事件日志（`evtx`，输出概况）、注册表配置单元（`registry`，输出概况与根键）与属性列表（`plist`），`--as` 在类型不明确时指定解析器；事件记录、注册表键、值与搜索经 `rpc fs_evtx_records`、`fs_evtx_event`、`fs_registry_key`、`fs_registry_value`、`fs_registry_search` 读取，见 [EVTX](formats/EVTX.md) 与 [注册表](formats/REGISTRY.md)。KDBX 不给凭据时输出外部头部（版本、加密算法、压缩、密钥派生参数、种子与头部 SHA-256）；`--password @文件`（或 `-`、终端输入）、`--keyfile <主机文件>`、`--transformed-key @文件` 解密并输出群组、条目、历史版本、附件与元数据，受保护的值按明文输出。凭据错误以 `invalidInput` 失败，见 [KDBX](formats/KDBX.md)。SQLite 另有：
 

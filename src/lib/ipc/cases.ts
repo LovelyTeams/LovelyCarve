@@ -53,8 +53,7 @@ export interface EvidenceRef {
   parent_image_id?: ImageId | null;
 }
 
-/** One published volume of an evidence: its directory snapshot and whether a
- *  file index currently serves it. */
+/** One walked volume of an evidence and where its index is kept. */
 export interface SnapshotRef {
   volume_key: VolumeKey;
   image_id: ImageId;
@@ -62,7 +61,9 @@ export interface SnapshotRef {
   truncated: boolean;
   built_at: string;
   source_volume_size: number;
-  /** A file index is available for this volume. */
+  /** The index is published as a file of the case. `false`: the file could
+   *  not be written, and the index is served from memory until the case
+   *  closes. */
   indexed: boolean;
 }
 

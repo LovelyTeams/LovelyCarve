@@ -1,22 +1,20 @@
 //! Digit-aware natural-order comparison for file names.
 //!
-//! Mirrors the external `natsort.dll` SQLite collation used by the reference
-//! metadata index design: embedded digit runs compare numerically so that
-//! `file2` sorts before `file10`, everything else compares by Unicode code
-//! point. Registered as the `natsort` collation on every filesystem-index
-//! connection in `core::catalog::filedb::filedb_file`.
+//! Embedded digit runs compare numerically, so that `file2` sorts before
+//! `file10`; everything else compares by Unicode code point. This is the name
+//! order of every listing: live walks sort with it, and a volume index keeps
+//! its rows in the same order.
 
 /// Compare two strings in natural order.
 ///
-/// This is the SQLite collation callback behind every `COLLATE natsort`
-/// index, so it runs tens of millions of times per index build and must stay
+/// Sorting a large listing calls this millions of times, so it stays
 /// allocation-free. It works on UTF-8 bytes: the only runs the character-wise
 /// definition steps over are identical ones, so both strings stay aligned up
 /// to the first differing byte. If neither byte there is an ASCII digit, UTF-8
 /// byte order equals code-point order and decides; otherwise the digit runs
 /// containing that byte (possibly starting inside the shared prefix) decide
-/// numerically. On-disk indexes were built with the character-wise definition
-/// kept in the tests, so the ordering must stay identical to it.
+/// numerically. The character-wise definition is kept in the tests, and the
+/// ordering must stay identical to it.
 pub fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
     let left = left.as_bytes();
     let right = right.as_bytes();
@@ -76,11 +74,6 @@ fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
     &digits[zeros..]
 }
 
-/// Register the `natsort` collation on a case database connection.
-pub fn register_collation(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
-    conn.create_collation("natsort", natural_cmp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,7 +89,7 @@ mod tests {
     #[test]
     fn equal_numbers_with_more_padding_sort_last() {
         // Numeric value wins first; equal values need a deterministic total
-        // order for the SQL collation, so longer zero padding sorts after.
+        // order, so longer zero padding sorts after.
         assert_eq!(natural_cmp("7", "007"), Ordering::Less);
         assert_eq!(natural_cmp("007", "7"), Ordering::Greater);
         assert_eq!(natural_cmp("07", "007"), Ordering::Less);
@@ -123,28 +116,14 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_collation_orders_naturally() {
-        let conn = rusqlite::Connection::open_in_memory().expect("open memory db");
-        register_collation(&conn).expect("register natsort");
-        conn.execute_batch(
-            "CREATE TABLE items (name TEXT NOT NULL);
-             INSERT INTO items (name) VALUES ('file10'), ('file2'), ('file1'), ('file20');",
-        )
-        .expect("seed");
-        let names: Vec<String> = conn
-            .prepare("SELECT name FROM items ORDER BY name COLLATE natsort")
-            .expect("prepare")
-            .query_map([], |row| row.get(0))
-            .expect("query")
-            .map(|row| row.expect("row"))
-            .collect();
+    fn a_sort_orders_names_naturally() {
+        let mut names = vec!["file10", "file2", "file1", "file20"];
+        names.sort_by(|left, right| natural_cmp(left, right));
         assert_eq!(names, vec!["file1", "file2", "file10", "file20"]);
     }
 
-    /// The original character-wise definition every existing on-disk
-    /// `COLLATE natsort` index was built with. `natural_cmp` must agree with it
-    /// on every input, or SQLite would walk those indexes in a different order
-    /// than they were written in.
+    /// The character-wise definition of the order. `natural_cmp` must agree
+    /// with it on every input.
     fn reference_natural_cmp(left: &str, right: &str) -> Ordering {
         let mut left_chars = left.chars().peekable();
         let mut right_chars = right.chars().peekable();

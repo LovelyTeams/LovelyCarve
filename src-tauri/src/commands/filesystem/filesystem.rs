@@ -129,8 +129,9 @@ pub async fn fs_children_page(
         let cursor_for_index = cursor.clone();
         let indexed = tokio::task::spawn_blocking(move || {
             for target in targets {
+                let index = target.open()?;
                 if let Some(page) = volume_index::children_page(
-                    &target.open()?,
+                    &index,
                     &parent_id_for_index,
                     cursor_for_index.as_deref(),
                     page_size,

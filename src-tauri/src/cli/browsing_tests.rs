@@ -4,9 +4,10 @@ fn insensitive(_: String) -> std::future::Ready<Result<bool, CliError>> {
 }
 use crate::{
     commands::filesystem::filesystem_page::fs_node_page_from_filedb,
-    core::catalog::{
-        filedb::filedb_store::test_support::{build_test_index, entry},
-        volume_index::{self, NodePage},
+    core::catalog::volume_index::{
+        self,
+        test_support::{build_test_index, entry},
+        NodePage,
     },
 };
 
@@ -25,7 +26,7 @@ fn indexed_children(
 
 #[tokio::test]
 async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_ids() {
-    use crate::core::catalog::filedb::filedb_store::test_support::node as test_node;
+    use crate::core::catalog::volume_index::test_support::node as test_node;
     let label = "数据卷 (Archive) · 备份";
     let mut page = |parent: String, cursor: Option<String>, _| {
         let (items, next_cursor) = match (parent.as_str(), cursor.as_deref()) {
@@ -112,7 +113,7 @@ async fn root_id_paths_preserve_names_check_all_pages_and_do_not_alias_nested_id
 
 #[tokio::test]
 async fn links_resolve_within_their_volume_and_the_last_one_only_when_asked() {
-    use crate::core::catalog::filedb::filedb_store::test_support::node as test_node;
+    use crate::core::catalog::volume_index::test_support::node as test_node;
     let link = |id: &str, name: &str, target: Option<&str>| FsNode {
         link_target: target.map(str::to_owned),
         ..test_node(id, name, NodeKind::Symlink)
@@ -476,7 +477,7 @@ async fn exact_names_win_over_folded_matches_across_pages() {
 async fn unindexed_id_lookup_pages_duplicate_volumes_without_visiting_other_partitions() {
     use crate::{
         commands::filesystem::filesystem_page::fs_node_page_from_sorted_nodes,
-        core::catalog::filedb::filedb_store::test_support::node as test_node,
+        core::catalog::volume_index::test_support::node as test_node,
     };
     let directory = tempfile::tempdir().unwrap();
     let mut entries = (0..502)

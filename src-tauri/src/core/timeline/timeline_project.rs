@@ -125,7 +125,8 @@ fn file_watermark(volumes: &[IndexedVolume]) -> String {
 fn file_rows_total(volumes: &[IndexedVolume]) -> anyhow::Result<u64> {
     let mut total = 0u64;
     for volume in volumes {
-        total += volume_index::row_count(&volume_index::open(&volume.index)?)?;
+        let index = volume_index::open(&volume.index)?;
+        total += volume_index::row_count(&index);
     }
     Ok(total)
 }
@@ -535,7 +536,7 @@ mod tests {
     };
     use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
     use crate::core::casework::case::CaseState;
-    use crate::core::catalog::filedb::filedb_store::test_support::entry;
+    use crate::core::catalog::volume_index::test_support::entry;
     use crate::core::evidence::image::ReadFaultReport;
     use crate::core::filesystem::tree::fs_tree::NodeKind;
     use crate::core::timeline::timeline_store::TimelineQuery;
@@ -723,7 +724,7 @@ mod tests {
             .iter()
             .find(|row| row.data_type == DATA_TYPE_FILE && row.oid == "n-2")
             .expect("deleted file row");
-        assert!(file_row.deleted, "filedb is_delete=1 镜像到 timeline");
+        assert!(file_row.deleted, "a deleted index row stays deleted");
         assert_eq!(file_row.from_app, "part:0");
         assert_eq!(file_row.tl_flag, "修改");
         assert_eq!(file_row.tl_time, 1718454600);

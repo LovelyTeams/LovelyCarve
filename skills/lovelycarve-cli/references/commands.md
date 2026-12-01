@@ -261,6 +261,9 @@ Each entry is a command's synopsis and its description. Positional arguments com
   列出案件中的卷索引（默认）
 - `index build <卷>`
   构建卷索引（后台运行；用 tasks wait 等待）
+- `index export <卷> -o|--output <文件>`
+  把卷索引的每一行导出为 JSONL
+  (exit 2 when set: truncated)
 - `index rm <卷>`
   删除卷索引
   (asks first; `-y` in scripts)

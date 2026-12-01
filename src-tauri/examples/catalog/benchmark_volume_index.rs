@@ -1,35 +1,43 @@
-//! Benchmark of the columnar volume index next to the SQLite one.
+//! Benchmark of building and reading a volume index.
 //!
 //! Usage:
 //!
 //! ```text
-//! just bench-volume-index --snapshot-path <tree.dirz> [--rounds N] [--skip-sqlite] [--out-dir DIR]
-//! just bench-volume-index --image <image> [--volume <key>] [--rounds N] [--skip-sqlite] [--out-dir DIR]
+//! just bench-volume-index --image <image> [--volume <key>] [--rounds N] [--out-dir DIR]
+//! just bench-volume-index --entries <count> [--rounds N] [--out-dir DIR]
 //! ```
 //!
-//! Both index builds read the same `.dirz` snapshot: a case volume's
-//! `tree-*.dirz`, or one this run writes from `--image` (the largest volume
-//! unless `--volume` names one). With `--image` the walk is timed as well, in
-//! two parts: the record scan alone (NTFS volumes) and the whole snapshot.
-//! Rounds alternate the two builds. The report is one JSON object.
+//! With `--image`, every round walks one volume of the image (the largest
+//! unless `--volume` names one) straight into an index, as the application
+//! does: the first round reads the volume's metadata cold, later ones from the
+//! page cache. On an NTFS volume the record scan alone is timed as well. With
+//! `--entries`, the rows are generated instead: a tree of directories, eight
+//! to a level, holding the files between them.
+//!
+//! A round is timed by stage (rows, layout, write, open, full check), and the
+//! file of the last round then answers a few reads. The report is one JSON
+//! object.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
-use lovelycarve_lib::core::catalog::filedb::filedb_store::{self, IndexSource};
 use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::{
-    build_volume_snapshot, load_snapshot_header, snapshot_file_name, visit_snapshot_entries,
-    DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    SnapshotEntry, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
-use lovelycarve_lib::core::catalog::volume_index as bridge;
+use lovelycarve_lib::core::catalog::volume_index::{self as bridge, IndexSource};
 use lovelycarve_lib::core::filesystem::evidence_session::EvidenceSession;
 use lovelycarve_lib::core::filesystem::fs_all::FsAll;
-use lovelycarve_lib::core::filesystem::tree::fs_tree::open_ntfs_volume_for_key;
+use lovelycarve_lib::core::filesystem::tree::fs_tree::{
+    open_ntfs_volume_for_key, FsNode, Mactb, NodeKind,
+};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use volume_index::{EntryKind, Parent, VolumeIndex};
+use volume_index::{BuiltIndex, EntryKind, IndexBuilder, Parent, VolumeIndex};
+
+const BUILT_AT: &str = "2026-12-01T00:00:00.000Z";
+const SYNTHETIC_VOLUME: &str = "part:0";
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse(std::env::args().skip(1))?;
@@ -44,66 +52,16 @@ fn main() -> anyhow::Result<()> {
         .context("no benchmark directory")?;
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("create benchmark directory {}", out_dir.display()))?;
+    let output = out_dir.join("benchmark-index.lcx");
 
-    let (snapshot_path, walk) = match (&config.snapshot_path, &config.image) {
-        (Some(path), _) => (path.clone(), None),
-        (None, Some(image)) => {
-            let (path, walk) = walk_image(image, config.volume.as_deref(), out_dir)?;
-            (path, Some(walk))
+    let mut report = match &config.rows {
+        Rows::Image { path, volume } => {
+            bench_image(path, volume.as_deref(), &output, config.rounds)?
         }
-        (None, None) => anyhow::bail!("pass --snapshot-path or --image; use --help for usage"),
+        Rows::Synthetic { entries } => bench_synthetic(*entries, &output, config.rounds)?,
     };
-    let header = load_snapshot_header(&snapshot_path)
-        .with_context(|| format!("read snapshot header {}", snapshot_path.display()))?;
-    let image_id = header.image_id.to_string();
-    let volume_key = header.volume_key.to_string();
-    let source = IndexSource {
-        image_id: &image_id,
-        volume_key: &volume_key,
-        vol_id: 0,
-        built_at: &header.built_at,
-        fingerprint: "benchmark:unknown",
-        truncated: false,
-    };
-
-    let started = Instant::now();
-    let (_, rows) = visit_snapshot_entries(&snapshot_path, |_| Ok(()))?;
-    let decode_ms = millis(started);
-
-    let mut rounds = Vec::new();
-    let columnar_path = out_dir.join("benchmark-index.lcx");
-    for round in 0..config.rounds {
-        remove_if_present(&columnar_path)?;
-        let columnar = build_columnar(&snapshot_path, &columnar_path, &source)?;
-        let sqlite = if config.skip_sqlite {
-            None
-        } else {
-            let path = out_dir.join(format!("benchmark-index-{round}.db"));
-            remove_if_present(&path)?;
-            let started = Instant::now();
-            filedb_store::build_index(&snapshot_path, &path, &source, None, None)?;
-            let report = SqliteRound {
-                total_ms: millis(started),
-                bytes: std::fs::metadata(&path)?.len(),
-            };
-            remove_if_present(&path)?;
-            Some(report)
-        };
-        rounds.push(Round { columnar, sqlite });
-    }
-
-    let queries = time_queries(&columnar_path)?;
-    let report = Report {
-        snapshot_path: snapshot_path.display().to_string(),
-        snapshot_bytes: std::fs::metadata(&snapshot_path)?.len(),
-        volume_key,
-        rows,
-        walk,
-        decode_ms,
-        rounds,
-        queries,
-        peak_rss_mib: peak_rss_bytes().map(mebibytes),
-    };
+    report.queries = Some(time_queries(&output)?);
+    report.peak_rss_mib = peak_rss_bytes().map(mebibytes);
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
@@ -124,29 +82,82 @@ fn remove_if_present(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Walks one volume of `image_path` into a `.dirz` under `out_dir`.
-fn walk_image(
+/// The rows of one round, laid out as an index.
+struct LaidOut {
+    built: BuiltIndex,
+    /// Getting the rows into the builder: the walk, or the generator.
+    rows_ms: f64,
+    /// Sorting the rows and laying out the columns.
+    layout_ms: f64,
+    truncated: bool,
+}
+
+/// Rounds of walking one volume of `image_path` into an index.
+fn bench_image(
     image_path: &Path,
     requested_volume: Option<&str>,
-    out_dir: &Path,
-) -> anyhow::Result<(PathBuf, WalkReport)> {
+    output: &Path,
+    rounds: usize,
+) -> anyhow::Result<Report> {
     let image = Arc::new(
         EvidenceSession::open(image_path)
             .with_context(|| format!("open image {}", image_path.display()))?,
     );
     let volumes = FsAll::for_image(&image);
-    let volume_key = match requested_volume {
-        Some(key) => key.to_string(),
+    let entry = match requested_volume {
+        Some(key) => volumes
+            .entries()
+            .iter()
+            .find(|entry| &*entry.volume_key == key)
+            .with_context(|| format!("the image has no volume {key}"))?,
         None => volumes
             .entries()
             .iter()
             .max_by_key(|entry| entry.size)
-            .map(|entry| entry.volume_key.to_string())
             .context("the image has no volume")?,
+    };
+    let volume_key = entry.volume_key.to_string();
+    let fingerprint = image.evidence_fingerprint();
+    let source = IndexSource {
+        image_id: &image.id,
+        volume_key: &volume_key,
+        vol_id: entry.vol_id,
+        built_at: BUILT_AT,
+        fingerprint: &fingerprint,
+        truncated: false,
     };
     let cancel = CancellationToken::new();
 
-    // The record scan alone, twice: the second pass reads from the page cache.
+    let mut timed = Vec::new();
+    let mut truncated = false;
+    for _ in 0..rounds {
+        let mut lay_out = || -> anyhow::Result<LaidOut> {
+            let started = Instant::now();
+            let mut walked_at = None;
+            let walked = bridge::walk_volume_index(
+                &image,
+                &source,
+                DEFAULT_MAX_SNAPSHOT_ENTRIES,
+                &cancel,
+                &mut |_| {},
+                &mut |_| walked_at = Some(Instant::now()),
+            )?;
+            let laid_out_at = Instant::now();
+            let walked_at = walked_at.context("the walk did not report its end")?;
+            Ok(LaidOut {
+                built: walked.built,
+                rows_ms: (walked_at - started).as_secs_f64() * 1000.0,
+                layout_ms: (laid_out_at - walked_at).as_secs_f64() * 1000.0,
+                truncated: walked.truncated,
+            })
+        };
+        let (round, cut_short) = time_round(&mut lay_out, output)?;
+        truncated = cut_short;
+        timed.push(round);
+    }
+
+    // The record scan alone, twice. It runs after the rounds, so both passes
+    // read from the page cache.
     let mut scan_ms = Vec::new();
     if let Some(opened) = open_ntfs_volume_for_key(&image, &volume_key) {
         let volume = opened.context("open NTFS volume")?;
@@ -159,41 +170,158 @@ fn walk_image(
         }
     }
 
-    let snapshot_path = out_dir.join(snapshot_file_name(&image.id, &volume_key));
-    remove_if_present(&snapshot_path)?;
-    let started = Instant::now();
-    let built = build_volume_snapshot(
-        &image,
-        &volume_key,
-        &snapshot_path,
-        DEFAULT_MAX_SNAPSHOT_ENTRIES,
-        "2026-12-01T00:00:00.000Z".to_string(),
-        &cancel,
-        &mut |_| {},
-    )?;
-    let report = WalkReport {
-        image: image_path.display().to_string(),
+    Ok(Report {
+        source: image_path.display().to_string(),
+        volume_key,
+        truncated,
         scan_ms,
-        snapshot_ms: millis(started),
-        entries: built.entry_count,
-        truncated: built.truncated,
-    };
-    Ok((snapshot_path, report))
+        rounds: timed,
+        queries: None,
+        peak_rss_mib: None,
+    })
 }
 
-/// One columnar build, timed by stage, then opened and verified.
-fn build_columnar(
-    snapshot_path: &Path,
+/// Rounds of laying out `entries` generated rows as an index.
+fn bench_synthetic(entries: usize, output: &Path, rounds: usize) -> anyhow::Result<Report> {
+    let source = IndexSource {
+        image_id: "benchmark-image",
+        volume_key: SYNTHETIC_VOLUME,
+        vol_id: 0,
+        built_at: BUILT_AT,
+        fingerprint: "benchmark:synthetic",
+        truncated: false,
+    };
+    let mut timed = Vec::new();
+    for _ in 0..rounds {
+        let mut lay_out = || -> anyhow::Result<LaidOut> {
+            let started = Instant::now();
+            let mut builder = IndexBuilder::new(bridge::identity_of(&source, 0));
+            let mut pushed = 0usize;
+            synthetic_rows(entries, &mut |entry| {
+                pushed += 1;
+                bridge::push_entry(&mut builder, entry)
+            })?;
+            anyhow::ensure!(pushed == entries, "generated {pushed} of {entries} rows");
+            let rows_ms = millis(started);
+            let started = Instant::now();
+            let built = bridge::finish_index(builder, false, None)?;
+            Ok(LaidOut {
+                built,
+                rows_ms,
+                layout_ms: millis(started),
+                truncated: false,
+            })
+        };
+        timed.push(time_round(&mut lay_out, output)?.0);
+    }
+    Ok(Report {
+        source: "synthetic".to_string(),
+        volume_key: SYNTHETIC_VOLUME.to_string(),
+        truncated: false,
+        scan_ms: Vec::new(),
+        rounds: timed,
+        queries: None,
+        peak_rss_mib: None,
+    })
+}
+
+/// Hands `count` rows of a generated volume to `push`: one directory for
+/// every 64 rows, eight directories to a level, the files spread over them,
+/// with the ids, sizes and timestamps of an NTFS walk. Directories come
+/// before the rows listed in them.
+fn synthetic_rows(
+    count: usize,
+    push: &mut dyn FnMut(&SnapshotEntry) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    const EXTENSIONS: &[&str] = &["txt", "log", "jpg", "pdf", "dll", "dat", "json", ""];
+    let stamp = |seed: u64| {
+        format!(
+            "20{:02}-{:02}-{:02}T{:02}:{:02}:{:02}.{:07}00+00:00",
+            15 + seed % 11,
+            1 + seed % 12,
+            1 + seed % 28,
+            seed % 24,
+            seed % 60,
+            (seed / 7) % 60,
+            (seed * 7919) % 10_000_000,
+        )
+    };
+    let row = |record: u64, parent: &str, name: String, kind: NodeKind, path: String| {
+        let id = format!("ntfs:{SYNTHETIC_VOLUME}:{record}");
+        SnapshotEntry {
+            parent: parent.to_string(),
+            path,
+            node: FsNode {
+                id,
+                name,
+                parent_id: Some(parent.to_string()),
+                kind,
+                size: if kind == NodeKind::Dir {
+                    0
+                } else {
+                    (record * 4099) % 5_000_000
+                },
+                deleted: kind == NodeKind::File && record % 97 == 0,
+                inode: Some(record),
+                timestamps: Mactb {
+                    modified: Some(stamp(record)),
+                    accessed: Some(stamp(record + 1)),
+                    created: Some(stamp(record + 2)),
+                    mft_changed: Some(stamp(record + 3)),
+                    birth: None,
+                },
+                link_target: None,
+                has_snapshot: false,
+            },
+        }
+    };
+
+    let directory_count = count / 64;
+    // `(node id, path)` of every directory; the volume itself comes first.
+    let mut directories = vec![(SYNTHETIC_VOLUME.to_string(), String::new())];
+    for number in 1..=directory_count {
+        let (parent, parent_path) = &directories[(number - 1) / 8];
+        let name = format!("dir-{number}");
+        let entry = row(
+            number as u64,
+            parent,
+            name.clone(),
+            NodeKind::Dir,
+            format!("{parent_path}/{name}"),
+        );
+        push(&entry)?;
+        directories.push((entry.node.id, entry.path));
+    }
+    for number in 0..count - directory_count {
+        let (parent, parent_path) = &directories[number % directories.len()];
+        let extension = EXTENSIONS[number % EXTENSIONS.len()];
+        let name = if extension.is_empty() {
+            format!("file-{number}")
+        } else {
+            format!("file-{number}.{extension}")
+        };
+        let path = format!("{parent_path}/{name}");
+        push(&row(
+            (directory_count + 1 + number) as u64,
+            parent,
+            name,
+            NodeKind::File,
+            path,
+        ))?;
+    }
+    Ok(())
+}
+
+/// One round: the rows laid out by `lay_out`, written to the new file
+/// `output`, opened again and checked in full. Returns the timings and
+/// whether the rows were cut short.
+fn time_round(
+    lay_out: &mut dyn FnMut() -> anyhow::Result<LaidOut>,
     output: &Path,
-    source: &IndexSource<'_>,
-) -> anyhow::Result<ColumnarRound> {
+) -> anyhow::Result<(Round, bool)> {
+    remove_if_present(output)?;
     let total = Instant::now();
-    let started = Instant::now();
-    let builder = bridge::collect_snapshot(snapshot_path, source, None, None)?;
-    let collect_ms = millis(started);
-    let started = Instant::now();
-    let built = bridge::finish_index(builder, source.truncated, None)?;
-    let finish_ms = millis(started);
+    let laid_out = lay_out()?;
     let timings = |timed: &[(&'static str, std::time::Duration)]| -> Vec<Phase> {
         timed
             .iter()
@@ -203,15 +331,21 @@ fn build_columnar(
             })
             .collect()
     };
-    let phases = timings(&built.stats().phases);
-    let tasks = timings(&built.stats().tasks);
+    let phases = timings(&laid_out.built.stats().phases);
+    let tasks = timings(&laid_out.built.stats().tasks);
     let started = Instant::now();
-    let bytes = bridge::write_index(&built, output)?;
+    let bytes = bridge::write_index(&laid_out.built, output)?;
     let write_ms = millis(started);
     let total_ms = millis(total);
-    // Taken while the builder's output is still held: with `--snapshot-path`
-    // and `--skip-sqlite` the first round's value is the build's own peak.
+    // Taken while the laid-out index is still held: the first round's value
+    // is the peak of one build.
     let peak_rss_mib = peak_rss_bytes().map(mebibytes);
+    let LaidOut {
+        built,
+        rows_ms,
+        layout_ms,
+        truncated,
+    } = laid_out;
     drop(built);
 
     let started = Instant::now();
@@ -219,19 +353,21 @@ fn build_columnar(
     let open_ms = millis(started);
     let started = Instant::now();
     index.verify()?;
-    Ok(ColumnarRound {
-        collect_ms,
-        finish_ms,
+    let round = Round {
+        rows: index.row_count(),
+        rows_ms,
+        layout_ms,
         phases,
         tasks,
         write_ms,
         total_ms,
         peak_rss_mib,
         bytes,
-        bytes_per_row: bytes as f64 / index.row_count().max(1) as f64,
+        bytes_per_row: bytes as f64 / f64::from(index.row_count().max(1)),
         open_ms,
         verify_ms: millis(started),
-    })
+    };
+    Ok((round, truncated))
 }
 
 /// Times a few reads against the file, each on a freshly opened index, so the
@@ -336,33 +472,41 @@ fn time_queries(path: &Path) -> anyhow::Result<QueryReport> {
         id_lookups_ms,
         name_lookups: named.len(),
         name_lookups_ms,
-        average_path_bytes: path_bytes as f64 / index.row_count().max(1) as f64,
+        average_path_bytes: path_bytes as f64 / f64::from(index.row_count().max(1)),
         all_paths_ms,
         files,
         all_entries_ms,
     })
 }
 
+/// Where the rows of a round come from.
+#[derive(Debug)]
+enum Rows {
+    Image {
+        path: PathBuf,
+        volume: Option<String>,
+    },
+    Synthetic {
+        entries: usize,
+    },
+}
+
 #[derive(Debug)]
 struct Config {
-    snapshot_path: Option<PathBuf>,
-    image: Option<PathBuf>,
-    volume: Option<String>,
+    rows: Rows,
     out_dir: Option<PathBuf>,
     rounds: usize,
-    skip_sqlite: bool,
 }
 
 impl Config {
     fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
-        let mut config = Self {
-            snapshot_path: None,
-            image: None,
-            volume: None,
-            out_dir: None,
-            rounds: 3,
-            skip_sqlite: false,
-        };
+        const USAGE: &str = "usage: benchmark_volume_index (--image PATH [--volume KEY] | \
+                             --entries COUNT) [--rounds N] [--out-dir DIR]";
+        let mut image = None;
+        let mut volume = None;
+        let mut entries = None;
+        let mut out_dir = None;
+        let mut rounds = 3usize;
         let mut args = args.into_iter();
         let value = |args: &mut dyn Iterator<Item = String>, name: &str| {
             args.next()
@@ -370,80 +514,82 @@ impl Config {
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--snapshot-path" => {
-                    config.snapshot_path = Some(PathBuf::from(value(&mut args, &arg)?));
+                "--image" => image = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--volume" => volume = Some(value(&mut args, &arg)?),
+                "--entries" => {
+                    entries = Some(
+                        value(&mut args, &arg)?
+                            .parse::<usize>()
+                            .context("--entries takes a number")?,
+                    );
                 }
-                "--image" => config.image = Some(PathBuf::from(value(&mut args, &arg)?)),
-                "--volume" => config.volume = Some(value(&mut args, &arg)?),
-                "--out-dir" => config.out_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--out-dir" => out_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--rounds" => {
-                    config.rounds = value(&mut args, &arg)?
+                    rounds = value(&mut args, &arg)?
                         .parse()
                         .context("--rounds takes a number")?;
                 }
-                "--skip-sqlite" => config.skip_sqlite = true,
                 "--help" | "-h" => {
-                    println!(
-                        "usage: benchmark_volume_index (--snapshot-path PATH | --image PATH \
-                         [--volume KEY]) [--rounds N] [--skip-sqlite] [--out-dir DIR]"
-                    );
+                    println!("{USAGE}");
                     std::process::exit(0);
                 }
-                other => anyhow::bail!("unknown argument {other}; use --help for usage"),
+                other => anyhow::bail!("unknown argument {other}; {USAGE}"),
             }
         }
-        anyhow::ensure!(config.rounds > 0, "--rounds must be greater than zero");
-        Ok(config)
+        anyhow::ensure!(rounds > 0, "--rounds must be greater than zero");
+        let rows = match (image, entries) {
+            (Some(path), None) => Rows::Image { path, volume },
+            (None, Some(entries)) => {
+                anyhow::ensure!(volume.is_none(), "--volume needs --image");
+                anyhow::ensure!(
+                    u32::try_from(entries).is_ok(),
+                    "--entries is at most {}",
+                    u32::MAX
+                );
+                Rows::Synthetic { entries }
+            }
+            (Some(_), Some(_)) => anyhow::bail!("pass --image or --entries, not both"),
+            (None, None) => anyhow::bail!("{USAGE}"),
+        };
+        Ok(Self {
+            rows,
+            out_dir,
+            rounds,
+        })
     }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
-    snapshot_path: String,
-    snapshot_bytes: u64,
+    /// The image walked, or `synthetic`.
+    source: String,
     volume_key: String,
-    rows: usize,
-    walk: Option<WalkReport>,
-    /// Reading the `.dirz` alone; both builds pay it.
-    decode_ms: f64,
+    /// The last walk stopped at its entry cap.
+    truncated: bool,
+    /// The NTFS record scan alone, two passes from the page cache.
+    scan_ms: Vec<f64>,
     rounds: Vec<Round>,
-    queries: QueryReport,
+    queries: Option<QueryReport>,
     peak_rss_mib: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WalkReport {
-    image: String,
-    /// The NTFS record scan alone, first and second pass.
-    scan_ms: Vec<f64>,
-    /// The whole snapshot: scan, tree assembly, `.dirz` encoding.
-    snapshot_ms: f64,
-    entries: u64,
-    truncated: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Round {
-    columnar: ColumnarRound,
-    sqlite: Option<SqliteRound>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ColumnarRound {
-    /// Reading the `.dirz` and handing its entries to the builder.
-    collect_ms: f64,
-    finish_ms: f64,
+    rows: u32,
+    /// Getting the rows into the builder: the walk, or the generator.
+    rows_ms: f64,
+    /// Sorting the rows and laying out the columns.
+    layout_ms: f64,
     phases: Vec<Phase>,
     /// The parts of the phases, each timed on its own. Parts of one phase may
     /// run side by side, so they need not add up to it.
     tasks: Vec<Phase>,
     write_ms: f64,
+    /// Rows, layout and write.
     total_ms: f64,
-    /// The process's peak resident set size once this build was written.
+    /// The process's peak resident set size once this index was written.
     peak_rss_mib: Option<f64>,
     bytes: u64,
     bytes_per_row: f64,
@@ -455,13 +601,6 @@ struct ColumnarRound {
 struct Phase {
     label: &'static str,
     ms: f64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SqliteRound {
-    total_ms: f64,
-    bytes: u64,
 }
 
 #[derive(Debug, Serialize)]

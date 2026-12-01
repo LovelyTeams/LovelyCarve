@@ -717,6 +717,19 @@ def test_cases(cli, root):
     assert rows["image"]["indexes"] and all(index["state"] == "ready" for index in rows["image"]["indexes"]), rows["image"]
     assert rows["search"]["total"] >= 1, rows["search"]
     assert rows["volumes"]["items"][0]["index"] == "ready", rows["volumes"]
+    # Every row of a volume index goes to a new file, one JSON object a line,
+    # under the address the row is read by; an existing file is never replaced.
+    index_rows = root / "index-rows.jsonl"
+    exported = cli.json(*scope, "index", "export", "/ev", "-o", index_rows)
+    lines = [json.loads(line) for line in index_rows.read_text(encoding="utf-8").splitlines()]
+    assert (exported["address"], exported["count"], exported["truncated"]) == ("/ev", len(lines), False), exported
+    assert exported["bytes"] == index_rows.stat().st_size, exported
+    listed = {line["path"]: line for line in lines}
+    assert set(listed) == {"/ev/folder:", hello, "/ev/folder:/nested", "/ev/folder:/nested/report.txt"}, lines
+    assert (listed[hello]["kind"], listed[hello]["size"], listed[hello]["listedUnder"]) == ("file", len(CONTENT), "folder:"), listed[hello]
+    refused = cli.run("--json", *scope, "index", "export", "/ev", "-o", index_rows, expected=1)
+    assert json.loads(refused.stderr)["error"]["code"] == "alreadyExists", refused.stderr
+    assert len(index_rows.read_text(encoding="utf-8").splitlines()) == len(lines)
     # grep searches through the global search, saved in the case, with scopes,
     # case matching, regular expressions and a display limit apart from storage.
     rows = cli.results([

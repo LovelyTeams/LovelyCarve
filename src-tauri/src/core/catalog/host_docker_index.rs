@@ -118,7 +118,7 @@ fn published_is_current(
         return false;
     }
     let identity =
-        volume_index::open(&published.index_path).and_then(|index| volume_index::meta(&index));
+        volume_index::open(&published.index_path).map(|index| volume_index::meta(&index));
     match identity {
         Ok(identity) => {
             identity.image_id == image.id

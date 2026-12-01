@@ -1,32 +1,29 @@
 //! The index-backed queries against their definitions.
 //!
-//! One random volume is queried three ways: through the columnar index,
-//! through the node-level reference (`flat_filter_keeps`, `FlatSort::compare`
-//! and `directory_query::memory_page`), and through the SQLite index it
-//! replaces. The reference defines the result; the SQLite index gives the
-//! same result wherever both read a path the same way.
+//! One random volume is queried through its index and answered a second time
+//! from the walked rows themselves: with the node-level definitions the live
+//! paths use (`flat_filter_keeps`, `FlatSort::compare`,
+//! `directory_query::memory_page`), or with a plain scan of the rows written
+//! out here. The rows define the result.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 
-use volume_index::{IndexBuilder, VolumeIndex};
-
-use super::test_support::build_columnar_index;
+use super::test_support::source;
 use super::{
-    directory, finish_index, flat, identity_of, lookup, push_entry, FileScope, IndexReader,
+    category_summary, child_counts, children, children_page, flat_ext_counts, flat_page,
+    index_entries, indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path,
+    node_with_parent, parent_key, query_files, row_count, subtree_has_file, subtree_has_files,
+    verify, visit_files, visit_rows, ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts,
+    FlatIndexPage, FlatPageQuery, IndexReader, NodePage, NodeRow,
 };
 use crate::core::catalog::directory_query::{self, DirectoryQuery};
-use crate::core::catalog::filedb::filedb_flat::{
-    self, FlatExtCounts, FlatIndexPage, FlatPageQuery,
-};
-use crate::core::catalog::filedb::filedb_query::{self, FileFilter};
-use crate::core::catalog::filedb::filedb_store::test_support::{build_test_index, header, source};
-use crate::core::catalog::filedb::{filedb_file, filedb_subtree};
 use crate::core::catalog::flat_query::{
-    flat_filter_keeps, FlatFileFilter, FlatSizeMod, FlatSort, FlatSortKey, FlatTimeRange,
+    flat_ext_of, flat_filter_keeps, kind_name, FlatFileFilter, FlatSizeMod, FlatSort, FlatSortKey,
+    FlatTimeRange,
 };
-use crate::core::catalog::snapshot::volume_snapshot::{SnapshotEntry, VolumeSnapshot};
+use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
+use crate::core::common::natsort::natural_cmp;
 use crate::core::filesystem::meta_addr;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry, Mactb, NodeKind};
 
@@ -244,32 +241,20 @@ fn random_volume(seed: u64, directory_count: usize, file_count: usize) -> Vec<Sn
     entries
 }
 
-/// One volume behind both indexes and as plain entries.
+/// One volume behind its index and as the rows it was built from.
 struct Volume {
-    _directory: tempfile::TempDir,
-    sqlite: PathBuf,
-    index: VolumeIndex,
+    index: IndexReader,
     entries: Vec<SnapshotEntry>,
-    snapshot: VolumeSnapshot,
 }
 
 fn volume(entries: Vec<SnapshotEntry>) -> Volume {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let sqlite = build_test_index(directory.path(), ROOT, &entries);
-    let mut builder = IndexBuilder::new(identity_of(&source(ROOT), 1024));
-    for entry in &entries {
-        push_entry(&mut builder, entry).expect("push");
-    }
-    let index = finish_index(builder, false, None)
-        .expect("finish")
+    let index = index_entries(entries.iter().cloned(), &source(ROOT), 1024)
+        .expect("lay out")
         .into_index()
         .expect("open");
-    index.verify().expect("verify");
+    verify(&index).expect("verify");
     Volume {
-        _directory: directory,
-        sqlite,
-        index,
-        snapshot: VolumeSnapshot::new(header(), entries.clone()),
+        index: IndexReader::new(index),
         entries,
     }
 }
@@ -287,14 +272,34 @@ impl Volume {
             .collect()
     }
 
+    /// Whether the walk listed `id`: the volume, or a live directory.
+    fn is_walked(&self, id: &str) -> bool {
+        id == ROOT
+            || self.entries.iter().any(|entry| {
+                entry.node.id == id && entry.node.kind == NodeKind::Dir && !entry.node.deleted
+            })
+    }
+
+    /// The rows listed under `parent`, in walk order.
+    fn listed_under(&self, parent: &str) -> Vec<&SnapshotEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.parent == parent)
+            .collect()
+    }
+
+    /// The path of `start` within the volume; empty for the volume itself.
+    fn path_of(&self, start: &str) -> &str {
+        self.entries
+            .iter()
+            .find(|entry| entry.node.id == start)
+            .map_or("", |entry| entry.path.as_str())
+    }
+
     /// The rows below `start` (the volume key, or a directory id) with their
     /// paths relative to it: what a flat listing of `start` ranges over.
     fn below(&self, start: &str) -> Vec<FsWalkEntry> {
-        let start_path = self
-            .entries
-            .iter()
-            .find(|entry| entry.node.id == start)
-            .map_or("", |entry| entry.path.as_str());
+        let start_path = self.path_of(start);
         let mut by_parent: HashMap<&str, Vec<&SnapshotEntry>> = HashMap::new();
         for entry in &self.entries {
             by_parent.entry(&entry.parent).or_default().push(entry);
@@ -320,6 +325,45 @@ impl Volume {
         rows
     }
 
+    /// Whether a live row that is no directory lies below `start`, reached
+    /// through live directories only.
+    fn has_file_below(&self, start: &str) -> bool {
+        let mut pending = vec![start];
+        while let Some(parent) = pending.pop() {
+            for entry in self.listed_under(parent) {
+                if entry.node.deleted {
+                    continue;
+                }
+                if entry.node.kind != NodeKind::Dir {
+                    return true;
+                }
+                pending.push(&entry.node.id);
+            }
+        }
+        false
+    }
+
+    /// The deleted directories below `start` that list nothing, as
+    /// `(node id, path relative to start)` in path order.
+    fn childless_deleted_dirs(&self, start: &str) -> Vec<(String, String)> {
+        let start_path = self.path_of(start);
+        let mut gone: Vec<(&str, &str)> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.node.kind == NodeKind::Dir
+                    && entry.node.deleted
+                    && entry.path.starts_with(&format!("{start_path}/"))
+                    && self.listed_under(&entry.node.id).is_empty()
+            })
+            .map(|entry| (entry.path.as_str(), entry.node.id.as_str()))
+            .collect();
+        gone.sort_unstable();
+        gone.into_iter()
+            .map(|(path, id)| (id.to_string(), path[start_path.len()..].to_string()))
+            .collect()
+    }
+
     fn flat(&self, parent: &str, filter: &FlatFileFilter, sort: FlatSort) -> Option<FlatIndexPage> {
         self.flat_window(parent, filter, sort, 0, 100_000, false, 0)
     }
@@ -335,7 +379,7 @@ impl Volume {
         force_window: bool,
         window_floor: usize,
     ) -> Option<FlatIndexPage> {
-        flat::flat_page(
+        flat_page(
             &self.index,
             &FlatPageQuery {
                 volume_key: ROOT,
@@ -349,30 +393,6 @@ impl Volume {
             },
         )
         .expect("flat page")
-    }
-
-    fn sqlite_flat(
-        &self,
-        parent: &str,
-        filter: &FlatFileFilter,
-        sort: FlatSort,
-        skip: usize,
-        limit: usize,
-    ) -> Option<FlatIndexPage> {
-        filedb_flat::flat_page(
-            &self.sqlite,
-            &FlatPageQuery {
-                volume_key: ROOT,
-                parent_id: parent,
-                filter,
-                sort,
-                skip,
-                limit,
-                force_window: false,
-                window_floor: 0,
-            },
-        )
-        .expect("sqlite flat page")
     }
 }
 
@@ -407,7 +427,7 @@ fn range(from: Option<&str>, to: Option<&str>) -> Option<FlatTimeRange> {
     })
 }
 
-/// List filters that read no path, so every source reads them alike.
+/// List filters that read no path.
 fn column_filters() -> Vec<FlatFileFilter> {
     let text = |value: &str| Some(value.to_string());
     vec![
@@ -568,6 +588,15 @@ fn flat_listings_follow_the_node_filter_and_order() {
                 let page = volume.flat(start, filter, sort).expect("covered");
                 assert_eq!(ids(&page), expected_ids, "{start} {sort:?} {filter:?}");
                 assert_eq!(page.total, expected_ids.len() as u64);
+                // The rows come back as the nodes the walk produced.
+                let expected_nodes: Vec<&FsNode> =
+                    expected.iter().map(|entry| &entry.node).collect();
+                let listed_nodes: Vec<&FsNode> =
+                    page.items.iter().map(|entry| &entry.node).collect();
+                assert_eq!(
+                    serde_json::to_value(&listed_nodes).expect("listed"),
+                    serde_json::to_value(&expected_nodes).expect("expected")
+                );
                 compared += 1;
 
                 // A page in the middle, and the window a merge would ask for.
@@ -579,43 +608,22 @@ fn flat_listings_follow_the_node_filter_and_order() {
                 let end = (skip + limit).min(expected_ids.len());
                 assert_eq!(ids(&middle), expected_ids[skip / 2..end]);
                 assert_eq!(middle.total, expected_ids.len() as u64);
+                let page = volume
+                    .flat_window(start, filter, sort, 5, 9, false, 0)
+                    .expect("covered");
+                if !page.windowed {
+                    let end = 14.min(expected_ids.len());
+                    assert_eq!(ids(&page), expected_ids[5.min(end)..end]);
+                }
             }
         }
 
         // Deleted directories that list nothing are reported for splicing.
-        let start_path = volume
-            .entries
-            .iter()
-            .find(|entry| entry.node.id == *start)
-            .map_or("", |entry| entry.path.as_str());
-        let mut gone: Vec<(&str, &str)> = volume
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.node.kind == NodeKind::Dir
-                    && entry.node.deleted
-                    && entry.path.starts_with(&format!("{start_path}/"))
-                    && !volume
-                        .entries
-                        .iter()
-                        .any(|other| other.parent == entry.node.id)
-            })
-            .map(|entry| (entry.path.as_str(), entry.node.id.as_str()))
-            .collect();
-        gone.sort_unstable();
+        let expected = volume.childless_deleted_dirs(start);
         let page = volume
             .flat(start, &FlatFileFilter::default(), FlatSort::default())
             .expect("covered");
-        let reported: Vec<(&str, &str)> = page
-            .deleted_dirs
-            .iter()
-            .map(|(id, path)| (id.as_str(), path.as_str()))
-            .collect();
-        let expected: Vec<(&str, &str)> = gone
-            .iter()
-            .map(|&(path, id)| (id, &path[start_path.len()..]))
-            .collect();
-        assert_eq!(reported, expected, "{start}");
+        assert_eq!(page.deleted_dirs, expected, "{start}");
         assert_eq!(page.windowed, !expected.is_empty());
     }
     assert!(compared > 600, "{compared} listings compared");
@@ -639,27 +647,26 @@ fn flat_listings_follow_the_node_filter_and_order() {
         assert!(volume
             .flat(start, &FlatFileFilter::default(), FlatSort::default())
             .is_none());
-        assert!(flat::flat_ext_counts(&volume.index, ROOT, start)
+        assert!(flat_ext_counts(&volume.index, ROOT, start)
             .expect("counts")
             .is_none());
     }
 }
 
-/// Every page of a directory, read `limit` rows at a time.
+/// Every page of a listing, or `None` when the index does not cover it.
 fn all_pages(
-    mut page: impl FnMut(Option<&str>) -> filedb_query::NodePage,
-) -> (Vec<FsNode>, Option<usize>) {
-    let mut cursor: Option<String> = None;
-    let mut items = Vec::new();
-    loop {
-        let next = page(cursor.as_deref());
+    mut page: impl FnMut(Option<&str>) -> Option<NodePage>,
+) -> Option<(Vec<FsNode>, Option<usize>)> {
+    let first = page(None)?;
+    let mut items = first.items;
+    let mut cursor = first.next_cursor;
+    while let Some(after) = cursor {
+        let next = page(Some(&after)).expect("a later page of a covered listing");
         items.extend(next.items);
         cursor = next.next_cursor;
-        if cursor.is_none() {
-            return (items, next.total);
-        }
         assert!(items.len() < 100_000, "the pages never end");
     }
+    Some((items, first.total))
 }
 
 fn directory_queries() -> Vec<DirectoryQuery> {
@@ -738,16 +745,15 @@ fn directory_pages_follow_the_memory_page() {
     let mut compared = 0;
     for parent in volume.live_directories().into_iter().take(25) {
         let nodes: Vec<FsNode> = volume
-            .entries
-            .iter()
-            .filter(|entry| entry.parent == parent)
+            .listed_under(&parent)
+            .into_iter()
             .map(|entry| entry.node.clone())
             .collect();
         for query in directory_queries() {
             let hidden: HashSet<String> = if query.hides_empty_dirs_under(&parent) {
                 directory_query::empty_dir_candidates(&nodes)
                     .into_iter()
-                    .filter(|id| volume.snapshot.subtree_has_file(id) == Some(false))
+                    .filter(|id| !volume.has_file_below(id))
                     .collect()
             } else {
                 HashSet::new()
@@ -756,10 +762,9 @@ fn directory_pages_follow_the_memory_page() {
                 directory_query::memory_page(nodes.clone(), &query, &hidden, None, 100_000)
                     .expect("memory page");
             let (items, total) = all_pages(|cursor| {
-                directory::indexed_page(&volume.index, &parent, &query, cursor, 3)
-                    .expect("page")
-                    .expect("covered")
-            });
+                indexed_page(&volume.index, &parent, &query, cursor, 3).expect("page")
+            })
+            .expect("covered");
             assert_eq!(total, expected.total, "{parent} {query:?}");
             assert_eq!(
                 serde_json::to_value(&items).expect("items"),
@@ -771,16 +776,26 @@ fn directory_pages_follow_the_memory_page() {
     }
     assert!(compared > 500, "{compared} listings compared");
     assert!(
-        directory::indexed_page(&volume.index, "nope", &DirectoryQuery::default(), None, 5)
+        indexed_page(&volume.index, "nope", &DirectoryQuery::default(), None, 5)
             .expect("page")
             .is_none()
     );
 }
 
+/// Where a row stands in its tree, read off the walked row.
+fn node_row_of(entry: &SnapshotEntry) -> NodeRow {
+    NodeRow {
+        nid: entry.node.id.clone(),
+        pid: entry.parent.clone(),
+        name: entry.node.name.clone(),
+        kind: kind_name(entry.node.kind).to_string(),
+        full_path: entry.path.clone(),
+    }
+}
+
 #[test]
-fn listings_counts_and_lookups_agree_with_the_sqlite_index() {
+fn listings_counts_and_lookups_follow_the_walked_rows() {
     let volume = volume(random_volume(0x10C, 50, 700));
-    let connection = filedb_file::open_reader(&volume.sqlite).expect("open sqlite");
     let mut parents = volume.live_directories();
     parents.push("nope".into());
     parents.push(String::new());
@@ -793,105 +808,275 @@ fn listings_counts_and_lookups_agree_with_the_sqlite_index() {
             .map(|entry| entry.node.id.clone()),
     );
 
+    let mut expected_counts = HashMap::new();
+    let mut expected_subtrees = HashMap::new();
     for parent in &parents {
-        let expected = all_pages_or_none(|cursor| {
-            filedb_query::children_page(&volume.sqlite, parent, cursor, Some(7)).expect("sqlite")
+        // A listing is in natural name order, then by node id.
+        let mut listed = volume.listed_under(parent_key(parent));
+        listed.sort_by(|left, right| {
+            natural_cmp(&left.node.name, &right.node.name)
+                .then_with(|| left.node.id.cmp(&right.node.id))
         });
-        let actual = all_pages_or_none(|cursor| {
-            lookup::children_page(&volume.index, parent, cursor, Some(7)).expect("index")
+        let walked = volume.is_walked(parent);
+        let expected_nodes = walked.then(|| {
+            serde_json::to_value(listed.iter().map(|entry| &entry.node).collect::<Vec<_>>())
+                .expect("expected")
         });
         assert_eq!(
-            serde_json::to_value(&actual).expect("actual"),
-            serde_json::to_value(&expected).expect("expected"),
+            children(&volume.index, parent)
+                .expect("children")
+                .map(|nodes| serde_json::to_value(nodes).expect("children")),
+            expected_nodes,
             "children of {parent:?}"
         );
+        let paged = all_pages(|cursor| {
+            children_page(&volume.index, parent, cursor, Some(7)).expect("page")
+        });
         assert_eq!(
-            serde_json::to_value(lookup::children(&volume.index, parent).expect("index"))
-                .expect("actual"),
-            serde_json::to_value(filedb_query::children(&volume.sqlite, parent).expect("sqlite"))
-                .expect("expected"),
-            "children of {parent:?}"
+            paged
+                .as_ref()
+                .map(|(nodes, _)| serde_json::to_value(nodes).expect("pages")),
+            expected_nodes,
+            "pages of {parent:?}"
         );
         assert_eq!(
-            lookup::category_summary(&volume.index, parent).expect("index"),
-            filedb_query::category_summary(&volume.sqlite, parent).expect("sqlite"),
+            paged.map(|(_, total)| total),
+            walked.then_some(Some(listed.len())),
+            "total of {parent:?}"
+        );
+
+        // Kinds are counted for whatever is listed under an id, walked or not.
+        let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
+        for entry in &listed {
+            *kinds.entry(kind_name(entry.node.kind)).or_default() += 1;
+        }
+        assert_eq!(
+            category_summary(&volume.index, parent).expect("summary"),
+            Some(
+                kinds
+                    .into_iter()
+                    .map(|(kind, count)| (kind.to_string(), count))
+                    .collect()
+            ),
             "kinds under {parent:?}"
         );
+
+        let has_file = walked.then(|| volume.has_file_below(parent));
         assert_eq!(
-            lookup::subtree_has_file(&volume.index, parent).expect("index"),
-            filedb_subtree::subtree_has_file(&volume.sqlite, parent).expect("sqlite"),
+            subtree_has_file(&volume.index, parent).expect("subtree"),
+            has_file,
             "files below {parent:?}"
         );
+        if walked {
+            expected_counts.insert(
+                parent.clone(),
+                ChildCounts {
+                    count: listed.len() as u64,
+                    deleted: listed.iter().filter(|entry| entry.node.deleted).count() as u64,
+                    inexact: false,
+                },
+            );
+            expected_subtrees.insert(parent.clone(), volume.has_file_below(parent));
+        }
+
+        // A flat start is a walked id, or the image root for the volume.
+        let start = if parent_key(parent) == "root" {
+            ROOT
+        } else {
+            parent.as_str()
+        };
+        let expected_extensions = volume.is_walked(start).then(|| {
+            let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+            for row in volume.below(start) {
+                if row.node.kind == NodeKind::File {
+                    *counts.entry(flat_ext_of(&row.node)).or_default() += 1;
+                }
+            }
+            FlatExtCounts {
+                total: counts.values().sum(),
+                counts,
+                deleted_dirs: volume.childless_deleted_dirs(start),
+            }
+        });
         assert_eq!(
-            flat::flat_ext_counts(&volume.index, ROOT, parent).expect("index"),
-            filedb_flat::flat_ext_counts(&volume.sqlite, ROOT, parent).expect("sqlite"),
+            flat_ext_counts(&volume.index, ROOT, parent).expect("extensions"),
+            expected_extensions,
             "extensions below {parent:?}"
         );
     }
     assert_eq!(
-        lookup::child_counts(&volume.index, &parents).expect("index"),
-        filedb_query::child_counts(&volume.sqlite, &parents).expect("sqlite")
+        child_counts(&volume.index, &parents).expect("counts"),
+        expected_counts
     );
     assert_eq!(
-        lookup::subtree_has_files(&volume.index, &parents).expect("index"),
-        filedb_subtree::subtree_has_files(&volume.sqlite, &parents).expect("sqlite")
+        subtree_has_files(&volume.index, &parents).expect("subtrees"),
+        expected_subtrees
     );
 
     for entry in &volume.entries {
         let id = &entry.node.id;
         assert_eq!(
-            lookup::node_row(&volume.index, id).expect("index"),
-            filedb_query::node_row(&connection, id).expect("sqlite"),
+            node_row(&volume.index, id).expect("row"),
+            Some(node_row_of(entry)),
             "{id}"
         );
         for path in [entry.path.clone(), entry.path.to_uppercase()] {
             assert_eq!(
-                lookup::node_row_by_path(&volume.index, &path).expect("index"),
-                filedb_query::node_row_by_path(&connection, &path).expect("sqlite"),
+                node_row_by_path(&volume.index, &path).expect("row"),
+                Some(node_row_of(entry)),
                 "{path}"
             );
         }
         let (address, high) = meta_addr::classify(id).columns();
         assert_eq!(
-            lookup::node_id_for_meta_addr(&volume.index, address, high, Some(&entry.path))
-                .expect("index"),
-            filedb_query::node_id_for_meta_addr(&volume.sqlite, address, high, Some(&entry.path))
-                .expect("sqlite"),
+            node_id_for_meta_addr(&volume.index, address, high, Some(&entry.path))
+                .expect("address"),
+            Some(id.clone()),
+            "{id}"
+        );
+        let found = node_with_parent(&volume.index, id)
+            .expect("lookup")
+            .map(|(node, parent)| (serde_json::to_value(node).expect("node"), parent));
+        assert_eq!(
+            found,
+            Some((
+                serde_json::to_value(&entry.node).expect("node"),
+                entry.parent.clone()
+            )),
             "{id}"
         );
     }
+    assert_eq!(node_row(&volume.index, "nope").expect("row"), None);
     assert_eq!(
-        lookup::node_row(&volume.index, "nope").expect("index"),
+        node_row_by_path(&volume.index, "/no/such").expect("row"),
         None
     );
     assert_eq!(
-        lookup::node_row_by_path(&volume.index, "/no/such").expect("index"),
+        node_id_for_meta_addr(&volume.index, 0, 0, None).expect("address"),
         None
     );
     assert_eq!(
-        lookup::node_id_for_meta_addr(&volume.index, 0, 0, None).expect("index"),
+        node_id_for_meta_addr(&volume.index, 987_654_321, 5, None).expect("address"),
         None
     );
-    assert_eq!(
-        lookup::node_id_for_meta_addr(&volume.index, 987_654_321, 5, None).expect("index"),
-        None
-    );
+    assert!(node_with_parent(&volume.index, "nope")
+        .expect("lookup")
+        .is_none());
 }
 
-/// Every page of a listing, or `None` when the index does not cover it.
-fn all_pages_or_none(
-    mut page: impl FnMut(Option<&str>) -> Option<filedb_query::NodePage>,
-) -> Option<(Vec<FsNode>, Option<usize>)> {
-    let first = page(None)?;
-    let mut items = first.items;
-    let mut cursor = first.next_cursor;
-    while let Some(after) = cursor {
-        let next = page(Some(&after)).expect("a later page of a covered listing");
-        items.extend(next.items);
-        cursor = next.next_cursor;
-        assert!(items.len() < 100_000, "the pages never end");
+/// Whether `pattern` matches all of `text`: `*` any run, `?` one character,
+/// `[...]` one character of a set, with `a-z` ranges and a leading `^` to
+/// negate. Written out here so that the index is not judged by its own
+/// matcher.
+fn glob_matches(pattern: &[char], text: &[char]) -> bool {
+    let Some((&first, rest)) = pattern.split_first() else {
+        return text.is_empty();
+    };
+    match first {
+        '*' => (0..=text.len()).any(|skipped| glob_matches(rest, &text[skipped..])),
+        '?' => !text.is_empty() && glob_matches(rest, &text[1..]),
+        '[' => {
+            let Some((&character, text_rest)) = text.split_first() else {
+                return false;
+            };
+            let negated = rest.first() == Some(&'^');
+            let set_start = usize::from(negated);
+            // A `]` right after the opening is a member of the set.
+            let Some(close) = rest[set_start..]
+                .iter()
+                .skip(1)
+                .position(|&member| member == ']')
+                .map(|at| at + set_start + 1)
+            else {
+                return false;
+            };
+            let set = &rest[set_start..close];
+            let mut member = 0;
+            let mut found = false;
+            while member < set.len() {
+                if member + 2 < set.len() && set[member + 1] == '-' {
+                    found |= (set[member]..=set[member + 2]).contains(&character);
+                    member += 3;
+                } else {
+                    found |= set[member] == character;
+                    member += 1;
+                }
+            }
+            found != negated && glob_matches(&rest[close + 1..], text_rest)
+        }
+        literal => text.first() == Some(&literal) && glob_matches(rest, &text[1..]),
     }
-    Some((items, first.total))
+}
+
+/// The generic file query answered from the walked rows.
+fn file_hits(entries: &[SnapshotEntry], filter: &FileFilter) -> Vec<FileHit> {
+    let wanted_extensions: Vec<&String> = filter
+        .extensions
+        .iter()
+        .filter(|extension| !extension.is_empty())
+        .collect();
+    let keeps = |entry: &&SnapshotEntry| {
+        let node = &entry.node;
+        let name = node.name.to_lowercase();
+        let path = entry.path.to_lowercase();
+        let extension = flat_ext_of(node);
+        filter
+            .name_prefix
+            .as_deref()
+            .is_none_or(|prefix| name.starts_with(prefix))
+            && filter
+                .name_contains
+                .as_deref()
+                .is_none_or(|needle| name.contains(needle))
+            && filter.name_glob.as_deref().is_none_or(|pattern| {
+                glob_matches(
+                    &pattern.chars().collect::<Vec<_>>(),
+                    &name.chars().collect::<Vec<_>>(),
+                )
+            })
+            && filter
+                .path_prefix
+                .as_deref()
+                .is_none_or(|prefix| path.starts_with(prefix))
+            && filter
+                .path_contains
+                .as_deref()
+                .is_none_or(|needle| path.contains(needle))
+            // A row without an extension is in no list of extensions.
+            && (filter.extensions.is_empty()
+                || (!extension.is_empty() && wanted_extensions.contains(&&extension)))
+            && (filter.kinds.is_empty()
+                || filter.kinds.iter().any(|kind| kind == kind_name(node.kind)))
+            && filter
+                .min_size
+                .is_none_or(|bound| i128::from(node.size) >= i128::from(bound))
+            && filter
+                .max_size
+                .is_none_or(|bound| i128::from(node.size) <= i128::from(bound))
+            && match filter.is_delete {
+                None => true,
+                Some(meta_addr::IS_DELETE_DELETED) => node.deleted,
+                Some(meta_addr::IS_DELETE_LIVE) => !node.deleted,
+                Some(_) => false,
+            }
+    };
+    let mut kept: Vec<&SnapshotEntry> = entries.iter().filter(keeps).collect();
+    kept.sort_by(|left, right| {
+        natural_cmp(&left.node.name, &right.node.name)
+            .then_with(|| left.node.id.cmp(&right.node.id))
+    });
+    kept.into_iter()
+        .skip(filter.offset)
+        .take(filter.limit.clamp(1, 5_000))
+        .map(|entry| FileHit {
+            nid: entry.node.id.clone(),
+            name: entry.node.name.clone(),
+            full_path: entry.path.clone(),
+            kind: kind_name(entry.node.kind).to_string(),
+            size: entry.node.size as i64,
+            is_delete: meta_addr::is_delete_value(entry.node.deleted),
+        })
+        .collect()
 }
 
 fn file_filters(volume: &Volume) -> Vec<FileFilter> {
@@ -919,6 +1104,11 @@ fn file_filters(volume: &Volume) -> Vec<FileFilter> {
         },
         FileFilter {
             name_glob: text("file-[1-3]?.[tp]*"),
+            limit: 10_000,
+            ..Default::default()
+        },
+        FileFilter {
+            name_glob: text("*[^0-9][0-9].t?t"),
             limit: 10_000,
             ..Default::default()
         },
@@ -986,72 +1176,26 @@ fn file_filters(volume: &Volume) -> Vec<FileFilter> {
 }
 
 #[test]
-fn file_queries_and_flat_listings_agree_with_the_sqlite_index() {
+fn file_queries_follow_the_walked_rows() {
     let volume = volume(random_volume(0x5A1, 50, 800));
+    let mut matched = 0;
     for filter in file_filters(&volume) {
         let filter = filter.normalized();
+        let expected = file_hits(&volume.entries, &filter);
+        matched += expected.len();
         assert_eq!(
-            flat::query_files(&volume.index, &filter).expect("index"),
-            filedb_query::query_files(&volume.sqlite, &filter).expect("sqlite"),
+            query_files(&volume.index, &filter).expect("query"),
+            expected,
             "{filter:?}"
         );
     }
-
-    // The SQLite index tests paths within the volume and the columnar one
-    // paths relative to the start; they are the same at the volume's top.
-    let everywhere: Vec<FlatFileFilter> = column_filters()
-        .into_iter()
-        .chain(path_filters())
-        .map(FlatFileFilter::normalized)
-        .collect();
-    let below_a_directory: Vec<FlatFileFilter> = column_filters()
-        .into_iter()
-        .map(FlatFileFilter::normalized)
-        .collect();
-    let mut starts = volume.live_directories();
-    starts.truncate(6);
-    let mut compared = 0;
-    for start in &starts {
-        let filters = if start == ROOT {
-            &everywhere
-        } else {
-            &below_a_directory
-        };
-        for (number, filter) in filters.iter().enumerate() {
-            let all = sorts();
-            for sort in [all[number % all.len()], all[(number * 7 + 3) % all.len()]] {
-                for (skip, limit) in [(0, 100_000), (5, 9)] {
-                    let expected = volume
-                        .sqlite_flat(start, filter, sort, skip, limit)
-                        .expect("sqlite covers the start");
-                    let actual = volume
-                        .flat_window(start, filter, sort, skip, limit, false, 0)
-                        .expect("the index covers the start");
-                    assert_eq!(
-                        ids(&actual),
-                        ids(&expected),
-                        "{start} {sort:?} {skip}+{limit} {filter:?}"
-                    );
-                    assert_eq!(
-                        serde_json::to_value(&actual.items).expect("actual"),
-                        serde_json::to_value(&expected.items).expect("expected")
-                    );
-                    assert_eq!(
-                        (actual.total, &actual.deleted_dirs, actual.windowed),
-                        (expected.total, &expected.deleted_dirs, expected.windowed)
-                    );
-                    compared += 1;
-                }
-            }
-        }
-    }
-    assert!(compared > 150, "{compared} listings compared");
+    assert!(matched > 1_500, "{matched} rows matched");
 }
 
 #[test]
 fn a_start_reads_paths_relative_to_itself() {
-    // Under `/Reports`, the keyword `reports` names no file: the SQLite
-    // index matched the start's own path here.
+    // Under `/Reports`, the keyword `reports` names no file by the path of
+    // the start itself.
     let directory = |parent: &str, id: &str, name: &str, path: &str| SnapshotEntry {
         parent: parent.into(),
         path: path.into(),
@@ -1079,6 +1223,9 @@ fn a_start_reads_paths_relative_to_itself() {
         file("d1", "f2", "reports-2024.txt", "/Reports/reports-2024.txt"),
         directory("d1", "d2", "old reports", "/Reports/old reports"),
         file("d2", "f3", "a.txt", "/Reports/old reports/a.txt"),
+        // A sibling whose name starts like `Reports`: not below it.
+        directory(ROOT, "d3", "Reports2", "/Reports2"),
+        file("d3", "f4", "b.txt", "/Reports2/b.txt"),
     ]);
     let keyword = FlatFileFilter {
         keyword: Some("reports".into()),
@@ -1094,10 +1241,10 @@ fn a_start_reads_paths_relative_to_itself() {
             .collect::<Vec<_>>()
     };
     assert_eq!(found("d1"), vec!["f3", "f2"]);
-    assert_eq!(found(ROOT), vec!["f3", "f2", "f1"]);
+    assert_eq!(found(ROOT), vec!["f3", "f4", "f2", "f1"]);
     let counts: BTreeMap<String, u64> = [("txt".to_string(), 3)].into_iter().collect();
     assert_eq!(
-        flat::flat_ext_counts(&volume.index, ROOT, "d1").expect("counts"),
+        flat_ext_counts(&volume.index, ROOT, "d1").expect("counts"),
         Some(FlatExtCounts {
             counts,
             total: 3,
@@ -1106,66 +1253,8 @@ fn a_start_reads_paths_relative_to_itself() {
     );
 }
 
-/// One volume as the application opens it: an index file of each engine.
-struct Readers {
-    _directory: tempfile::TempDir,
-    sqlite: IndexReader,
-    columnar: IndexReader,
-}
-
-fn readers(entries: &[SnapshotEntry]) -> Readers {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let sqlite = super::open(&build_test_index(directory.path(), ROOT, entries)).expect("sqlite");
-    let columnar =
-        super::open(&build_columnar_index(directory.path(), ROOT, entries)).expect("columnar");
-    assert!(matches!(sqlite, IndexReader::Sqlite(_)));
-    assert!(matches!(columnar, IndexReader::Columnar(_)));
-    Readers {
-        _directory: directory,
-        sqlite,
-        columnar,
-    }
-}
-
 type RowSeen = (String, String, Option<String>, bool);
 type FileSeen = (String, String, u64, String, bool);
-
-/// Every row a reader hands out, sorted: the engines walk in different
-/// orders.
-fn rows_seen(reader: &IndexReader) -> Vec<RowSeen> {
-    let mut seen = Vec::new();
-    let flow = super::visit_rows(reader, &mut |row| {
-        seen.push((
-            row.nid.to_string(),
-            row.path.to_string(),
-            row.modified.map(str::to_string),
-            row.deleted,
-        ));
-        Ok(ControlFlow::Continue(()))
-    })
-    .expect("visit rows");
-    assert_eq!(flow, ControlFlow::Continue(()));
-    seen.sort();
-    seen
-}
-
-fn files_seen(reader: &IndexReader, scope: Option<&FileScope>) -> Vec<FileSeen> {
-    let mut seen = Vec::new();
-    let flow = super::visit_files(reader, scope, &mut |file| {
-        seen.push((
-            file.nid.to_string(),
-            file.name.to_string(),
-            file.size,
-            file.path.to_string(),
-            file.deleted,
-        ));
-        Ok(ControlFlow::Continue(()))
-    })
-    .expect("visit files");
-    assert_eq!(flow, ControlFlow::Continue(()));
-    seen.sort();
-    seen
-}
 
 /// Whether a search reads `entry`: a file that is not a stretch of
 /// unallocated space.
@@ -1185,28 +1274,41 @@ fn file_seen(entry: &SnapshotEntry) -> FileSeen {
     )
 }
 
-#[test]
-fn whole_index_reads_agree_with_the_sqlite_index() {
-    let entries = random_volume(0x5CA7, 60, 900);
-    let readers = readers(&entries);
-    let (sqlite, columnar) = (&readers.sqlite, &readers.columnar);
+/// The files a search of `scope` reads, sorted.
+fn files_seen(index: &IndexReader, scope: Option<&FileScope>) -> Vec<FileSeen> {
+    let mut seen = Vec::new();
+    let flow = visit_files(index, scope, &mut |file| {
+        seen.push((
+            file.nid.to_string(),
+            file.name.to_string(),
+            file.size,
+            file.path.to_string(),
+            file.deleted,
+        ));
+        Ok(ControlFlow::Continue(()))
+    })
+    .expect("visit files");
+    assert_eq!(flow, ControlFlow::Continue(()));
+    seen.sort();
+    seen
+}
 
-    // What an index says about itself, but for when it was written.
-    let identity = |reader: &IndexReader| {
-        let mut meta = super::meta(reader).expect("meta");
-        meta.indexed_at.clear();
-        meta
-    };
-    assert_eq!(identity(columnar), identity(sqlite));
-    assert_eq!(identity(columnar).entry_count, entries.len() as u64);
+#[test]
+fn whole_index_reads_follow_the_walked_rows() {
+    let entries = random_volume(0x5CA7, 60, 900);
+    let volume = volume(entries.clone());
+    let index = &volume.index;
+
+    let said = meta(index);
     assert_eq!(
-        super::row_count(columnar).expect("columnar"),
-        entries.len() as u64
+        (
+            said.image_id.as_str(),
+            said.volume_key.as_str(),
+            said.entry_count
+        ),
+        ("img", ROOT, entries.len() as u64)
     );
-    assert_eq!(
-        super::row_count(sqlite).expect("sqlite"),
-        entries.len() as u64
-    );
+    assert_eq!(row_count(index), entries.len() as u64);
 
     // Every row, for the timeline.
     let mut expected: Vec<RowSeen> = entries
@@ -1221,8 +1323,20 @@ fn whole_index_reads_agree_with_the_sqlite_index() {
         })
         .collect();
     expected.sort();
-    assert_eq!(rows_seen(columnar), expected);
-    assert_eq!(rows_seen(sqlite), expected);
+    let mut seen: Vec<RowSeen> = Vec::new();
+    let flow = visit_rows(index, &mut |row| {
+        seen.push((
+            row.nid.to_string(),
+            row.path.to_string(),
+            row.modified.map(str::to_string),
+            row.deleted,
+        ));
+        Ok(ControlFlow::Continue(()))
+    })
+    .expect("visit rows");
+    assert_eq!(flow, ControlFlow::Continue(()));
+    seen.sort();
+    assert_eq!(seen, expected);
 
     // Every file, for a search of the whole volume.
     let mut expected: Vec<FileSeen> = entries
@@ -1232,36 +1346,33 @@ fn whole_index_reads_agree_with_the_sqlite_index() {
         .collect();
     expected.sort();
     assert!(expected.len() > 700, "{} files", expected.len());
-    assert_eq!(files_seen(columnar, None), expected);
-    assert_eq!(files_seen(sqlite, None), expected);
+    assert_eq!(files_seen(index, None), expected);
 
-    // A visitor that has seen enough stops either walk.
-    for reader in [sqlite, columnar] {
-        let mut seen = 0;
-        let flow = super::visit_rows(reader, &mut |_| {
-            seen += 1;
-            Ok(if seen == 5 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            })
+    // A visitor that has seen enough stops the walk, and its error ends it.
+    let mut seen = 0;
+    let flow = visit_rows(index, &mut |_| {
+        seen += 1;
+        Ok(if seen == 5 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         })
-        .expect("visit rows");
-        assert_eq!((flow, seen), (ControlFlow::Break(()), 5));
-        let mut seen = 0;
-        let flow = super::visit_files(reader, None, &mut |_| {
-            seen += 1;
-            Ok(if seen == 3 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            })
+    })
+    .expect("visit rows");
+    assert_eq!((flow, seen), (ControlFlow::Break(()), 5));
+    let mut seen = 0;
+    let flow = visit_files(index, None, &mut |_| {
+        seen += 1;
+        Ok(if seen == 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         })
-        .expect("visit files");
-        assert_eq!((flow, seen), (ControlFlow::Break(()), 3));
-        let failed = super::visit_files(reader, None, &mut |_| anyhow::bail!("stop here"));
-        assert_eq!(failed.expect_err("fails").to_string(), "stop here");
-    }
+    })
+    .expect("visit files");
+    assert_eq!((flow, seen), (ControlFlow::Break(()), 3));
+    let failed = visit_files(index, None, &mut |_| anyhow::bail!("stop here"));
+    assert_eq!(failed.expect_err("fails").to_string(), "stop here");
 
     // Scoped searches: directories (one inside another, a deleted one whose
     // row is listed all the same), single files inside and outside them, and
@@ -1339,6 +1450,8 @@ fn whole_index_reads_agree_with_the_sqlite_index() {
     ];
     let mut scoped = 0;
     for scope in &scopes {
+        // The names of a directory are unique here, so the rows below one are
+        // the rows whose path continues its own.
         let roots: Vec<String> = directories
             .iter()
             .filter(|entry| scope.directories.contains(&entry.node.id))
@@ -1355,155 +1468,65 @@ fn whole_index_reads_agree_with_the_sqlite_index() {
             .collect();
         expected.sort();
         scoped += expected.len();
-        assert_eq!(files_seen(columnar, Some(scope)), expected, "{scope:?}");
-        assert_eq!(files_seen(sqlite, Some(scope)), expected, "{scope:?}");
+        assert_eq!(files_seen(index, Some(scope)), expected, "{scope:?}");
     }
     assert!(scoped > 60, "{scoped} files in the scopes");
-
-    // Nodes with the id they are listed under.
-    for entry in &entries {
-        let expected = Some((
-            serde_json::to_value(&entry.node).expect("node"),
-            entry.parent.clone(),
-        ));
-        for reader in [sqlite, columnar] {
-            let found = super::node_with_parent(reader, &entry.node.id)
-                .expect("lookup")
-                .map(|(node, parent)| (serde_json::to_value(node).expect("node"), parent));
-            assert_eq!(found, expected, "{}", entry.node.id);
-        }
-    }
-    for reader in [sqlite, columnar] {
-        assert!(super::node_with_parent(reader, "nope")
-            .expect("lookup")
-            .is_none());
-    }
 }
 
-/// A result that only compares as JSON.
-fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
-    serde_json::to_value(value).expect("json")
-}
-
-/// Every question goes to the engine of the reader it is asked of: one of
-/// each kind, with the same answer from both.
 #[test]
-fn a_reader_of_either_engine_answers_alike() {
-    let entries = random_volume(0xD15A, 30, 400);
-    let readers = readers(&entries);
-    let (sqlite, columnar) = (&readers.sqlite, &readers.columnar);
-    let directory = entries
-        .iter()
-        .find(|entry| entry.node.kind == NodeKind::Dir && !entry.node.deleted)
-        .expect("a directory");
-    let parents = vec![ROOT.to_string(), directory.node.id.clone(), "nope".into()];
-
-    for parent in &parents {
-        assert_eq!(
-            json(&super::children(columnar, parent).expect("columnar")),
-            json(&super::children(sqlite, parent).expect("sqlite")),
-            "children of {parent}"
-        );
-        assert_eq!(
-            json(&super::children_page(columnar, parent, None, Some(5)).expect("columnar")),
-            json(&super::children_page(sqlite, parent, None, Some(5)).expect("sqlite")),
-            "first page of {parent}"
-        );
-        assert_eq!(
-            super::category_summary(columnar, parent).expect("columnar"),
-            super::category_summary(sqlite, parent).expect("sqlite"),
-            "kinds under {parent}"
-        );
-        assert_eq!(
-            super::subtree_has_file(columnar, parent).expect("columnar"),
-            super::subtree_has_file(sqlite, parent).expect("sqlite"),
-            "files below {parent}"
-        );
-        assert_eq!(
-            super::flat_ext_counts(columnar, ROOT, parent).expect("columnar"),
-            super::flat_ext_counts(sqlite, ROOT, parent).expect("sqlite"),
-            "extensions below {parent}"
-        );
-        let query = DirectoryQuery {
-            sort: Some(FlatSortKey::Size),
-            descending: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            json(&super::indexed_page(columnar, parent, &query, None, 6).expect("columnar")),
-            json(&super::indexed_page(sqlite, parent, &query, None, 6).expect("sqlite")),
-            "largest in {parent}"
-        );
-        let filter = FlatFileFilter::default();
-        let page = |reader: &IndexReader| {
-            super::flat_page(
-                reader,
-                &FlatPageQuery {
-                    volume_key: ROOT,
-                    parent_id: parent,
-                    filter: &filter,
-                    sort: FlatSort {
-                        key: Some(FlatSortKey::Size),
-                        desc: true,
-                    },
-                    skip: 2,
-                    limit: 9,
-                    force_window: false,
-                    window_floor: 0,
-                },
-            )
-            .expect("flat page")
-            .map(|page| {
-                (
-                    serde_json::to_value(page.items).expect("items"),
-                    page.total,
-                    page.deleted_dirs,
-                    page.windowed,
-                )
-            })
-        };
-        assert_eq!(page(columnar), page(sqlite), "flat page of {parent}");
-    }
-    assert_eq!(
-        super::child_counts(columnar, &parents).expect("columnar"),
-        super::child_counts(sqlite, &parents).expect("sqlite")
-    );
-    assert_eq!(
-        super::subtree_has_files(columnar, &parents).expect("columnar"),
-        super::subtree_has_files(sqlite, &parents).expect("sqlite")
-    );
-    let filter = FileFilter {
-        name_contains: Some("report".into()),
-        limit: 50,
-        ..Default::default()
+fn directories_differing_in_case_keep_their_own_files() {
+    let dir = |id: &str, name: &str| SnapshotEntry {
+        parent: ROOT.into(),
+        path: format!("/{name}"),
+        node: FsNode {
+            id: id.into(),
+            name: name.into(),
+            parent_id: Some(ROOT.into()),
+            kind: NodeKind::Dir,
+            size: 0,
+            deleted: false,
+            inode: None,
+            timestamps: Mactb::default(),
+            link_target: None,
+            has_snapshot: false,
+        },
+    };
+    let file = |parent: &str, parent_name: &str, id: &str, name: &str| {
+        let mut entry = dir(id, name);
+        entry.parent = parent.into();
+        entry.path = format!("/{parent_name}/{name}");
+        entry.node.parent_id = Some(parent.into());
+        entry.node.kind = NodeKind::File;
+        entry
+    };
+    // A case-sensitive volume: `Data` and `data` are two directories.
+    let volume = volume(vec![
+        dir("upper", "Data"),
+        file("upper", "Data", "u1", "one.txt"),
+        dir("lower", "data"),
+        file("lower", "data", "l1", "two.txt"),
+        file("lower", "data", "l2", "three.txt"),
+    ]);
+    let below = |start: &str| {
+        volume
+            .flat(start, &FlatFileFilter::default(), FlatSort::default())
+            .expect("covered")
+            .items
+            .into_iter()
+            .map(|entry| entry.node.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(below("upper"), vec!["u1"]);
+    assert_eq!(below("lower"), vec!["l2", "l1"]);
+    let scope = FileScope {
+        directories: vec!["upper".into()],
+        files: HashSet::new(),
     };
     assert_eq!(
-        super::query_files(columnar, &filter).expect("columnar"),
-        super::query_files(sqlite, &filter).expect("sqlite")
-    );
-    let file = entries
-        .iter()
-        .find(|entry| entry.node.id.starts_with("ntfs:") && entry.node.kind == NodeKind::File)
-        .expect("a file");
-    for id in [file.node.id.as_str(), "nope"] {
-        assert_eq!(
-            super::node_row(columnar, id).expect("columnar"),
-            super::node_row(sqlite, id).expect("sqlite")
-        );
-    }
-    for path in [file.path.as_str(), "/no/such"] {
-        assert_eq!(
-            super::node_row_by_path(columnar, path).expect("columnar"),
-            super::node_row_by_path(sqlite, path).expect("sqlite")
-        );
-    }
-    let (address, high) = meta_addr::classify(&file.node.id).columns();
-    assert_eq!(
-        super::node_id_for_meta_addr(columnar, address, high, None).expect("columnar"),
-        Some(file.node.id.clone())
-    );
-    assert_eq!(
-        super::node_id_for_meta_addr(sqlite, address, high, None).expect("sqlite"),
-        Some(file.node.id.clone())
+        files_seen(&volume.index, Some(&scope))
+            .into_iter()
+            .map(|file| file.0)
+            .collect::<Vec<_>>(),
+        vec!["u1"]
     );
 }

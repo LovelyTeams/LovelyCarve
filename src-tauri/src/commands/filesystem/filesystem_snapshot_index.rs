@@ -46,7 +46,7 @@ impl SnapshotIndexTarget {
     pub(crate) fn open(&self) -> anyhow::Result<IndexReader> {
         match &self.index {
             IndexLocation::File(path) => volume_index::open(path),
-            IndexLocation::Memory(index) => Ok(IndexReader::columnar(Arc::clone(index))),
+            IndexLocation::Memory(index) => Ok(Arc::clone(index)),
         }
     }
 }
@@ -180,7 +180,8 @@ pub(crate) fn query_snapshot_index_children(
     parent_id: &str,
 ) -> anyhow::Result<Option<Vec<FsNode>>> {
     for target in targets {
-        if let Some(nodes) = volume_index::children(&target.open()?, parent_id)? {
+        let index = target.open()?;
+        if let Some(nodes) = volume_index::children(&index, parent_id)? {
             return Ok(Some(nodes));
         }
     }
@@ -193,7 +194,8 @@ pub(crate) fn query_snapshot_index_child_counts(
 ) -> anyhow::Result<HashMap<String, u64>> {
     let mut counts = HashMap::with_capacity(parent_ids.len());
     for target in targets {
-        let indexed = volume_index::child_counts(&target.open()?, parent_ids)?;
+        let index = target.open()?;
+        let indexed = volume_index::child_counts(&index, parent_ids)?;
         for parent_id in parent_ids {
             if counts.contains_key(parent_id) {
                 continue;
@@ -219,7 +221,8 @@ pub(crate) fn query_snapshot_index_subtree_empties(
         if pending.is_empty() {
             break;
         }
-        for (parent_id, has_file) in volume_index::subtree_has_files(&target.open()?, &pending)? {
+        let index = target.open()?;
+        for (parent_id, has_file) in volume_index::subtree_has_files(&index, &pending)? {
             empties.insert(parent_id, !has_file);
         }
         pending.retain(|parent_id| !empties.contains_key(parent_id));

@@ -47,7 +47,7 @@ lovelycarve-cli -C "<case-dir>" volumes nas
 lovelycarve-cli -C "<case-dir>" index ls
 ```
 
-`volumes` lists each partition and volume with its file system, encryption state and index state; `index ls` lists the case's indexes. Coverage needs `ready`. `building` means not yet; `stale` or `truncated` means the index does not cover the volume as it is now. If a required index is missing, build it and wait:
+`volumes` lists each partition and volume with its file system, encryption state and index state; `index ls` lists the case's indexes. Coverage needs `ready`. `unsaved` covers the volume too, but only until the case closes: the index file could not be written, so report it and rebuild once there is room. `stale` or `truncated` means the index does not cover the volume as it is now. If a required index is missing, build it and wait:
 
 ```text
 lovelycarve-cli -C "<case-dir>" index build /nas/part:2
@@ -174,6 +174,14 @@ lovelycarve-cli -C "<case-dir>" find "auth*.log.*" --under /nas/part:0/var/log -
 ```
 
 Conditions apply before paging. Each volume returns at most `--limit` matches from `--offset`; `truncated` says a volume reached the limit, so continue with the next offset. A volume without an index is listed in `unindexed` and makes the result incomplete (exit 2); with no index at all, `find` fails with `indexUnavailable` — build the indexes in a case first. `find` finds names; `grep` searches contents.
+
+For a question over every row of a volume that `find` cannot express (counts by directory, a comparison with another list), write the whole index to a new file and process the file:
+
+```text
+lovelycarve-cli -C "<case-dir>" index export /nas/part:0 -o "<new-host-path>.jsonl"
+```
+
+Each line is one row as JSON: the node as `ls --json` shows it, its address in `path` and the node whose listing shows it in `listedUnder`, in index order (a directory, then everything below it). Times are the stored values, not converted by `--tz`. The file must not exist and appears only when the export is complete; `truncated` (exit 2) says the index stopped at its entry cap.
 
 ### Symbolic links
 

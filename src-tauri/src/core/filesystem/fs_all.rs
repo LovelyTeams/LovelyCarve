@@ -3,7 +3,7 @@
 //! Every filesystem in an image has an array position. The walker keeps string volume
 //! keys (`part:N`, `lvm:N:M`, or a synthetic root for archive / folder
 //! evidence) as the walker identity; this module fixes the mapping between
-//! those keys and the integer `vol_id` persisted in `filedb`.
+//! those keys and the integer `vol_id` persisted with each volume index.
 //!
 //! Order is deterministic: partitions in table order, each LVM container
 //! immediately followed by its logical volumes, then the synthetic root for

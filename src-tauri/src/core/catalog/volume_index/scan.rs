@@ -8,7 +8,7 @@ use volume_index::{EntryKind, IndexError, Scope, TimeField, VolumeIndex};
 
 use super::lookup::directory_row;
 use super::node_at;
-use super::types::{FileScope, IndexedFile, IndexedRow};
+use super::types::{FileScope, IndexedFile, IndexedNode, IndexedRow};
 use crate::core::catalog::flat_query::UNALLOCATED_SPAN_ID_PREFIXES;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 
@@ -67,6 +67,24 @@ pub fn visit_rows(
                 path,
                 modified: modified.as_deref(),
                 deleted: index.is_deleted(row)?,
+            })?)
+        }),
+    )
+}
+
+/// Hands every row to `visit` in full, in row order, until it breaks: what
+/// the walk recorded, for exporting an index.
+pub fn visit_nodes(
+    index: &VolumeIndex,
+    visit: &mut dyn FnMut(IndexedNode<'_>) -> anyhow::Result<ControlFlow<()>>,
+) -> anyhow::Result<ControlFlow<()>> {
+    settle(
+        index.walk_paths(Scope::Volume, |row, path| -> Result<(), Halt> {
+            carry_on(visit(IndexedNode {
+                row,
+                parent: index.query_parent_id(row)?,
+                path,
+                node: node_at(index, row)?,
             })?)
         }),
     )

@@ -3,9 +3,9 @@
 //!
 //! * `filedb_volumes` — the image's filesystem array (`fs_all`): the mapping
 //!   between `vol_id` (array position) and the walker's volume keys.
-//! * `filedb_query_files` — the generic filter path over the lowercase copy
-//!   columns (name glob / name or path prefix or substring, extension, size range, kind,
-//!   delete state), naturally ordered and `LIMIT/OFFSET` paged.
+//! * `filedb_query_files` — the generic filter over the volume indexes (name
+//!   glob, name or path prefix or substring, extension, size range, kind,
+//!   delete state), in natural name order, paged by limit and offset.
 //! * `filedb_resolve_meta_addr` — the `QueryFileSt` channel: resolve
 //!   `(image, volId, metaAddr, metaAddrHigh)` back to the node id the read
 //!   commands accept (`fs_read*`, `fs_preview*`, …).
@@ -102,7 +102,7 @@ fn add_index_coverage(
 ) -> anyhow::Result<()> {
     for target in targets {
         let index = target.open()?;
-        let metadata = volume_index::meta(&index)?;
+        let metadata = volume_index::meta(&index);
         anyhow::ensure!(
             metadata.image_id == image_id && metadata.volume_key == target.volume_key,
             "published index identity mismatch"
@@ -190,7 +190,7 @@ fn query_indexes(
     let mut hits = Vec::new();
     for target in targets {
         let index = target.open().map_err(AppError::from)?;
-        let metadata = volume_index::meta(&index).map_err(AppError::from)?;
+        let metadata = volume_index::meta(&index);
         if metadata.image_id != image_id || metadata.volume_key != target.volume_key {
             return Err(AppError::source_changed("索引来源身份与当前查询不一致"));
         }
@@ -225,8 +225,9 @@ pub async fn filedb_resolve_meta_addr(
             .iter()
             .filter(|target| target.vol_id == query.vol_id)
         {
+            let index = target.open()?;
             if let Some(nid) = volume_index::node_id_for_meta_addr(
-                &target.open()?,
+                &index,
                 meta_addr,
                 meta_addr_high,
                 full_path.as_deref(),
@@ -264,9 +265,9 @@ mod tests {
     use super::*;
     use crate::app::error::ErrorCode;
     use crate::commands::filesystem::filesystem_snapshot_index::IndexLocation;
-    use crate::core::catalog::filedb::filedb_store::test_support;
-    use crate::core::catalog::volume_index::test_support::build_columnar_index;
-    use crate::core::catalog::volume_index::{index_entries, write_verified, IndexSource};
+    use crate::core::catalog::volume_index::{
+        index_entries, test_support, write_verified, IndexSource,
+    };
     use crate::core::filesystem::tree::fs_tree::NodeKind;
 
     #[test]
@@ -282,7 +283,7 @@ mod tests {
                 "/root/a.conf",
             ),
         ];
-        let index = build_columnar_index(directory.path(), "part:2", &entries);
+        let index = test_support::build_test_index(directory.path(), "part:2", &entries);
         let targets = [SnapshotIndexTarget {
             index: IndexLocation::File(index),
             volume_key: "part:2".into(),

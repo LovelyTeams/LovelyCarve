@@ -1,16 +1,13 @@
-//! Directory filtering, sorting and stable keyset pages, shared by SQL and live sources.
-use anyhow::Context;
-use rusqlite::{params, params_from_iter, types::Value};
+//! Directory filtering, sorting and stable keyset pages, shared by indexed
+//! and live sources: [`memory_page`] defines a page, and a volume index
+//! answers the same page from its columns
+//! (`core::catalog::volume_index::indexed_page`).
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::path::Path;
 use {
-    crate::core::catalog::filedb::filedb_file,
-    crate::core::catalog::filedb::filedb_flat::{metadata_filter_sql, page_join_sql},
-    crate::core::catalog::filedb::filedb_query::{self, NodePage},
-    crate::core::catalog::filedb::filedb_subtree,
     crate::core::catalog::flat_query::{node_filter_keeps, FlatFileFilter, FlatSort, FlatSortKey},
+    crate::core::catalog::volume_index::{parent_key, NodePage},
     crate::core::filesystem::docker::host_docker::{parse_host_docker_id, HostDockerNodeId},
     crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry, NodeKind},
 };
@@ -31,7 +28,7 @@ impl DirectoryQuery {
     /// Whether a page under `parent` drops empty directories. The image root
     /// lists partitions and is never filtered.
     pub fn hides_empty_dirs_under(&self, parent: &str) -> bool {
-        self.hide_empty_dirs && filedb_query::parent_key(parent) != "root"
+        self.hide_empty_dirs && parent_key(parent) != "root"
     }
     fn order(&self) -> FlatSort {
         FlatSort {
@@ -75,8 +72,8 @@ pub(crate) fn is_docker_container_root(id: &str) -> bool {
 }
 
 /// The child directories of a memory page whose emptiness is worth judging:
-/// deleted directories are never walked by a snapshot, so no source can call
-/// them empty, and Docker container roots always stay visible.
+/// a walk never descends into a deleted directory, so no source can call one
+/// empty, and Docker container roots always stay visible.
 pub fn empty_dir_candidates(nodes: &[FsNode]) -> Vec<String> {
     nodes
         .iter()
@@ -146,182 +143,10 @@ pub fn memory_page(
     )
 }
 
-/// 一个卷索引文件里的目录分页(过滤、排序与 keyset 游标)。
-pub fn indexed_page(
-    index: &Path,
-    parent: &str,
-    query: &DirectoryQuery,
-    cursor: Option<&str>,
-    limit: usize,
-) -> anyhow::Result<Option<NodePage>> {
-    let connection = filedb_file::open_reader(index)?;
-    let parent = filedb_query::parent_key(parent);
-    if !filedb_query::walked_dir_exists(&connection, parent)? {
-        return Ok(None);
-    }
-    let mut base_filter = query.filter.clone();
-    base_filter.extensions.clear();
-    base_filter.other_category_exts.clear();
-    let (base_sql, mut values) = metadata_filter_sql(&base_filter);
-    let category_filter = FlatFileFilter {
-        extensions: query.filter.extensions.clone(),
-        other_category_exts: query.filter.other_category_exts.clone(),
-        ..Default::default()
-    };
-    let (category_sql, category_values) = metadata_filter_sql(&category_filter);
-    values.extend(category_values);
-    let mut predicate =
-        format!("({base_sql}) AND (kind != 'file' OR ({category_sql})) AND pid = ?");
-    values.push(Value::Text(parent.into()));
-    if base_filter.size_ge.is_some()
-        || base_filter.size_le.is_some()
-        || base_filter.size_mod.is_some()
-    {
-        predicate.push_str(" AND kind != 'dir'");
-    }
-    if query.hides_empty_dirs_under(parent) {
-        let hidden: Vec<String> = filedb_subtree::empty_child_dirs(&connection, parent)?
-            .into_iter()
-            .filter(|nid| !is_docker_container_root(nid))
-            .collect();
-        if !hidden.is_empty() {
-            // One JSON array binds any number of ids for both the count and the page.
-            predicate.push_str(" AND nid NOT IN (SELECT value FROM json_each(?))");
-            values.push(Value::Text(serde_json::to_string(&hidden)?));
-        }
-    }
-    let total: i64 = connection.query_row(
-        &format!("SELECT count(*) FROM filedb WHERE {predicate}"),
-        params_from_iter(values.iter()),
-        |row| row.get(0),
-    )?;
-    let total = usize::try_from(total).context("目录条目数超出平台限制")?;
-    let expression = query.sort.unwrap_or(FlatSortKey::Name).order_expression();
-    let directory = "(CASE WHEN kind = 'dir' THEN 0 ELSE 1 END)";
-    if let Some(cursor) = decode(cursor)? {
-        let key: Value = connection
-            .query_row(
-                &format!("SELECT {expression} FROM filedb WHERE pid = ? AND nid = ?"),
-                params![parent, cursor.id],
-                |row| row.get(0),
-            )
-            .context("目录已变化，请刷新后重试")?;
-        let group = Value::Integer(i64::from(cursor.kind != NodeKind::Dir));
-        let comparison = if query.descending { "<" } else { ">" };
-        predicate.push_str(&format!(" AND ({directory} > ? OR ({directory} = ? AND ({expression} {comparison} ? OR ({expression} = ? AND nid > ?))))"));
-        values.extend([
-            group.clone(),
-            group,
-            key.clone(),
-            key,
-            Value::Text(cursor.id),
-        ]);
-    }
-    let direction = if query.descending { "DESC" } else { "ASC" };
-    let ordering = format!("{directory} ASC, {expression} {direction}, nid ASC");
-    values.push(Value::Integer((limit + 1) as i64));
-    let sql = page_join_sql(
-        "f.node_json",
-        &format!("SELECT ordinal FROM filedb WHERE {predicate} ORDER BY {ordering} LIMIT ?"),
-        &ordering,
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let items = statement
-        .query_map(params_from_iter(values.iter()), |row| {
-            filedb_query::deserialize_node(row, 0)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    finish(items, total, limit).map(Some)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{
-        catalog::filedb::filedb_store, catalog::snapshot::volume_snapshot::SnapshotEntry,
-        catalog::snapshot::volume_snapshot::VolumeSnapshot, filesystem::tree::fs_tree::Mactb,
-    };
-
-    /// Every item of the SQL pages for `query`, read one row per page.
-    fn all_indexed(index: &Path, query: &DirectoryQuery) -> (Vec<FsNode>, Option<usize>) {
-        let mut cursor = None;
-        let mut items = Vec::new();
-        loop {
-            let page = indexed_page(index, "part:0", query, cursor.as_deref(), 1)
-                .expect("sql")
-                .expect("covered");
-            items.extend(page.items);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                return (items, page.total);
-            }
-        }
-    }
-
-    #[test]
-    fn sql_and_memory_pages_hide_the_same_empty_directories() {
-        use filedb_store::test_support::{entry, header};
-        let temporary = tempfile::tempdir().expect("fixture");
-        let mut gone = entry("part:0", "gone", "gone", NodeKind::Dir, "/gone");
-        gone.node.deleted = true;
-        let entries = vec![
-            entry("part:0", "full", "full", NodeKind::Dir, "/full"),
-            entry("full", "full-file", "f.txt", NodeKind::File, "/full/f.txt"),
-            entry("part:0", "nested", "nested", NodeKind::Dir, "/nested"),
-            entry("nested", "inner", "inner", NodeKind::Dir, "/nested/inner"),
-            entry("part:0", "deep", "deep", NodeKind::Dir, "/deep"),
-            entry("deep", "deep-inner", "inner", NodeKind::Dir, "/deep/inner"),
-            entry(
-                "deep-inner",
-                "deep-file",
-                "x.bin",
-                NodeKind::File,
-                "/deep/inner/x.bin",
-            ),
-            entry("part:0", "bare", "bare", NodeKind::Dir, "/bare"),
-            entry("part:0", "top-file", "a.txt", NodeKind::File, "/a.txt"),
-            gone,
-        ];
-        let index =
-            filedb_store::test_support::build_test_index(temporary.path(), "part:0", &entries);
-        let snapshot = VolumeSnapshot::new(header(), entries.clone());
-        let nodes: Vec<FsNode> = entries
-            .iter()
-            .filter(|entry| entry.parent == "part:0")
-            .map(|entry| entry.node.clone())
-            .collect();
-        // The memory path judges candidates from the snapshot body, as the
-        // command layer does for case and session snapshots.
-        let hidden: HashSet<String> = empty_dir_candidates(&nodes)
-            .into_iter()
-            .filter(|id| snapshot.subtree_has_file(id) == Some(false))
-            .collect();
-        assert_eq!(
-            hidden,
-            HashSet::from(["bare".to_string(), "nested".to_string()])
-        );
-        for (sort, descending) in [(None, false), (Some(FlatSortKey::Size), true)] {
-            let query = DirectoryQuery {
-                sort,
-                descending,
-                hide_empty_dirs: true,
-                ..Default::default()
-            };
-            let expected = memory_page(nodes.clone(), &query, &hidden, None, 100).expect("memory");
-            let (actual, total) = all_indexed(&index, &query);
-            assert_eq!(total, expected.total);
-            assert_eq!(
-                serde_json::to_value(&actual).expect("actual"),
-                serde_json::to_value(&expected.items).expect("expected"),
-                "{query:?}"
-            );
-            let mut ids: Vec<&str> = actual.iter().map(|node| node.id.as_str()).collect();
-            ids.sort_unstable();
-            assert_eq!(ids, vec!["deep", "full", "gone", "top-file"]);
-        }
-        let (all, total) = all_indexed(&index, &DirectoryQuery::default());
-        assert_eq!((all.len(), total), (6, Some(6)));
-    }
+    use crate::core::filesystem::tree::fs_tree::Mactb;
 
     #[test]
     fn empty_directory_rules_spare_the_root_and_docker_containers() {
@@ -355,101 +180,5 @@ mod tests {
             empty_dir_candidates(&nodes),
             vec!["plain".to_string(), "host-docker:abc:2f657463".to_string()]
         );
-    }
-
-    #[test]
-    fn sql_and_memory_pages_agree_for_filters_ties_directories_and_sort_directions() {
-        let temporary = tempfile::tempdir().expect("fixture");
-        let nodes: Vec<_> = [
-            ("dir", "folder", NodeKind::Dir, 0),
-            ("a", "file-2.txt", NodeKind::File, 2),
-            ("b", "file-10.pdf", NodeKind::File, 10),
-            ("c", "file-2.txt", NodeKind::File, 2),
-        ]
-        .into_iter()
-        .map(|(id, name, kind, size)| FsNode {
-            id: id.into(),
-            name: name.into(),
-            parent_id: Some("part:0".into()),
-            kind,
-            size,
-            deleted: false,
-            inode: None,
-            timestamps: Mactb::default(),
-            link_target: None,
-            has_snapshot: false,
-        })
-        .collect();
-        let entries: Vec<_> = nodes
-            .iter()
-            .map(|node| SnapshotEntry {
-                parent: "part:0".into(),
-                path: format!("/{}", node.name),
-                node: node.clone(),
-            })
-            .collect();
-        let index =
-            filedb_store::test_support::build_test_index(temporary.path(), "part:0", &entries);
-        for filter in [
-            FlatFileFilter::default(),
-            FlatFileFilter {
-                name_query: Some("file-?.txt".into()),
-                ..Default::default()
-            },
-            FlatFileFilter {
-                name_query: Some("file* ".into()),
-                ..Default::default()
-            },
-            FlatFileFilter {
-                name_query: Some("file".into()),
-                ..Default::default()
-            },
-            FlatFileFilter {
-                extensions: vec!["pdf".into()],
-                ..Default::default()
-            },
-            FlatFileFilter {
-                size_ge: Some(2),
-                ..Default::default()
-            },
-        ] {
-            for sort in [
-                None,
-                Some(FlatSortKey::Size),
-                Some(FlatSortKey::Name),
-                Some(FlatSortKey::Deleted),
-                Some(FlatSortKey::Inode),
-            ] {
-                for descending in [false, true] {
-                    let query = DirectoryQuery {
-                        filter: filter.clone(),
-                        sort,
-                        descending,
-                        hide_empty_dirs: false,
-                    };
-                    let expected = memory_page(nodes.clone(), &query, &HashSet::new(), None, 100)
-                        .expect("memory");
-                    let mut cursor = None;
-                    let mut actual = Vec::new();
-                    loop {
-                        let page = indexed_page(&index, "part:0", &query, cursor.as_deref(), 1)
-                            .expect("sql")
-                            .expect("covered");
-                        assert_eq!(page.total, expected.total);
-                        actual.extend(page.items);
-                        cursor = page.next_cursor;
-                        if cursor.is_none() {
-                            break;
-                        }
-                        assert!(actual.len() <= nodes.len());
-                    }
-                    assert_eq!(
-                        serde_json::to_value(actual).expect("actual"),
-                        serde_json::to_value(expected.items).expect("expected"),
-                        "{query:?}"
-                    );
-                }
-            }
-        }
     }
 }

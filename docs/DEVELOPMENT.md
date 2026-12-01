@@ -94,7 +94,7 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 | Python 读取库 | `develop-python`、`build-python`、`test-python`、`fmt-python`、`clippy-python`；使用 uv 管理解释器，默认 Python 3.15，详见 [Python 文档](../python/README.md) |
 | 插件 | `build-plugins [--release]`、`pack-plugins`（为本平台生成每个工作区插件的 `.lcpkg`）、`market-index [目录] [标题]`（为插件包目录写出插件市场的 `index-v2.json`）、`test-plugins`、`clippy-plugins` |
 | 读取器 | `test-vendor <目录>`、`test-ewf`、`test-vmdk`、`test-vhd`、`test-vhdx`、`test-minix` / `clippy-minix`、`generate-minix-fixtures`、`test-udf` / `clippy-udf`、`generate-udf-fixtures`、`test-qcow2` / `clippy-qcow2`、`generate-qcow-fixtures`、`test-vdi`、`test-phdi` / `clippy-phdi`、`test-smraw` / `clippy-smraw`、`test-gzipf` / `clippy-gzipf`、`clippy-ubi`、`test-bitlocker` / `clippy-bitlocker`、`test-xts-mode` / `clippy-xts-mode`、`test-elephant-diffuser` / `clippy-elephant-diffuser`、`test-luks` / `clippy-luks`、`test-veracrypt` / `clippy-veracrypt`、`test-filevault` / `clippy-filevault`、`test-vsc` / `clippy-vsc`、`test-refs` / `clippy-refs` / `test-refs-oracle`、`test-ad1`、`test-sqlite-core`、`test-ios-backup`、`test-apfs` / `clippy-apfs`、`clippy-hfsplus` |
-| 探针与性能 | `run-example`、`run-example-fast`、`bench-filedb-store`、`bench-volume-index`、`probe-refs`、`probe-vsc`、`compare-vsc` |
+| 探针与性能 | `run-example`、`run-example-fast`、`bench-volume-index`、`probe-refs`、`probe-vsc`、`compare-vsc` |
 | 依赖更新 | `update-fe`、`update-rust`、`update-plugins`、`update-tauri`、`update-file-viewer <版本>` |
 | 资源维护 | `icons`、`qr-env`、`build-opencv-contrib`、`qr-test <图片>` |
 
@@ -164,8 +164,8 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 | 场景 | 观察目标 |
 | --- | --- |
 | 顺序整盘哈希与 RAW 导出 | 完整长度、吞吐、缓冲复用、坏区反馈 |
-| 大目录与百万行 filedb | 首屏、翻页、排序、过滤、计数与内存 |
-| 多卷快照与索引导入 | 构建时间、事务等待、取消、旧索引可读性 |
+| 大目录与百万行卷索引 | 首屏、翻页、排序、过滤、计数与内存 |
+| 多卷索引构建 | 遍历与排布时间、峰值内存、索引大小、取消、旧索引可读性 |
 | 全局搜索 | 编码与正则匹配、分段结果一致性、命中落库、交互响应 |
 | 文件雕刻 | 单 / 多线程结果一致性、解析读取量、暂停与取消 |
 | 预览与并发操作 | 媒体缓存预算、引用释放、哈希期间的目录浏览 |
@@ -174,8 +174,8 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 | 关闭案件与卸载镜像 | 任务退出、句柄释放和临时文件清理 |
 
 ```text
-just bench-filedb-store
-just bench-volume-index --snapshot-path <tree.dirz>
+just bench-volume-index --image <image-path>
+just bench-volume-index --entries 1000000
 just run-example-fast probe_partitions <image-path>
 just run-example probe_carve <image-path>
 ```

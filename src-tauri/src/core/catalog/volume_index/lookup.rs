@@ -13,14 +13,34 @@ use volume_index::{DirStats, EntryKind, VolumeIndex};
 
 use super::filters::node_kind;
 use super::node_at;
-use crate::core::catalog::filedb::filedb_query::{
-    cursor_for_node, decode_cursor, parent_key, ChildCounts, NodePage, NodeRow, MAX_PAGE_SIZE,
-};
-use crate::core::catalog::filedb::filedb_store::node_kind_as_str;
+use super::types::{parent_key, ChildCounts, NodePage, NodeRow, MAX_PAGE_SIZE};
+use crate::core::catalog::flat_query::kind_name;
+use crate::core::common::error::Failure;
 use crate::core::common::natsort::natural_cmp;
 use crate::core::filesystem::tree::fs_tree::FsNode;
 
 const DEFAULT_PAGE_SIZE: usize = 500;
+
+/// The cursor after `node` in a listing: its name and id, in hex.
+fn cursor_for_node(node: &FsNode) -> String {
+    format!(
+        "{}:{}",
+        hex::encode(node.name.as_bytes()),
+        hex::encode(node.id.as_bytes())
+    )
+}
+
+/// The name and id a listing cursor stands after.
+fn decode_cursor(cursor: &str) -> anyhow::Result<(String, String)> {
+    let (name_hex, id_hex) = cursor
+        .split_once(':')
+        .context(Failure::invalid_input("invalid node page cursor"))?;
+    let name = String::from_utf8(hex::decode(name_hex).context("decode cursor name")?)
+        .context("cursor name is not utf8")?;
+    let id = String::from_utf8(hex::decode(id_hex).context("decode cursor id")?)
+        .context("cursor id is not utf8")?;
+    Ok((name, id))
+}
 
 /// What a covered parent id lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -215,7 +235,7 @@ pub fn category_summary(
             .into_iter()
             .zip(counts)
             .filter(|&(_, count)| count > 0)
-            .map(|(kind, count)| (node_kind_as_str(node_kind(kind)).to_string(), count))
+            .map(|(kind, count)| (kind_name(node_kind(kind)).to_string(), count))
             .collect(),
     ))
 }
@@ -226,7 +246,7 @@ fn node_row_at(index: &VolumeIndex, row: u32) -> anyhow::Result<NodeRow> {
         nid: index.nid(row)?.to_string(),
         pid: index.query_parent_id(row)?.to_string(),
         name: index.name(row)?.to_string(),
-        kind: node_kind_as_str(node_kind(index.kind(row)?)).to_string(),
+        kind: kind_name(node_kind(index.kind(row)?)).to_string(),
         full_path: index.path(row)?,
     })
 }

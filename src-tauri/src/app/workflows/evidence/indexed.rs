@@ -113,7 +113,7 @@ fn restore_indexed_session(
 /// checksum, the tree shape and the row orders.
 fn verified_index(record: &VolumeRecord, path: &std::path::Path) -> anyhow::Result<()> {
     let index = volume_index::open(path)?;
-    let meta = volume_index::meta(&index)?;
+    let meta = volume_index::meta(&index);
     anyhow::ensure!(
         meta.image_id == record.image_id
             && meta.volume_key == record.volume_key

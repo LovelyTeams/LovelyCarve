@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
-use crate::core::catalog::filedb::filedb_store::test_support::entry;
+use crate::core::catalog::volume_index::test_support::entry;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::NodeKind;
 use crate::core::search::global_search_store::test_support::{page_query, sample_hit, sample_meta};

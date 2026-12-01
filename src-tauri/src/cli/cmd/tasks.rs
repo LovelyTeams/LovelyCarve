@@ -1,5 +1,7 @@
 //! `tasks` (the task center), `index` (volume indexes) and `mount` /
 //! `umount` (read-only mounts and SMB shares on Windows).
+mod index_export;
+
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,7 +12,7 @@ use crate::{
         browsing::LastLink,
         exec::Exec,
         render,
-        types::{parse_address, Address},
+        types::{parse_address, parse_host_path, Address, HostPath},
         workspace::{Evidence, Target},
         CliError, Output,
     },
@@ -71,6 +73,8 @@ pub enum IndexCommand {
     Ls,
     /// 构建卷索引（后台运行；用 tasks wait 等待）
     Build(VolumeArg),
+    /// 把卷索引的每一行导出为 JSONL
+    Export(IndexExportArgs),
     /// 删除卷索引
     Rm(VolumeArg),
 }
@@ -81,6 +85,17 @@ pub struct VolumeArg {
     /// 卷（/<别名>/part:0 等，见 volumes）
     #[arg(value_parser = parse_address, value_name = "卷")]
     pub volume: Address,
+}
+
+#[derive(Args, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexExportArgs {
+    /// 卷（/<别名>/part:0 等，见 volumes）
+    #[arg(value_parser = parse_address, value_name = "卷")]
+    pub volume: Address,
+    /// 输出文件（必须不存在；导出成功后才出现）
+    #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
+    pub output: HostPath,
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +135,7 @@ pub fn index_path(args: &IndexArgs) -> &'static str {
     match &args.command {
         None | Some(IndexCommand::Ls) => "index ls",
         Some(IndexCommand::Build(_)) => "index build",
+        Some(IndexCommand::Export(_)) => "index export",
         Some(IndexCommand::Rm(_)) => "index rm",
     }
 }
@@ -321,6 +337,7 @@ pub async fn index(exec: &Exec, args: IndexArgs) -> Result<Output, CliError> {
                 "started": true,
             })))
         }
+        IndexCommand::Export(export) => index_export::export(exec, export).await,
         IndexCommand::Rm(volume) => {
             let target = exec.target(&volume.volume, LastLink::Follow).await?;
             let key = volume_key(exec, &target).await?;

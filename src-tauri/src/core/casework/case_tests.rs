@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::casework::case_journal;
-use crate::core::catalog::filedb::filedb_store::test_support::entry;
+use crate::core::catalog::volume_index::test_support::entry;
 use crate::core::evidence::image::ImageFormat;
 use crate::core::filesystem::tree::fs_tree::NodeKind;
 

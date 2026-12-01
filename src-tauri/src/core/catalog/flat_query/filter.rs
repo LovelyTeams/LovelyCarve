@@ -1,8 +1,9 @@
 //! filter implementation.
 use super::*;
 
-/// 过滤谓词——内存来源(卷快照 / 实时遍历)用它过滤;`filedb_query` 的
-/// SQL WHERE 子句是它的逐条镜像,语义由 `filedb_query` 测试对齐。
+/// The filter of a flat listing. A live walk filters its rows with it; a
+/// volume index states the same tests on its columns, and tests hold the two
+/// together.
 pub fn flat_filter_keeps(entry: &FsWalkEntry, filter: &FlatFileFilter) -> bool {
     let node = &entry.node;
     if !is_flat_kind(node) {
@@ -127,9 +128,9 @@ pub(super) fn time_range_keeps(value: Option<&str>, range: Option<&FlatTimeRange
     true
 }
 
-/// RFC3339 时间戳 → 显示口径 `YYYY-MM-DD HH:MM:SS`(与前端
-/// `formatTimestamp` 的正则一致)。无法识别返回 `None`。
-pub(crate) fn display_timestamp(value: Option<&str>) -> Option<String> {
+/// A timestamp as the list shows it, `YYYY-MM-DD HH:MM:SS` (the shape the
+/// frontend's `formatTimestamp` accepts); `None` for anything else.
+pub(super) fn display_timestamp(value: Option<&str>) -> Option<String> {
     let value = value?;
     let bytes = value.as_bytes();
     if bytes.len() < 19 {
@@ -150,31 +151,6 @@ pub(crate) fn display_timestamp(value: Option<&str>) -> Option<String> {
     display.push(' ');
     display.push_str(&value[11..19]);
     Some(display)
-}
-
-/// 把显示口径的区间边界换算成 filedb 时间列可比的 RFC3339 前缀边界:
-/// `from` 含下界(原样加 `T`),`to` 含上界换算成 +1 秒的排他上界——列值
-/// 带毫秒后缀(`…:05.123Z`)时字典序仍然落在区间内,与谓词的显示串比较
-/// 等价(边界同秒内混排格式的极端情形除外,见模块测试)。
-pub(crate) fn time_range_sql_bounds(range: &FlatTimeRange) -> (Option<String>, Option<String>) {
-    let from = range.from.as_deref().and_then(display_to_sql_prefix);
-    let to = range.to.as_deref().and_then(|to| {
-        let prefix = display_to_sql_prefix(to)?;
-        let naive = chrono::NaiveDateTime::parse_from_str(&prefix, "%Y-%m-%dT%H:%M:%S").ok()?;
-        Some(
-            (naive + chrono::Duration::seconds(1))
-                .format("%Y-%m-%dT%H:%M:%S")
-                .to_string(),
-        )
-    });
-    (from, to)
-}
-
-/// `YYYY-MM-DD HH:MM:SS` → `YYYY-MM-DDTHH:MM:SS`(列值的可比前缀形态)。
-pub(super) fn display_to_sql_prefix(value: &str) -> Option<String> {
-    let mut prefix = display_timestamp(Some(value))?;
-    prefix.replace_range(10..11, "T");
-    Some(prefix)
 }
 
 /// 名称通配匹配,与前端 `nameQueryMatcher` 同语义:`*` 任意串、`?` 单字,
@@ -211,36 +187,4 @@ pub(super) fn name_query_matches(query: &str, lower_name: &str) -> bool {
         pattern_index += 1;
     }
     pattern_index == pattern.len()
-}
-
-/// 名称漏斗的 SQL LIKE 形态(无通配符 → 包含;有通配符 → `*`→`%`、`?`→
-/// `_`,先转义 `%`/`_`/`\`)。仅普通子串查询包 `%…%`，通配符保持整名匹配；均带 `ESCAPE '\'`。
-pub(crate) fn name_query_like_pattern(query: &str) -> String {
-    if !query.contains(['*', '?']) {
-        return escape_like(query);
-    }
-    let mut pattern = String::with_capacity(query.len());
-    for character in query.chars() {
-        match character {
-            '%' | '_' | '\\' => {
-                pattern.push('\\');
-                pattern.push(character);
-            }
-            '*' => pattern.push('%'),
-            '?' => pattern.push('_'),
-            other => pattern.push(other),
-        }
-    }
-    pattern
-}
-
-pub(super) fn escape_like(needle: &str) -> String {
-    let mut escaped = String::with_capacity(needle.len());
-    for character in needle.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }

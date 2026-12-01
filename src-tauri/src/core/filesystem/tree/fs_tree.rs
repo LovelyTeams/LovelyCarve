@@ -84,15 +84,18 @@ pub struct FsNode {
     pub deleted: bool,
     pub inode: Option<u64>,
     pub timestamps: Mactb,
-    /// 符号链接指向的目标路径（按链接内容原样展示，不解析/不跟随）。
-    /// 仅在卷适配器能廉价取到时填充；`#[serde(default)]` 让旧案件快照
-    /// （持久化过 FsNode）仍可反序列化。
+    /// The target path of a symbolic link, shown as the link stores it (not
+    /// resolved, not followed). Filled only where the volume adapter gets it
+    /// cheaply. `#[serde(default)]`: a node persisted without the field
+    /// still deserializes.
     #[serde(default)]
     pub link_target: Option<String>,
-    /// 该节点是否拥有 ReFS 文件快照流（`refsutil streamsnapshot`）。仅 ReFS
-    /// 快路径在快照构建时置位（见 [`crate::core::catalog::snapshot::volume_snapshot_refs`]）；快照
-    /// 伪文件行本身恒为 false。`#[serde(default)]` 让旧 `.dirz` / 案件快照仍可
-    /// 反序列化（缺该字段时为 false）。
+    /// Whether the node has ReFS file snapshot streams (`refsutil
+    /// streamsnapshot`). Only the ReFS volume walk sets it (see
+    /// [`crate::core::catalog::snapshot::volume_snapshot_refs`]); the rows of
+    /// the snapshot streams themselves are always `false`.
+    /// `#[serde(default)]`: a node persisted without the field reads as
+    /// `false`.
     #[serde(default)]
     pub has_snapshot: bool,
 }

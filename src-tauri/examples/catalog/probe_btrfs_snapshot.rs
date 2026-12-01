@@ -1,6 +1,6 @@
-//! Times a Btrfs volume-snapshot build on an mdadm-assembled array, to
-//! compare the single-scan fast path against the generic per-directory
-//! walker on real multi-image evidence.
+//! Times a walk of a Btrfs volume on an mdadm-assembled array, to compare
+//! the single-scan fast path against the generic per-directory walker on
+//! real multi-image evidence.
 //!
 //! Usage:
 //!   cargo run --release --example probe_btrfs_snapshot -- <image1> [<image2> ...] \
@@ -9,27 +9,26 @@
 //! Loads every image, runs RAID auto-detection, registers each assembled
 //! array as a synthetic `DiskImage` (the same path the GUI takes), then for
 //! its Btrfs partition:
-//!   1. builds a snapshot through `build_volume_snapshot` (fast path) with
-//!      timing;
+//!   1. walks the volume through `walk_volume` (fast path) with timing;
 //!   2. re-walks the same volume through the generic `SnapshotWalker`, capped
 //!      at `--generic-cap` entries (default 100000), and extrapolates;
-//!   3. with `--verify N`, breadth-first samples N directories and asserts
-//!      the snapshot listing equals the live listing JSON-byte-for-byte.
+//!   3. with `--verify N`, samples N directories and asserts that the rows
+//!      the walk listed under each equal its live listing, compared as JSON.
 //!
 //! A single image whose partition table already exposes a Btrfs partition is
 //! probed directly without RAID assembly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use lovelycarve_lib::core::catalog::snapshot::volume_snapshot::{
-    build_volume_snapshot, load_snapshot, DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    walk_volume, SnapshotEntry, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
 use lovelycarve_lib::core::evidence::image::{DiskImage, Partition, PartitionKind};
 use lovelycarve_lib::core::evidence::raid;
 use lovelycarve_lib::core::filesystem::tree::fs_tree::{
-    children_for_image, NodeKind, SnapshotWalker,
+    children_for_image, FsNode, NodeKind, SnapshotWalker,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -137,16 +136,15 @@ fn main() -> anyhow::Result<()> {
     println!("\nvolume_key: {volume_key} (image {})", target.id);
 
     // -- fast path ----------------------------------------------------------
-    let tmp = std::env::temp_dir().join("probe_btrfs_snapshot.dirz");
     let cancel = CancellationToken::new();
     let mut last = 0u64;
+    let mut rows: Vec<SnapshotEntry> = Vec::new();
     let started = Instant::now();
-    let built = build_volume_snapshot(
+    let built = walk_volume(
         &target,
         &volume_key,
-        &tmp,
+        &mut rows,
         DEFAULT_MAX_SNAPSHOT_ENTRIES,
-        "2026-06-12T00:00:00Z".to_string(),
         &cancel,
         &mut |n| {
             if n >= last + 100_000 {
@@ -157,12 +155,11 @@ fn main() -> anyhow::Result<()> {
     )?;
     let fast = started.elapsed();
     println!(
-        "FAST PATH: {} entries, truncated={}, in {:.2}s ({:.0} entries/s), {} bytes",
+        "FAST PATH: {} entries, truncated={}, in {:.2}s ({:.0} entries/s)",
         built.entry_count,
         built.truncated,
         fast.as_secs_f64(),
         built.entry_count as f64 / fast.as_secs_f64().max(0.001),
-        std::fs::metadata(&tmp)?.len(),
     );
 
     // -- generic walker (capped) ---------------------------------------------
@@ -245,7 +242,11 @@ fn main() -> anyhow::Result<()> {
 
     // -- equivalence sample ---------------------------------------------------
     if verify > 0 {
-        let snapshot = load_snapshot(&tmp)?;
+        // The rows the walk listed under each directory, in walk order.
+        let mut walked: HashMap<String, Vec<FsNode>> = HashMap::new();
+        for row in rows {
+            walked.entry(row.parent).or_default().push(row.node);
+        }
         let mut queue: Vec<String> = vec![volume_key.clone()];
         let mut compared = 0usize;
         let mut mismatches = 0usize;
@@ -255,9 +256,9 @@ fn main() -> anyhow::Result<()> {
             }
             compared += 1;
             let live = children_for_image(&target, &parent_id)?;
-            match snapshot.children(&parent_id) {
-                Some(from_snapshot) => {
-                    if serde_json::to_value(&from_snapshot)? != serde_json::to_value(&live)? {
+            match walked.get(&parent_id) {
+                Some(from_walk) => {
+                    if serde_json::to_value(from_walk)? != serde_json::to_value(&live)? {
                         mismatches += 1;
                         eprintln!("  MISMATCH at {parent_id}");
                     }

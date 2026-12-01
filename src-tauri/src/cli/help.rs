@@ -126,6 +126,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "results export linux.software -o software.csv --format csv",
         "把一种记录导出到新文件",
     )]),
+    ("index export", &[(
+        "index export /nas/part:0 -o D:\\out\\part0.jsonl",
+        "把卷索引的每一行写到新文件",
+    )]),
     ("batch", &[("batch --jobs 4 < requests.jsonl", "逐行执行 {\"id\":…,\"argv\":[…]} 请求")]),
     ("rpc", &[
         ("rpc --list", "列出全部后端命令"),

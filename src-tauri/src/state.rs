@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 /// locked independently during long-running work.
 ///
 /// Runtime handles and caches live here for exactly as long as the process
-/// does; durable state (case manifest, filedb index, task store, search /
+/// does; durable state (case manifest, volume indexes, task store, search /
 /// timeline results) is persisted by the case layer, not by this struct.
 pub struct AppState {
     pub images: Arc<Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,

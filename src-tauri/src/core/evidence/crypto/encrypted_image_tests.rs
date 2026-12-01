@@ -654,25 +654,15 @@ fn attached_decryption_preserves_source_bytes_ids_and_snapshot_identity() {
         );
         let boot = fs_tree::read_file_range(&source, "sysfile:part:2:0x0:0x200", 0, 512).unwrap();
         assert_eq!(boot, std::fs::read(fixture("plain.img")).unwrap()[..512]);
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("unlocked.dirz");
-        let built = volume_snapshot::build_volume_snapshot(
-            &source,
-            "part:2",
-            &path,
-            100,
-            "test".into(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .unwrap();
-        assert_eq!(built.header.source_volume_size, plain_size);
-        let snapshot = volume_snapshot::load_snapshot(&path).unwrap();
-        assert_eq!(snapshot.header.image_id, disk.id);
-        assert!(snapshot
-            .entries
-            .iter()
-            .any(|entry| entry.node.id == hello.id));
+        // A walk of the unlocked volume reads the plaintext view: it
+        // records that view's size, under the source evidence's identity.
+        assert_eq!(
+            volume_snapshot::source_volume_size(&source, "part:2"),
+            plain_size
+        );
+        assert_eq!(source.filesystem_session("part:2").id, disk.id);
+        let (walked, _) = volume_snapshot::test_support::walk(&source, "part:2", 100).unwrap();
+        assert!(walked.entries.iter().any(|entry| entry.node.id == hello.id));
         source.revoke_decrypted_partitions();
         assert!(fs_tree::read_file(&source, &hello.id).is_err());
         assert_eq!(source.read_range(0, 4096).unwrap(), raw);

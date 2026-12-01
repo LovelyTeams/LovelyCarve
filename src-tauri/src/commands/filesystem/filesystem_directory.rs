@@ -48,8 +48,9 @@ pub(crate) async fn page(
         let cursor = cursor.clone();
         move || -> anyhow::Result<Option<NodePage>> {
             for target in targets {
+                let index = target.open()?;
                 if let Some(page) = volume_index::indexed_page(
-                    &target.open()?,
+                    &index,
                     &parent_id,
                     &query,
                     cursor.as_deref(),

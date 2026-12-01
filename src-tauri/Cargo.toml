@@ -88,9 +88,6 @@ backhand = { path = "vendor/backhand", default-features = false, features = ["xz
 base64 = "0.23.1"
 bcachefs-reader = { path = "vendor/bcachefs-reader" }
 befs-reader = { path = "vendor/befs-reader" }
-# 快照 `.dirz` 体的二进制编码（替代逐条 serde_json，省每条目分配 + 加速加载解析）。
-# 3.0.0 仅包含停维护公告和 compile_error，保留可用的 2.0.1 与既有快照格式。
-bincode = { version = "2.0.1", features = ["serde"] }
 binrw = { version = "0.15.2", default-features = false, features = ["std"] }
 bitlocker = { package = "bitlocker-core", path = "vendor/bitlocker" }
 btrfs-diskformat = { path = "vendor/btrfs-diskformat", features = ["std"] }
@@ -592,20 +589,12 @@ name = "bench_global_search"
 path = "examples/search/bench_global_search.rs"
 
 [[example]]
-name = "benchmark_filedb_store"
-path = "examples/catalog/benchmark_filedb_store.rs"
-
-[[example]]
 name = "benchmark_flat_page"
 path = "examples/catalog/benchmark_flat_page.rs"
 
 [[example]]
 name = "benchmark_volume_index"
 path = "examples/catalog/benchmark_volume_index.rs"
-
-[[example]]
-name = "compare_volume_index"
-path = "examples/catalog/compare_volume_index.rs"
 
 [[example]]
 name = "fs_dispatch_smoke"
@@ -690,10 +679,6 @@ path = "examples/filesystem/probe_ext4.rs"
 [[example]]
 name = "probe_fat_deleted"
 path = "examples/filesystem/probe_fat_deleted.rs"
-
-[[example]]
-name = "probe_filedb"
-path = "examples/catalog/probe_filedb.rs"
 
 [[example]]
 name = "probe_hfsplus"

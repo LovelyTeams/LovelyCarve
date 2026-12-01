@@ -313,6 +313,7 @@ pub fn meta_of(path: &str) -> Meta {
         ),
         "tasks rm" => Meta::destructive("这会删除该插件任务及其发布的分析结果。"),
         "index rm" => Meta::destructive("这会删除该卷的索引。"),
+        "index export" => Meta::ACTION.incomplete(&["truncated"]),
         "umount" => Meta::destructive("这会卸载该挂载点，正在读取它的程序会失去访问。"),
         "carve start" | "mount" | "unlock" | "vss open" | "raid assemble" => Meta::LASTING,
         "case status"

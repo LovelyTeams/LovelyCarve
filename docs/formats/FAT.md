@@ -55,7 +55,7 @@ FAT12/16/32 由 vendored `fatfs` 读取，exFAT 由 vendored `exfat` 读取，�
 | file_entry_get_{access,creation,modification}_time | 3 | Mactb accessed / created / modified，保留精度与时区依据 |
 | file_entry_get_file_attribute_flags | 1 | `file_metadata.attributes`，后端 Rust 接口 |
 | file_entry_get_{utf8,utf16}_name{,_size} | 4 | FsNode.name、metadata.name / FAT short_name、标准 Unicode 转换 |
-| file_entry_get_number_of_sub_file_entries、file_entry_get_sub_file_entry_by_index | 2 | children 的长度与索引，上层 filedb 分页 |
+| file_entry_get_number_of_sub_file_entries、file_entry_get_sub_file_entry_by_index | 2 | children 的长度与索引，上层卷索引分页 |
 | file_entry_get_sub_file_entry_by_{utf8,utf16}_name | 2 | 名称 / 路径查找；exFAT Unicode 折叠限制见上表 |
 | file_entry_read_buffer、file_entry_read_buffer_at_offset | 2 | read_file、stream_file、read_file_range |
 | file_entry_seek_offset、file_entry_get_offset | 2 | 无状态的显式 offset 请求；vendor File 支持 Seek，跨 IPC 不共享游标 |

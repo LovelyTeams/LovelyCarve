@@ -2,15 +2,15 @@
 
 LovelyCarve 是一个 Tauri v2 桌面取证工具，另有共用同一后端、不链接 Tauri 的独立 CLI。前端使用 Vue 3、TypeScript、Vite 和 Composition API；后端使用 Rust、异步任务和纯 Rust 的镜像、文件系统与加密容器读取器，命令函数在 `desktop` 特性下注册为 Tauri command。
 
-主流程是：创建或打开案件，添加镜像文件、文件夹证据、物理磁盘或 RAID 成员盘，检测分区和文件系统，浏览文件列表与原类型预览，执行哈希、导出、解锁、卷快照与索引，再运行全局搜索、时间线、文件恢复和插件分析。
+主流程是：创建或打开案件，添加镜像文件、文件夹证据、物理磁盘或 RAID 成员盘，检测分区和文件系统，浏览文件列表与原类型预览，执行哈希、导出与解锁，为各卷建立索引，再运行全局搜索、时间线、文件恢复和插件分析。
 
-原镜像缺失时，`image_load` 可恢复当前案件已发布的文件系统索引：校验索引格式、检材与卷身份、构建时间和指纹后，沿用案件检材 ID 建立 `index_only` 会话。目录分页、过滤与元数据查询仍由只读 filedb 提供；原镜像的分区几何未知，且所有字节读取都明确失败，不触发自动快照、哈希或平台识别。文件预览默认显示索引属性，独立窗口同步这一状态。恢复原路径的镜像后重新打开检材，会替换离线会话并恢复正常读取；没有有效当前索引时仍报告打开失败。
+原镜像缺失时，`image_load` 可恢复当前案件已发布的文件系统索引：校验索引格式、检材与卷身份、构建时间和指纹后，沿用案件检材 ID 建立 `index_only` 会话。目录分页、过滤与元数据查询仍由只读的卷索引提供；原镜像的分区几何未知，且所有字节读取都明确失败，不触发自动建索引、哈希或平台识别。文件预览默认显示索引属性，独立窗口同步这一状态。恢复原路径的镜像后重新打开检材，会替换离线会话并恢复正常读取；没有有效当前索引时仍报告打开失败。
 
 离线会话的分析来源定位通过已验证的当前卷索引解析卷入口、祖先链与卷内路径；LVM 逻辑卷可位于分区索引的子树中，无需原盘分区几何。解析保留符号链接跳转限制与删除项唯一性要求，目录未被索引时提示恢复原镜像，定位成功后仍只提供索引属性。
 
 使用与构建入口见 [文档导航](README.md) 和 [开发指南](DEVELOPMENT.md)。本文先按代码结构、证据读取、任务与插件、案件存储与索引、分析功能组织后端实现，再记录主窗口的界面与交互约定；各格式的实现范围与读取器维护要求见 [格式与读取器](formats/README.md)。
 
-主要章节：[前端结构](#前端结构)、[后端结构](#后端结构)、[镜像与证据源](#镜像与证据源)、[任务与事件](#任务与事件)、[插件任务调度](#插件任务调度)、[插件运行时](#插件运行时)、[案件数据库](#案件数据库)、[元数据索引](#元数据索引层filedb)、[时间线](#时间线)、[文件恢复与雕刻](#文件恢复与雕刻)、[界面与交互](#界面与交互)、[功能与 IPC 对照](#功能与-ipc-对照)、[扩展流程](#扩展流程)。
+主要章节：[前端结构](#前端结构)、[后端结构](#后端结构)、[镜像与证据源](#镜像与证据源)、[任务与事件](#任务与事件)、[插件任务调度](#插件任务调度)、[插件运行时](#插件运行时)、[案件数据库](#案件数据库)、[卷索引](#卷索引)、[时间线](#时间线)、[文件恢复与雕刻](#文件恢复与雕刻)、[界面与交互](#界面与交互)、[功能与 IPC 对照](#功能与-ipc-对照)、[扩展流程](#扩展流程)。
 
 ```text
 ┌────────────────────────────────────────────────────────────┐
@@ -105,7 +105,7 @@ src-tauri/src/
 └── core/mod.rs             只声明十二个职责域
     ├── evidence.rs + evidence/     镜像、读者、加密、分区、RAID、物理盘
     ├── filesystem.rs + filesystem/ 卷适配、文件树、读写投影、Docker
-    ├── catalog.rs + catalog/       filedb、目录查询、快照和容器索引
+    ├── catalog.rs + catalog/       卷索引、目录查询、卷遍历和容器索引
     ├── casework.rs + casework/     案件台账、审计、锁和检材存储
     ├── analysis.rs + analysis/     识别、结果查询和 BCP
     ├── carving.rs + carving/       雕刻引擎、扫描、格式和会话
@@ -328,10 +328,10 @@ containerd overlayfs 快照器的快照。缺少 overlay2 元数据的容器才�
 `core::filesystem::docker::containerd` 在 `v1/snapshots` 中按 `<命名空间>/<序号>/<容器 ID>` 找到容器的可写快照，
 沿 `parent` 经 `<容器 ID>-init` 直到镜像底层，`snapshots/<id>/fs` 即各层目录，之后按同样的 whiteout 与 opaque
 规则合层。`config.v2.json`、运行时文件与持久化索引沿用 overlay2 容器的路径。
-`core::catalog::host_docker_index` 将这些节点编码为目录快照，并构建该容器的 SQLite `filedb` 索引，经 staging 发布到
+`core::catalog::host_docker_index` 把这些节点建成该容器的卷索引，经 staging 发布到
 `evidence/<uid>/volumes/<卷名>/`。来源映射的格式、版本、指纹校验和原子替换保持原契约。
 物理卷的 `vol_id` 保持不变，容器根排在物理卷之后；枚举容器元数据不触发其他容器合层。
-映射与快照采用同目录临时文件、刷盘后原子替换，完整索引及快照引用发布后任务才成功。相同容器的准备
+映射采用同目录临时文件、刷盘后原子替换，索引发布后任务才成功。相同容器的准备
 串行执行，失败可重试；无案件时仅保留会话结果。重新打开案件后，状态查询和内容读取惰性恢复映射，
 目录浏览直接查询已落盘索引；指纹或格式版本不匹配、文件缺失/不可读、索引不完整时重新准备。
 Dokan 挂载层直接解析
@@ -880,7 +880,7 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
   case.db                    案件台账（core::casework::case_ledger）：档案、检材、卷发布、任务、标签、盘符、
                              读故障、设置与哈希链审计
   case.lock                  进程独占锁（core::casework::case_lock，std::fs::File::try_lock）
-  staging/                   构建中的快照与索引；打开案件时清空
+  staging/                   构建中的卷索引；打开案件时清空
   evidence/<uid>/            一检材一目录，uid = 检材 image id；移除检材即删除该目录
     facts.db                 文件哈希与类型识别（core::casework::facts_store）
     records.db               插件分析运行与类型化记录（core::analysis::results::record_store）
@@ -891,8 +891,7 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
       docker/                Docker 容器来源映射
       zip-backups.zst        ZIP 检材内小米 / Android 备份的展开清单
     volumes/<卷名>/          一卷一目录（part:1 → part-1，过长的卷键截断后接哈希）
-      tree-<token>.dirz      卷快照（目录树交换格式）
-      index-<token>.db       由快照导入的文件系统索引，发布后不再修改
+      index-<token>.lcx      卷索引（列式文件），发布后不再修改
 ```
 
 **按写者拆库。** SQLite 在 WAL 下读不等写，冲突只发生在同一个库文件的两个写者之间，所以库按「谁在
@@ -905,8 +904,8 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
   upsert，`records.db` 由插件运行写（暂存运行的记录按批写入，发布与替换各是一个 IMMEDIATE 事务；
   记录按记录类型存在 `rec_<类型>` 类型化表中，结构随结果保存），`timeline.db` 由重建任务与插件发布投影写，
   `search.db` 只由运行中的搜索写。不同检材的写入互不排队。旧版本写下的 `analysis.db` 只读，不迁移。
-- 最长的写入——把百万行快照导入文件系统索引——只写 `staging/` 里一个还没有人读的私有文件，写完
-  整体发布，发布后只读（`immutable=1` 打开）。导入再久也不占任何共享库的写锁，导入期间浏览、搜索、
+- 最大的一份数据——百万行的卷索引——不在任何库里：遍历结果在内存中排布成列，写进 `staging/` 里一个
+  还没有人读的私有文件，校验后整体发布，发布后只读。建索引再久也不占任何共享库的写锁，期间浏览、搜索、
   时间线照常读旧索引。
 - 读路径（列表、分页、状态查询、导出）从不建库、不跑 DDL、不做无条件写：库不存在就按空结果返回；
   孤儿 `running` 行的修复只短等写锁，等不到就只在本次结果里按中断呈现。
@@ -916,7 +915,8 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
 名称、检验人、描述、逻辑锁、创建/更新时间）、`setting`（案件级 KV；检验人手动指定的检材平台也存在这里，
 键为 `evidence.platform.<uid>`，结构版本因此不变）、`evidence`（`uid` 唯一、
 `path_key` 唯一——同一来源在案件里只有一条记录；自动识别的平台、类型与完整报告 JSON）、`volume`
-（每个 `(检材, 卷)` 当前生效的快照与索引文件名、来源快照时间、源卷大小、证据指纹、条目数、截断）、
+（每个 `(检材, 卷)` 当前生效的索引文件名、遍历开始时间、源卷大小、证据指纹、卷号、条目数、截断；
+表保留早期两文件布局的列，发布时两组文件名与时间列写入相同的值，不是这一形态的行不算发布）、
 `tag`、`drive_letter`、`read_fault`、`task` / `task_followup`（见「插件任务调度」）与 `journal`。
 外键一律 `ON DELETE CASCADE` 到检材：删除检材行即带走它的卷记录、标签、盘符、读故障与任务。
 时间戳是 RFC 3339 UTC（毫秒、`Z` 结尾），字典序即时间序。
@@ -933,32 +933,30 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
 **生命周期（`core::casework::case` / `commands::casework::case`）。** `case_create` 建目录、取进程锁、建台账（文件已存在
 时拒绝，绝不覆盖）；默认编号 `LC-YYYYMMDD-xxxxxx`，检验人默认取系统用户名。`case_open` 取进程锁、
 校验台账、载入检材与卷记录并自愈（`case_heal.rs`：清空 `staging/`、删除不属于任何检材的检材目录、
-快照文件缺失的卷记录删除、索引文件缺失的卷下线索引、回收卷目录里记录之外的旧代文件与没有记录的卷
-目录），再记 `case.open`。`case_close` 记审计、checkpoint 台账 WAL、释放连接与锁，再卸载运行态镜像。
-`case_lock`/`case_unlock` 翻转逻辑锁：锁定后拒绝改名、添加与移除检材、手动指定平台以及构建与删除快照，
+删除早期两文件布局的卷记录、删除索引文件缺失或当前版本读不了的卷记录、回收卷目录里记录之外的旧代
+文件与没有记录的卷目录；被删记录的卷在检材加载时重新遍历），再记 `case.open`。`case_close` 记审计、checkpoint 台账 WAL、释放连接与锁，再卸载运行态镜像。
+`case_lock`/`case_unlock` 翻转逻辑锁：锁定后拒绝改名、添加与移除检材、手动指定平台以及重建与删除卷索引，
 完整清单是 `case::LockedEdit`，统一经 `CaseState::ensure_unlocked` 拒绝，错误码 `caseLocked`；台账自身的写入方法
 （改名、登记检材、移除检材、指定平台）自行检查，桌面端与 CLI 走同一处。已登记检材的路径刷新、识别结论回写、
-缺失卷的首次快照与索引发布不受锁影响；`case_remove` 只删除案件自己的文件
+缺失卷的首次索引发布不受锁影响；`case_remove` 只删除案件自己的文件
 （台账、锁、`evidence/`、`staging/`），目录里的其它内容原样保留，目录空了才删除目录本身；
 `case_list` 读应用数据目录下的本地登记簿（`core::casework::case_registry`）并附台账档案；
 `case_option_query`/`case_option_save` 读写 `setting` 表。`CaseState` 是台账的读缓存（检材与卷记录）
-加上索引不可用时回退用的内存快照体，台账本身是唯一事实源。
+加上索引文件写不出时留在内存中的索引，台账本身是唯一事实源。
 
 **检材。** `image_load` 与案件打开时把已加载镜像登记为检材（以 image id 幂等；来源已是另一个检材时
 拒绝加载）。首次登记触发自动识别首任务与 `trigger = auto` 的依赖链根任务。移除检材先取消它的全部
 未终结任务，再在一个事务里删除检材行（级联）与它的手动平台设置并记 `evidence.remove`，最后在锁外删除整个检材目录；
 Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打开时的自愈。
 
-**卷发布（`core::casework::case_ledger_volumes`，两段）。** 每个卷的走树在 `staging/` 写出 `.dirz`，发布时移入卷
-目录并登记 `volume` 行（`publish_snapshot`）——昂贵的走树结果立刻持久，后续导入失败或案件关闭都
-不会丢。随后在 `staging/` 由该快照导入索引文件，再移入卷目录登记（`publish_index`），登记以「索引
-来自的快照仍是当前快照」为条件，过期的构建不会覆盖新结果；更旧的快照也不会覆盖更新的
-（`Superseded`）。快照内容（源大小、证据指纹、卷号）未变的重建保留旧索引继续服务，直到新索引发布；
-内容变了则旧索引立即下线。被替换的文件在发布事务提交后删除，删不掉的留给自愈回收。复用：卷记录与
-已加载镜像一致且快照文件在时直接复用；只有索引缺失时由现有快照重新导入，不重走文件系统。索引导入
-失败时把快照体载入内存作为浏览回退。宿主 Docker 容器卷（`core::catalog::host_docker_index`）走同一条发布
-路径，来源映射缓存在检材的 `cache/docker/`。LVM 分区的走树下到其逻辑卷，逻辑卷的文件在分区索引的子树里；
-逻辑卷不单独建快照或索引（`build_volume_snapshot` 拒绝 `lvm:N:M`），否则同一批文件会在全局搜索与 `find` 中
+**卷发布（`core::casework::case_ledger_volumes`）。** 每个卷的遍历结果在 `staging/` 写成一个索引文件并通过完整
+校验，发布时移入卷目录，在一个台账事务里登记 `volume` 行（`publish`）；比台账里更旧的遍历不会覆盖更新的
+（`Superseded`），被替换的文件在事务提交后删除，删不掉的留给自愈回收。复用：卷记录的源卷大小、证据
+指纹、卷号与已加载镜像一致且索引文件在时直接复用，不重走文件系统。索引文件写不出来时（磁盘已满、目录
+不可写），索引留在 `CaseState` 的内存中继续回答浏览查询，台账不记录它，任务以「保存索引失败」结束，下次
+加载检材时重新遍历；之后同一卷的成功发布取代它。宿主 Docker 容器卷（`core::catalog::host_docker_index`）
+走同一条发布路径，来源映射缓存在检材的 `cache/docker/`。LVM 分区的遍历下到其逻辑卷，逻辑卷的文件在分区
+索引的子树里；逻辑卷不单独建索引（`walk_volume` 拒绝 `lvm:N:M`），否则同一批文件会在全局搜索与 `find` 中
 出现两次。
 
 **检材库（`core::casework::evidence_db`）。** 五个检材库共用一套连接策略：写者（`open_writer`）必要时建检材
@@ -974,7 +972,7 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 分页（关键词过滤命中内容/文件名/路径/模式的小写列 LIKE；按文件 `node_id` / 按 `sha256` 窗口函数去重；
 `after_seq` 支持增量轮询）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
 标签/树节点或卷内路径）解析可扫对象——分区按卷键选索引，分区索引包含其中的逻辑卷；树节点在所在卷的索引里
-定位，目录（含逻辑卷的根）解析成 `full_path_low` 半开前缀子树——可选已删除文件（`is_delete=1`）、
+定位，目录（含逻辑卷的根）就是索引里它名下的那段子树——可选已删除文件、
 未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
 各编码的字节变体在编译时合并进一台自动机（`keyword_literals`），相同字节只保留最高优先级编码的来源。
 纯 ASCII 词是「忽略大小写」模式，由自动机的 ASCII 大小写等价表匹配，不复制并折叠扫描缓冲区；非 ASCII
@@ -1026,7 +1024,7 @@ tid、时间的索引，外加构建元数据单行 `timeline_build`）。投影
 时区未知的本地时间跳过。两条投影路径为：`timeline_start` 创建重建任务（`TaskKind::TimelineBuild`）全量
 重投影（先清空，幂等），插件运行发布时（`project_published_run`）删掉该运行与被它替换的运行的投影再投影
 新时间点——写路径自动投影。`timeline_status`
-状态机 `buildRequired`/`running`/`stale`/`ready` 以源水位（投影规则版本 + 各已索引卷的「卷键@来源快照
+状态机 `buildRequired`/`running`/`stale`/`ready` 以源水位（投影规则版本 + 各已索引卷的「卷键@遍历开始
 时间」、插件运行发布时间与旧版运行完成时间的最大值）判定 staleness，水位在重建开始前取，重建期间新到的数据让结果判
 为过期而不是被悄悄漏掉；查询面 `timeline_count`（strftime 动态时间桶 + 时区参数化 + 桶分页）/
 `timeline_datas`（`tl_time desc` 明细分页）/`timeline_types`（`group by from_app,type` 两级维度）/
@@ -1037,105 +1035,98 @@ from_apps/data_types/pairs/text/show_delete），两级勾选走 `(from_app, typ
 检材的应用树两级勾选）与 CSV 导出。mactime body-file 导出模块为 `core::timeline::mactime`（命令
 `fs_timeline_export`）。
 
-## 元数据索引层（filedb）
+## 卷索引
 
-`filedb_query_files` 的结构化条件包含 `nameGlob`：在预存的 `name_low` 上使用绑定参数的 SQLite `GLOB`，模式与现有名称条件一样先转小写，按完整文件名匹配 `*`、`?` 和字符组。它与路径、扩展名、类型等条件一起放在 SQL `WHERE` 中，再排序及 `LIMIT/OFFSET`，不会取页后才丢弃不匹配项。每个卷分别分页，目录范围仍由 `pathPrefix` 表示，不把文件名模式解释为路径 glob。
+每个遍历过的卷有一个只读的列式索引文件（扩展名 `.lcx`）：目录浏览、文件全显、按名查找、全局搜索的
+文件清单、时间线的文件事件与离线检材的浏览都从它读取。文件格式、构建器、读者与查询用到的列判定在
+`src-tauri/vendor/volume-index`（库名 `volume_index`），它不依赖应用的类型；应用一侧是
+`core::catalog::volume_index`，负责 `FsNode` 与索引行的互转、由卷遍历建立索引，并提供其余模块查询索引的
+全部函数，catalog 之外的代码不直接打开索引文件。寻址模型在 `core::filesystem::meta_addr`，文件系统数组在
+`core::filesystem::fs_all`。界面与 IPC 把「遍历一个卷并建立其索引」这项任务称为卷快照（`snapshot_*`、
+`snapshot-build-progress`）。
 
-统一文件目录分为索引文件格式 `core::catalog::filedb::filedb_file`、构建引擎 `core::catalog::filedb::filedb_store`、查询路径
-`core::catalog::filedb::filedb_query` / `core::catalog::filedb::filedb_flat`、寻址模型 `core::filesystem::meta_addr` 与文件系统数组 `core::filesystem::fs_all`。
-每个卷一个索引文件（`application_id = 0x4C434958`，"LCIX"），由快照一次建成后发布，之后只读；
-`user_version` 是结构版本（`filedb_file::SCHEMA_VERSION`），读者拒绝其它版本的文件。
+**文件格式。** 一卷一个不可变文件：64 字节头、若干各自按 8 字节对齐的段和一张段表，一段就是一列（定长
+小端元素或原始字节），各段带校验和。行按目录树先序排列，同一目录的子项按「自然序名称，节点 id」排，
+所以一棵子树是一段连续的行，子项沿 `subtree_end` 逐个取出，路径由父链还原而不落盘。按节点 id、元数据
+地址、名称和「父目录 + 小写名」查找，都是在各自排好序的行序上二分；扩展名有字典与文件计数，每个目录
+带子项数、已删除子项数与其下未删除文件数。文件里没有哈希表，建立与查找的耗时不取决于检材里名称的
+分布。时间戳按列保存墙上时间和一条拼写规则，不符合规则的原文逐条保留，读回的节点与遍历给出的逐字节
+一致。文件内容只由行决定，与行到达的先后无关（共用同一节点 id 的行除外：先到的一行是该 id 解析到的
+行）。打开只检查头、段表与各段长度，不读段数据；之后跟随的每个偏移都做边界检查，损坏的文件报错而不
+崩溃，`verify` 核对全部校验和与读者依赖的每条约束。读者跳过不认识的段；改变已有段的含义才需要新的
+格式版本，自然序是格式的一部分。格式细节见该 crate 的 `README.md`。
 
-**列式卷索引（尚未接入）。** `src-tauri/vendor/volume-index` 是准备取代 SQLite 卷索引的格式与引擎：
-一卷一个不可变文件，一段就是一列，行按目录树先序排列，同一目录的子项按「自然序名称, nid」排。
-子树因此是一段连续的行，子项沿 `subtree_end` 逐个取出，路径由父链还原而不落盘。
-按节点 id、元数据地址、名称和「父目录 + 小写名」查找，都是在各自排好序的行序上二分；文件里没有哈希表，
-建立与查找的耗时不取决于检材里名称的分布。文件内容只由行决定，与行到达的先后无关（共用同一节点 id 的行除外）。
-`core::catalog::volume_index` 负责 `FsNode` 与索引行之间的转换，并能把一份 `.dirz` 建成索引文件
-（`build_from_snapshot`）。目前浏览、全显、搜索与时间线仍只读 SQLite 索引，这套索引只由测试和
-`just bench-volume-index` 使用；格式说明见该 crate 的 `README.md`。
-
-**表结构。** `filedb` 一行对应一个目录项，`ordinal` 是 rowid：`nid`/`pid` 为节点与父节点 id；
-`name`/`name_low` 与 `full_path`/`full_path_low` 成对保存原文与小写副本，大小写不敏感的名称/路径查询
-只走小写副本列的索引，从不在读时 `LOWER()`；`kind`（datatype）、`extension`、`size`、`mtime`/`atime`/
-`ctime`/`crtime`、`is_delete`（**2 = 正常，1 = 已删除**）、`meta_addr`/`meta_addr_high` 均为独立列，完整
-`FsNode` 仍存 `node_json` 以保持 IPC 结构兼容。一个文件只装一个卷，所以没有镜像 id、卷号列，也没有
-它们的索引前缀。二级索引包括 `pid`（覆盖 `(pid, name COLLATE natsort, nid)`，目录浏览、自然序排序
-与 keyset 游标全部由它服务）、`name_low`、`full_path`、`full_path_low`、`datatype`、`extension`、
-`time`、`pid_time`、`is_delete`、`meta_addr`；文件全显另有按起点定位子树的 `nid`、两条排序覆盖索引
-`flat_default`（默认序 `kind, name natsort, nid`，尾带 `extension`/`name_low`/`full_path_low` 供全显
-过滤在索引内求值）与 `flat_name`（名称序，也服务其它按名称自然序的扫描），以及只收已删除目录、按
-`full_path_low` 排序的部分索引 `deleted_dir_path`（已删除目录探测专用）。`natsort` 是 `core::common::natsort` 用
-rusqlite `create_collation` 注册的数字感知比较器，构建与读取连接都注册，`file2` 排在 `file10` 之前；
-它按 UTF-8 字节零分配比较，建一条自然序索引要调用上千万次，结果必须与已建索引时的字符级定义逐一
-一致（测试以随机对拍固定）。`filedb_walked_dirs` 记录已遍历目录，区分"已覆盖但为空"与"未建索引"；
-`filedb_child_counts` 是构建时预计算的计数缓存，含 `child_count`、`child_delete_count` 与
-`child_count_inexact`（截断快照标记近似）；`filedb_meta` 单行记录卷身份（检材、卷键、卷号、来源
-快照时间、证据指纹、条目数、截断、导入时间）。
+**构建。** `volume_index::walk_volume_index` 把卷遍历（`core::catalog::snapshot::volume_snapshot::walk_volume`）
+给出的行直接交给构建器，不经过中间文件。遍历经 `RowSink` 逐行推送：NTFS 扫描 MFT 记录后重建目录树，
+APFS、Btrfs、ReFS 各有单遍快路径，其余文件系统逐目录枚举；快路径中途失败时接收端 `restart` 丢弃已收
+的行，改由通用遍历从头再来。已删除的目录只记录、不展开。遍历受条目上限
+（`DEFAULT_MAX_SNAPSHOT_ENTRIES`）约束，达到上限的索引标记 `truncated`。遍历结束后构建器排序并排布各列
+（`finish_index`，阶段之间检查取消），`write_verified` 把结果写入一个必须不存在的新文件并刷盘，再重新
+打开做一次完整校验；校验失败或写入中断的文件随即删除（`PartialOutput`），已发布的索引原样继续服务。
+文件写不出来时 `write_or_keep` 把排布好的索引留在内存中，回答同样的查询。
 
 **寻址模型。** 读取以 `(image, volId, metaAddr, metaAddrHigh)` 四元组寻址（`meta_addr::FileQuery`）。
 `fs_all::FsAll` 按分区表顺序枚举文件系统，LVM 容器后紧跟其逻辑卷，无分区表的归档/文件夹证据得到
 单个 `root` 条目；多设备文件系统（Btrfs、bcachefs、ZFS、APFS Fusion、跨盘 VMFS）的成员设备不是
 独立文件系统，只有打开它的第一个成员分区有条目（`partitions::device_sets` 在检材打开和合成检材
-注册时写入 `Partition::member_of`；文件树把其余成员列为 `unsupported:N`，浏览、索引、快照与挂载都拒绝
-它们）；`vol_id` 就是数组下标，`part:N` / `lvm:N:M` 卷键与之双向映射，台账的卷记录同时保存
-两者。`meta_addr::classify` 把适配器节点 id 归类：NTFS MFT 记录号、ext4/btrfs inode 是元数据地址
+注册时写入 `Partition::member_of`；文件树把其余成员列为 `unsupported:N`，浏览、索引与挂载都拒绝
+它们）；`vol_id` 就是数组下标，`part:N` / `lvm:N:M` 卷键与之双向映射，台账的卷记录与索引文件的头
+同时保存两者。`meta_addr::classify` 把适配器节点 id 归类：NTFS MFT 记录号、ext4/btrfs inode 是元数据地址
 （已删除文件的地址仍然有效）；NTFS 命名流用 `meta_addr_high` 携带流名哈希，btrfs 用它携带子卷 id；
 未分配簇、盘隙、FAT 系统结构与 `deleted:run:` 走块级 `(offset, length)` 寻址而不经过元数据地址；
-FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠 `full_path` 判别。`filedb_resolve_meta_addr` 按
-`vol_id` 选出卷索引，由 `filedb_query::node_id_for_meta_addr` 以索引为权威把四元组解析回节点 id，再交给
+FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`filedb_resolve_meta_addr` 按
+`vol_id` 选出卷索引，由 `volume_index::node_id_for_meta_addr` 以索引为权威把四元组解析回节点 id，再交给
 `fs_read*` / `fs_stat` 读内容。
 
-**构建。** `filedb_store::build_index` 把一份 `.dirz` 导入一个必须不存在的新文件：构建连接
-`journal_mode = OFF`、`synchronous = OFF`、`locking_mode = EXCLUSIVE`、16 KiB 页；生产者线程解码快照并
-计算小写副本与 MetaAddr 列，消费者经有界通道逐批 4096 条插入并流式累计目录覆盖与子项计数
-（`DirectoryTally`），全部行写完后一次写入计数缓存与卷身份行，再建全部二级索引，最后关闭并 fsync。
-没有回滚日志也不需要：取消或失败时删除半成品（`PartialIndex`），上一次发布的索引原样继续服务。消费者
-中途取消或失败时先释放有界通道接收端再 join 解码线程，避免生产者堵在 `send`；SQLite progress handler
-同时检查任务的 CancellationToken，使二级索引建立阶段也响应取消。读者以 `file:…?mode=ro&immutable=1`
-URI 打开（Windows 长路径前缀与 UNC 路径都转成合法 URI），不再需要共享内存与锁。
+**查询。** 查询函数接收打开的索引（`volume_index::open` 返回 `IndexReader`，即 `Arc<VolumeIndex>`），按职责
+分在 `lookup`（目录列表、计数、节点查找）、`directory`（目录页）、`flat`（全显与通用文件查询）与 `scan`
+（整份索引的遍历）。它们遵循遍历记录下来的树：
 
-**查询。** 目录浏览为 `WHERE pid=?`，`ORDER BY name COLLATE natsort, nid` 加 keyset 游标分页；
-`query_files` 支持名称、路径、扩展名与大小等查询：前缀用 `_low` 列的范围比较
-（`>= prefix AND < prefix+U+10FFFF`，直接命中索引，`LIKE … ESCAPE` 会让 SQLite 放弃索引优化）、子串用
-`LIKE`、扩展名/种类 `IN`、大小区间、`is_delete`，`LIMIT ? OFFSET ?` 分页并按自然序排序；`child_counts`
-点查计数缓存并回传 `inexact` 标志；`category_summary` 按 `kind` 聚合。未覆盖目录返回 `None`，命令层回退
-live 遍历。`filedb_volumes` / `filedb_query_files` 由 CLI 的 `volumes` 与 `find` 调用（`filedb_resolve_meta_addr` 经 `rpc`），
-`src/lib/ipc/filedb.ts` 保留对应的类型化封装；桌面文件列表经
+- 目录的子树是挂在它下面的行，名称只差大小写的两个目录互不包含对方的文件；
+- 以目录为起点时，关键词与路径条件看到的是相对该目录的路径，与实时遍历一致；
+- 子树里有没有文件由每个目录预存的计数给出，与子树大小无关；
+- 共用同一节点 id 的行（一个硬链接文件的多个名字）在任何排序中并列，按行序给出。
+
+被遍历覆盖的父节点是卷本身或未删除的目录；其它 id（未知节点、文件、遍历不展开的已删除目录）返回
+`None`，由命令层改为实时列出。`children_page` 按「自然序名称，节点 id」以 keyset 游标分页；`child_counts`
+读每个目录的计数，截断的索引把计数标为 `inexact`；`category_summary` 按种类统计。`query_files`
+（`filedb_query_files`）支持名称前缀 / 子串 / 通配（`nameGlob` 在小写名上按完整文件名匹配 `*`、`?` 与
+字符组）、路径前缀 / 子串、扩展名、种类、大小区间与删除状态；条件在分页之前求值，结果按自然序名称
+排序后取 `limit` / `offset`。每个卷分别分页，目录范围由 `pathPrefix` 表示，文件名模式不解释为路径 glob。
+`indexed_page` 是带筛选与排序的目录页，结果由 `directory_query::memory_page` 定义（目录优先、所选列、
+节点 id），这里只是从列上读出同一页。`visit_rows` 把每一行交给时间线，`visit_files` 给出一次内容搜索
+要读的文件（整卷，或 `FileScope` 圈定的目录子树与单个文件），`visit_nodes` 给出每一行的完整节点，供 CLI 的
+`index export` 导出。`filedb_volumes` / `filedb_query_files` 由 CLI 的 `volumes` 与 `find` 调用
+（`filedb_resolve_meta_addr` 经 `rpc`），`src/lib/ipc/filedb.ts` 保留对应的类型化封装；桌面文件列表经
 `fs_children_page` / `fs_flat_page` 读取同一份索引。
 
-浏览命令的数据源（`commands::filesystem::filesystem_snapshot_index`）：开着案件时是台账里该检材源卷大小与已加载
-镜像一致的卷索引，没有案件时是会话索引（无案件时快照导入进程临时目录里的同格式索引文件，随会话快照
-释放而删除；完整 body 仅作为索引失败时的回退）。`fs_children_page`、完整 `fs_children`、
-`fs_child_counts`、`fs_subtree_empty_dirs` 与 `fs_flat_page` 优先读索引，miss 后再回退到内存快照体或
-live listing。`fs_flat_page` 只使用非截断快照的索引，仍会对索引 / 快照未下探的 deleted 目录拼接 live
-恢复遍历。删除单卷快照（`snapshot_drop`）删除卷记录与整个卷目录。
+查询的含义由测试固定：`volume-index` 的测试逐行在还原出的节点上求值筛选与排序并对照，应用一侧
+（`volume_index/reference_tests.rs`）用随机生成的卷，把索引的回答与 `flat_query` 的谓词和比较器、
+`directory_query::memory_page` 以及直接扫描遍历行得到的结果逐项对照。
+
+浏览命令的数据源（`commands::filesystem::filesystem_snapshot_index`）：开着案件时是台账里该检材源卷大小
+与已加载镜像一致的卷索引，加上文件写不出而留在内存中的索引（同一个卷两者都有时用内存中的，它是更晚
+的一次遍历）；没有案件时是会话索引（遍历结果写在进程临时目录里的同格式文件，随会话释放而删除，写不出
+时同样留在内存中）。`fs_children_page`、完整 `fs_children`、`fs_child_counts`、`fs_subtree_empty_dirs` 与
+`fs_flat_page` 优先读索引，未覆盖时回退到实时列出。`fs_flat_page` 只使用未截断的索引，并对索引没有下探
+的已删除目录拼接实时恢复遍历。删除单卷索引（`snapshot_drop`）删除卷记录、留在内存中的索引与整个卷目录。
 
 **文件全显（deepsearch / allowAllFiles）。** 列表请求与逐级浏览同构，只多
 一个布尔——前端叫 `deepsearch`，后端叫 `allowAllFiles`；置位后起点 `parentId` 从「列一层」变成「以该
-节点为根递归平铺全部文件（含符号链接，`datatype=file` 口径，不含目录）」。命令 `fs_flat_page`
-（`commands/filesystem/filesystem_flat.rs`）接受 `keyword`（命中 `name_low` 或 `full_path_low`）、`sort` / `sortdesc`、
+节点为根递归平铺全部文件（含符号链接，不含目录）」。命令 `fs_flat_page`
+（`commands/filesystem/filesystem_flat.rs`）接受 `keyword`（命中名称或路径）、`sort` / `sortdesc`、
 `skip` / `limit`（默认 100，上限 5000）与表达式过滤 `filter`（`core::catalog::flat_query::FlatFileFilter`：
 名称通配、相对起点的锚定/子串路径、扩展名、类型标签、链接指向、元数据地址、已删除、大小区间与整除、
-三个时间列的显示口径区间、类别扩展名集合），一次返回 `{items, total, truncated}`。`core::catalog::filedb::filedb_flat`
-两段式取页：内层只取排序键与主键切出 `LIMIT ? OFFSET ?` 页，外层以 `CROSS JOIN` 按主键回表取
-`node_json`——索引文件没有 ANALYZE 统计，普通 JOIN 会被规划成沿索引扫整卷、对每行重跑页子查询，
-`CROSS JOIN` 把页子查询固定为只跑一次的外层循环。总数是同一 WHERE 的独立 COUNT，页没取满时直接由
-行数推出；关键词、名称通配、路径子串、扩展名与类别条过滤由 `flat_default` 覆盖索引在索引内求值，
-取页与 COUNT 都不回表；无过滤的整卷 COUNT 锁定最窄的 `datatype`。带 `full_path_low` 区间（目录起点或
-锚定路径过滤）的取页、COUNT 与直方图锁定 `full_path_low` 区间计划，耗时随子树大小——否则规划器会改为
-整段扫描 `flat_default`，小目录反而变慢。已删除目录探测（每取一页都跑）锁定部分索引
-`deleted_dir_path`：整卷起点扫它，目录起点按前缀区间定位，开销只与范围内的已删除目录数有关；SQL 必须把
-已删除标记写成常量才能匹配部分索引。不锁定时规划器会走 `is_delete` 索引，逐个回表整卷的已删除行，已删除
-行多的卷上连只有几百个文件的目录也要数百毫秒。探测结果在 Rust 侧排序。这些计划由 `filedb_flat` 的
-`EXPLAIN QUERY PLAN` 测试固定：没有统计时计划与数据量无关，种子库就能复现。
-起点为整卷时不加范围约束，目录起点经 `nid` 索引取 `full_path` 后用 `full_path_low` 前缀区间圈定子树。
-三条数据源（卷索引 → 内存卷快照 → 实时遍历）共用 `flat_query` 的谓词与比较器，SQL WHERE / ORDER
-表达式是它们的逐条镜像并由测试对拍；多卷起点（镜像根）与已删除目录的实时拼接行按「每个来源取前
-`skip + limit` 行」的窗口经 `FlatPageAssembler` 合并切页。实时遍历与拼接结果按 `(image, parent)` 缓存
-在 `AppState::flat_walk_cache`（FIFO 2 条），前端「刷新」传 `refresh` 作废。`fs_flat_ext_counts` 给出
-起点子树的扩展名直方图，只供 CLI 使用。全显请求不进入后台任务队列（SQL 路径以整卷为起点时在百万行卷上
-为亚秒级，以目录为起点时随子树规模增长；实时遍历只在无索引无快照时发生并被缓存）。前端 `DiskFileList` 以 infinite 模型消费：`useVirtualList` 的 `virtualCount`
+三个时间列的显示口径区间、类别扩展名集合），一次返回 `{items, total, truncated}`。
+`volume_index::flat_page` 在起点对应的连续行区间上求值：起点为整卷时是全部行，目录起点是该目录的子树。
+筛选只读列——不读路径的条件在区间较大时分多线程判定，读路径的条件沿先序遍历顺带拼出路径，不为每行
+爬一次父链；排序键是从列里读出的数（名称、路径与扩展名用预存的名次），只在数值并列处比较文本，取一页
+不需要给其余的行排序。只有落在返回页里的行才还原成节点。范围内没有子项的已删除目录随页返回，由命令层
+拼接它们的实时恢复遍历。两条数据源（卷索引 → 实时遍历）共用 `flat_query` 的谓词与比较器；多卷起点
+（镜像根）与已删除目录的实时拼接行按「每个来源取前 `skip + limit` 行」的窗口经 `FlatPageAssembler` 合并
+切页。实时遍历与拼接结果按 `(image, parent)` 缓存在 `AppState::flat_walk_cache`（FIFO 2 条），前端「刷新」
+传 `refresh` 作废。`fs_flat_ext_counts` 给出起点子树的扩展名直方图，只供 CLI 使用。全显请求不进入后台任务
+队列（实时遍历只在没有索引时发生并被缓存）。前端 `DiskFileList` 以 infinite 模型消费：`useVirtualList` 的 `virtualCount`
 按服务端总数撑开滚动条，可视区间越过已加载末尾即按 `skip = 已加载行数` 补页；关键词 / 漏斗 / 排序变化
 按请求签名去抖后从第一页重载；搜索框输入即自动进入全显、清空即退出，切走面板或切换镜像自动复位。
 
@@ -1144,27 +1135,26 @@ live listing。`fs_flat_page` 只使用非截断快照的索引，仍会对索�
 递归、批量或同一 command 内包含多次文件系统操作的路径应优先使用 `core::filesystem::tree::fs_tree::FsSession`，而不是在
 循环里反复调用 `children_for_image` / `file_stat` / `read_file_limited` / `stream_file_chunks`。
 `FsSession` 在一次请求内按卷缓存 `fs_dispatch::Volume` 句柄，目录导出、ZIP 导出、目录统计、时间线/
-快照遍历、媒体物化、`fs_read`、`fs_preview`、`fs_digest` 和多种原类型预览因此可以复用
+卷遍历、媒体物化、`fs_read`、`fs_preview`、`fs_digest` 和多种原类型预览因此可以复用
 同一个 Ext4、Btrfs、ReFS、XFS、UFS、SquashFS、exFAT、APFS 等卷实例。Dokan 只读挂载的路径解析
 和目录枚举使用 mount 专用 session listing profile，保持不展开 deleted/unallocated/orphan 取证增强节点，
 同时让单次深路径解析复用已打开卷。`SnapshotWalker` 目前保留为
 `FsSession` 的兼容别名；新增整树遍历、批量 stream 或 stat+read 组合路径应直接命名为 session，避免把
-这个机制误认为只服务快照构建。交互式 `fs_children` 仍保持按请求打开，后续若需要跨请求热卷缓存，应先
+这个机制误认为只服务卷索引的遍历。交互式 `fs_children` 仍保持按请求打开，后续若需要跨请求热卷缓存，应先
 增加明确的内存与生命周期预算。
 
 ## 分页 IPC
 
 大规模目录、Journal 和案件派生数据不应新增全量返回接口。新增分页接口统一使用
 `Page<T>` 形态：`items`、`nextCursor`、可选 `total` 和 `truncated`。游标应基于稳定排序键，而不是裸
-offset。当前普通目录已提供 `fs_children_page`，案件模式下会优先使用 SQLite 快照索引返回单页，
-索引未覆盖时沿用 `fs_children` 的案件快照 / session 快照优先路径；
-文件列表通过 `fs_children_page` 的可选 `query` 参数发送元数据过滤和排序，采用目录优先、排序键、节点 ID 的稳定游标；SQLite 索引只取单页，实时来源在后端过滤排序。
-「隐藏空目录」也随 `query.hideEmptyDirs` 交给后端，从当页和总数中一起去掉整棵子树没有文件的子目录：SQLite 索引路径先用一条
-`INDEXED BY pid` 查询筛出没有直接文件的子目录，只对这些候选做子树遍历（`core::catalog::filedb::filedb_subtree`），
-再以 `nid NOT IN json_each(?)` 排除；内存快照与实时路径沿用 `fs_subtree_empty_dirs` 的案件快照 → 索引 → session 快照判定。
+offset。当前普通目录已提供 `fs_children_page`，优先由卷索引返回单页，
+索引未覆盖时回退到实时列出；
+文件列表通过 `fs_children_page` 的可选 `query` 参数发送元数据过滤和排序，采用目录优先、排序键、节点 ID 的稳定游标；索引只还原当页的节点，实时来源在后端过滤排序。
+「隐藏空目录」也随 `query.hideEmptyDirs` 交给后端，从当页和总数中一起去掉整棵子树没有文件的子目录：索引路径读每个子目录预存的
+「其下未删除文件数」，为零的即排除，不遍历子树；实时路径沿用 `fs_subtree_empty_dirs` 的判定，索引能判定的由索引判定。
 已删除目录、Docker 容器根和任何来源都判定不了的目录保留显示，镜像根层不过滤。
 未传 `query` 的兼容调用仍按 `(name,id)` 分页。哈希/标签等派生列和路径筛选通过有界分页取得完整目录后沿用客户端语义；普通滚动按需补页，定位目标会补齐到目标页。
-目录计数只对可见行查询，未索引目录通过 `pageSize:1` 获取总数，不再传输其完整子列表。无快照的实时来源仍可能需要枚举整目录以计数和排序。NTFS USN Journal
+目录计数只对可见行查询，未索引目录通过 `pageSize:1` 获取总数，不再传输其完整子列表。没有索引的实时来源仍可能需要枚举整目录以计数和排序。NTFS USN Journal
 提供 `fs_usn_journal_page`，ext4 jbd2 历史 block revisions 提供 `fs_ext4_journal_blocks_page`。旧
 `fs_children`、`fs_usn_journal` 和 `fs_ext4_journal` 仅作为兼容入口保留，新的 UI 或
 批量调用应优先使用分页接口。案件派生数据虽然仍保留 `fs_digest_load`、`fs_ftype_load`、`fs_tags_load`
@@ -1195,10 +1185,10 @@ offset。当前普通目录已提供 `fs_children_page`，案件模式下会优�
 
 ## 时间线
 
-- 重建同时投影 filedb 文件修改时间、插件事件，以及已加载镜像各 NTFS 卷的 `$Extend\$UsnJrnl:$J`；USN 以独立类型 `3`（NTFS 变更日志）参与筛选、热力图、分页与导出。日志读取不依赖文件目录索引，因此目录索引未完成也可生成日志时间线。旧源水位升级为 `usn-v1:` 前缀，已有成功结果会提示重建一次。
+- 重建同时投影卷索引中文件的修改时间、插件事件，以及已加载镜像各 NTFS 卷的 `$Extend\$UsnJrnl:$J`；USN 以独立类型 `3`（NTFS 变更日志）参与筛选、热力图、分页与导出。日志读取不依赖文件目录索引，因此目录索引未完成也可生成日志时间线。旧源水位升级为 `usn-v1:` 前缀，已有成功结果会提示重建一次。
 - `volumes/ntfs_journal.rs` 复用现有 VMDK/NTFS 只读数据源，按数据运行列表跳过稀疏前缀；连接属性走原 NTFS 流式读取路径。固定大小缓冲区处理分块和页间零填充，时间线不再受日志面板的 64 MiB 上限限制。取消在每个数据块检查，已投影批次保留并标为取消；读取失败向任务中心传播。
 - `ntfs-core`（Apache-2.0）负责 V2/V3 二进制记录解析，本地适配层验证记录边界、保留 FILETIME 原始精度并拒绝缺失时间。V4 仅含区间信息、没有时间戳，不伪造时间线事件。原始解析结果保存在时间线 `extra` JSON 中，行时间仍为 Unix 秒。
-- USN 行使用卷键与 USN 唯一标识历史事件，保留事件文件名、MFT 与父目录编号；不把可能复用的 MFT 编号直接跳转为现存文件，不声称重建了完整历史路径。删除日志是有效事件，默认“排除已删除文件”筛选不会隐藏该事件；该筛选继续作用于 filedb 删除文件行。
+- USN 行使用卷键与 USN 唯一标识历史事件，保留事件文件名、MFT 与父目录编号；不把可能复用的 MFT 编号直接跳转为现存文件，不声称重建了完整历史路径。删除日志是有效事件，默认“排除已删除文件”筛选不会隐藏该事件；该筛选继续作用于卷索引中已删除的文件行。
 
 - 默认显示当前检材的事件，顶部保留内容搜索、检材/类型筛选、已删除开关与重置；未创建时提供创建入口，新数据通过内联提示更新。
 - 年度热力图使用 `timelineCount` 按显示时区、所选年份的完整起止区间聚合（最多 366 个日桶），与明细分页无关；缺失日期补零，强度相对该年单日峰值分为四档。默认年份取当前检材最新事件年份，支持切换年份。
@@ -1489,10 +1479,10 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 
 记录带所属检材的 `imageId` 与来源列表（卷键 + 卷内路径、节点、可选字节范围与位置说明）；文件级运行的结果树节点另带输入文件节点 `sourceNodeId`。分页与详情采用同一查询口径，检材归属以运行记录为准。
 
-分析结果行内「定位源文件」与详情源文件列表同样通过 `useResultNavigation` 激活记录所属检材。来源的卷键 + 卷内路径优先于节点；旧版结果读取 `source.root` + `source.path`（多来源使用 `source.paths`）与 `source.node` 属性，兼容旧 Linuxinfo 的 `linux.root` / 路径型 `linux.source`，缺少时回到运行的输入文件。`fs_source_locate` 在镜像目录中按组件解析并返回导航帧，无需 filedb；严格保留卷和名称大小写，支持分区、LVM 和 Docker 容器视图，跟随中间目录链接，保留末级链接作为定位目标。越过卷根、循环链接、缺失卷和文件明确报错；缺少来源地址的记录禁用入口。源文件定位不强制打开字节偏移，详情提供多个源文件的独立入口。
+分析结果行内「定位源文件」与详情源文件列表同样通过 `useResultNavigation` 激活记录所属检材。来源的卷键 + 卷内路径优先于节点；旧版结果读取 `source.root` + `source.path`（多来源使用 `source.paths`）与 `source.node` 属性，兼容旧 Linuxinfo 的 `linux.root` / 路径型 `linux.source`，缺少时回到运行的输入文件。`fs_source_locate` 在镜像目录中按组件解析并返回导航帧，不需要卷索引；严格保留卷和名称大小写，支持分区、LVM 和 Docker 容器视图，跟随中间目录链接，保留末级链接作为定位目标。越过卷根、循环链接、缺失卷和文件明确报错；缺少来源地址的记录禁用入口。源文件定位不强制打开字节偏移，详情提供多个源文件的独立入口。
 
 全局搜索发出包含检材 ID、节点 ID、命中偏移和长度的 `FileLocationTarget`；时间线文件事件使用记录自身的 `eid` 和 `oid`，不强制打开偏移 0。`useResultNavigation` 先激活来源检材，再等待相同检材的文件列表挂载；案件、检材或页面改变后放弃在途跳转，避免定位到另一份检材。
-文件列表通过 `fs_node_locate` 解析祖先目录：普通节点从 `filedb` 读取父链和目标卷标识，分区/根节点不要求存在于 `filedb`，到达该边界后合成导航帧；目标行缺失时明确报错。随后退出全显并清除原筛选，等待目录装载完成后选中、滚动并打开目标。源文件缺失或索引过期时显示可操作的失败提示。插件时间线事件仍展开详情，不把插件事件 ID 当作文件节点 ID。
+文件列表通过 `fs_node_locate` 解析祖先目录：普通节点从卷索引读取父链和目标卷标识，分区/根节点不要求存在于索引中，到达该边界后合成导航帧；目标行缺失时明确报错。随后退出全显并清除原筛选，等待目录装载完成后选中、滚动并打开目标。源文件缺失或索引过期时显示可操作的失败提示。插件时间线事件仍展开详情，不把插件事件 ID 当作文件节点 ID。
 搜索定位使用 `FileRangePreview`，通过现有 `fs_read_range` 每次读取至多 4 KiB，显示绝对偏移并高亮命中字节；可前后分段浏览并回到命中位置，不受普通预览的 1 MiB 上限限制。独立预览及停靠返回保留原命中位置。越界、短读和过期响应不会被显示为定位成功。
 
 ### 右上角任务中心面板
@@ -1520,7 +1510,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 任务中心显示「加密卷解锁」、加密方案与源分区（后端写入的方案与卷键）、排队/运行状态与不定进度，按任务 ID 取消，
 结局与解锁所用的算法由解锁命令报告。桌面使用 `sourcePartition` 目标，`EvidenceSession`
 持有按原分区 ID 绑定的原生解密文件系统视图；源 `DiskImage` 的字节、几何、哈希与 RAW 导出不变。
-目录、文件、范围读取、挂载和快照按节点分区路由到解密视图，节点 ID 与索引仍归属原检材。
+目录、文件、范围读取、挂载和卷遍历按节点分区路由到解密视图，节点 ID 与索引仍归属原检材。
 成功后后台自动补建该分区的案件索引或无案件会话索引。主窗口仅更新原镜像元数据，
 不打开新标签；停用的标签恢复时使用最新元数据。卸载原镜像撤销解密读取；切案后忽略迟到的 UI 结果。
 从分区行进入时不提供分区选择，凭据弹窗不显示说明文字。密码只传入 IPC，不进入任务记录。
@@ -1528,8 +1518,8 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 
 文件恢复扫描的条目就是它的会话：会话每次变化（发出 `carve-scan-progress` 时）同时发出 `task-entry`，条目 id 是会话的任务 id，另带会话 id 供暂停 / 继续（`carve_scan_pause` / `carve_scan_resume`）；会话保存阶段（文件系统记录 / 签名雕刻）、进度、发现文件数、结束时间与错误。雕刻会话仅存于后端内存（每份检材保留最近三个），不承诺重启后恢复。
 搜索和时间线通过 `task_cancel` 取消，取消请求期间列为「取消中」直到任务停下；不提供引擎尚不支持的暂停或重启按钮。Docker 按检材和容器去重，首次展开、进入容器或路径查询触发合并及索引落盘：`fs_docker_prepare` 的 build 模式登记为 `dockerPrepare` 任务，列出容器名、条目数与索引是否保存；目录树和列表的并发读取等待同一次准备（`files/composables/containerReads.ts`），合并不能取消，跨重启的缓存读取也不新增任务。
-文件系统目录快照每个卷一条「文件系统加载」条目：`snapshot-build-progress` 的各阶段同时写入登记——`started/walking` 为读取目录（阶段 `filesystem` 与已读条目数），`indexing` 为建立索引（阶段 `index`），`done` 才报告成功，`error` / `cancelled` 报告失败或取消；复用已发布的索引时标为复用。检材加入案件触发的构建标为自动，手动重建为手动。不估算未知总量，普通文件夹展开不单独制造任务。
-索引安装收尾集中在 `app::workflows::snapshot::snapshot_install`：成功安装、索引错误和取消各自发出真实终态，目录快照内存回退不代表索引成功。案件自动构建、缓存索引复用/重建和无案件会话都发出明确的索引阶段。
+每个卷的索引构建是一条「文件系统加载」条目：`snapshot-build-progress` 的各阶段同时写入登记——`started/walking` 为读取目录（阶段 `filesystem` 与已读条目数），`indexing` 为排布并写出索引（阶段 `index`），`done` 才报告成功，`error` / `cancelled` 报告失败或取消；复用已发布的索引时标为复用。检材加入案件触发的构建标为自动，手动重建为手动。不估算未知总量，普通文件夹展开不单独制造任务。
+案件构建（`app::workflows::snapshot::case_snapshot`）与无案件会话构建（`snapshot_session`）发出同一组阶段，各自报告真实终态：案件中索引文件写不出时任务以错误结束，索引留在内存中供浏览，不算发布成功；无案件会话没有要发布的文件，留在内存中的索引同样算成功。
 自动识别平台以 `autoDetect` 任务列出（id `autodetect:<image id>`，每份检材一条，保留最近一次识别）：识别结束时把平台、厂商显示名、检材类型与是否备份写入登记并报告结局；检材加入案件时的首任务标为自动触发，镜像信息页的识别为手动，两者同时进行时共用一份登记。成功摘要为平台与检材类型，结果入口打开镜像信息页；运行中可取消，取消不算失败。镜像信息页把进行中的识别视为识别中，不再重复发起。
 重新打开案件时，每份检材保留的搜索（最多 20 次，见「全局搜索」）与最近一次时间线构建由 `task_list` 从搜索历史与时间线状态列出；时间线重建更新该检材的同一条目，哈希、导出、Docker 合并等记录只在本次会话保留。搜索记录删除和重新执行仍从全局搜索页操作，时间线重新构建仍从时间线页操作。
 

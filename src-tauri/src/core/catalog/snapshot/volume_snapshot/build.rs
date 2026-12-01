@@ -208,60 +208,6 @@ pub fn walk_volume(
     })
 }
 
-/// Walks `volume_key` into a `.dirz` file at `out_path`.
-///
-/// Nothing the application runs writes a `.dirz` any more: an index is built
-/// straight from the walk (`core::catalog::volume_index::walk_volume_index`).
-/// This stays for the tests, examples and benchmarks that compare against the
-/// earlier format. On cancellation or any error the partial file is removed
-/// by [`PartialOutput`].
-pub fn build_volume_snapshot(
-    image: &Arc<EvidenceSession>,
-    volume_key: &str,
-    out_path: &Path,
-    max_entries: usize,
-    built_at: String,
-    cancel: &CancellationToken,
-    on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<VolumeSnapshotBuilt> {
-    ensure_walkable(image, volume_key)?;
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let header = SnapshotHeader {
-        schema_version: SNAPSHOT_SCHEMA,
-        volume_key: volume_key.into(),
-        image_id: image.filesystem_session(volume_key).id.clone(),
-        source_volume_size: source_volume_size(image, volume_key),
-        built_at,
-    };
-
-    let output = PartialOutput::new(out_path);
-    let mut sink = DirzSink::create(out_path, &header)?;
-    let outcome = walk_volume(
-        image,
-        volume_key,
-        &mut sink,
-        max_entries,
-        cancel,
-        on_progress,
-    )?;
-    sink.finish()?;
-    output.keep();
-
-    let file_name = out_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| snapshot_file_name(header.image_id.as_str(), volume_key));
-
-    Ok(VolumeSnapshotBuilt {
-        header,
-        file_name,
-        entry_count: outcome.entry_count,
-        truncated: outcome.truncated,
-    })
-}
-
 /// NTFS fast path of [`walk_volume`]: scan the whole `$MFT` once, then
 /// rebuild the directory tree in memory from `$FILE_NAME` parent references
 /// via [`emit_tree`]. See [`NtfsVolume::scan_tree_edges`].

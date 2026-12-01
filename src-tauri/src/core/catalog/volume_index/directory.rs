@@ -11,10 +11,10 @@ use volume_index::{EntryKind, KindSet, Parent, Scope, Sort, SortKey, VolumeIndex
 use super::filters;
 use super::lookup::{empty_child_dirs, walked_listing};
 use super::node_at;
+use super::types::NodePage;
 use crate::core::catalog::directory_query::{
     decode, finish, is_docker_container_root, DirectoryQuery,
 };
-use crate::core::catalog::filedb::filedb_query::NodePage;
 use crate::core::catalog::flat_query::FlatSortKey;
 
 /// The page of `parent` after `cursor`, with `limit` rows; `None` when the

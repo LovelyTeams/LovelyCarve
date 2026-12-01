@@ -376,7 +376,7 @@ pub(crate) fn walk_btrfs_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_listings;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     /// Env-gated equivalence guard: `LOVELYCARVE_BTRFS_SNAPSHOT_TEST` points
@@ -411,7 +411,7 @@ mod tests {
         )
         .expect("fast path walk should succeed");
         assert!(walked.entry_count > 0);
-        let snapshot = walked_snapshot(&volume_key, rows);
+        let snapshot = walked_listings(rows);
 
         // Breadth-first sample: the root plus the first directories
         // discovered, bounded so the live side stays fast on a big volume.

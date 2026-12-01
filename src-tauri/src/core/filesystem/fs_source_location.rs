@@ -95,7 +95,7 @@ pub fn indexed_source_chain(
         .ok_or_else(|| anyhow::anyhow!("当前检材不是离线索引会话"))?;
     for index in indexes {
         let index = volume_index::open(index)?;
-        let metadata = volume_index::meta(&index)?;
+        let metadata = volume_index::meta(&index);
         let Some(boundary) = roots.iter().find(|node| node.id == metadata.volume_key) else {
             continue;
         };
@@ -228,12 +228,11 @@ fn resolve_source_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::filedb::filedb_store;
+    use crate::core::catalog::volume_index::test_support::{entry, node, source};
     use crate::core::evidence::image::{DiskImage, ImageFormat};
 
     #[test]
     fn offline_logical_sources_resolve_inside_the_source_entry() -> anyhow::Result<()> {
-        use filedb_store::test_support::{entry, node, source};
         let directory = tempfile::tempdir()?;
         for (number, (format, root_id)) in [
             (ImageFormat::Folder, "folder:"),
@@ -247,7 +246,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let index = directory.path().join(format!("{number}.db"));
+            let index = directory.path().join(format!("{number}.lcx"));
             // The display entry can share a name with a real child directory.
             let entries = vec![
                 entry("root", root_id, "data", NodeKind::Dir, "/data"),
@@ -267,7 +266,10 @@ mod tests {
                     "/data/data/system/packages.xml",
                 ),
             ];
-            filedb_store::build_index_from_entries(&entries, &index, &source("root"))?;
+            volume_index::write_verified(
+                &volume_index::index_entries(entries, &source("root"), 4096)?,
+                &index,
+            )?;
             let image = EvidenceSession::from_indexed_image(
                 DiskImage::from_index_metadata(
                     "img",
@@ -310,9 +312,8 @@ mod tests {
 
     #[test]
     fn offline_lvm_sources_use_partition_index_and_keep_volume_boundaries() -> anyhow::Result<()> {
-        use filedb_store::test_support::{entry, source};
         let directory = tempfile::tempdir()?;
-        let index = directory.path().join("index.db");
+        let index = directory.path().join("index.lcx");
         let volume = entry("part:1", "lvm:1:1", "root", NodeKind::Dir, "/root");
         let etc = entry("lvm:1:1", "xfs:etc", "etc", NodeKind::Dir, "/root/etc");
         let passwd = entry(
@@ -345,17 +346,20 @@ mod tests {
             NodeKind::Dir,
             "/root/empty",
         );
-        filedb_store::build_index_from_entries(
-            &[
-                volume.clone(),
-                etc.clone(),
-                passwd.clone(),
-                alias.clone(),
-                cycle,
-                empty,
-            ],
+        volume_index::write_verified(
+            &volume_index::index_entries(
+                [
+                    volume.clone(),
+                    etc.clone(),
+                    passwd.clone(),
+                    alias.clone(),
+                    cycle,
+                    empty,
+                ],
+                &source("part:1"),
+                4096,
+            )?,
             &index,
-            &source("part:1"),
         )?;
         let boundary = FsNode {
             id: "part:1".into(),
@@ -398,14 +402,12 @@ mod tests {
             assert!(indexed_source_chain(&image, &indexes, "lvm:1:1", path).is_err());
         }
         assert!(indexed_source_chain(&image, &indexes, "lvm:1:99", "etc/passwd").is_err());
-        // A truncated walk may include the directory entry without its children.
-        let connection = rusqlite::Connection::open(&indexes[0])?;
-        connection.execute("DELETE FROM filedb_walked_dirs WHERE pid = 'xfs:empty'", [])?;
+        // A directory the walk listed and found empty holds no such file.
         assert!(
             indexed_source_chain(&image, &indexes, "lvm:1:1", "empty/passwd")
-                .expect_err("unindexed directory")
+                .expect_err("no such file")
                 .to_string()
-                .contains("此目录未收录")
+                .contains("源文件不存在")
         );
         Ok(())
     }
@@ -415,7 +417,8 @@ mod tests {
     fn reported_offline_server_index_locates_passwd() -> anyhow::Result<()> {
         let index =
             PathBuf::from(std::env::var_os("LOVELYCARVE_LOCATE_INDEX_TEST").expect("index path"));
-        let metadata = volume_index::meta(&volume_index::open(&index)?)?;
+        let opened = volume_index::open(&index)?;
+        let metadata = volume_index::meta(&opened);
         let boundary = FsNode {
             id: metadata.volume_key.clone(),
             name: "分区1".into(),

@@ -2,9 +2,8 @@
 
 use super::{locate_node, FsLocateNode, FsLocateResult};
 use crate::commands::filesystem::filesystem_snapshot_index::{IndexLocation, SnapshotIndexTarget};
-use crate::core::catalog::filedb::filedb_store::test_support::entry;
 use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
-use crate::core::catalog::volume_index::test_support::build_columnar_index;
+use crate::core::catalog::volume_index::test_support::{build_test_index, entry};
 use crate::core::evidence::image::{Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, NodeKind};
@@ -44,7 +43,7 @@ fn index_of(dir: &Path, name: &str, entries: &[SnapshotEntry]) -> Vec<SnapshotIn
     let directory = dir.join(name);
     std::fs::create_dir_all(&directory).expect("index directory");
     vec![SnapshotIndexTarget {
-        index: IndexLocation::File(build_columnar_index(&directory, "part:0", entries)),
+        index: IndexLocation::File(build_test_index(&directory, "part:0", entries)),
         volume_key: "part:0".into(),
         vol_id: 0,
     }]

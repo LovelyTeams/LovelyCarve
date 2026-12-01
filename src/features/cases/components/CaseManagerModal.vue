@@ -71,7 +71,7 @@
                       <template v-else-if="snapshotFor(vol.key)">
                         {{ snapshotFor(vol.key)!.entry_count.toLocaleString() }} {{ tr("条") }}
                         <span v-if="snapshotFor(vol.key)!.truncated" class="ui-badge sm warn">{{ tr("截断") }}</span>
-                        <span v-if="!snapshotFor(vol.key)!.indexed" class="ui-badge sm warn" :title="tr('文件索引不可用，浏览回退到内存目录')">{{ tr("未索引") }}</span>
+                        <span v-if="!snapshotFor(vol.key)!.indexed" class="ui-badge sm warn" :title="tr('索引文件未能写入，关闭案件后需要重建')">{{ tr("未保存") }}</span>
                         <span v-if="snapshotFor(vol.key)!.stale" class="ui-badge sm danger">{{ tr("过期") }}</span>
                       </template>
                       <template v-else>{{ tr("未构建") }}</template>

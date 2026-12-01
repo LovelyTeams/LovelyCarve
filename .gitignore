@@ -51,7 +51,7 @@ venv/
 *.qcow2
 *.vdi
 *.ad1
-*.dirz
+*.lcx
 *.db-wal
 *.db-shm
 !**/tests/data/**

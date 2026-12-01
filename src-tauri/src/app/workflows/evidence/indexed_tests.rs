@@ -178,7 +178,8 @@ fn offline_indexes_restore_saved_identity_and_directory_without_source_bytes() -
             .collect::<Vec<_>>(),
         vec!["part:0"]
     );
-    let indexed = volume_index::children(&volume_index::open(&index)?, "part:0")?
+    let opened = volume_index::open(&index)?;
+    let indexed = volume_index::children(&opened, "part:0")?
         .ok_or_else(|| anyhow::anyhow!("expected indexed children"))?;
     assert_eq!(
         indexed

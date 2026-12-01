@@ -296,7 +296,7 @@ pub(crate) fn refs_fast_path_available(image: &Arc<EvidenceSession>, volume_key:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_listings;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     /// Env-gated equivalence guard: `LOVELYCARVE_REFS_SNAPSHOT_TEST` points at
@@ -333,7 +333,7 @@ mod tests {
         )
         .expect("fast path walk should succeed");
         assert!(walked.entry_count > 0);
-        let snapshot = walked_snapshot(&volume_key, rows);
+        let snapshot = walked_listings(rows);
 
         const MAX_DIRS: usize = 60;
         let mut queue: Vec<String> = vec![volume_key.clone()];
@@ -466,7 +466,7 @@ mod tests {
             &mut |_| {},
         )
         .expect("fast path walk should succeed");
-        let snapshot = walked_snapshot(&volume_key, rows);
+        let snapshot = walked_listings(rows);
 
         let listing = snapshot
             .children(&secrets_id)

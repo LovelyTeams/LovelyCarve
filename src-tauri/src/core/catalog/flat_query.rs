@@ -1,21 +1,23 @@
-//! 文件全显(前端 `deepsearch` / 后端 `allowAllFiles`)的查询域模型。
+//! The query model of the flat file listing ("全显": `deepsearch` in the
+//! frontend, `allowAllFiles` in the backend).
 //!
-//! 全显查询在列表请求上增加一个
-//! 布尔,置位后放弃 `pid = ?` 的目录约束,把当前节点子树按 datatype=file
-//! 平铺成分页查询,keyword/表达式过滤、排序与总数统计由数据源侧完成,
-//! 通过 `skip` / `limit` 控制分页。
+//! A flat query is a list request with one more flag: with it set, the
+//! subtree below the current node is flattened into its files and paged
+//! with `skip` / `limit`, and the source applies the keyword and expression
+//! filters, the order and the total.
 //!
-//! LovelyCarve 的全显有三条数据源:filedb 索引(SQLite)、内存卷快照、实时
-//! 遍历。本模块承载三者共用的过滤谓词与排序比较器,并给出把多个「已按同一
-//! 比较器排好序的来源窗口」装配成一页的装配器——保证三条来源(以及多卷
-//! 合并、已删目录实时拼接)对同一查询给出完全一致的结果。SQL 侧的镜像
-//! 表达式见 `filedb_query::flat_page`,两边语义由测试对齐。
+//! A flat listing has two sources: a volume index and a live walk. This
+//! module holds what both share — the filter predicate and the comparator,
+//! which define the result — and the assembler that cuts one page out of
+//! several windows each sorted by that comparator, so that both sources
+//! (and several volumes merged, and deleted directories spliced in live)
+//! answer the same query alike. The index states the same filters as column
+//! tests (`core::catalog::volume_index`); tests hold the two together.
 
 mod filter;
 #[cfg(test)]
 use filter::*;
 pub use filter::{flat_filter_keeps, node_filter_keeps};
-pub(crate) use filter::{name_query_like_pattern, time_range_sql_bounds};
 
 use std::cmp::Ordering;
 
@@ -27,13 +29,15 @@ use crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry, NodeKind};
 /// 全显分页默认页大小,供滚动预取。
 pub const FLAT_PAGE_DEFAULT_SIZE: usize = 100;
 
-/// 单次全显分页上限。与 `filedb_query::MAX_PAGE_SIZE` 对齐;前端深跳转补页
-/// 用大页(2000)拉齐,后端仍以此封顶。
+/// The largest page of a flat listing, the page cap of the index queries.
+/// The frontend fills in deep jumps with large pages (2000); the backend
+/// still caps them here.
 pub const FLAT_PAGE_MAX_SIZE: usize = 5_000;
 
-/// 一次实时遍历的安全阀,沿用流式全显时代的 5,000,000 条上限:阻止坏文件
-/// 系统的环路遍历无限增长,同时与卷快照构建上限一致(快照能建出来的卷,
-/// 实时全显也能枚举完)。
+/// The safety cap of one live walk, 5,000,000 rows: it keeps a walk through
+/// the loops of a damaged filesystem from growing without end, and equals
+/// the entry cap of an index walk (a volume that can be indexed in full can
+/// be listed live in full).
 pub const FLAT_WALK_SAFETY_CAP: usize = 5_000_000;
 
 /// 全显视图只铺文件(datatype=file):目录导航交给左侧树,平铺结果不含
@@ -78,25 +82,6 @@ impl FlatSortKey {
             _ => None,
         }
     }
-
-    /// SQL 排序表达式,与 [`FlatSort::compare`] 的 Rust 取值逐字对齐(NULL
-    /// 与空串都排最前、`name` 用 natsort、`is_delete` 列按 1=已删/2=正常
-    /// 映射回布尔序)。`filedb_query::flat_page` 负责附加方向与 nid 兜底。
-    pub fn order_expression(self) -> &'static str {
-        match self {
-            Self::Kind => "kind",
-            Self::Name => "name COLLATE natsort",
-            Self::Ext => "LOWER(COALESCE(extension, ''))",
-            Self::Size => "size",
-            Self::Created => "COALESCE(crtime, json_extract(node_json, '$.timestamps.birth'), '')",
-            Self::Accessed => "COALESCE(atime, '')",
-            Self::Modified => "COALESCE(mtime, '')",
-            Self::Link => "COALESCE(json_extract(node_json, '$.link_target'), '')",
-            Self::Inode => "COALESCE(json_extract(node_json, '$.inode'), -1)",
-            Self::Path => "full_path",
-            Self::Deleted => "(is_delete = 1)",
-        }
-    }
 }
 
 /// 一次全显查询的排序说明。`desc` 只作用于主键;nid 恒升序兜底,保证分页
@@ -126,8 +111,19 @@ impl FlatSort {
     }
 }
 
+/// The name of a node kind, as indexes and queries spell it. The names sort
+/// in the order of the kinds: `dir`, `file`, `symlink`, `unallocated`.
+pub(crate) fn kind_name(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Dir => "dir",
+        NodeKind::File => "file",
+        NodeKind::Symlink => "symlink",
+        NodeKind::Unallocated => "unallocated",
+    }
+}
+
 fn kind_str(node: &FsNode) -> &'static str {
-    crate::core::catalog::filedb::filedb_store::node_kind_as_str(node.kind)
+    kind_name(node.kind)
 }
 
 fn compare_by_key(key: FlatSortKey, left: &FsWalkEntry, right: &FsWalkEntry) -> Ordering {
@@ -162,8 +158,9 @@ fn created_of(node: &FsNode) -> Option<&str> {
         .or(node.timestamps.birth.as_deref())
 }
 
-/// 排序用的原始时间戳:与 SQL `COALESCE(col, '')` 对齐——缺失与空串同列
-/// 最前;有值时按 RFC3339 原串字典序(前端 `sortValueOf` 亦按原串排)。
+/// The timestamp a sort compares: a missing one and an empty one both come
+/// first; any other compares as the string the walk spelled (the frontend's
+/// `sortValueOf` sorts by that string too).
 fn raw_timestamp(value: Option<&str>) -> Option<&str> {
     value.filter(|v| !v.is_empty())
 }
@@ -289,14 +286,16 @@ pub struct FsFlatPage {
     pub truncated: bool,
 }
 
-/// 把多个「各自按 `sort` 排好序的来源窗口」装配成一页。每个来源给出它按
-/// 全局序最靠前的 `skip + limit` 行(纯 SQL 单来源快路径可退化为直接
-/// `LIMIT limit OFFSET skip`,无需装配器);装配器把窗口合并排序后统一
-/// 跳 `skip` 取 `limit`,总数取各来源总数之和。
+/// Cuts one page out of several windows, each sorted by `sort`. Every source
+/// gives its first `skip + limit` rows of the order (a single index with
+/// nothing to splice answers the page itself and needs no assembler); the
+/// assembler merges the windows, skips `skip`, takes `limit`, and adds up the
+/// sources' totals.
 ///
-/// 正确性:某行若在全局合并序中位于前 `skip + limit` 位,则它在自身来源
-/// 内的序号不会更大(其它来源的行只会把它往后顶),因此每个来源取前
-/// `skip + limit` 行足以覆盖合并后的前 `skip + limit` 行。
+/// Why that is enough: a row among the first `skip + limit` of the merged
+/// order has no higher a place within its own source (rows of other sources
+/// only push it back), so the first `skip + limit` rows of every source cover
+/// the first `skip + limit` rows of the merge.
 #[derive(Debug)]
 pub struct FlatPageAssembler {
     sort: FlatSort,
@@ -346,9 +345,10 @@ impl FlatPageAssembler {
     }
 }
 
-/// 节点扩展名,与前端 `extOf` / 索引 `catalog_extension` 同口径:目录、
-/// 点开头的隐藏文件、以点结尾的名字都视为无扩展名(空串);其余取最后一
-/// 段点后内容并小写。
+/// A node's extension, as the frontend's `extOf` and the index define it: a
+/// directory, a hidden file that starts with its only dot and a name that
+/// ends in a dot have none (the empty string); any other name has what
+/// follows its last dot, in lowercase.
 pub fn flat_ext_of(node: &FsNode) -> String {
     if node.kind == NodeKind::Dir {
         return String::new();

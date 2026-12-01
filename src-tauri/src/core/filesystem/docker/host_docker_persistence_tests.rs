@@ -110,7 +110,8 @@ fn selected_container_persists_and_reopens_without_composing_siblings() {
     assert!(built.ready && built.persisted);
     let record = case.volume(&image.id, &root).expect("published").clone();
     let index = case.index_path(&record);
-    let original = volume_index::children(&volume_index::open(&index).expect("open"), &root)
+    let opened = volume_index::open(&index).expect("open");
+    let original = volume_index::children(&opened, &root)
         .expect("query")
         .expect("indexed");
     assert_eq!(original.len(), 1);

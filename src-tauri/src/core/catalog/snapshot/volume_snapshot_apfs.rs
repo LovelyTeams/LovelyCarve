@@ -305,7 +305,7 @@ pub(crate) fn walk_apfs_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_snapshot;
+    use crate::core::catalog::snapshot::volume_snapshot::test_support::walked_listings;
     use crate::core::filesystem::tree::fs_tree::children_for_image;
 
     #[test]
@@ -330,7 +330,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let mut rows: Vec<SnapshotEntry> = Vec::new();
         walk_apfs_volume(&image, &key, &mut rows, 100, &cancel, &mut |_| {}).unwrap();
-        let snapshot = walked_snapshot(&key, rows);
+        let snapshot = walked_listings(rows);
         let root = apfs_node_id(partition.id, 0, "");
         let live = children_for_image(&image, &root).unwrap();
         let stored = snapshot.children(&root).unwrap();
@@ -392,7 +392,7 @@ mod tests {
         )
         .expect("fast path walk should succeed");
         assert!(walked.entry_count > 0);
-        let snapshot = walked_snapshot(&volume_key, rows);
+        let snapshot = walked_listings(rows);
 
         // Breadth-first sample: the root plus the first directories discovered,
         // bounded so the live side stays fast on a big volume.

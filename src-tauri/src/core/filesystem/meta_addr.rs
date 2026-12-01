@@ -1,8 +1,8 @@
 //! MetaAddr addressing model: `(image, volId, metaAddr, metaAddrHigh)`.
 //!
-//! Metadata filtering lives in
-//! SQLite (`filedb`), content reads are addressed by a four-tuple that goes
-//! straight to the filesystem parser:
+//! Metadata filtering lives in the volume indexes
+//! (`core::catalog::volume_index`); content reads are addressed by a
+//! four-tuple that goes straight to the filesystem parser:
 //!
 //! * `vol_id` is the index into the image's filesystem array ([`crate::core::filesystem::fs_all`]).
 //! * `meta_addr` is the filesystem metadata address (NTFS MFT record, ext4 /
@@ -156,7 +156,7 @@ fn parse_btrfs_tail(node_id: &str) -> Option<(u64, u64)> {
 /// Reconstruct the adapter node id for a numeric or block address given the
 /// volume's key (`part:N` / `lvm:N:M`) and filesystem prefix. Returns `None`
 /// for path-addressed entries and for sub-structure addresses that cannot be
-/// inverted (an NTFS stream hash); those resolve through `filedb`.
+/// inverted (an NTFS stream hash); those resolve through the volume index.
 pub fn reconstruct_node_id(
     volume_key: &str,
     fs_prefix: &str,

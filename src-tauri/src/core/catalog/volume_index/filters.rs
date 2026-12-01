@@ -9,7 +9,7 @@ use volume_index::{
     TimeField, TimeSource, TimeWindow,
 };
 
-use crate::core::catalog::filedb::filedb_query::FileFilter;
+use super::types::FileFilter;
 use crate::core::catalog::flat_query::{
     kind_labels, FlatFileFilter, FlatSort, FlatSortKey, FlatTimeRange,
     UNALLOCATED_SPAN_ID_PREFIXES, UNALLOCATED_SPAN_LABELS,

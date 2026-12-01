@@ -64,7 +64,7 @@ LovelyCarve 使用 MIT 的 vendored `apfs` 0.4.1、共享 `cmpfs` 和纯 Rust �
 - 原目录解析固定按 hashed key 解释，补 plain key、严格 UTF-8/终止符与卷内名称查找规则。embedded xattr 的声明长度不再被截短掩盖。
 - 共享 `cmpfs` 补 LZFSE stored marker（11/12），验证 RAW resource block（10）的 0xcc 标记与 offset table / payload 边界；HFS+ 同样使用该修正。
 - 原 APFS 直接范围读取未接入 dispatcher，文件来源 runs 为空，符号链接目标为空；现有预览、哈希、导出及随机读流程使用补齐后的接口。
-- 原 `.dirz` 快路径只保存 inode 长度，压缩文件和 symlink 可能与 live listing 不同；现在补逻辑 metadata，并保持取消时删除部分输出。
+- 原卷遍历快路径只保存 inode 长度，压缩文件和 symlink 可能与 live listing 不同；现在补逻辑 metadata，取消时遍历以错误结束。
 
 ## 公开 API 的逐项对应
 
@@ -200,7 +200,7 @@ just check-examples
 
 固定合成结构在 [vendor/apfs/tests/data](../../src-tauri/vendor/apfs/tests/data/README.md)，由独立 Python 字段构造器生成，包含两个目录键布局、非连续卷槽、加密卷标志、多版本 OMAP、克隆、空洞、压缩、symlink、embedded/data-stream xattr 与冻结 APSB / 历史 catalog。当前与历史版本的同名文件使用不同物理区段。它们没有完整 allocator/extent-reference 树，不是可由 macOS 挂载的完整磁盘，因此只能证明所覆盖结构和读取路径。
 
-库回归核对完整/流式/范围读、past-EOF 和大偏移、事务/删除与 cache 一致、8 KiB superblock、跨来源边界、损坏表/extent/xfield。宿主回归核对 MBR 分区的 APFS 类型 refinement、原检材 runs、dispatcher range、live / `.dirz` 压缩/symlink 元数据一致及取消清理。共享 `cmpfs` 的编码测试独立执行。
+库回归核对完整/流式/范围读、past-EOF 和大偏移、事务/删除与 cache 一致、8 KiB superblock、跨来源边界、损坏表/extent/xfield。宿主回归核对 MBR 分区的 APFS 类型 refinement、原检材 runs、dispatcher range、live 与卷遍历的压缩/symlink 元数据一致及取消。共享 `cmpfs` 的编码测试独立执行。
 
 真实历史快照和压缩样本可通过 `LOVELYCARVE_APFS_SNAPSHOT_TEST` 与 `LOVELYCARVE_APFS_DECMPFS_TEST` 测试。对应变量未设置时跳过。上游旧 `test_omap_lookup` 需要 `../tests/appfs.raw`，默认跳过。
 

@@ -1,6 +1,6 @@
 //! Persisted OverlayFS source mappings, validated against evidence identity.
-//! Directory snapshots and filedb publication belong to catalog; this cache
-//! only restores the filesystem's own merged source-node map.
+//! Volume walks and index publication belong to catalog; this cache only
+//! restores the filesystem's own merged source-node map.
 use super::host_docker_overlay::MergedContainerFs;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use anyhow::{ensure, Result};

@@ -658,7 +658,9 @@ async fn apfs_encryption(exec: &Exec, image_id: &ImageId, partition: u8) -> Valu
     json!({"scheme": "apfs", "state": state})
 }
 
-/// `ready`, `stale`, `truncated` or `building` for a published index row.
+/// `ready`, `stale`, `truncated` or `unsaved` for an index row. `unsaved` is
+/// a complete index whose file could not be written: it answers until the
+/// case closes.
 pub fn index_state(snapshot: &Value) -> Value {
     let state = if snapshot["stale"] == Value::Bool(true) {
         "stale"
@@ -667,7 +669,7 @@ pub fn index_state(snapshot: &Value) -> Value {
     } else if snapshot["indexed"] == Value::Bool(true) {
         "ready"
     } else {
-        "building"
+        "unsaved"
     };
     json!(state)
 }
@@ -916,6 +918,6 @@ mod tests {
             index_state(&json!({"indexed": true, "truncated": true})),
             "truncated"
         );
-        assert_eq!(index_state(&json!({"indexed": false})), "building");
+        assert_eq!(index_state(&json!({"indexed": false})), "unsaved");
     }
 }

@@ -102,4 +102,4 @@ just test-refs-oracle --jobs 1 -- --ignored
 
 `just test-refs` 覆盖结构、extent、短读、稀疏、版本隔离、流描述符与时间；`just test-refs-oracle` 的忽略测试在 4 KiB 镜像上与 DLL 对照，
 并断言未写入区间采用独立解析器确认的结果。设置上述环境变量后，应用层测试还会核对普通文件的完整哈希、随机范围与 EOF，
-2 TiB 镜像中 10 个快照版本的哈希与 `refs-snap` 范围读取，以及 `.dirz` 快照与实时目录的一致性。
+2 TiB 镜像中 10 个快照版本的哈希与 `refs-snap` 范围读取，以及卷遍历结果与实时目录的一致性。

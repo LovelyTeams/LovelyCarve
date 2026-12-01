@@ -75,8 +75,9 @@ const SCHEMA: StoreSchema = StoreSchema {
 
 // ── datatype 编号注册表 ──
 
-/// `file`：文件系统元数据记录（filedb）,投影 Mtime。
-/// Ctime/Atime 不进时间线,每种 datatype 只绑定一个时间字段。
+/// `file`: a row of a volume index (file system metadata), projected by its
+/// modification time. Change and access times stay out of the timeline: each
+/// data type binds one time field.
 pub const DATA_TYPE_FILE: i32 = 1;
 /// `plugin_event`:插件记录的时间线时间点(`records.db` 里带时间线角色的时间戳字段),
 /// 以及旧案件 `analysis.db` 的插件时间线事件。
@@ -100,7 +101,8 @@ pub fn data_type_name(data_type: i32) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimelineRow {
     pub id: i64,
-    /// 源记录主键:file → filedb nid;plugin_event → event_id。
+    /// The key of the source record: file → its node id in the volume index;
+    /// plugin_event → event_id.
     pub oid: String,
     /// 来源任务:plugin_event → run_id;file → 空(索引构建无任务 tid)。
     pub tid: String,

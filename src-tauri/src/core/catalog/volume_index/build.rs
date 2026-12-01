@@ -8,7 +8,7 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 use volume_index::{BuiltIndex, IndexBuilder, IndexIdentity, VolumeIndex, FILE_EXTENSION};
 
-use super::{finish_index, identity_of, open_verified, push_entry, write_index, IndexSource};
+use super::{finish_index, identity_of, open, push_entry, verify, write_index, IndexSource};
 use crate::core::casework::case_paths;
 use crate::core::catalog::snapshot::volume_snapshot::{
     self, PartialOutput, RowSink, SnapshotEntry,
@@ -107,7 +107,8 @@ pub fn write_verified(built: &BuiltIndex, output: &Path) -> anyhow::Result<()> {
     write_index(built, output)?;
     // Dropping the guard removes the file again.
     let written = PartialOutput::new(output);
-    open_verified(output)?;
+    // The mapping is gone before the guard can go off.
+    open(output).and_then(|index| verify(&index))?;
     written.keep();
     Ok(())
 }
@@ -153,4 +154,77 @@ pub fn staged_index_path(staging_dir: &Path, volume_key: &str) -> PathBuf {
         case_paths::volume_segment(volume_key),
         case_paths::new_token()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::catalog::volume_index::test_support::{entry, source};
+    use crate::core::filesystem::tree::fs_tree::NodeKind;
+
+    #[test]
+    fn a_restarted_sink_holds_only_the_rows_of_the_second_walk() {
+        let mut sink = IndexSink::new(identity_of(&source("part:0"), 1024));
+        sink.push(&entry("part:0", "half", "half", NodeKind::File, "/half"))
+            .expect("push");
+        sink.restart().expect("restart");
+        sink.push(&entry("part:0", "whole", "whole", NodeKind::File, "/whole"))
+            .expect("push");
+        let index = finish_index(sink.builder, false, None)
+            .expect("lay out")
+            .into_index()
+            .expect("open");
+        assert_eq!(index.row_count(), 1);
+        assert_eq!(index.nid(0).expect("nid"), "whole");
+        assert_eq!(index.identity().volume_key, "part:0");
+    }
+
+    #[test]
+    fn an_unwritable_file_keeps_the_index_in_memory() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let built = index_entries(
+            [entry("part:0", "file-a", "a", NodeKind::File, "/a")],
+            &source("part:0"),
+            1024,
+        )
+        .expect("lay out");
+        // The directory of the file does not exist.
+        let output = directory.path().join("absent").join("index.lcx");
+        let IndexOutput::Memory { index, failure } = write_or_keep(built, &output).expect("keep")
+        else {
+            panic!("the file cannot be written");
+        };
+        assert!(failure.contains("write volume index"), "{failure}");
+        assert!(!output.exists());
+        assert_eq!(index.row_count(), 1);
+        index
+            .verify()
+            .expect("an index in memory passes the full check");
+    }
+
+    #[test]
+    fn a_written_file_is_checked_and_never_overwritten() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let output = directory.path().join("index.lcx");
+        let lay_out = || {
+            index_entries(
+                [entry("part:0", "file-a", "a", NodeKind::File, "/a")],
+                &source("part:0"),
+                1024,
+            )
+            .expect("lay out")
+        };
+        assert!(matches!(
+            write_or_keep(lay_out(), &output).expect("write"),
+            IndexOutput::File
+        ));
+        let written = std::fs::read(&output).expect("read");
+        // A second index never replaces the file: it stays in memory.
+        assert!(matches!(
+            write_or_keep(lay_out(), &output).expect("keep"),
+            IndexOutput::Memory { .. }
+        ));
+        assert!(write_verified(&lay_out(), &output).is_err());
+        assert_eq!(std::fs::read(&output).expect("read"), written);
+    }
 }
