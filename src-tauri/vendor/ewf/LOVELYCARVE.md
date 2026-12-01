@@ -51,9 +51,10 @@ Local changes:
   its own offset, which capped concurrent 64 KiB readers of a shared reader at
   about 3 GB/s; a duplicated handle shares the file object. A named segment
   reopens its path for another handle only when all its handles are busy (at
-  most eight), and only while the file keeps the length, modification and
-  creation time seen at open. Other platforms keep one descriptor. Recycled
-  page and stored-byte buffers larger than 256 KiB are freed, not kept.
+  most eight at first, 32 now; see below), and only while the file keeps the
+  length, modification and creation time seen at open. Other platforms keep
+  one descriptor. Recycled page and stored-byte buffers larger than 256 KiB
+  are freed, not kept.
 - Keep concurrent readers out of each other's way (a scan with a reader per
   core). One zlib inflater per thread is reset for each chunk: a new inflater
   allocates its state and window, one block of about 45 KiB with `zlib-rs`,
@@ -65,6 +66,28 @@ Local changes:
   and decodes on the calling thread once that comes to one, where handing
   spans to a busy pool only added waiting. The hidden `hold_bulk_read` lets
   tests crowd that counter.
+- A named segment opens up to 32 handles instead of 8, and a read that finds
+  every handle busy waits on the handle its thread was given instead of on the
+  first, as `qcow2::ImageFile` does. With a thread per core sharing one reader,
+  all eight handles were busy so often that the reads queued behind the first
+  one left half of the CPU time idle. Reads under 1 MiB read every 32 KiB
+  chunk on its own, which keeps handles busier than in the QCOW2 reader, and
+  32 handles beat 16 by about 3 % at 32 threads. Measured 2026-12-01 on
+  `master.E01` (50 GiB logical, its 3 GiB of densest data, warm cache,
+  i9-13980HX with 32 threads), one shared reader, sequential reads with every
+  thread busy for 1.5 s, before and after alternating, medians of three;
+  MiB/s and CPU use per thread:
+
+  | threads | 1 | 8 | 16 | 32 |
+  | --- | ---: | ---: | ---: | ---: |
+  | 64 KiB reads | 847 → 847 | 5 337 → 5 352 | 7 846 (87 %) → 8 407 (93 %) | 8 947 (55 %) → 11 840 (83 %) |
+  | 1 MiB reads | 2 286 → 2 256 | 9 264 → 9 864 | 12 486 → 12 678 | 14 890 → 15 119 |
+  | 64 KiB reads, one pass | 820 → 818 | 5 227 → 5 271 | 7 497 (81 %) → 7 922 (87 %) | 7 656 (46 %) → 10 762 (83 %) |
+
+  Readers of their own are unchanged (32 threads reading 64 KiB: 10 927 →
+  10 887 MiB/s), and a shared reader now does better than they do. Both
+  images' stored MD5s still match, and 40 threads reading through one reader
+  return the old reader's bytes.
 
 Run `just test-ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed

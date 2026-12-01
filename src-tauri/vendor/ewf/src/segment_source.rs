@@ -24,18 +24,29 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use crate::reader::pread;
 
 /// Most OS handles one named segment opens for concurrent positioned reads.
+/// A read of less than 1 MiB reads every 32 KiB chunk on its own, so each
+/// reading thread keeps a handle busy often; 32 handles kept 32 threads
+/// reading 64 KiB about 3 % faster than 16.
 #[cfg(windows)]
-const MAX_SEGMENT_HANDLES: usize = 8;
+const MAX_SEGMENT_HANDLES: usize = 32;
 /// `pread` on one descriptor is already concurrent outside Windows.
 #[cfg(not(windows))]
 const MAX_SEGMENT_HANDLES: usize = 1;
+
+/// Hands every thread a number on its first read that has to wait for a
+/// handle, so that waiting threads spread over the handles.
+static NEXT_TICKET: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static TICKET: usize = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+}
 
 /// A loose segment file opened by path.
 ///
@@ -46,7 +57,9 @@ const MAX_SEGMENT_HANDLES: usize = 1;
 /// named segment therefore opens another handle when all of its handles are
 /// busy, up to [`MAX_SEGMENT_HANDLES`], and uses a reopened handle only while
 /// the file still has the length, modification and creation time recorded at
-/// open. Single-threaded use never opens a second handle.
+/// open. When every handle is busy, a read waits on the handle chosen by its
+/// thread, so that waiting reads spread over the handles instead of all
+/// queueing on the first. Single-threaded use never opens a second handle.
 pub struct SegmentFile {
     path: PathBuf,
     first: File,
@@ -123,8 +136,7 @@ impl SegmentFile {
                 return pread(file, buf, offset);
             }
         }
-        // Every usable handle is busy: queue on the first one.
-        pread(&self.first, buf, offset)
+        pread(self.queue(), buf, offset)
     }
 
     fn handle(&self, index: usize) -> Option<&File> {
@@ -135,6 +147,24 @@ impl SegmentFile {
             .file
             .get_or_init(|| self.reopen())
             .as_ref()
+    }
+
+    /// Handle `index` if it is open.
+    fn opened(&self, index: usize) -> Option<&File> {
+        if index == 0 {
+            return Some(&self.first);
+        }
+        self.slots[index].file.get().and_then(Option::as_ref)
+    }
+
+    /// The handle a read waits on when every usable one is busy: this thread's,
+    /// or the next open one after it.
+    fn queue(&self) -> &File {
+        let count = self.slots.len();
+        let start = TICKET.with(|ticket| *ticket) % count;
+        (0..count)
+            .find_map(|step| self.opened((start + step) % count))
+            .unwrap_or(&self.first)
     }
 
     /// Another handle to the same file, or `None` when it cannot be opened or
@@ -388,8 +418,9 @@ mod named_tests {
         let file = temp_segment(&bytes);
         let source = SegmentSource::open(file.path()).expect("open");
         assert_eq!(source.len(), bytes.len() as u64);
+        // More threads than handles, so some reads wait for one.
         std::thread::scope(|scope| {
-            for thread in 0..8u64 {
+            for thread in 0..40u64 {
                 let (source, bytes) = (&source, &bytes);
                 scope.spawn(move || {
                     let mut buffer = vec![0u8; 4099];
