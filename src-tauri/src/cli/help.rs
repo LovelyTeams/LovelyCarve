@@ -129,7 +129,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("batch", &[("batch --jobs 4 < requests.jsonl", "逐行执行 {\"id\":…,\"argv\":[…]} 请求")]),
     ("rpc", &[
         ("rpc --list", "列出全部后端命令"),
-        ("rpc fs_size_tree --body '{\"imageId\":\"nas\",\"nodeId\":\"part:0\"}'", "按 IPC 名称调用；--body 也可写 @文件"),
+        ("rpc fs_child_counts --body '{\"imageId\":\"nas\",\"parentIds\":[\"part:0\"]}'", "按 IPC 名称调用；--body 也可写 @文件"),
     ]),
 ];
 

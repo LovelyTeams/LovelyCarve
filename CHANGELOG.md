@@ -52,6 +52,7 @@
 
 ### Removed
 
+- **破坏性变更**：文件列表的 NTFS 树图视图移除：筛选条不再有「列表 / 树图」切换，表格空白处的右键菜单不再有「切换到树图」，后端命令 `fs_size_tree` 一并移除。
 - **破坏性变更**：文件系统插件（冻结的 `fs.*` / `source.*` 方法）连同插件的共享实例、未知分区的插件探测与 IPC `plugin_restart` 一并移除；「设置 → 插件」不再有「重置」与运行状态，SDK 去掉 `Plugin::filesystem`、`FileSystemParser` 与 `Source`，声明了 `filesystems` 的 `plugin.json` 不再加载。工作区与插件市场中没有插件包使用它。
 
 ### Fixed

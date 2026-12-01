@@ -15,7 +15,7 @@
 import { tr } from '../../../composables/useLocale';
 
 import { computed } from 'vue';
-import { ClipboardCopy, Columns3, CornerLeftUp, Folder, FolderDown, LayoutGrid, ListChecks, ListX, RefreshCw, X } from 'lucide-vue-next';
+import { ClipboardCopy, Columns3, CornerLeftUp, Folder, FolderDown, ListChecks, ListX, RefreshCw, X } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { compactMenuEntries } from '../../../utils/menuPlacement';
 
@@ -31,7 +31,6 @@ const props = defineProps<{
   checkedCount: number;
   recursive: boolean;
   hideEmptyDirs: boolean;
-  treemapAvailable: boolean;
   indexOnly: boolean;
 }>();
 const open = defineModel<boolean>('open', { required: true });
@@ -42,7 +41,6 @@ const emit = defineEmits<{
   'clear-checked': [];
   'set-recursive': [recursive: boolean];
   'set-hide-empty': [hide: boolean];
-  'show-treemap': [];
   'show-columns': [];
   'copy-path': [];
   'export-directory': [];
@@ -69,9 +67,6 @@ const entries = computed<UiContextMenuEntry[]>(() => {
       title: props.recursive ? tr('列出所有子目录时只列文件') : undefined, action: () => emit('set-hide-empty', !props.hideEmptyDirs),
     },
     { kind: 'separator' },
-  );
-  if (props.treemapAvailable) list.push({ id: 'treemap', label: tr('切换到树图'), icon: LayoutGrid, action: () => emit('show-treemap') });
-  list.push(
     { id: 'columns', label: tr('显示列…'), icon: Columns3, action: () => emit('show-columns') },
     { kind: 'separator' },
     { id: 'copy-path', label: tr('复制当前目录路径'), icon: ClipboardCopy, action: () => emit('copy-path') },

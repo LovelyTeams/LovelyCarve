@@ -406,10 +406,10 @@ Get-Content .\workflow.jsonl | lovelycarve-cli -C "D:\cases\demo" batch --jobs 4
 
 ## rpc 与 schema
 
-`rpc <后端命令> --body <JSON>` 按名称调用任意后端命令，参数名与桌面端 IPC 相同（camelCase），`--body` 可写 `@文件`；`imageId` 也可以写检材别名。`rpc --list` 列出全部后端命令及参数。它用于没有专门命令的功能，例如目录大小树、iOS 备份审计、插件相对路径定位或手动指定平台：
+`rpc <后端命令> --body <JSON>` 按名称调用任意后端命令，参数名与桌面端 IPC 相同（camelCase），`--body` 可写 `@文件`；`imageId` 也可以写检材别名。`rpc --list` 列出全部后端命令及参数。它用于没有专门命令的功能，例如批量子项计数、iOS 备份审计、插件相对路径定位或手动指定平台：
 
 ```powershell
-lovelycarve-cli -C "D:\cases\nas" rpc fs_size_tree --body '{"imageId":"nas","nodeId":"part:0"}'
+lovelycarve-cli -C "D:\cases\nas" rpc fs_child_counts --body '{"imageId":"nas","parentIds":["part:0"]}'
 lovelycarve-cli -C "D:\cases\nas" rpc case_evidence_platform_set --body '{"imageId":"nas","platform":"linux"}'
 ```
 

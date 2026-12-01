@@ -124,7 +124,7 @@ def test_discovery(cli, root):
     assert password["valueName"] == "@文件" and password["optionalValue"], password
     assert cli.json("schema", "cat")["output"] == "bytes"
     assert cli.json("schema", "case", "rm")["confirm"]
-    assert any(item["name"] == "fs_size_tree" for item in cli.json("rpc", "--list")["items"])
+    assert any(item["name"] == "fs_child_counts" for item in cli.json("rpc", "--list")["items"])
     candidates = [line.split("\t")[0] for line in cli.run("__complete", "s").stdout.splitlines()]
     assert {"search", "sqlite", "strings", "stat", "streams"} <= set(candidates), candidates
     assert "serve" not in [line.split("\t")[0] for line in cli.run("__complete", "case", "").stdout.splitlines()]

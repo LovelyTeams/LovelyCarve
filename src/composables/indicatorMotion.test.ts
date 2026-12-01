@@ -56,17 +56,17 @@ afterEach(() => {
 
 describe('indicator motion', () => {
   it('slides the segmented thumb from the previous item to the new one', async () => {
-    const [list, treemap] = control('ui-seg', 'ui-seg-item', [box(10, 50), box(62, 68)]);
-    list.classList.add('active');
+    const [directory, recursive] = control('ui-seg', 'ui-seg-item', [box(10, 50), box(62, 68)]);
+    directory.classList.add('active');
     await flush();
     expect(animate).not.toHaveBeenCalled();
 
-    list.classList.remove('active');
-    treemap.classList.add('active');
+    directory.classList.remove('active');
+    recursive.classList.add('active');
     await flush();
 
     expect(animate).toHaveBeenCalledOnce();
-    expect(animate.mock.contexts[0]).toBe(treemap);
+    expect(animate.mock.contexts[0]).toBe(recursive);
     expect(animate.mock.calls[0]).toEqual([
       [{ left: '-52px', right: '70px' }, { left: '0px', right: '0px' }],
       // Without theme tokens the timing falls back to the documented defaults.
@@ -119,11 +119,11 @@ describe('indicator motion', () => {
   });
 
   it('ignores class changes that do not change the current item', async () => {
-    const [list, treemap] = control('ui-seg', 'ui-seg-item', [box(0, 40), box(42, 40)]);
-    list.classList.add('active');
+    const [directory, recursive] = control('ui-seg', 'ui-seg-item', [box(0, 40), box(42, 40)]);
+    directory.classList.add('active');
     await flush();
-    treemap.classList.add('focus-ring');
-    list.classList.add('hovered');
+    recursive.classList.add('focus-ring');
+    directory.classList.add('hovered');
     await flush();
     expect(animate).not.toHaveBeenCalled();
   });

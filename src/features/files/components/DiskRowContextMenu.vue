@@ -75,7 +75,7 @@ import { formatBytes, kindLabel, type DiskFsNode } from '../model/model';
 import { FILE_TAGS, TAG_STYLE, type FileTag } from '../model/tags';
 import type { FileMenuScope } from '../composables/useFileActions';
 
-/** The menu of a file-list row or treemap tile. Its heading names what the
+/** The menu of a file-list row. Its heading names what the
  *  batch actions act on: the row itself, or every checked row when it was
  *  opened on a checked one. */
 const props = defineProps<{

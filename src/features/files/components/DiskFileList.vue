@@ -3,7 +3,7 @@
     <FileListToolbar :stack="stack" :current-directory-path="currentDirectoryPath" :loading="loading"
       :docked-preview-visible="dockedPreviewVisible" :preview-detached="previewDetached" :preview-placement="previewPlacement"
       v-model:tree-visible="treeVisible" v-model:search-keyword="searchKeyword"
-      @go-up="goUp" @go-to="goTo" @copy-path="copyCurrentPath" @search-input="onSearchInput"
+      @go-up="goUp" @go-to="goTo" @copy-path="copyCurrentPath" @search-input="onSearchKeywordInput"
       @clear-search="clearSearchKeyword" @refresh="refresh" @toggle-preview="togglePreview"
     />
 
@@ -25,36 +25,19 @@
       /></UiTransition>
       <div class="right-area">
         <FileFilterBar
-          v-if="viewMode === 'list'"
           :deepsearch="deepsearch" :index-only="indexOnly"
           :chips="filterChips" :hide-empty-dirs="emptyDirsHidden"
-          :selection="exportSelection" :treemap-available="treemapAvailable"
-          v-model:columns-open="columnsOpen" v-model:view="viewMode"
+          :selection="exportSelection"
+          v-model:columns-open="columnsOpen"
           @scope="setScope"
           @edit-filter="editColumnFilter" @remove-filter="clearColumnFilter" @show-empty-dirs="hideEmptyDirs = false"
           @clear-all="clearListConditions" @export-file="exportSelectedFile(activeRow, checkedFiles)"
           @export-directory="exportSelectedDir(activeRow, checkedDirs)"
         />
-        <TreemapToolbar
-          v-else
-          v-model:mode="treemapMode" v-model:depth="treemapDepth" v-model:include-deleted="treemapDeleted" v-model:view="viewMode"
-        />
 
         <div class="content-row">
           <div class="left-col">
-            <FileTreemap
-              v-if="viewMode === 'treemap'"
-              ref="treemap"
-              :view="treemapView" :status="treemapStatus" :error="treemapError" :mode="treemapMode" :depth="treemapDepth"
-              :directory-name="currentDirectory?.name ?? '/'" :directory-path="currentDirectoryPath"
-              :volume-root="isVolumeRootId(currentDirectory?.id ?? '')"
-              :selected-id="treemapSelection" :snapshot-label="snapshotStatus?.state === 'building' ? snapshotStatus.label : null"
-              @select="onTreemapSelect" @open="onTreemapOpen" @enter="onTreemapEnter" @up="onTreemapUp" @prefetch="prefetchTreemap"
-              @depth="treemapDepth = Math.min(TREEMAP_MAX_DEPTH, Math.max(TREEMAP_MIN_DEPTH, treemapDepth + $event))"
-              @contextmenu="showRowMenu" @copy-path="copyCurrentPath" @show-list="viewMode = 'list'" @retry="retryTreemap"
-            />
             <FileListTable
-              v-show="viewMode === 'list'"
               :visible-columns="visibleColumns" :visible-items="visibleItems" :row-count="filteredEntries.length"
               :loading="loading" :filtered="listFiltered" :error="error" :deepsearch="deepsearch" :current-directory-path="currentDirectoryPath"
               :sort-busy-key="sortBusyKey" :sort-key="sortKey" :sort-dir="sortDir"
@@ -70,16 +53,15 @@
             />
           </div>
 
-          <FileColumnSettings :open="columnsOpen && viewMode === 'list'" :columns="COLUMNS" :column-visible="columnVisible" @toggle="toggleColumn" />
+          <FileColumnSettings :open="columnsOpen" :columns="COLUMNS" :column-visible="columnVisible" @toggle="toggleColumn" />
         </div>
 
-        <FileListFooter v-if="viewMode === 'list'" :deepsearch="deepsearch" :flat-total="flatTotal" :flat-truncated="flatTruncated"
+        <FileListFooter :deepsearch="deepsearch" :flat-total="flatTotal" :flat-truncated="flatTruncated"
           :index-only="indexOnly" :matching="serverNarrowed"
           :directory-total="directoryTotal" :directory-cursor="directoryCursor" :loaded-count="entries.length"
           :displayed-count="filteredEntries.length" :snapshot-status="snapshotStatus"
           :checked-stats="checkedStats" @clear-checked="clearChecked"
         />
-        <TreemapFooter v-else :view="treemapView" :include-deleted="treemapDeleted" :snapshot-status="snapshotStatus" />
 
       </div>
       <UiTransition :kind="previewPlacement === 'bottom' ? 'collapse' : 'dock'">
@@ -157,7 +139,6 @@
       :checked-count="checkedStats.count"
       :recursive="deepsearch"
       :hide-empty-dirs="hideEmptyDirs"
-      :treemap-available="treemapAvailable"
       :index-only="!!indexOnly"
       @go-up="goUp"
       @refresh="refresh"
@@ -165,7 +146,6 @@
       @clear-checked="clearChecked"
       @set-recursive="setScope($event ? 'recursive' : 'directory')"
       @set-hide-empty="hideEmptyDirs = $event"
-      @show-treemap="viewMode = 'treemap'"
       @show-columns="columnsOpen = true"
       @copy-path="copyCurrentPath"
       @export-directory="exportCurrentDirectory"
@@ -208,7 +188,7 @@
 import { tr } from '../../../composables/useLocale';
 
 import UiTransition from '../../../components/ui/UiTransition.vue';
-import { ref, computed, watch, reactive, shallowRef, nextTick, useTemplateRef, onActivated, onDeactivated, onMounted, onUnmounted, onScopeDispose } from 'vue';
+import { ref, computed, watch, reactive, shallowRef, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, onScopeDispose } from 'vue';
 import { menuPointBelow } from '../../../composables/useContextMenu';
 import { type FsTypeIdent, type StoredDigest } from '../../../lib/ipc/fs/derived';
 import {
@@ -277,12 +257,7 @@ import { useFileNavigation } from '../composables/useFileNavigation';
 import { useFileTableKeyboard } from '../composables/useFileTableKeyboard';
 import { useReadonlyMountActions } from '../composables/useReadonlyMountActions';
 import { HASH_MENU_OPTIONS } from '../model/derivedData';
-import FileTreemap from './FileTreemap.vue';
-import TreemapFooter from './TreemapFooter.vue';
-import TreemapToolbar from './TreemapToolbar.vue';
-import { useSizeTree, type TreemapMode } from '../composables/useSizeTree';
-import { TREEMAP_MAX_DEPTH, TREEMAP_MIN_DEPTH, isVolumeRootId, treemapAvailableAt, type FileViewMode } from '../model/treemap';
-import type { FileByteFocus, FileNavigationFrame } from '../model/navigation';
+import type { FileByteFocus } from '../model/navigation';
 import type { ImageId, NodeId } from '../../../lib/ipc/ids';
 
 type FsNode = DiskFsNode;
@@ -442,7 +417,7 @@ const navigation = useFileNavigation({
   filteredRows: () => filteredEntries.value,
   container: () => tableWrapRef.value,
   scrollToRow: index => scrollRowIntoView(index),
-  rebasePath: () => rebasePathFilterToStack(), loadCurrent: () => loadAfterNavigation(),
+  rebasePath: () => rebasePathFilterToStack(), loadCurrent: () => loadCurrent(),
   prepareLocate: () => { closeDeepSearch(); browseMode.consumeReload(); clearAllFilters(); hideFilterPopover(); },
 });
 const { stack, currentDirectoryPath, pendingRestore, directoryTargetId, onTreeNavigate, onTreeOpenFile,
@@ -510,123 +485,12 @@ const { activeCase, snapshotStatus } = useVolumeSnapshotStatus({
   stack,
 });
 
-// ── 树图视图 ──
-// 与列表共用导航栈：进入、返回、面包屑与目录树都改同一个栈，列表在后台保持同步，
-// 切回列表就是同一个目录。数据来自卷索引的空间占用汇总（目前仅 NTFS）。
-const viewMode = ref<FileViewMode>('list');
-const treemapMode = ref<TreemapMode>('bytes');
-const treemapDepth = ref(3);
-const treemapDeleted = ref(false);
-/** 树图里选中的节点：可以在当前目录之下任意深处，不一定是列表里的一行。 */
-const treemapSelection = ref<string | null>(null);
 const currentDirectory = computed(() => stack.value[stack.value.length - 1]);
-const treemapAvailable = computed(() => treemapAvailableAt(currentDirectory.value?.id ?? '', entries.value));
-const {
-  status: treemapStatus, view: treemapView, error: treemapError,
-  refresh: refreshTreemap, reset: resetTreemap, retry: retryTreemap, prefetch: prefetchTreemap,
-} = useSizeTree({
-  imageId: () => props.imageId,
-  nodeId: () => currentDirectory.value?.id ?? null,
-  enabled: () => viewMode.value === 'treemap',
-  mode: () => treemapMode.value,
-  depth: () => treemapDepth.value,
-  includeDeleted: () => treemapDeleted.value,
-  // 只看状态，不看条目数：构建进度每次跳动不必重问一次。
-  snapshotSignature: () => snapshotStatus.value?.state ?? 'none',
-});
 
-// 树图里进出目录时，列表在后台看不见：取数推迟到进出的动画放完，连着进出几层也只装最后一层。
-// 在途的旧装载、预览与菜单照常立即作废；切回列表时立刻补装。
-const TREEMAP_LIST_DELAY_MS = 400;
-let treemapNavigation = false;
-let deferredListLoad: ReturnType<typeof setTimeout> | null = null;
-function cancelDeferredListLoad() {
-  if (deferredListLoad === null) return false;
-  clearTimeout(deferredListLoad);
-  deferredListLoad = null;
-  return true;
-}
-onScopeDispose(cancelDeferredListLoad);
-function loadAfterNavigation(): Promise<void> {
-  if (!treemapNavigation) return loadCurrent();
-  loadGeneration += 1;
-  invalidatePathFollow();
-  detailNode.value = null;
-  hideMenus();
-  cancelDeferredListLoad();
-  deferredListLoad = setTimeout(() => {
-    deferredListLoad = null;
-    void loadCurrent({ keepPanels: true });
-  }, TREEMAP_LIST_DELAY_MS);
-  return Promise.resolve();
-}
-function navigateFromTreemap(navigate: () => void) {
-  treemapNavigation = true;
-  try {
-    navigate();
-  } finally {
-    treemapNavigation = false;
-  }
-}
-
-watch(viewMode, mode => {
-  treemapSelection.value = null;
-  if (mode !== 'treemap') {
-    if (cancelDeferredListLoad()) void loadCurrent({ keepPanels: true });
-    return;
-  }
-  // 树图按目录结构看整棵子树：关键词与全显只属于列表，勾选也不跟到树图里，
-  // 否则右键菜单会作用在看不见的勾选行上。
-  hideFilterPopover();
-  hideMenus();
-  clearChecked();
-  if (deepsearch.value || searchKeyword.value || appliedKeyword.value) {
-    closeDeepSearch();
-    browseMode.consumeReload();
-    loadCurrent();
-  }
-});
-
-/** 在树图里搜索即回到列表：搜索结果是逐行列出的。 */
-function onSearchInput() {
-  if (viewMode.value === 'treemap') viewMode.value = 'list';
-  onSearchKeywordInput();
-}
-
-/** 单击瓦片：选中；当前目录的直接子项同时是列表光标。预览已打开时随选中更新。 */
-function onTreemapSelect(node: FsNode) {
-  treemapSelection.value = node.id;
-  if (node.parent_id === currentDirectory.value?.id) selectedKey.value = rowKeyOf(node);
-  if (previewVisible.value || previewDetached.value) {
-    detailNode.value = node;
-    previewVisible.value = true;
-  }
-}
-
-/** 双击文件瓦片：在预览中保持打开。 */
-function onTreemapOpen(node: FsNode) {
-  treemapSelection.value = node.id;
-  keepOpen(node);
-}
-
-/** 进入瓦片所在的目录：瓦片链上的每一层都推入面包屑。 */
-function onTreemapEnter(frames: FileNavigationFrame[]) {
-  treemapSelection.value = null;
-  navigateFromTreemap(() => onTreeNavigate([...stack.value, ...frames]));
-}
-
-function onTreemapUp() {
-  navigateFromTreemap(goUp);
-}
-
-const treemap = useTemplateRef<InstanceType<typeof FileTreemap>>('treemap');
-
-/** 菜单里的「打开」目录：列表里进入它，树图里像双击一样从瓦片展开进入。 */
+/** 菜单里的「打开」目录：进入它。 */
 function onMenuOpenNode() {
   const node = rowMenu.target?.node;
-  if (node?.kind !== 'dir') return;
-  if (viewMode.value === 'treemap') treemap.value?.enterNode(node.id);
-  else onActivate(node);
+  if (node?.kind === 'dir') onActivate(node);
 }
 
 // 案件在镜像装载之后才创建/打开时：先把会话里已算的哈希补存进案件目录
@@ -709,9 +573,7 @@ const sortDir = ref<'asc' | 'desc'>('asc');
 
 const visibleColumns = computed(() => COLUMNS.filter(c => columnVisible[c.key]));
 
-/** `keepPanels`：推迟的装载，预览与菜单在导航时已复位，此后用户在树图里新开的不再收掉。 */
-async function loadCurrent(reload: { keepPanels?: boolean } = {}) {
-  cancelDeferredListLoad();
+async function loadCurrent() {
   if (!props.imageId) {
     entries.value = [];
     return;
@@ -729,11 +591,9 @@ async function loadCurrent(reload: { keepPanels?: boolean } = {}) {
   // 进行中的框选一并中止：装载会清空勾选并换掉列表，留着框选的下一个
   // mousemove 会按旧锚点把新列表的行勾回来。
   cancelMarquee();
-  if (!reload.keepPanels) {
-    detailNode.value = null;
-    // 菜单挂着旧列表的节点，任何重载都得收掉，免得菜单动作落在过期目标上。
-    hideMenus();
-  }
+  detailNode.value = null;
+  // 菜单挂着旧列表的节点，任何重载都得收掉，免得菜单动作落在过期目标上。
+  hideMenus();
   directoryMetadata.clear();
   directoryCursor.value = null;
   try {
@@ -925,11 +785,11 @@ function onRowDblClick(node: FsNode) {
   keepOpen(node);
 }
 
-/** 鼠标侧键「后退」返回上级；树图自己处理（带缩回动画），预览里不响应。 */
+/** 鼠标侧键「后退」返回上级；预览里不响应。 */
 function onBodyMouseUp(event: MouseEvent) {
   if (event.button !== 3) return;
   event.preventDefault();
-  if (viewMode.value !== 'list' || loading.value || (event.target as Element | null)?.closest('.preview-dock')) return;
+  if (loading.value || (event.target as Element | null)?.closest('.preview-dock')) return;
   goUp();
 }
 
@@ -986,11 +846,7 @@ function resetColumns() {
   }
 }
 
-const canReturnToOriginalDir = computed(() => {
-  const node = rowMenu.target?.node;
-  return activeFilterCount.value > 0 || deepsearch.value
-    || (viewMode.value === 'treemap' && !!node && node.parent_id !== currentDirectory.value?.id);
-});
+const canReturnToOriginalDir = computed(() => activeFilterCount.value > 0 || deepsearch.value);
 
 /** 空白处菜单「导出此文件夹」：当前目录本身。 */
 function exportCurrentDirectory() {
@@ -1030,7 +886,6 @@ function refresh() {
   // 让后端丢掉该起点的实时遍历缓存重走。
   invalidatePathLevels();
   if (deepsearch.value) flatQuery.requestRefresh();
-  if (viewMode.value === 'treemap') refreshTreemap();
   loadCurrent();
 }
 watch(() => props.volumeRevision, () => refresh());
@@ -1094,9 +949,6 @@ watch(
     // before viewport/count watchers can combine it with the new image ID.
     entries.value = [];
     stack.value = [{ id: 'root', name: '/' }];
-    // 树图视图与它缓存的汇总都属于上一块盘；新检材从列表开始。
-    resetTreemap();
-    viewMode.value = 'list';
     invalidatePathLevels();
     // 哈希/研判结果按节点 id 缓存，只在本镜像内有效。
     derivedData.reset();
@@ -1196,8 +1048,7 @@ async function onReturnToOriginalDir() {
     return;
   }
   clearAllFilters();
-  // 回到原始目录 = 退出全显与树图、按逐级浏览定位到该文件所在层。
-  viewMode.value = 'list';
+  // 回到原始目录 = 退出全显、按逐级浏览定位到该文件所在层。
   deepsearch.value = false;
   searchKeyword.value = '';
   appliedKeyword.value = '';

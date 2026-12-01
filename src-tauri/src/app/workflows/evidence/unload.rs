@@ -63,7 +63,6 @@ pub(crate) async fn remove_image_runtime(
         global_searches: _,
         timeline_builds: _,
         flat_walk_cache,
-        size_trees,
         // Records into whichever case is active; holds no image state.
         task_journal: _,
     } = &**state;
@@ -208,7 +207,6 @@ pub(crate) async fn remove_image_runtime(
         }
     }
     flat_walk_cache.lock().purge_image(image_id);
-    size_trees.lock().purge_image(image_id);
     // Drop (and delete) any media temp files materialised for this image's
     // video / audio previews — their node ids will never be looked up again.
     media_temp.lock().await.purge_image(image_id);

@@ -201,7 +201,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 - 镜像：`image_load`、`image_nested_path`、`image_info`、`image_bad_regions`、`image_unload`、`image_list`、`image_export_raw`、`image_hash_compute`
 - RAID/物理磁盘：`raid_auto_detect`、`raid_manual_assemble`、`physical_disks_list`
 - 文件恢复（文件系统记录与签名雕刻）：`carve_formats`、`carve_start`、`carve_scan_status`、`carve_scan_pause`、`carve_scan_resume`、`carve_scan_list`、`carve_scan_remove`、`carve_results_page`、`carve_filesystem_results`、`carve_preview`、`carve_recover`
-- 文件系统：`fs_children`、`fs_flat_page`、`fs_flat_ext_counts`、`fs_size_tree`、`fs_read`、`fs_read_large`、`fs_media_temp`、`fs_preview*`、`fs_export*`、`fs_digest`、`fs_identify_type`
+- 文件系统：`fs_children`、`fs_flat_page`、`fs_flat_ext_counts`、`fs_read`、`fs_read_large`、`fs_media_temp`、`fs_preview*`、`fs_export*`、`fs_digest`、`fs_identify_type`
 - Windows 事件日志与注册表：`fs_evtx_preview`（建立或复用索引并返回概况）、`fs_evtx_records`（筛选后的一页记录）、`fs_evtx_event`
   （一条事件的字段与 XML），日志整份读入后由 vendored `evtx` 逐块解析，索引缓存在 `AppState::evtx_session`；`fs_registry_preview`、
   `fs_registry_key`、`fs_registry_value`、`fs_registry_search`（分步搜索，每步之间释放配置单元，新的搜索打断旧的），配置单元与同目录的
@@ -1139,28 +1139,6 @@ live listing。`fs_flat_page` 只使用非截断快照的索引，仍会对索�
 按服务端总数撑开滚动条，可视区间越过已加载末尾即按 `skip = 已加载行数` 补页；关键词 / 漏斗 / 排序变化
 按请求签名去抖后从第一页重载；搜索框输入即自动进入全显、清空即退出，切走面板或切换镜像自动复位。
 
-**空间占用树（树图，`fs_size_tree`）。** 树图要的是每个目录其下的合计，目录浏览只知道直接子项，所以由
-`core::catalog::size_tree` 把一个卷索引整表读一遍（不读 `node_json`），建成只存数字的紧凑树：每行一个
-32 字节节点（`ordinal`、计费大小、修改时间、类型与删除标记），子项为压缩邻接表，每个目录一份
-「仅存活 / 含已删除」两套合计（字节、文件数、目录数、最新修改时间），百万行约 50 MB。目录行先编号再按
-`pid` 挂接，不依赖行序；从卷根后序汇总，挂不上卷根的行不计入并记 warn。大小是逻辑大小，与列表一致：
-同一 MFT 记录（含命名流的流名哈希）在多个目录出现时只计首个名称；稀疏且等于卷长的 `$BadClus:$Bad`
-（记录 8 的命名流）不计入。命令先在案件或会话的索引目标里找出已遍历该目录的那一个，按 `ntfs:` 节点或
-卷根下有 NTFS 子项判定是否 NTFS（其它返回 `unsupported`，索引未覆盖返回 `unindexed`），再从
-`AppState::size_trees` 取树：按 `(检材, 索引文件)` 键、最近使用的 2 棵、`OnceCell` 单次构建，重建快照发布
-新索引文件即换键，卸载检材时清除。一次视图从目录出发按层广度优先展开 `depth` 层：每个目录只挑出度量最大的
-至多 96 个子项排序，小于目录合计 `minShare` 的条目与超出部分并入 `others`；下层目录只有全部子项放得下（总数
-6000）才展开。最后按 `ordinal` 批量回表读取要显示的节点。
-前端 `model/treemap.ts` 用 squarified 算法排布（打开的目录顶部留名称带，过小瓦片不画）。`FileTreemap.vue`
-把瓦片画在一块画布上（`components/treemapCanvas.ts`；瓦片不按文件类型区分，`model/treemapPalette.ts` 把
-中性色按层级由浅到深混入，「时间」着色用主色），
-视图变换在 `model/treemapView.ts`：滚轮每格朝指针放大 1.15 倍，上限是指针下最深的有内容目录恰好填满视口
-的倍率（至多 5 倍），到上限再滚一格就进入它；在 1 倍往回滚回到上一级，`+` / `-` 以视口中心缩放但不进出。
-进出层级不移动镜头，而是每块瓦片从它在旧布局里的位置过渡到新位置（130–310 ms，三次缓出），放大与进入
-因此连成一个动作。标签在屏幕坐标里按面积挑选（每帧至多 150 个），字号固定，裁到所属区域。`useSizeTree`
-按请求缓存最近 16 个视图，同一请求的加载与预取共用一次往返：滚轮朝某个目录放大时预取它（一次只取一个），
-放大到头进入时直接从缓存显示；新的一层到达后预取上一级。
-
 ## 文件系统会话复用
 
 递归、批量或同一 command 内包含多次文件系统操作的路径应优先使用 `core::filesystem::tree::fs_tree::FsSession`，而不是在
@@ -1418,10 +1396,10 @@ CLI 的 `mount` / `umount` 调用同一组命令（取消共享经 `rpc`），�
 ### 文件列表与可拆分预览
 
 - 文件列表默认展示名称、类型、大小、修改时间；删除状态、标签（标签列隐藏时）和递归列出时的所在子目录直接标记在名称旁。完整路径、哈希及其他取证字段通过「显示列」开启，已有列偏好保留。
-- 顶部地址栏（`FileListToolbar.vue`）放目录树开关、上一级、面包屑、刷新、搜索与预览开关。表格上方的筛选条（`FileFilterBar.vue`）左侧是列表范围（当前目录 / 所有子目录，即逐级浏览与文件全显）与生效条件标签（`model/filterChips.ts`），右侧是导出、显示列与「列表 / 树图」视图切换；目录树标题条、筛选条与预览标题条同高。表头漏斗平时隐藏，指针进入表头时显示，有条件的列常亮。页脚只放条目数、勾选统计、结果完整性与卷快照状态。树图视图（仅 NTFS）把筛选条换成 `TreemapToolbar.vue`（度量、含已删除、层数与图例），表格换成 `FileTreemap.vue`，页脚换成 `TreemapFooter.vue`；它与列表共用导航栈，列表在后台跟着同步（在树图里进出目录时，装载推迟到进出的动画放完，连续进出只装最后一层；切回列表立即装载），进入树图时退出全显、清除勾选，搜索时回到列表。
+- 顶部地址栏（`FileListToolbar.vue`）放目录树开关、上一级、面包屑、刷新、搜索与预览开关。表格上方的筛选条（`FileFilterBar.vue`）左侧是列表范围（当前目录 / 所有子目录，即逐级浏览与文件全显）与生效条件标签（`model/filterChips.ts`），右侧是导出与显示列；目录树标题条、筛选条与预览标题条同高。表头漏斗平时隐藏，指针进入表头时显示，有条件的列常亮。页脚只放条目数、勾选统计、结果完整性与卷快照状态。
 - 每个收窄列表的条件（列条件、关键词、隐藏空目录）都让空结果显示为「没有符合条件的条目」：服务端按条件返回空页时已加载条目也是 0，不能只看已加载数。条件由后端执行时页脚总数标为「符合条件」；目录读取失败在表格区域显示原因与重试。
 - 右侧预览默认关闭，单击文件或点击「右侧预览」按钮时打开；目录树可收起并保留展开状态。搜索范围为当前目录及子目录，筛选条的导出作用于勾选的文件或目录，未勾选时作用于光标行；其他取证操作在右键菜单。
-- 左键单击整行（含名称）只移动光标，双击或 Enter 打开；Ctrl+单击 / Shift+单击经 `useFileSelection` 的 `toggleChecked` / `checkRange` 勾选，不弹出预览；鼠标侧键「后退」返回上级。右键菜单都建在共享的 `UiContextMenu` 上：行（`DiskRowContextMenu`，树图瓦片共用）、表格空白处（`FileListBackgroundMenu`）、表头（`FileColumnMenu`），树图背景与目录树各有自己的菜单。行菜单的作用对象由 `useFileRowMenu` 在打开时定下（`scope`）：右键的是勾选行时为全部可见勾选行，否则只有这一行，`useFileActions` 的复制、导出、哈希、识别与打标都按它取目标。
+- 左键单击整行（含名称）只移动光标，双击或 Enter 打开；Ctrl+单击 / Shift+单击经 `useFileSelection` 的 `toggleChecked` / `checkRange` 勾选，不弹出预览；鼠标侧键「后退」返回上级。右键菜单都建在共享的 `UiContextMenu` 上：行（`DiskRowContextMenu`）、表格空白处（`FileListBackgroundMenu`）、表头（`FileColumnMenu`），目录树有自己的菜单。行菜单的作用对象由 `useFileRowMenu` 在打开时定下（`scope`）：右键的是勾选行时为全部可见勾选行，否则只有这一行，`useFileActions` 的复制、导出、哈希、识别与打标都按它取目标。
 - 选中目录后主动打开「右侧预览」会显示该目录并允许拆分；预览已经打开或拆分时，点击目录行同步目录属性。预览关闭时，单击目录仍只选中，不自动展开预览。
 - 打开右侧预览时主窗口保持当前大小，预览在窗口内分配宽度（见「右侧详情栏与固定窗口大小」）。预览左边缘可拖动调整宽度（支持方向键）并记住宽度，拖动只在窗口内与列表分配宽度。窄窗口以右侧浮层展示，关闭即可继续浏览。
 - 拖动预览标题栏超过 48px 后松开，或点击拆分按钮，打开独立 Tauri 窗口；只有创建成功才收起停靠栏。独立窗口接管该列表的预览，随后点击文件、从目录树打开文件或从搜索结果定位时都在同一窗口切换，主界面不再展开停靠栏；切换检材后明确打开的新文件也会同步。工具栏按钮在拆分后用于聚焦独立窗口。
@@ -1579,7 +1557,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 | 案件与证据 | 主壳、案件管理、文件会话、文件列表「作为检材打开」 | `case_*`、`image_load`、`image_nested_path`、`image_unload`、`physical_disks_list`、`image-load-progress` |
 | 镜像信息 | 分区、校验、识别与 RAID | `image_info`、`autodetect_evidence`、`case_evidence_platform_set`（手动指定平台）、`raid_*`、`image_list`（手动重组选择成员）、`autodetect-finished` / `autodetect-failed`、`raid-detect-progress` |
 | 文件浏览与预览 | 文件列表、详情、独立预览窗 | `fs_children*`、`fs_flat_*`、`fs_subtree_empty_dirs`、`fs_docker_prepare`、`win_drive_letters`、`fs_read*`、`fs_media_*`、`fs_preview*`、原类型预览命令 |
-| 索引与快照 | 卷快照、全显、树图和文件查询 | `snapshot_*`、`fs_child_counts`、`snapshot-build-progress`；目录与全显经 `fs_children_page` / `fs_flat_page` 读取卷索引，树图经 `fs_size_tree` 读取卷索引汇总的空间占用树 |
+| 索引与快照 | 卷快照、全显和文件查询 | `snapshot_*`、`fs_child_counts`、`snapshot-build-progress`；目录与全显经 `fs_children_page` / `fs_flat_page` 读取卷索引 |
 | 标签与派生数据 | 文件列表的标签、哈希与类型列 | `fs_tags_*`、`fs_digest_load_nodes` / `fs_digest_persist`、`fs_identify_type`、`fs_ftype_load_nodes` / `fs_ftype_persist` |
 | 校验与导出 | 哈希、导出任务 | `image_hash_compute`、`image_export_raw`、`fs_digest`、`fs_export*`、`image-hash-progress`、`image-export-progress`、`fs-export-dir-progress` |
 | 数据浏览 | 数据库预览与 BCP 分析结果导入 | `fs_sqlite*`、`fs_realm*`、`bcp_import` |

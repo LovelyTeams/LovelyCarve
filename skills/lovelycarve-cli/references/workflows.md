@@ -93,7 +93,7 @@ Put the link next to each finding a person will review. A link names the case by
 In PowerShell, invoke a quoted executable with `&`. JSON options (`rpc --body`, `analyze run --options-json`) take inline JSON or `@file`; a UTF-8 file avoids quoting loss:
 
 ```powershell
-& 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' rpc fs_size_tree --body '@D:/<host-dir>/size-tree.json'
+& 'D:/<skill-root>/bin/lovelycarve-cli.exe' -C 'D:/<case-dir>' rpc fs_child_counts --body '@D:/<host-dir>/child-counts.json'
 ```
 
 Git Bash / MSYS2 rewrites an argument that starts with `/` into a host path before a Windows program sees it, even when quoted: `/nas/etc` arrives as `C:/Program Files/Git/nas/etc`, and an address holding `:/`, such as `/ev/folder:/a.txt`, arrives as a `;`-separated path list. The CLI turns both forms back when they lie below the MSYS installation; anything else that starts with `/` (a `grep` pattern such as `/etc/passwd`, an address below a mounted directory such as `/c`) needs the rewriting off for that call:

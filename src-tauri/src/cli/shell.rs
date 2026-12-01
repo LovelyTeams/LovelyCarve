@@ -339,8 +339,8 @@ mod tests {
             ["evidence", "add", "D:\\Evidence Files\\disk.raw"]
         );
         assert_eq!(
-            tokenize(r#"rpc fs_size_tree --body '{"imageId":"nas"}'"#).unwrap(),
-            ["rpc", "fs_size_tree", "--body", r#"{"imageId":"nas"}"#]
+            tokenize(r#"rpc fs_child_counts --body '{"imageId":"nas"}'"#).unwrap(),
+            ["rpc", "fs_child_counts", "--body", r#"{"imageId":"nas"}"#]
         );
         assert!(tokenize("evidence add 'missing").is_err());
         assert_eq!(tokenize("cd ''").unwrap(), ["cd", ""]);

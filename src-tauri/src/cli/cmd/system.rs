@@ -84,7 +84,7 @@ pub struct BatchArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcArgs {
-    /// 后端命令名，如 fs_size_tree（rpc --list 列出）
+    /// 后端命令名，如 fs_child_counts（rpc --list 列出）
     #[arg(value_name = "命令", required_unless_present = "list")]
     pub operation: Option<String>,
     /// 参数 JSON 对象，键为 IPC 参数名（文本或 @文件）；imageId 也可以写检材别名
