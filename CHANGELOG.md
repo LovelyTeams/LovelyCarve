@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-02
+
 ### Added
 
 - Windows 事件日志（`.evtx`，或以 `ElfFile` 开头的改名文件）的原类型视图：列出全部事件，含从块的空闲空间恢复的旧记录；按关键字、事件 ID（事件查看器写法，如 `4624, 4688-4690, -4634`）、来源与级别筛选（安全审核事件归为审核成功 / 失败），按时间新旧排序，滚动时分页读取；选中事件查看事件数据、System 字段、所在块与偏移以及 XML。读取器为 vendored `evtx` 0.15.1，宿主为全部记录建立索引后在后端筛选。CLI `inspect` 识别事件日志并输出概况，记录与单条事件经 `rpc fs_evtx_records` / `fs_evtx_event` 读取。
@@ -484,7 +486,8 @@
 - 可选二维码识别与 OCR 构建；默认轻量构建关闭这些功能，完整构建通过 `*-full` 配方启用。
 - 源码构建、Windows 安装包与便携包、CLI 和插件的本地打包配方，以及使用、开发、接口和第三方来源说明。
 
-[Unreleased]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/LovelyTeams/LovelyCarve/compare/v1.2.0...v1.3.0
