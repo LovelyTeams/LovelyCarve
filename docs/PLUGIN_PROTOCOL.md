@@ -211,7 +211,7 @@ Detector::new("app.chrome")
 
 - `type` 是带命名空间的小写标识（`linux.login`）；一个插件最多 256 种记录类型，每种最多 128 个字段。
 - 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`，以及下表的结构化类型。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。
-- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段默认不作为表格列显示，用户可在「显示列」中开启，详情中始终列出；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
+- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段默认不作为表格列显示，用户可在表格的「显示列」中开启，详情中始终列出，适合原始值、记录序号、依赖列表这类辅助字段；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
 - `timestamp` 值为 RFC 3339。带时区偏移的时间可设 `timeline` 角色（`login`、`modified` 等），并投影到案件时间线；没有偏移的本地时间（时区未知）照常存储、显示与排序，但不进入全局时间线，避免被当作 UTC。
 
 | 类型 | 值 | 说明 |
@@ -242,8 +242,8 @@ Detector::new("app.chrome")
 ### 展示角色
 
 记录结构可选 `properties` 指定纵向属性展示：`value` 是主值字段 id，`label`（可选）是属性名字段 id，
-`secondary`（可选）是属性名下方的辅助字段 id；没有 `label` 时使用主值字段的标签。所有可见字段
-必须且只能分配一个角色，不能引用隐藏字段。省略 `properties` 时默认横向表格。
+`secondary`（可选）是属性名下方的辅助字段 id；没有 `label` 时使用主值字段的标签。所有未标 `hidden` 的字段
+必须且只能分配一个角色，不能引用 `hidden` 字段。省略 `properties` 时默认横向表格。
 Rust SDK 使用 `schema.properties(PropertyLayout::new("value").label("name").secondary("key"))`；
 单字段时区可以写成 `schema.properties(PropertyLayout::new("timezone"))`。
 
@@ -251,15 +251,19 @@ Rust SDK 使用 `schema.properties(PropertyLayout::new("value").label("name").se
 
 | 角色 | 字段要求 | 效果 |
 | --- | --- | --- |
-| `messages` | `body`（text，可见）必填；`time`（timestamp，可见）、`sender`（text / enum，可见）、`outgoing`（bool，可隐藏）可选，每个字段只担任一个角色 | 「对话视图」：每条记录一个消息气泡，头部是发送方与时间，`outgoing` 为真的消息（本机发出）在右侧，日期变化处插入日期分隔；其余可见字段列在气泡下方。声明后结果项默认以对话视图打开 |
+| `messages` | `body`（text）必填；`time`（timestamp）、`sender`（text / enum）、`outgoing`（bool）可选；只有 `outgoing` 可以是 `hidden` 字段，每个字段只担任一个角色 | 「对话视图」：每条记录一个消息气泡，头部是发送方与时间，`outgoing` 为真的消息（本机发出）在右侧，日期变化处插入日期分隔；其余未标 `hidden` 的字段列在气泡下方。声明后结果项默认以对话视图打开 |
 | `group` | text、enum、bool、int、path、ip 或 hash 字段 | 结果树在该记录类型下按字段取值列出子项（如短信的文件夹、日历的日历名、命令历史的用户），各带条数，记录多的在前，最多 200 项；没有值的记录归为一项。选中子项时表格、筛选、导出都只取该值的记录 |
 | `deleted` | bool 字段 | 字段为真的记录视为已删除：结果树以“红色已删除数 / 总数”计数，表格与对话视图把它们标红并加删除徽章 |
 | `media` | `field`（file 或 blob 字段）必填，`caption`（text 字段）可选 | 表格以缩略图显示该字段，可切换「相册视图」；详情中查看图片、播放音视频（可拖动进度）；对话视图把它作为消息的附件。网页播放不了的格式（AMR、SILK 等）只显示类型，可经 CLI `results export --media` 导出 |
 
 Rust SDK 写作 `schema.messages(MessageLayout::new("content").time("time").sender("number").outgoing("sent"))`、`schema.group("folder")`、`schema.deleted("deleted")`、`schema.media(MediaLayout::new("photo").caption("name"))`，或在 `#[record(...)]` 中写 `messages(body = "content", time = "time", sender = "number", outgoing = "sent")`、`group = "folder"`、`deleted = "deleted"`、`media(field = "photo", caption = "name")`。
 
-展示声明随结构保存到结果库，插件卸载后仍可用。已安装插件的新展示声明只在旧结果的可见字段 id 与类型
+展示声明随结构保存到结果库，插件卸载后仍可用。已安装插件的新展示声明只在旧结果中未标 `hidden` 的字段 id 与类型
 完全兼容时用于阅读，不重写已有记录。用户可以切换阅读方式；切换不会改变排序、检索、分页或导出内容。
+
+表格视图的「显示列」只改变表格的列：初始是未标 `hidden` 的字段，用户可以隐藏任一列（至少保留一列）或开启
+`hidden` 字段。选择按插件与记录类型保存在本机，只记与声明不同的部分：用户没有选过的字段（包括插件新版本新增的字段）
+跟随插件的声明。属性视图、对话视图、展示角色的校验与导出只看声明，不受显示列影响。
 
 ## 图标
 
@@ -360,7 +364,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 | `view.list` | `{ view_id, path, skip, limit }` → `{ nodes, total }` | 目录分页，每页最多 512 个节点 |
 | `view.find` | `{ view_id, patterns, cursor? }` → `{ paths, visited, cursor? }` | 1–64 个 glob 模式（`**` 跨目录，`*` / `?` 限于一级名称，ASCII 大小写不敏感）；游标一次性；每次最多遍历 64 个目录、返回 1024 条路径，总计最多访问 400 万个节点、深度 128；每次运行最多 8 个未完成的查找 |
 
-记录的 `sources` 是来源：`{ root, path, node_id?, offset?, length?, note? }`，`root` 是卷键、`path` 是卷内路径，`note` 说明记录在来源中的位置（如“第 12 行”）。每条记录最多 16 个来源。从视图或输入打开的文件，SDK 自动填写卷键、卷内路径与节点 ID；界面据此定位源文件。
+记录的 `sources` 是来源：`{ root, path, node_id?, offset?, length?, note? }`，`root` 是卷键、`path` 是卷内路径，`note` 说明记录在来源中的位置（如“第 12 行”）。每条记录最多 16 个来源。从视图或输入打开的文件，SDK 自动填写卷键、卷内路径与节点 ID；界面据此定位源文件：记录的右键菜单（定位源文件、复制源文件链接）与详情的「源文件」列出全部来源，表格、属性与对话视图不单列来源。需要在列表里直接读到的路径（如服务的单元文件），声明为字段（`path` 类型）。
 
 运行审计记下运行实际打开的文件：解析出的输入与经视图打开的文件，按首次打开的顺序列出前 10,000 个，计数包括全部。插件读取检材遇到坏扇区时，宿主按检材的容错规则以零填充并记录坏区，这些位置随运行保存（运行审计中的“读不出的源字节”）；完全读不出的位置返回错误。
 
@@ -523,7 +527,7 @@ export_plugin!(plugin);
 
 - `Plugin`：`new(id)`、`name`、`description`、`publisher`、`memory`、`permission`、`requires_host`、`icon`（必填）、`analyzer`、`detector`（`Detector::new(kind).on(…).roots([…]).marker(…).label(…)`，见[探测器](#探测器)）、`filesystem`；`record` / `schema` 注册没有分析器用 `emits` 带出的类型（运行时才知道列的结构用 `DynamicRecord` 与 `Plugin::schema`）。版本与许可证由 `export_plugin!` 从插件 crate 的 `Cargo.toml` 读取。
 - `Analyzer::new(id, code)`：`label`、`target`（必填）、`category`、`automatic`、`emits::<R>()`（声明产出的类型并注册结构）/ `emits_type`（已注册在插件上的结构）、`provides` / `requires`、`inputs`、`extensions` / `mime_types`、`internal`、`multiple_instances`、`option(AnalyzerOption::multi|choice|flag|text(id, label).with_choice(id, label).default_value(…))`。每个分析器至少产出一种声明的类型；`Run` 只接受声明过的类型。
-- `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。
+- `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`（`key` 字段组成记录身份，`hidden` 字段默认不进表格，见[记录结构](#记录结构)）；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。
 - `Run`：`target`（类型、ID、显示名、所在系统与目录）、`target_path`（目标目录下的相对路径）、`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
 - `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。

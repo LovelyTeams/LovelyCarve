@@ -2,8 +2,8 @@ import type { RecordColumn } from '../../../lib/ipc/analysisResults';
 
 /**
  * One record type's column choices: column id → shown in the table. Only choices that differ from
- * the plugin's declaration are kept, so a field that a newer plugin version adds, or whose default
- * it changes, follows the declaration until the user chooses otherwise.
+ * the plugin's declaration are kept, so a field the user has not chosen for, such as one a newer
+ * plugin version adds, follows the declaration.
  */
 export type ColumnChoices = Readonly<Record<string, boolean>>;
 
