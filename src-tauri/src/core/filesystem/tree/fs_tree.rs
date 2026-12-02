@@ -55,7 +55,7 @@ use crate::core::filesystem::volumes::btrfs::{open_btrfs_source, BtrfsSource};
 use crate::core::filesystem::volumes::cdfs::{open_cdfs_source, CdfsSource, CdfsVolume};
 use crate::core::filesystem::volumes::docker as docker_volume;
 use crate::core::filesystem::volumes::exfat::{open_exfat_source, ExfatSource, ExfatVolume};
-use crate::core::filesystem::volumes::ext4::{open_ext4_source, Ext4Source, Ext4Volume};
+use crate::core::filesystem::volumes::ext4::{open_ext4_in_session, Ext4Source};
 use crate::core::filesystem::volumes::fat::FatVolume;
 use crate::core::filesystem::volumes::folder as folder_volume;
 use crate::core::filesystem::volumes::hfsplus::HfsPlusVolume;

@@ -95,9 +95,13 @@ impl BlockCache {
 
         let read_buf_len = opts.read_buf_size_in_bytes();
 
+        // An entry that holds no block yet carries an index no filesystem
+        // block has: block 0 is a real block (its second kilobyte is the
+        // superblock on volumes with blocks larger than 1 KiB) and must be
+        // read, not answered with an empty entry's zeroes.
         let entries = vec![
             CacheEntry {
-                block_index: 0,
+                block_index: FsBlockIndex::MAX,
                 data: vec![0; opts.block_size.to_usize()].into_boxed_slice(),
             };
             opts.num_entries
@@ -399,6 +403,25 @@ mod tests {
                 .unwrap_err(),
             CorruptKind::TooManyBlocksInFile
         );
+
+        // Block 0 is read like any other block: the entries that hold no
+        // block yet do not answer for it.
+        let mut fresh = BlockCache::with_opts(
+            CacheOpts {
+                block_size: get_block_size(1024),
+                max_blocks_per_read: 1,
+                num_entries: 2,
+            },
+            num_fs_blocks,
+        )
+        .unwrap();
+        let data = fresh
+            .get_or_insert_blocks(0, |buf| {
+                buf[1023] = 9;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(data[1023], 9);
 
         // Request block 1. This requires reading, so blocks 1 and 2 are
         // added to the cache.

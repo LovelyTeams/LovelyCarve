@@ -1,6 +1,7 @@
 //! ext4 volume adapter and extent-backed ranged reads.
 use super::*;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::volumes::ext4::open_ext4_in_session;
 
 // ---- ext4 ---------------------------------------------------------------
 
@@ -22,8 +23,20 @@ impl FsAdapter for Ext4Adapter {
             return Ok(None);
         };
         Ok(Some(Box::new(Ext4Vol {
-            volume: open_ext4_source(image, source)?,
+            volume: open_ext4_in_session(image, source)?,
         })))
+    }
+}
+
+impl Ext4Vol {
+    /// The regular file `id` reads: the live inode, or the journal version a
+    /// journal-recovered id names.
+    fn regular_file(&self, id: &str) -> Result<crate::core::filesystem::volumes::ext4::Ext4Inode> {
+        let inode = self.volume.node_inode(id)?;
+        if inode.kind() != NodeKind::File {
+            anyhow::bail!("node is not a regular file");
+        }
+        Ok(inode)
     }
 }
 
@@ -45,21 +58,11 @@ impl Volume for Ext4Vol {
         self.volume.children(inode, true)
     }
     fn read_file(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
-        if inode.kind() != NodeKind::File {
-            anyhow::bail!("node is not a regular file");
-        }
+        let inode = self.regular_file(id)?;
         self.volume.read_inode_data(&inode, max_bytes)
     }
     fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Option<Vec<u8>>> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
-        if inode.kind() != NodeKind::File {
-            anyhow::bail!("node is not a regular file");
-        }
+        let inode = self.regular_file(id)?;
         self.volume
             .read_inode_range(&inode, offset, length)
             .map(Some)
@@ -69,27 +72,15 @@ impl Volume for Ext4Vol {
         id: &str,
         run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
     ) -> Result<bool> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
-        if inode.kind() != NodeKind::File {
-            anyhow::bail!("node is not a regular file");
-        }
+        let inode = self.regular_file(id)?;
         self.volume.with_range_reader(&inode, run).map(|()| true)
     }
     fn data_ranges(&self, id: &str) -> Result<Option<Vec<(u64, u64)>>> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
-        if inode.kind() != NodeKind::File {
-            anyhow::bail!("node is not a regular file");
-        }
+        let inode = self.regular_file(id)?;
         self.volume.data_ranges(&inode).map(Some)
     }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
+        let inode = self.volume.node_inode(id)?;
         let data_runs = if inode.kind() == NodeKind::File {
             self.volume.physical_data_runs(&inode)?
         } else {
@@ -115,12 +106,7 @@ impl Volume for Ext4Vol {
         chunk_size: usize,
         visitor: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<u64> {
-        let (_, inode_number) = parse_ext4_id(&canonical_ext4_id(id))
-            .ok_or_else(|| anyhow::anyhow!("ext4 id reparse failed: {id}"))?;
-        let inode = self.volume.read_inode(inode_number)?;
-        if inode.kind() != NodeKind::File {
-            anyhow::bail!("node is not a regular file");
-        }
+        let inode = self.regular_file(id)?;
         self.volume.stream_inode_data(&inode, chunk_size, visitor)
     }
 }

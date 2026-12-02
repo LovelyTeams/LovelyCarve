@@ -153,7 +153,7 @@ CLI 的批量调度位于 `cli/batch.rs`。`batch --jobs N` 使用有界输入�
 
 `src-tauri/examples/` 按用途分类，所有 example 目标在 Cargo 中显式声明，通过 `just run-example <名称>` 调用；`just check-examples` 检查这些目标，用法见 [后端探针](../src-tauri/examples/README.md)。新增模块使用 `<name>.rs` 加 `<name>/`，不新增 `mod.rs`。
 
-`core::evidence::image::DiskImage` 负责镜像源、分区布局、字节读取、解密和定位缓存。`AppState.images` 登记的对象是 `Arc<core::filesystem::evidence_session::EvidenceSession>`：它持有同一个字节读者，并拥有宿主 Docker、NTFS 删除记录投影及外部卷注册表。字节扫描、RAID、哈希和源字节导出借用 `disk_image()`；文件树、预览和插件证据浏览借用 session。原证据 ID、路径、序列化字段和分区寻址保持不变。
+`core::evidence::image::DiskImage` 负责镜像源、分区布局、字节读取、解密和定位缓存。`AppState.images` 登记的对象是 `Arc<core::filesystem::evidence_session::EvidenceSession>`：它持有同一个字节读者，并拥有宿主 Docker、NTFS 删除记录投影、ext 卷的 jbd2 日志历史（每卷扫描一次，日志中的删除项与 `fs_ext4_journal*` 共用）及外部卷注册表。字节扫描、RAID、哈希和源字节导出借用 `disk_image()`；文件树、预览和插件证据浏览借用 session。原证据 ID、路径、序列化字段和分区寻址保持不变。
 
 BCP 导入由内置任务流式读取 ZIP 成员或目录分片，按索引字段生成记录结构并经 `record_store` 分批写入检材的 `records.db`。所有分片完成后才发布，失败或取消时丢弃暂存运行。原始字段值、来源分片与分片内字节位置随记录保存；与插件结果共用结果树、分页、检索和审计查询。
 

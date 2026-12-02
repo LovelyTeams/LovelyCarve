@@ -45,10 +45,10 @@ ext2/3/4 由纯 Rust 的 vendored `ext4-view` 加应用层取证适配器读取�
 | 版本、feature masks、inode slots、块计数、挂载路径与时间 | 支持 | `VolumeInfo`、`Ext4Volume::volume_info`；非 64 位卷忽略计数高位 |
 | 超级块 / inode / extent / 目录 CRC32C | 实现中存在校验与 TODO | 支持，另校验外部 xattr CRC32C 与损坏的 htree count 边界 |
 | 旧 GDT CRC16 | 实现有 CRC16 处理 | 支持；跳过 checksum 字段本身，不按 CRC32C 的方式补零 |
-| 内部 journal | 与文件结构关联 | JBD / JBD2 只读回放与历史块解析，桌面提供日志查看 |
+| 内部 journal | 与文件结构关联 | JBD / JBD2 只读回放；历史块解析读完整个日志，支持 32 / 64 位与 checksum v2 / v3 标签、跨越日志末尾的事务和快速提交区，只取已提交的事务；CLI `journal` 分页列出历史块 |
 | 外部 journal 设备 / 跨设备回放 | 接受相关特性，但不等于回放能力 | 不支持外部设备；独立的 journal-device 格式明确拒绝 |
 | ext v1、压缩、fscrypt 解密 | README 明确不支持 | 不支持；加密正文读取明确报错，不把密文当明文 |
-| 删除项 / 孤儿扫描 | 没有独立完整的恢复契约 | 目录 slack 恢复候选；不提供完整的 undelete 或孤儿扫描 |
+| 删除项 / 孤儿扫描 | 没有独立完整的恢复契约 | 目录 slack 恢复候选，加上[日志中的删除项](#日志中的删除项)；不提供孤儿扫描，不展开已删除的目录 |
 | abort / IO 抽象 / mount 工具 | C/BFIO、工具层 | 使用 DiskImage、TaskManager、Dokan 和 CLI，不复制 C 的生命周期与诊断控制 API |
 
 ## 校验与边界
@@ -61,17 +61,30 @@ ext2/3/4 由纯 Rust 的 vendored `ext4-view` 加应用层取证适配器读取�
 
 raw inode / extent 取证辅助路径与正常读者的严格 checksum 路径不同，损坏的元数据不会被“修复”成可信证据。UID / GID / device / xattr / 卷历史字段目前只在读者和卷 API 中提供，`FsStat` 与桌面属性面板尚未展示。
 
+## 日志中的删除项
+
+Linux 5.14 起，ext4 删除文件时会把目录项连同名字一起清零，目录块的 slack 里不再有删除的文件名。jbd2 日志按事务记下被修改的元数据块，日志绕回覆盖之前，其中仍有目录块和 inode 表块的旧副本。列目录时，程序从这些副本里找回删除项：
+
+- 日志只扫描一次，结果在检材会话中按卷保留。只取已提交的事务：描述块、数据块、撤销块与提交块必须首尾相接且事务号一致；没有提交块的事务（写到一半）不用，它跳过的块会重新检查，其中更早的事务照常读取。被撤销（revoke）的副本仍是那一刻的真实内容，照样作为历史使用。
+- 目录块的副本必须属于这个目录：首块的 `.` 必须指向本目录；该事务时刻本目录的 inode 版本必须与现在是同一次分配（inode 世代与创建时间相同），并且在同一逻辑位置映射到这个块。这样，被删除目录用过、后来分给本目录的块，以及目录后来才长出的块，都不会混进来。
+- inode 号会被重新分配，所以名字指向的是"哪个文件"由 inode 世代（`i_generation`）与创建时间决定：名字出现时该号码上的 inode 版本属于哪次分配，这个删除项就只读那次分配的版本。现在仍被链接的同一次分配不算删除项（改名、移动，或删掉的硬链接）。
+- 每个删除的文件取日志中仍映射着内容的最新版本，也就是截断之前的状态；没有这样的版本时取最新版本（通常大小为 0）。名字取该版本写入日志时目录里的名字，所以改名链只列一项：`shred -u` 先把文件改名为 `00000000`…`0` 再删除，列出的仍是原名，大小是 `shred` 覆盖后补齐的整块。
+- 节点 ID 为 `recover:ext4:part:<分区>:<inode>:<父目录 inode>:j<日志块>`（LVM 卷为 `recover:ext4:lvm:<分区>:<LV>:…`），日志块是该 inode 版本所在的 inode 表副本；同一版本有多个名字时后缀 `-1`、`-2`。预览、哈希、导出、全局搜索与卷索引都按这个版本读取：extent 树和间接块优先用同一时刻的日志副本，数据块读其原位置。读取时核对日志块确实是该 inode 表块的副本，伪造的 ID 被拒绝。
+- 数据块在删除后可能已被重新分配，内容不一定还是原文件的；目前不比对块位图。内联数据超过 `i_block` 的 60 字节时，其余部分在当时的扩展属性里，暂不读取，读取会明确报错。日志副本不校验 jbd2 与元数据 checksum。`data=journal` 模式下日志里的数据块副本不用于还原正文。已删除的目录只列为一项，不展开。目录 slack 与日志找到同一个删除项时只列一次，读日志版本。
+
 ## 验证
 
 `test_data/audit_ext.bin` 是可复现的 64 KiB 合成记录镜像，由 `test_data/generate_audit_fixture.py` 生成，不含真实检材；其位图未填充，不能当作可挂载或可通过 e2fsck 的正常卷。SHA-256：`8ab0d910d74afccd1f47f84725a1c39a2d642494646342627d3c43272dc2081a`。
 
 读者回归覆盖内联两段、目录原始名称查找、EA 值与错误引用、外部属性块 checksum、带符号 / epoch / 纳秒时间、旧目录格式、revision 0、`meta_bg` 的三种超级块布局、unwritten、三重间接 seek、64 KiB sentinel、特殊 inode 元数据，并打开上游的 ext2 / ext3 / 4 KiB 镜像。应用层回归比较完整、流式和跨边界范围读取，并验证不会读到相邻分区的字节。
 
+`test_data/journal_ext.bin` 是可复现的 448 KiB 合成卷（4 KiB 块，超级块在第 0 块内），由 `test_data/generate_journal_fixture.py` 生成，同样不含真实检材、位图未填充。活动块是删除之后的样子（目录项已清零、inode 已释放），日志从第 41 块写起，含 12 个已提交事务和 1 个未提交事务，其中一个事务的数据块跨越日志末尾；覆盖改名链、重新分配的 inode 号、改名后仍存在的文件、被删除目录用过又分给新目录的块和撤销记录。SHA-256：`a8e9ede6eade39ed34283c4a0a4faca965f726c65443d951b4505eb041e4076c`。日志扫描的单元测试另覆盖 32 / 64 位与 checksum v2 / v3 标签、转义块、快速提交区和事务号回绕。
+
 ```powershell
 just test-vendor ext4-view
 just test ext4
 ```
 
-尚未覆盖：真实 `mke2fs` 生成的 inline_data + EA-inode + meta_bg 组合卷、fscrypt、外部 journal、超大 large_dir / casefold 目录，以及与 libfsext 的逐文件摘要比对。
+尚未覆盖：真实 `mke2fs` 生成的 inline_data + EA-inode + meta_bg 组合卷、fscrypt、外部 journal、超大 large_dir / casefold 目录，以及与 libfsext 的逐文件摘要比对。日志中的删除项没有提交真实内核生成的样本，也没有与其他工具逐项比对。
 
 格式依据：Linux 内核文档的 [inode](https://www.kernel.org/doc/html/latest/filesystems/ext4/inodes.html)、[扩展属性](https://www.kernel.org/doc/html/latest/filesystems/ext4/attributes.html)、[block groups](https://www.kernel.org/doc/html/latest/filesystems/ext4/blockgroup.html)，以及固定提交的 [libfsext 公开 API](https://github.com/libyal/libfsext/blob/48d3d73911a69ef0fc100ed190d8398d1200f08d/include/libfsext.h.in)。

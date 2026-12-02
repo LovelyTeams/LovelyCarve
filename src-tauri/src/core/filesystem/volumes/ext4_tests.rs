@@ -5,6 +5,111 @@ use crate::core::evidence::image::DiskImage;
 use std::{io::Write, sync::Arc};
 
 const FIXTURE: &[u8] = include_bytes!("../../../../vendor/ext4-view/test_data/audit_ext.bin");
+const JOURNAL_FIXTURE: &[u8] =
+    include_bytes!("../../../../vendor/ext4-view/test_data/journal_ext.bin");
+
+fn journal_volume() -> (tempfile::NamedTempFile, Ext4Volume) {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(JOURNAL_FIXTURE).unwrap();
+    let image = Arc::new(DiskImage::open(file.path()).unwrap());
+    let volume = Ext4Volume::open(
+        image,
+        Ext4Source::Partition(0),
+        0,
+        JOURNAL_FIXTURE.len() as u64,
+        "part:0".into(),
+    )
+    .unwrap();
+    (file, volume)
+}
+
+/// `(name, deleted, size)` of each listed entry, in listing order.
+fn listing(nodes: &[crate::core::filesystem::tree::fs_tree::FsNode]) -> Vec<(&str, bool, u64)> {
+    nodes
+        .iter()
+        .map(|node| (node.name.as_str(), node.deleted, node.size))
+        .collect()
+}
+
+#[test]
+fn journal_copies_list_wiped_entries_and_read_their_old_versions() {
+    let (_file, volume) = journal_volume();
+    let docs = volume.children(12, true).unwrap();
+    // `tmp.txt` → `final.txt` is one file; `draft.txt` is an old name of the
+    // live `notes.txt`; the uncommitted `ghost.txt` and the `foreign.txt` of a
+    // directory that owned the block before `docs` are not entries of `docs`.
+    assert_eq!(
+        listing(&docs),
+        [
+            ("final.txt", true, 12),
+            ("notes.txt", false, 6),
+            ("old.log", true, 13),
+            ("secret.key", true, 25),
+        ]
+    );
+    for (name, expected) in [
+        ("secret.key", &b"journal-recovered secret\n"[..]),
+        ("old.log", b"old log line\n"),
+        ("final.txt", b"final draft\n"),
+    ] {
+        let node = docs.iter().find(|node| node.name == name).unwrap();
+        assert!(node.id.starts_with("recover:ext4:part:0:"), "{}", node.id);
+        let inode = volume.node_inode(&node.id).unwrap();
+        assert_eq!(
+            volume.read_inode_data(&inode, usize::MAX).unwrap(),
+            expected
+        );
+        let mut streamed = Vec::new();
+        volume
+            .stream_inode_data(&inode, 5, |bytes| {
+                streamed.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(streamed, expected);
+        assert_eq!(
+            volume.read_inode_range(&inode, 4, 3).unwrap(),
+            expected[4..7]
+        );
+    }
+    // Inode 15 now belongs to `/fresh.txt`: the deleted `old.log` reads its
+    // own version, the live file its own content.
+    let old_log = docs.iter().find(|node| node.name == "old.log").unwrap();
+    assert_eq!(old_log.inode, Some(15));
+    let fresh = volume.read_inode(15).unwrap();
+    assert_eq!(volume.read_inode_data(&fresh, 64).unwrap(), b"fresh file\n");
+
+    let root = volume.children(2, true).unwrap();
+    assert_eq!(
+        listing(&root),
+        [
+            ("docs", false, 4096),
+            ("foreign", true, 4096),
+            ("fresh.txt", false, 11),
+            ("kept.txt", false, 5),
+        ]
+    );
+    // A journal block that holds nothing, or a copy of another block than the
+    // inode's table, is refused.
+    let history = volume.read_journal_history().unwrap();
+    let directory_copy = history.copies(11)[0].journal_block;
+    let secret = &docs
+        .iter()
+        .find(|node| node.name == "secret.key")
+        .unwrap()
+        .id;
+    let (stem, _) = secret.rsplit_once(":j").unwrap();
+    assert!(volume.node_inode(&format!("{stem}:j9999")).is_err());
+    assert!(volume
+        .node_inode(&format!("{stem}:j{directory_copy}"))
+        .is_err());
+
+    // The superblock of a 4 KiB-block volume lies inside block 0.
+    assert_eq!(volume.journal_inode().unwrap(), Some(8));
+    let journal = history.journal();
+    assert_eq!(journal.transactions, 12);
+    assert_eq!(journal.revoked, [11]);
+}
 
 #[test]
 fn lvm_fragmented_ext4_navigation_full_range_stream_and_physical_runs() {

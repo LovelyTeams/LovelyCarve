@@ -25,11 +25,14 @@ use crate::core::filesystem::volumes::ext4_raw::{
 use crate::core::filesystem::volumes::ext4_xattr::Ext4Xattr;
 use crate::core::filesystem::volumes::lvm::{read_backing_into, read_backing_range, LvmVolume};
 
+mod journal_entries;
 mod range;
+
+pub use journal_entries::{journal_version_of, open_ext4_in_session, JournalHistoryCell};
 
 pub type Ext4Inode = RawInode;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ext4Source {
     Partition(u8),
     Lvm { part_id: u8, lv_index: usize },
@@ -123,6 +126,9 @@ pub struct Ext4Volume {
     base_offset: u64,
     length_bytes: u64,
     block_size: u64,
+    /// The journal's copies of this volume's blocks, read on first use.
+    /// [`open_ext4_in_session`] shares one cell per volume for the session.
+    journal_history: JournalHistoryCell,
 }
 
 impl Ext4Volume {
@@ -163,6 +169,7 @@ impl Ext4Volume {
             base_offset,
             length_bytes,
             block_size,
+            journal_history: JournalHistoryCell::default(),
         })
     }
 
@@ -216,6 +223,22 @@ impl Ext4Volume {
         }
 
         if recover_deleted {
+            // The journal names entries the live blocks no longer hold, and
+            // reads them from the inode as it was; an entry the slack still
+            // holds as well is listed once, from the journal.
+            match self.journal_entries(inode_number, &parent_inode) {
+                Ok(recovered) => {
+                    for node in &recovered {
+                        if let Some(inode) = node.inode {
+                            seen.insert((inode, format!("deleted:{}", node.name)));
+                        }
+                    }
+                    out.extend(recovered);
+                }
+                Err(error) => tracing::warn!(
+                    "journal entries of ext inode {inode_number} unavailable: {error:#}"
+                ),
+            }
             self.append_recovered_entries(inode_number, &parent_inode, &mut seen, &mut out)?;
         }
 
@@ -403,7 +426,9 @@ impl Ext4Volume {
             0
         };
         let is_fast = inode.blocks_lo.saturating_sub(ea_blocks) == 0;
-        let bytes = if inode.is_inline_data() {
+        let bytes = if inode.is_inline_data() && inode.journal_order.is_some() {
+            journal_entries::journal_inline_bytes(inode).ok()?.to_vec()
+        } else if inode.is_inline_data() {
             self.fs
                 .read_link_inode(inode_number_to_u32(inode.number).ok()?)
                 .ok()?
@@ -465,7 +490,18 @@ impl Ext4Volume {
     }
 
     pub fn data_runs(&self, inode: &Ext4Inode) -> anyhow::Result<Vec<FsDataRun>> {
+        // A journal version maps its extent tree and indirect blocks as the
+        // journal held them at its commit; blocks it did not log are read
+        // where they are.
+        let history = inode
+            .journal_order
+            .map(|order| (self.journal_history(), order));
         let runs = data_runs_from_inode(inode, self.base_offset, self.block_size, |offset| {
+            if let Some((history, order)) = &history {
+                if let Some(copy) = history.copy_at(offset / self.block_size, *order) {
+                    return self.read_journal_copy(history, &copy);
+                }
+            }
             self.read_partition_range(offset, self.block_size as usize)
         })?;
         let volume_end = self
@@ -511,6 +547,11 @@ impl Ext4Volume {
         }
         if inode.flags & 0x800 != 0 {
             anyhow::bail!("ext4 inode {} is encrypted", inode.number);
+        }
+        if inode.is_inline_data() && inode.journal_order.is_some() {
+            let bytes = journal_entries::journal_inline_bytes(inode)?;
+            visitor(bytes)?;
+            return Ok(bytes.len() as u64);
         }
         if inode.is_inline_data() {
             // 内联内容由 checked reader 拼接 i_block 与 system.data。

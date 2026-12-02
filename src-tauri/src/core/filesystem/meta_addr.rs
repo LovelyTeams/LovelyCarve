@@ -127,10 +127,15 @@ pub fn classify(node_id: &str) -> MetaAddrKind {
     }
     let canonical = crate::core::filesystem::volumes::ext4::canonical_ext4_id(node_id);
     if let Some((_, inode)) = crate::core::filesystem::volumes::ext4::parse_ext4_id(&canonical) {
+        // A journal-recovered entry reads an older version of the inode: its
+        // journal block rides in the high word, one up so that it never reads
+        // as the plain inode address the live id is rebuilt from.
+        let high = crate::core::filesystem::volumes::ext4::journal_version_of(node_id)
+            .map_or(0, |block| u64::from(block) + 1);
         return MetaAddrKind::Meta {
             fs: "ext4",
             addr: inode,
-            high: 0,
+            high,
         };
     }
     if let Some((subvol, inode)) = parse_btrfs_tail(node_id) {
@@ -281,6 +286,20 @@ mod tests {
                 high: 0
             }
         );
+    }
+
+    #[test]
+    fn journal_recovered_ext4_ids_are_not_rebuilt_as_the_live_inode() {
+        let kind = classify("recover:ext4:part:0:3660:137:j4025-1");
+        assert_eq!(
+            kind,
+            MetaAddrKind::Meta {
+                fs: "ext4",
+                addr: 3660,
+                high: 4026
+            }
+        );
+        assert_eq!(reconstruct_node_id("part:0", "ext4", &kind), None);
     }
 
     #[test]

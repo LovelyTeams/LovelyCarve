@@ -113,7 +113,7 @@ impl<'a> FsSession<'a> {
                             part_id: partition.id,
                             lv_index,
                         };
-                        let children = open_ext4_source(self.image, source)?
+                        let children = open_ext4_in_session(self.image, source)?
                             .children(EXT4_ROOT_INODE, true)?;
                         return Ok(children);
                     }
@@ -131,7 +131,7 @@ impl<'a> FsSession<'a> {
                 let pid: u8 = part_str.parse()?;
                 let source = Ext4Source::Partition(pid);
                 let mut children =
-                    open_ext4_source(self.image, source)?.children(EXT4_ROOT_INODE, true)?;
+                    open_ext4_in_session(self.image, source)?.children(EXT4_ROOT_INODE, true)?;
                 if options.include_unallocated_nodes {
                     let partition = find_partition(self.image, part_str)?;
                     children.extend(fs_unalloc_nodes(self.image, partition));

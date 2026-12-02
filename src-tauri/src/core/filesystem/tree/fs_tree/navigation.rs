@@ -173,14 +173,9 @@ pub(super) fn children_for_image_with_options(
     if let Some(part_id) = parent_id.strip_prefix("part:") {
         let partition = find_partition(image, part_id)?;
         let children = match partition.kind {
-            PartitionKind::Ext4 => Ext4Volume::open(
-                Arc::clone(image),
-                Ext4Source::Partition(partition.id),
-                partition.start_lba * image.sector_size as u64,
-                partition.length_lba * image.sector_size as u64,
-                format!("part:{}", partition.id),
-            )?
-            .children(2, true),
+            PartitionKind::Ext4 => {
+                open_ext4_in_session(image, Ext4Source::Partition(partition.id))?.children(2, true)
+            }
             PartitionKind::Btrfs => {
                 let volume = open_btrfs_source(image, BtrfsSource::Partition(partition.id))?;
                 volume.partition_children()
@@ -477,15 +472,12 @@ pub(super) fn children_for_image_with_options(
         })?;
         match lv.kind {
             PartitionKind::Ext4 => {
-                let children = Ext4Volume::open(
-                    Arc::clone(image),
+                let children = open_ext4_in_session(
+                    image,
                     Ext4Source::Lvm {
                         part_id: partition.id,
                         lv_index,
                     },
-                    lv.absolute_offset,
-                    lv.size_bytes,
-                    format!("lvm:{}:{lv_index}", partition.id),
                 )?
                 .children(2, true)?;
                 return Ok(children);

@@ -42,7 +42,7 @@ use crate::core::filesystem::volumes::apfs::{open_apfs_source, parse_apfs_id};
 use crate::core::filesystem::volumes::btrfs::{open_btrfs_source, parse_btrfs_id};
 use crate::core::filesystem::volumes::cdfs::{open_cdfs_source, parse_cdfs_id};
 use crate::core::filesystem::volumes::exfat::{open_exfat_source, parse_exfat_id};
-use crate::core::filesystem::volumes::ext4::{canonical_ext4_id, open_ext4_source, parse_ext4_id};
+use crate::core::filesystem::volumes::ext4::{canonical_ext4_id, parse_ext4_id};
 use crate::core::filesystem::volumes::fat::{open_fat_source, parse_fat_id};
 use crate::core::filesystem::volumes::hfsplus::{open_hfsplus_source, parse_hfsplus_id};
 use crate::core::filesystem::volumes::jffs2::{open_jffs2_source, parse_jffs2_id};

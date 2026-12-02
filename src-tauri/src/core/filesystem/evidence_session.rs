@@ -12,6 +12,7 @@ use std::{
 };
 
 use super::docker::host_docker::HostDocker;
+use super::volumes::ext4::{Ext4Source, JournalHistoryCell};
 use super::volumes::ntfs::{NtfsDeletedSnapshot, NtfsSource};
 use crate::core::evidence::image::{BadRegion, DiskImage};
 use crate::core::evidence::partitions::SectorSource;
@@ -35,6 +36,7 @@ pub struct EvidenceSession {
     #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
     pub(crate) bcp_import_lock: Arc<tokio::sync::Mutex<()>>,
     ntfs_deleted: Mutex<HashMap<NtfsSource, Arc<NtfsDeletedSnapshot>>>,
+    ext4_journal_histories: parking_lot::Mutex<HashMap<Ext4Source, JournalHistoryCell>>,
 }
 
 impl From<DiskImage> for EvidenceSession {
@@ -82,6 +84,7 @@ impl From<Arc<DiskImage>> for EvidenceSession {
             #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]
             bcp_import_lock: Arc::default(),
             ntfs_deleted: Mutex::new(HashMap::new()),
+            ext4_journal_histories: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 }
@@ -170,6 +173,18 @@ impl EvidenceSession {
         if let Ok(mut map) = self.ntfs_deleted.lock() {
             map.insert(source, snapshot);
         }
+    }
+
+    /// The cell the journal history of ext volume `source` is kept in for
+    /// this session: the journal is scanned once, by the first listing or
+    /// read that needs it.
+    pub(crate) fn ext4_journal_history(&self, source: Ext4Source) -> JournalHistoryCell {
+        Arc::clone(
+            self.ext4_journal_histories
+                .lock()
+                .entry(source)
+                .or_default(),
+        )
     }
 }
 

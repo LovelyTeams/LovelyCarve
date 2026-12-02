@@ -12,8 +12,10 @@ pub mod exfat;
 pub mod exfat_recover;
 pub mod ext4;
 pub mod ext4_block_map;
+pub mod ext4_history;
 pub mod ext4_journal;
 pub mod ext4_raw;
+pub(crate) mod ext4_recovery;
 #[cfg(test)]
 mod ext4_tests;
 pub mod ext4_xattr;

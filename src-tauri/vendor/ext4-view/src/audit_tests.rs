@@ -249,6 +249,17 @@ fn existing_ext2_ext3_and_4k_images_remain_readable() {
             .unwrap();
         assert!(!entries.is_empty());
     }
+    // With 4 KiB blocks the superblock is the second kilobyte of block 0.
+    let fs = crate::test_util::load_compressed_filesystem("test_disk_4k_block_journal.bin.zst");
+    let info = fs.volume_info().unwrap();
+    assert_eq!(
+        (
+            info.block_size,
+            info.compatible_features & 4,
+            info.journal_inode
+        ),
+        (4096, 4, 8)
+    );
 }
 
 #[test]

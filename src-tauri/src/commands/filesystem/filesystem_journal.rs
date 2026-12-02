@@ -17,8 +17,8 @@ use crate::core::filesystem::volumes::ntfs_usn::UsnRecord;
 use crate::state::AppState;
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
-/// Default cap on how much of a (possibly large) on-disk journal the journal
-/// readers pull — 64 MiB covers a large amount of recent activity without
+/// Default cap on how much of a (possibly large) `$UsnJrnl` the USN readers
+/// pull — 64 MiB covers a large amount of recent activity without
 /// materialising the whole journal into memory.
 const JOURNAL_READ_CAP: usize = 64 * 1024 * 1024;
 const JOURNAL_PAGE_DEFAULT_SIZE: usize = 1_000;
@@ -62,7 +62,7 @@ pub async fn fs_ext4_journal(
     let started = Instant::now();
     tracing::info!("fs_ext4_journal begin image={image_id} node={node_id}");
     let result = tokio::task::spawn_blocking(move || -> Result<Ext4Journal, AppError> {
-        fs_tree::ext4_journal(&image, &node_id, JOURNAL_READ_CAP).map_err(AppError::from)
+        fs_tree::ext4_journal(&image, &node_id).map_err(AppError::from)
     })
     .await
     .map_err(|err| AppError::task_panicked("fs_ext4_journal", err))?;
@@ -91,8 +91,7 @@ pub async fn fs_ext4_journal_blocks_page(
     let started = Instant::now();
     tracing::debug!("fs_ext4_journal_blocks_page begin image={image_id} node={node_id}");
     let result = tokio::task::spawn_blocking(move || {
-        let journal =
-            fs_tree::ext4_journal(&image, &node_id, JOURNAL_READ_CAP).map_err(AppError::from)?;
+        let journal = fs_tree::ext4_journal(&image, &node_id).map_err(AppError::from)?;
         ext4_journal_blocks_page(journal, cursor.as_deref(), page_size)
     })
     .await

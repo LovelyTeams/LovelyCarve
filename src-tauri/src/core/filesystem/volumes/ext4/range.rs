@@ -53,6 +53,17 @@ impl Ext4Volume {
         if inode.flags & 0x800 != 0 {
             anyhow::bail!("ext4 inode {} is encrypted", inode.number);
         }
+        if inode.is_inline_data() && inode.journal_order.is_some() {
+            let bytes = super::journal_entries::journal_inline_bytes(inode)?;
+            return run(&mut |offset, buffer| {
+                let start = usize::try_from(offset)
+                    .unwrap_or(usize::MAX)
+                    .min(bytes.len());
+                let count = buffer.len().min(bytes.len() - start);
+                buffer[..count].copy_from_slice(&bytes[start..start + count]);
+                Ok(count)
+            });
+        }
         if inode.is_inline_data() {
             return run(&mut |offset, buffer| self.read_inline_range(inode, offset, buffer));
         }

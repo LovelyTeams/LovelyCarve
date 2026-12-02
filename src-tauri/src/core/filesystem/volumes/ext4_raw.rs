@@ -50,6 +50,13 @@ pub struct RawInode {
     pub mtime_extra: Option<u32>,
     pub crtime: Option<u32>,
     pub crtime_extra: Option<u32>,
+    /// `i_generation`: a new value each time the inode number is allocated.
+    pub generation: u32,
+    /// Set when this is a version read from a journal copy of the inode
+    /// table: the commit order of that copy. Its extent tree and indirect
+    /// blocks are then mapped as the journal held them at that commit, and
+    /// its inline data comes from these bytes, not from the live inode.
+    pub journal_order: Option<u32>,
 }
 
 impl RawInode {
@@ -88,6 +95,8 @@ impl RawInode {
             mtime_extra: extra(136),
             crtime: extra(144),
             crtime_extra: extra(148),
+            generation: read_u32(bytes, 100).unwrap_or(0),
+            journal_order: None,
             number: inode_number,
             mode,
             links_count,
@@ -426,7 +435,7 @@ fn align4(value: usize) -> usize {
     (value + 3) & !3
 }
 
-fn looks_like_filename(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_filename(bytes: &[u8]) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 255
         && bytes.iter().all(|byte| {

@@ -448,6 +448,19 @@ impl Ext4 {
         Inode::read_raw_bytes(self, index)
     }
 
+    /// Where the inode itself is stored: the filesystem block of its inode
+    /// table and the byte offset of the inode within that block.
+    pub fn inode_location(&self, inode_index: u32) -> Result<(u64, u32), Ext4Error> {
+        let index = InodeIndex::new(inode_index).ok_or(Ext4Error::NotFound)?;
+        inode::get_inode_location(self, index)
+    }
+
+    /// Size in bytes of one on-disk inode record.
+    #[must_use]
+    pub fn inode_size(&self) -> u16 {
+        self.0.superblock.inode_size
+    }
+
     /// Open a file by inode index. Behaves like [`Ext4::open`] but skips
     /// path resolution.
     ///
