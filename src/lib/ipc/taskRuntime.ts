@@ -1,6 +1,7 @@
-// 任务中心与后台任务 IPC。`task_list` 列出插件任务与内置任务(加载、哈希、导出、
-// 解锁、平台识别、快照与索引、全局搜索、时间线、文件恢复、Docker 合并),变更走
-// 统一的 `task-entry` 事件;`task_cancel` 按任务 id 取消(插件任务为
+// IPC for the task center and background tasks. `task_list` lists plugin tasks and built-in tasks
+// (loading, hashing, exporting, unlocking, platform detection, snapshots and indexes, global
+// search, timelines, file recovery, and Docker merging). Changes use the unified `task-entry`
+// event. `task_cancel` cancels by task ID (plugin tasks use
 // `plugin:<id>`)。Interfaces mirror `app::workflows::task_center` and
 // `task_manager` (camelCase on the wire).
 import { onEvent, type UnlistenFn } from './events';
@@ -47,7 +48,7 @@ export type BackendTaskResourceClass =
   | 'cpu'
   | 'gpu';
 
-/** Rust `TaskCount`:任务报告的计数。 */
+/** Rust `TaskCount`. Counts reported by a task. */
 export type TaskCount =
   | 'hits'
   | 'matchedFiles'
@@ -60,7 +61,10 @@ export type TaskCount =
   | 'syntheticBytes'
   | 'badRegions';
 
-/** Rust `TaskLabel`:原样展示的结果值(平台 id、厂商名、检材类型、加密方案、算法、压缩包成员)。 */
+/**
+ * Rust `TaskLabel`. Result values shown verbatim: platform ID, vendor name, evidence type,
+ * encryption scheme, algorithm, and archive member.
+ */
 export type TaskLabel = 'platform' | 'platformName' | 'evidenceType' | 'scheme' | 'cipher' | 'item' | 'runId';
 
 export type TaskFlag = 'truncated' | 'persisted' | 'reused' | 'backup';
@@ -77,13 +81,16 @@ export type TaskStage =
 export interface TaskAmount {
   unit: BackendTaskProgressUnit;
   done: number;
-  /** 未知时为 null。 */
+  /** Null when unknown. */
   total: number | null;
 }
 
-/** 内置任务的任务中心视图(Rust `TaskView`)。 */
+/** Task center view of a built-in task (Rust `TaskView`). */
 export interface TaskView {
-  /** 任务对象的原始片段:路径、关键词、卷键、容器名,由界面格式化。 */
+  /**
+   * Raw pieces of a task's subject, formatted by the UI: path, keyword, volume key, and container
+   * name.
+   */
   subject: string[];
   stage: TaskStage | null;
   progress: TaskAmount | null;
@@ -120,25 +127,31 @@ export interface BackendTaskProgressEvent {
   message: string | null;
 }
 
-/** 任务中心对任务提供的操作:暂停 / 继续只用于文件恢复扫描,开始 / 重新分析 / 删除只用于插件任务。 */
+/**
+ * Task center actions. Pause and Resume apply only to file recovery scans. Start, Reanalyze, and
+ * Delete apply only to plugin tasks.
+ */
 export type TaskAction = 'cancel' | 'pause' | 'resume' | 'start' | 'restart' | 'remove';
 
 interface TaskEntryBase {
-  /** 内置任务为任务 id;插件任务为 `plugin:<任务 id>`。 */
+  /** Task ID for built-in tasks and `plugin:<task ID>` for plugin tasks. */
   id: string;
-  /** 尚未属于任何检材的任务(打开检材)为 null。 */
+  /** Null for tasks without an evidence source yet, such as an open-evidence task. */
   imageId: ImageId | null;
-  /** 调度器的状态词:`pause` 为暂停的文件恢复扫描(或旧版本暂停的插件任务),`offline` 为没有报告结局就消失的任务。 */
+  /**
+   * Scheduler states. `pause` denotes a paused recovery scan or a paused plugin task from an older
+   * version. `offline` means the task disappeared before reporting an outcome.
+   */
   status: SchedTaskStatus;
-  /** 已请求取消,任务正在停止。 */
+  /** Cancellation has been requested and the task is stopping. */
   cancelling: boolean;
-  /** 由应用发起(检材加入案件)而非用户。 */
+  /** Started by the application when evidence is added to a case. */
   automatic: boolean;
-  /** Unix 毫秒。 */
+  /** Unix milliseconds. */
   createdAtMs: number;
   startedAtMs: number | null;
   finishedAtMs: number | null;
-  /** 工作量未知时为 null。 */
+  /** Null if the amount of work is unknown. */
   progress: TaskAmount | null;
   error: string | null;
   actions: TaskAction[];
@@ -153,7 +166,7 @@ export interface BuiltinTaskEntry extends TaskEntryBase {
   source: 'builtin';
   kind: BackendTaskKind;
   view: TaskView;
-  /** 文件恢复扫描的会话 id。 */
+  /** Session ID for the file recovery scan. */
   scanId?: string;
 }
 
@@ -166,7 +179,10 @@ export type TaskEntryEvent =
 
 export const TASK_ENTRY_EVENT = 'task-entry';
 
-/** 取消任务:内置任务给任务 id,插件任务给 `plugin:<id>`。取消是协作式的。 */
+/**
+ * Cancel a task cooperatively. Use the task ID for built-in tasks or `plugin:<id>` for plugin
+ * tasks.
+ */
 export function taskCancel(args: { taskId: string }): Promise<void> {
   return invokeCmd<void>('task_cancel', args);
 }
@@ -175,7 +191,10 @@ export function taskStatus(args: { taskId: string }): Promise<TaskEntry | null> 
   return invokeCmd<TaskEntry | null>('task_status', args);
 }
 
-/** 任务中心的任务;`imageId` 省略时列出全部检材。不属于任何检材的任务总会列出。 */
+/**
+ * Tasks shown in the task center. Omit `imageId` to include all evidence sources. Tasks without an
+ * evidence source are always listed.
+ */
 export function taskList(args: { imageId?: ImageId | null } = {}): Promise<TaskEntry[]> {
   return invokeCmd<TaskEntry[]>('task_list', { imageId: args.imageId ?? null });
 }

@@ -9,7 +9,10 @@
     </button>
   </header>
 
-  <!-- 磁盘图：斜纹底即未分配空间，色块与分区行同色，点击色块定位到行。 -->
+  <!--
+    Hatching denotes unallocated space in the disk map. Segment colors match the table rows. Click
+    a segment to locate its row.
+  -->
   <div v-if="layoutSegments.length > 0" class="disk-map">
     <div class="layout-bar ui-stagger" role="group" :aria-label="tr('磁盘布局，点击色块定位分区')">
       <button
@@ -43,8 +46,10 @@
     <span class="ui-empty-icon"><Layers :size="24" /></span>
     <p class="ui-empty-title">{{ tr("未检测到分区") }}</p>
   </div>
-  <!-- 分区表：每个分区一行。结束扇区、扇区数和字节偏移在起始扇区的悬停提示里；
-       卷影副本在所在分区行下展开。 -->
+  <!--
+    Show one row per partition. The starting-sector tooltip also lists end sector, sector count,
+    and byte offset. Expand shadow copies beneath their partition.
+  -->
   <div v-else class="partition-table" role="table" aria-labelledby="volumes-title">
     <div class="part-head" role="row">
       <span class="cell col-name" role="columnheader">{{ tr("名称") }}</span>
@@ -171,16 +176,19 @@ let disposed = false;
 onScopeDispose(() => { disposed = true; });
 
 const highlightedPartition = ref<number | null>(null);
-/** 磁盘图色块与分区行互相高亮（悬停任一侧，另一侧同步）。 */
+/** Synchronize hover highlighting between map segments and partition rows. */
 const hoveredPartition = ref<number | null>(null);
 
 const { mountTarget, mountFolderRoot } = useUiPreferences();
 
 const isFirmwareContainer = computed(() => ['xiaomi_firmware', 'firmware'].includes(props.info?.source_format ?? ''));
-/** 分区起点的单位：固件段按字节寻址。 */
+/** Firmware segments address offsets in bytes. */
 const addressUnit = computed(() => (isFirmwareContainer.value || props.info?.optical_disc ? tr("字节") : tr("扇区")));
 
-/** 逻辑证据没有块设备层，不会有加密容器或卷影副本。 */
+/**
+ * Logical evidence lacks a block-device layer, so it has no encrypted volumes or shadow copies at
+ * that layer.
+ */
 const canUnlockContainer = computed(() => props.canUnlockContainer);
 const unlockOpen = ref(false);
 const unlockPartitionId = ref<number | null>(null);
@@ -190,7 +198,7 @@ function openUnlock(partitionId: number | null) {
   unlockOpen.value = true;
 }
 
-// ── 卷与分区 ─────────────────────────────────────────────────────────────
+// ── Volumes and partitions ──
 const schemeLabel = computed(() => {
   const scheme = props.info?.table_scheme;
   if (!scheme) return null;
@@ -218,7 +226,7 @@ async function scrollToPartition(id: number) {
   row?.focus({ preventScroll: true });
 }
 
-// ── 卷影副本：并入所在 NTFS 分区行，点开在行下列出副本 ───────────────────────
+// ── Expand shadow copies beneath the corresponding NTFS partition ──
 const {
   loadError: shadowLoadError,
   openError: shadowOpenError,
@@ -246,7 +254,10 @@ interface PartitionRow {
   partition: DiskPartition;
   color: string;
   shadow: ShadowVolumeInfo | undefined;
-  /** 成员设备所属文件系统从哪个分区浏览（其标题）；其余分区为 null。 */
+  /**
+   * Title of the partition used to browse the member device's filesystem. Null for unrelated
+   * partitions.
+   */
   openedBy: string | null;
 }
 
@@ -278,7 +289,7 @@ const { SYNTHETIC_MOUNT_KEY, syntheticRoot, busyPartitions, busyShares, pickerOp
 
 </script>
 <style scoped>
-/* ── 卷与分区 ── */
+/* ── Volumes and partitions ── */
 .volume-card { container: volume-card / inline-size; }
 .head-action { margin-left: auto; }
 
@@ -340,8 +351,10 @@ const { SYNTHETIC_MOUNT_KEY, syntheticRoot, busyPartitions, busyShares, pickerOp
     color-mix(in srgb, var(--text-secondary) 40%, var(--surface-tertiary)) 2px 3px);
 }
 
-/* 分区表：表头是一条安静的浅色带，与应用其他表格一致；选中（定位）行是浅底加
-   1px 主题色描边，悬停与磁盘图色块互相同步。 */
+/*
+ * Use the same subtle header fill as other tables. Give a located row a tint and one-pixel accent
+ * outline. Synchronize row hover with the disk map.
+ */
 .partition-table { font-size: 12px; }
 .part-head,
 .partition-row {
@@ -390,7 +403,10 @@ const { SYNTHETIC_MOUNT_KEY, syntheticRoot, busyPartitions, busyShares, pickerOp
 .shadow-toggle.failed { color: var(--sev-warn-fg); }
 .shadow-chevron { transition: transform var(--transition-fast); }
 .shadow-toggle[aria-expanded='true'] .shadow-chevron { transform: rotate(180deg); }
-/* 展开的卷影副本列表接在所属行下，缩进到名称文字；点开时立即入场，不排队。 */
+/*
+ * Show expanded shadow copies below their partition row and indent to align with the name. Open
+ * immediately without stagger.
+ */
 .shadow-row {
   padding: 4px 16px 8px 34px;
   background: color-mix(in srgb, var(--surface-tertiary) 40%, var(--surface-secondary));
@@ -410,7 +426,10 @@ const { SYNTHETIC_MOUNT_KEY, syntheticRoot, busyPartitions, busyShares, pickerOp
    partition rows cascade and the disk map fills in from the left. */
 :root[data-motion='full'] .layout-bar > .layout-seg { animation-name: ui-grow-x; animation-duration: var(--motion-slow); transform-origin: left center; }
 
-/* 窄卡：分区行改为两行（名称 / 大小，文件系统、起始扇区 / 操作），表头收起。 */
+/*
+ * In narrow cards, hide the header and stack partition data on two lines: name and size, then
+ * filesystem, start sector, and actions.
+ */
 @container volume-card (max-width: 600px) {
   .part-head { display: none; }
   .partition-row {

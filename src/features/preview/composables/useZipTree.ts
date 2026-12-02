@@ -27,7 +27,7 @@ export function useZipTree(options: { report: () => ZipPreview | null; onSelect:
     return out;
   });
 
-  // 所有目录路径（用于全展开/折叠判断）。
+  // All directory paths for expand-all and collapse-all.
   const allDirPaths = computed<string[]>(() => {
     const out: string[] = [];
     const walk = (node: ZipTreeNode) => {
@@ -68,8 +68,9 @@ export function useZipTree(options: { report: () => ZipPreview | null; onSelect:
     options.onSelect(e);
   }
 
-  // ── 过滤（扁平匹配文件/成员路径） ────────────────────────────────────────
-  // 小写路径按报告预计算一次，逐键过滤时不再为每个成员重新分配字符串。
+  // ── Flat path filtering ──
+  // Precompute lowercase member paths once per report to avoid allocating one string per member on
+  // every keystroke.
   const searchIndex = computed(() => (options.report()?.entries ?? [])
     .filter((e) => e.kind !== 'dir')
     .map((entry) => ({ entry, haystack: entry.path.toLowerCase() })));

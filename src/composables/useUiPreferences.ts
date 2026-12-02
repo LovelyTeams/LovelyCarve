@@ -6,11 +6,13 @@ import { usePersistedRef } from './usePersistedRef';
  * same refs (toggling in settings updates all consumers without a reload).
  */
 
-/** 界面动画 (设置 → 界面, and the titlebar user menu).
- *  - `system` → animate unless the OS asks for reduced motion (default).
- *  - `on`     → always animate, overriding the OS setting.
- *  - `off`    → switch views directly; loading spinners keep turning.
- *  `useUiMotion` turns this into the effective `data-motion` state. */
+/**
+ * UI animations in Settings, Appearance and the titlebar user menu.
+ * - `system` respects the OS reduced-motion setting and is the default.
+ * - `on` always animates.
+ * - `off` switches views directly while retaining loading spinners.
+ * `useUiMotion` resolves the effective `data-motion` state.
+ */
 export type MotionPreference = 'system' | 'on' | 'off';
 
 export const UI_ANIMATIONS_KEY = 'lovelycarve-ui-animations';
@@ -25,27 +27,25 @@ export function parseMotionPreference(value: unknown): MotionPreference {
 const motionPreference = usePersistedRef<MotionPreference>(UI_ANIMATIONS_KEY, 'system');
 motionPreference.value = parseMotionPreference(motionPreference.value);
 
-/** Where a partition is projected when the user clicks 「挂载」.
- *  - `drive`  → assign a free drive letter (H–Y), the long-standing default.
- *               Best system integration (Mount Manager, Explorer drive list).
- *  - `folder` → mount into a user-picked empty NTFS folder (a directory mount
- *               point). Useful when drive letters are scarce or the analyst
- *               wants the evidence under a known case path. Dokan drops the
- *               Mount Manager flag for folder targets (its reparse-point
- *               registration is rejected for folders on many systems).
+/**
+ * Choose where to project a partition when mounting it.
+ * - `drive` assigns a free drive letter from H through Y and preserves Mount Manager and Explorer
+ *   integration.
+ * - `folder` mounts into an empty NTFS directory chosen by the examiner, useful when drive letters
+ *   are scarce or mounts belong under a known case path. Dokan disables the Mount Manager flag for
+ *   directories because many systems reject registering those reparse points.
  */
 export type MountTarget = 'drive' | 'folder';
 
 const MOUNT_TARGET_KEY = 'lovelycarve-mount-target';
 const mountTarget = usePersistedRef<MountTarget>(MOUNT_TARGET_KEY, 'drive');
 
-/** Default starting directory for the folder-mount picker (设置 → 界面 → 分区
- *  挂载方式 → 文件夹). Empty string = fall back to the active case directory,
- *  then the OS default. Lets the analyst pin a fixed evidence-mount root (a
- *  dedicated NTFS scratch volume, a per-engagement share) so every folder mount
- *  opens there instead of re-deriving the default each time. Only the picker's
- *  starting location — the actual mount point is still chosen (an empty NTFS
- *  subfolder) per mount, so the user can always override. */
+/**
+ * Starting directory for the folder-mount picker in Settings, Appearance, Partition Mount Mode,
+ * Folder. An empty value falls back to the case directory, then the OS default. This can pin a
+ * shared root or dedicated NTFS scratch volume. For each mount, the examiner still selects the
+ * actual empty NTFS subdirectory and can navigate elsewhere.
+ */
 const MOUNT_FOLDER_ROOT_KEY = 'lovelycarve-mount-folder-root';
 const mountFolderRoot = usePersistedRef<string>(MOUNT_FOLDER_ROOT_KEY, '');
 
@@ -58,9 +58,10 @@ const mountFolderRoot = usePersistedRef<string>(MOUNT_FOLDER_ROOT_KEY, '');
 const MOUNT_AUTO_CASE_KEY = 'lovelycarve-mount-auto-case';
 const autoMountCaseEvidence = usePersistedRef<boolean>(MOUNT_AUTO_CASE_KEY, false);
 
-/** When `true`, removing an evidence image from a case proceeds without the
- *  destructive-action confirm dialog. Set only when the user confirms removal
- *  with 「后续不再提醒」 checked. */
+/**
+ * When `true`, skip the confirmation dialog for removing evidence from a case. Set it only when
+ * the user confirms removal and checks "Don't ask again."
+ */
 const SKIP_CASE_EVIDENCE_REMOVE_CONFIRM_KEY = 'lovelycarve-skip-case-evidence-remove-confirm';
 const skipCaseEvidenceRemoveConfirm = usePersistedRef<boolean>(SKIP_CASE_EVIDENCE_REMOVE_CONFIRM_KEY, false);
 

@@ -1,19 +1,21 @@
 import { sourceText, type Translator } from '../../../../i18n/translate';
-// PValue（有序值树）→ 节点图模型 {nodes, edges}，仿 jsoncrack 的形态：
-// 每个容器（object/array）是一个多行节点，行内原子值就地显示（key: value），
-// 行内嵌套容器则从该行引一条边到子节点。原子根（整文件只是个标量）退化为单节点。
+// Convert the ordered PValue tree to a jsoncrack-style graph. Each object or array becomes a
+// multiline node with scalar values inline and edges from container rows to child nodes. A scalar
+// root becomes one node.
 //
-// 几何常量在此导出，layout.ts 与 StructuredViewer.vue 共用——边的起点要落在
-// 父节点「那一行」的竖直中心，三处必须用同一套 ROW_H / 内边距。
+// Share geometry constants with layout.ts and StructuredViewer.vue. Edges start at the vertical
+// center of a parent row, so row height and padding must agree.
 import type { PValue } from './parse';
 
 export type PType = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
 
-/** 节点内的一行。容器行带 childId（连向子节点），原子行 childId 为 null。 */
+/** One row. A container row links through childId and a scalar row has a null childId. */
 export interface GRow {
-  /** object 的键 / array 的下标字符串；原子根节点为 null。 */
+  /** Object key or array index as a string. Null for the scalar root. */
   key: string | null;
-  /** 原子行：值文本（截断）；容器行：摘要 {N} / [N]。 */
+  /**
+   * Formatted scalar value, which may be truncated, or a container summary such as {N} or [N].
+   */
   preview: string;
   valueType: PType;
   childId: string | null;
@@ -25,12 +27,12 @@ export interface GNode {
   depth: number;
   kind: 'object' | 'array' | 'primitive';
   rows: GRow[];
-  /** 行序排列的子节点 id（= 引出边的目标），layout 据此摆放子树。 */
+  /** Child IDs in row order. They are the edge targets and determine subtree placement. */
   childIds: string[];
   hasChildren: boolean;
   width: number;
   height: number;
-  // 由 layout.ts 写入。
+  // Set by layout.ts.
   x: number;
   y: number;
 }
@@ -39,7 +41,7 @@ export interface GEdge {
   id: string;
   from: string;
   to: string;
-  /** 边在父节点中引出的行下标，用于把边起点对到那一行。 */
+  /** Origin row index within the parent node for aligning the edge. */
   fromRowIndex: number;
 }
 
@@ -47,28 +49,31 @@ export interface GraphResult {
   nodes: GNode[];
   edges: GEdge[];
   nodeCount: number;
-  /** 触及 NODE_CAP：深层容器被截成不可展开的叶子行，需提示用户。 */
+  /**
+   * NODE_CAP was reached. Deep containers become nonexpandable leaves and the view should report
+   * truncation.
+   */
   overCap: boolean;
 }
 
-// ── 几何 ──────────────────────────────────────────────────────────────────
+// ── Geometry ──
 export const ROW_H = 22;
 export const NODE_PAD_Y = 6;
-const CHAR_PX = 7.2; // Cascadia Mono ~13px 的近似字宽
-const PAD_X = 26; // 行左右内边距 + 折叠角标余量
+const CHAR_PX = 7.2; // Approximate character width for Cascadia Mono at 13px.
+const PAD_X = 26; // Horizontal row padding plus room for the disclosure icon.
 const MIN_W = 140;
 const MAX_W = 460;
 const PREVIEW_MAX = 60;
 
-/** 第 i 行在节点局部坐标里的竖直中心。 */
+/** Center Y of row i in the node's local coordinates. */
 export function rowCenterY(i: number): number {
   return NODE_PAD_Y + i * ROW_H + ROW_H / 2;
 }
 
-/** 节点总数上限——超过则停止下钻，避免巨型文件卡死布局/渲染。 */
+/** Bound the total graph size by stopping descent after the node cap. */
 export const NODE_CAP = 2000;
 
-/** 单个节点的最大行数——扁平超大容器只渲染前 ROW_CAP 行 + 一条省略行。 */
+/** Render at most ROW_CAP rows of a large flat container plus an overflow row. */
 const ROW_CAP = 200;
 
 export function buildGraph(value: PValue, tr: Translator = sourceText): GraphResult {
@@ -130,8 +135,8 @@ function buildContainer(
 
   const allItems: [string, PValue][] =
     v.t === 'object' ? v.entries : v.items.map((it, i) => [String(i), it]);
-  // 单节点行数上限：扁平的超大对象/数组（如 1MiB 文件里的几万项）否则会渲染成
-  // 一个几万行、上万像素高的巨型节点直接卡死。截断行不参与下钻，尾部补一条省略行。
+  // Cap rows per node so a flat object or array with tens of thousands of values does not produce a
+  // gigantic graph node. Rows outside the cap do not trigger descent. Add a trailing overflow row.
   const truncated = allItems.length > ROW_CAP;
   const items = truncated ? allItems.slice(0, ROW_CAP) : allItems;
   if (truncated) ctx.overCap = true;
@@ -147,7 +152,7 @@ function buildContainer(
         node.hasChildren = true;
         node.rows.push({ key, preview: summary(val), valueType: val.t, childId: child.id });
       } else {
-        if (len > 0) ctx.overCap = true; // 非空但被 cap 截断
+        if (len > 0) ctx.overCap = true; // Nonempty container truncated at the cap.
         node.rows.push({ key, preview: summary(val), valueType: val.t, childId: null });
       }
     } else {

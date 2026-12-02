@@ -52,31 +52,40 @@ pub enum FindKind {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FindArgs {
-    /// 文件名通配符：匹配完整文件名，忽略大小写，支持 * ? [abc] [a-z] [^abc]
+    /// Case-insensitive glob matched against the entire file name. Supports `*`, `?`, `[abc]`, `[a-z]`, and `[^abc]`.
+    #[arg(help = "文件名通配符：匹配完整文件名，忽略大小写，支持 * ? [abc] [a-z] [^abc]")]
     #[arg(value_name = "通配符")]
     pub pattern: String,
-    /// 只在这个检材、卷或目录下查找；默认全部检材
+    /// Limit the search to this evidence, volume, or directory. Defaults to all evidence.
+    #[arg(help = "只在这个检材、卷或目录下查找；默认全部检材")]
     #[arg(long, value_parser = parse_address, value_name = "路径")]
     pub under: Option<Address>,
-    /// 条目类型
+    /// Entry type.
+    #[arg(help = "条目类型")]
     #[arg(long = "type", value_enum)]
     pub kind: Option<FindKind>,
-    /// 只找已删除的条目
+    /// Return only deleted entries.
+    #[arg(help = "只找已删除的条目")]
     #[arg(long, conflicts_with = "no_deleted")]
     pub deleted: bool,
-    /// 不找已删除的条目
+    /// Exclude deleted entries.
+    #[arg(help = "不找已删除的条目")]
     #[arg(long)]
     pub no_deleted: bool,
-    /// 最小文件大小（如 4096、64K、10M）
+    /// Minimum file size, for example 4096, 64K, or 10M.
+    #[arg(help = "最小文件大小（如 4096、64K、10M）")]
     #[arg(long, value_parser = super::parse_size, value_name = "大小")]
     pub min_size: Option<u64>,
-    /// 最大文件大小
+    /// Maximum file size.
+    #[arg(help = "最大文件大小")]
     #[arg(long, value_parser = super::parse_size, value_name = "大小")]
     pub max_size: Option<u64>,
-    /// 每个卷最多返回的条数（1–10000）
+    /// Maximum results per volume (1–10000).
+    #[arg(help = "每个卷最多返回的条数（1–10000）")]
     #[arg(long, default_value_t = 200)]
     pub limit: usize,
-    /// 每个卷跳过的条数；翻页时保持其余条件不变
+    /// Results to skip per volume. Keep other filters the same while paging.
+    #[arg(help = "每个卷跳过的条数；翻页时保持其余条件不变")]
     #[arg(long, default_value_t = 0)]
     pub offset: usize,
 }
@@ -84,25 +93,34 @@ pub struct FindArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepArgs {
-    /// 关键词；加 -E 时为正则表达式
+    /// Keyword, or a regular expression with `-E`.
+    #[arg(help = "关键词；加 -E 时为正则表达式")]
     #[arg(value_name = "模式", allow_hyphen_values = true)]
     pub pattern: String,
-    /// 搜索范围：检材、卷、目录或文件；默认全部检材
+    /// Limit the search to an evidence item, volume, directory, or file. Defaults to all evidence.
+    #[arg(help = "搜索范围：检材、卷、目录或文件；默认全部检材")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
-    /// 忽略大小写
+    /// Ignore case.
+    #[arg(help = "忽略大小写")]
     #[arg(short = 'i', long)]
     pub ignore_case: bool,
-    /// 按正则表达式匹配
+    /// Match a regular expression.
+    #[arg(help = "按正则表达式匹配")]
     #[arg(short = 'E', long)]
     pub regex: bool,
-    /// 搜索的编码，逗号分隔（如 UTF-8,GBK,UTF-16LE）；默认全部支持的编码
+    /// Comma-separated encodings, for example UTF-8, GBK, and UTF-16LE. Defaults to every supported encoding.
+    #[arg(help = "搜索的编码，逗号分隔（如 UTF-8,GBK,UTF-16LE）；默认全部支持的编码")]
     #[arg(long, value_delimiter = ',', value_name = "编码")]
     pub encoding: Vec<String>,
-    /// 不搜索已删除文件
+    /// Skip deleted files.
+    #[arg(help = "不搜索已删除文件")]
     #[arg(long)]
     pub no_deleted: bool,
-    /// 最多返回的命中条数（1–100000）；全部命中保存在案件中，可用 search hits 继续读取
+    /// Maximum returned hits (1–100000). All hits are saved in the case and can be paged through `search hits`.
+    #[arg(
+        help = "最多返回的命中条数（1–100000）；全部命中保存在案件中，可用 search hits 继续读取"
+    )]
     #[arg(long, default_value_t = 1000)]
     pub limit: u64,
 }
@@ -110,13 +128,16 @@ pub struct GrepArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalArgs {
-    /// NTFS 或 ext4 卷，或卷中的任一文件
+    /// NTFS or ext4 volume, or any file on the volume.
+    #[arg(help = "NTFS 或 ext4 卷，或卷中的任一文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 每页条数
+    /// Entries per page.
+    #[arg(help = "每页条数")]
     #[arg(long, default_value_t = 200)]
     pub limit: usize,
-    /// 上一页给出的 nextCursor
+    /// The preceding page's nextCursor.
+    #[arg(help = "上一页给出的 nextCursor")]
     #[arg(long, value_name = "游标")]
     pub cursor: Option<String>,
 }

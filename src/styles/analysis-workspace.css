@@ -19,7 +19,7 @@
   font-family: var(--font-ui);
 }
 
-/* ── 左：任务记录 ── */
+/* Task history on the left */
 .task-pane {
   display: flex;
   flex-direction: column;
@@ -99,7 +99,9 @@
   background: var(--hover-bg);
 }
 
-/* 当前任务：抬成一张卡片（实底、主题色描边、投影）。 */
+/*
+ * Display the active task as a raised card with a solid background, accent outline, and shadow.
+ */
 .task-list li.active {
   border-color: color-mix(in srgb, var(--primary-color) 35%, var(--border-color));
   background: var(--surface-secondary);
@@ -232,7 +234,7 @@
   cursor: not-allowed;
 }
 
-/* ── 右：结果区 ── */
+/* Results pane on the right */
 .result-pane {
   flex: 1;
   min-width: 0;
@@ -241,8 +243,11 @@
   container: result-pane / inline-size;
 }
 
-/* 工具条之下：状态条、表格与状态栏在左，选中记录的详情栏（DetailDock）从右侧展开，
-   自工具条下缘通到底部，与文件列表的右侧预览一致。 */
+/*
+ * Below the toolbar, the status strip, table, and footer sit on the left. The selected record's
+ * detail dock (`DetailDock`) opens on the right and runs from the toolbar to the bottom, matching
+ * the file list's preview pane.
+ */
 .result-body {
   position: relative;
   flex: 1;
@@ -262,7 +267,7 @@
 .result-read-error { flex-shrink: 0; margin: 8px 12px; align-items: center; flex-wrap: wrap; }
 .result-read-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
-/* ── 工具条：筛选在左，操作在右 ── */
+/* Toolbar with filters on the left and actions on the right */
 .result-filters .filter-input {
   flex: 1 1 220px;
   min-width: 180px;
@@ -270,7 +275,7 @@
   padding-right: 3px;
 }
 
-/* 已生效的筛选描上主题色，提醒表格当前不是全量结果。 */
+/* Active filters have an accent outline to show that the table is filtered. */
 .filter-input.applied,
 .distinct-select.applied {
   border-color: color-mix(in srgb, var(--primary-color) 55%, var(--border-color));
@@ -282,7 +287,7 @@
   opacity: 1;
 }
 
-/* ── 底部状态栏：当前任务（模式 / 范围）、状态与计数 ── */
+/* Footer with the current task's mode and scope, status, and counts */
 .footer-task {
   display: inline-flex;
   align-items: center;
@@ -329,7 +334,9 @@
   white-space: nowrap;
 }
 
-/* 正则用虚线框与第四分类色，和关键词一眼区分。 */
+/*
+ * A dashed outline and the fourth category color distinguish regular expressions from keywords.
+ */
 .pattern-chip.regex {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--chart-4) 45%, var(--border-color));
@@ -343,7 +350,9 @@
   font: 500 11px var(--font-mono);
 }
 
-/* 状态条：运行中带进度，告警与错误着严重度色。 */
+/*
+ * The status strip shows progress while running and uses severity colors for warnings and errors.
+ */
 .status-banner {
   display: flex;
   align-items: center;
@@ -414,7 +423,7 @@
   animation: none;
 }
 
-/* 命中表 */
+/* Search hits table */
 .hits-table-wrap {
   flex: 1;
   min-height: 0;
@@ -504,7 +513,7 @@ tr:focus-visible {
   outline-offset: -2px;
 }
 
-/* ── 新建任务对话框 ── */
+/* New task dialog */
 .gs-modal {
   width: min(600px, calc(100vw - 48px));
   max-height: calc(100vh - 64px);
@@ -662,7 +671,10 @@ tr:focus-visible {
   margin: 0;
 }
 
-/* 结果区变窄（含详情栏展开后）：状态栏先收起次要计数，工具条的操作组整行换到下方。 */
+/*
+ * When the results pane narrows, including when the details dock opens, the footer hides secondary
+ * counts and the toolbar action group wraps onto its own row.
+ */
 @container result-main (max-width: 900px) {
   .footer-elapsed { display: none; }
 }

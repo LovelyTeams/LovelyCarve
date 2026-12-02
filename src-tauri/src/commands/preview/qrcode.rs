@@ -1,6 +1,7 @@
-//! 原类型视图「二维码识别」命令。读取所选文件节点的字节，跑 OpenCV 的
-//! WeChat 检测器 + 暴力变换扫描（见 `core::preview::qrcode`），进度走 `qr-scan-progress`
-//! 事件，可经 `task_cancel` 协作取消。结果同步作为返回值回给前端。
+//! Native-preview QR command. Read the selected node and scan with OpenCV's WeChat detector and
+//! image transformations through `core::preview::qrcode`. Report progress on `qr-scan-progress` and
+//! accept cooperative cancellation through `task_cancel`. Return the result synchronously to the
+//! frontend.
 
 use crate::core::common::ids::{ImageId, NodeId};
 use crate::host::{AppHandle, State};
@@ -12,20 +13,20 @@ use crate::state::AppState;
 use crate::task_manager::{TaskKind, TaskProgressUnit};
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
-/// `qr-scan-progress` 事件载荷。前端按 `task_id` 过滤，忽略并行任务。
+/// `qr-scan-progress` payload. The frontend filters by `task_id` to ignore other scans.
 #[derive(Debug, Clone, Serialize)]
 pub struct QrScanProgress {
     pub task_id: String,
-    /// 已尝试的变换组合数。
+    /// Transform combinations attempted.
     pub attempts: u32,
-    /// 变换组合总数。
+    /// Total transform combinations.
     pub total: u32,
-    /// 当前已找到的二维码数量。
+    /// QR codes found so far.
     pub found: u32,
 }
 
-/// 扫描指定文件节点中的二维码。`expected_count` 达到即提前停止；`task_id` 由前端
-/// 生成，用于进度过滤与取消。
+/// Scan the specified node for QR codes. Stop early after finding `expected_count` codes. The
+/// frontend supplies `task_id` for progress filtering and cancellation.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn qr_scan(
     app: AppHandle,
@@ -56,7 +57,7 @@ pub async fn qr_scan(
             &bytes,
             expected,
             |attempts, total, found| {
-                // 节流：首尾各一次、其余每 8 个组合一次，避免事件风暴。
+                // Emit progress at the first and last combinations and every eight in between.
                 if attempts == 1 || attempts >= total || attempts.saturating_sub(last_emit) >= 8 {
                     last_emit = attempts;
                     let _ = app_for_blk.emit(

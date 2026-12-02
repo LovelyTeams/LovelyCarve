@@ -467,7 +467,7 @@ async function runTaskAction(entry: TaskEntry, action: RowAction | 'remove') {
   } finally { pendingIds.value.delete(id); }
 }
 
-/** 调度通知的展示标签。 */
+/** Labels for scheduler notifications. */
 const NOTICE_LABEL: Record<SchedNoticeKind, string> = {
   get taskOffline() { return tr("任务离线"); },
   get taskTimeout() { return tr("任务超时"); },

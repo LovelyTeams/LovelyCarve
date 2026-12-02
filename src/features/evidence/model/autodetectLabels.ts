@@ -2,7 +2,7 @@ import { sourceText, type Translator } from '../../../i18n/translate';
 import type { DetectRoute, EvidencePlatform } from '../../../lib/ipc/autodetect';
 
 
-// ── 展示映射(中文优先) ─────────────────────────────────────────────────────
+// ── Display labels default to Chinese ──
 
 export const PLATFORM_LABELS: Record<EvidencePlatform, string> = {
   android: 'Android',
@@ -16,7 +16,7 @@ export const PLATFORM_LABELS: Record<EvidencePlatform, string> = {
   drone: '无人机',
 };
 
-/** 平台词,按展示顺序(与后端 `EvidencePlatform::ALL` 一致)。 */
+/** Platform names in display order, matching `EvidencePlatform::ALL`. */
 export const EVIDENCE_PLATFORMS = Object.keys(PLATFORM_LABELS) as EvidencePlatform[];
 
 export function platformLabel(platform: EvidencePlatform | null | undefined, tr: Translator = sourceText): string {
@@ -34,7 +34,10 @@ export function routeLabel(route: DetectRoute, tr: Translator = sourceText): str
   return tr(ROUTE_LABELS[route] ?? route);
 }
 
-/** `evidence.type` 词 → 展示文字;备份枚举词原样返回(它们本身就是标识)。 */
+/**
+ * Map `evidence.type` values to display text. Return backup enum values unchanged because they
+ * identify the format.
+ */
 export function evidenceTypeLabel(evidenceType: string, tr: Translator = sourceText): string {
   switch (evidenceType) {
     case 'disk':
@@ -48,7 +51,7 @@ export function evidenceTypeLabel(evidenceType: string, tr: Translator = sourceT
   }
 }
 
-/** 厂商关键词首字母大写。 */
+/** Capitalize the first letter of a vendor keyword. */
 export function manufactorLabel(manufactor: string | null | undefined): string | null {
   if (!manufactor) return null;
   if (manufactor.toLowerCase() === 'dji') return 'DJI';

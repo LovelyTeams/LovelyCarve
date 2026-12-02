@@ -105,9 +105,9 @@ pub fn node_filter_keeps(entry: &FsWalkEntry, filter: &FlatFileFilter) -> bool {
     true
 }
 
-/// 时间区间判断,与前端 `matchesTimeFilter` 同口径:节点时间戳转显示串
-/// (`YYYY-MM-DD HH:MM:SS`)后做字典序比较;缺失/无法解析的行在区间激活
-/// 时一律排除(取证上「时间未知」不能蒙混进时间窗)。
+/// Use the same time comparison as frontend `matchesTimeFilter`. Format each timestamp as
+/// `YYYY-MM-DD HH:MM:SS` and compare lexicographically. When a range is active, exclude missing and
+/// unparseable times.
 pub(super) fn time_range_keeps(value: Option<&str>, range: Option<&FlatTimeRange>) -> bool {
     let Some(range) = range else {
         return true;
@@ -153,8 +153,9 @@ pub(super) fn display_timestamp(value: Option<&str>) -> Option<String> {
     Some(display)
 }
 
-/// 名称通配匹配,与前端 `nameQueryMatcher` 同语义:`*` 任意串、`?` 单字,
-/// 无通配符退化为子串。入参双方均已小写。双指针实现避免正则回溯。
+/// Use the same name matching as frontend `nameQueryMatcher`. `*` matches any string, `?` matches
+/// one character, and a pattern without wildcards matches a substring. Both inputs are already
+/// lowercase. Two pointers avoid regex backtracking.
 pub(super) fn name_query_matches(query: &str, lower_name: &str) -> bool {
     if !query.contains(['*', '?']) {
         return lower_name.contains(query);

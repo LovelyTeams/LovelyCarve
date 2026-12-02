@@ -22,19 +22,24 @@ use crate::{
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatArgs {
-    /// 文件
+    /// File.
+    #[arg(help = "文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 起始字节偏移
+    /// Starting byte offset.
+    #[arg(help = "起始字节偏移")]
     #[arg(long, default_value_t = 0)]
     pub offset: u64,
-    /// 读取的字节数；默认到文件末尾
+    /// Bytes to read. Defaults to the end of the file.
+    #[arg(help = "读取的字节数；默认到文件末尾")]
     #[arg(long)]
     pub length: Option<u64>,
-    /// 读取 ZIP 中的成员（最多 --length 或 16 MiB）
+    /// Read a ZIP member, up to `--length` or 16 MiB.
+    #[arg(help = "读取 ZIP 中的成员（最多 --length 或 16 MiB）")]
     #[arg(long, value_name = "成员路径", conflicts_with = "stream")]
     pub member: Option<String>,
-    /// 读取命名数据流（最多 --length 或 16 MiB）
+    /// Read a named data stream, up to `--length` or 16 MiB.
+    #[arg(help = "读取命名数据流（最多 --length 或 16 MiB）")]
     #[arg(long, value_name = "流名")]
     pub stream: Option<String>,
 }
@@ -42,16 +47,22 @@ pub struct CatArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextArgs {
-    /// 文件
+    /// File.
+    #[arg(help = "文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 按此编码解码（WHATWG 标签：utf-8、gbk、gb18030、big5、shift_jis、utf-16le…）；默认自动识别
+    /// Decode using a WHATWG encoding label, such as utf-8, gbk, gb18030, big5, shift_jis, or utf-16le. Defaults to automatic detection.
+    #[arg(
+        help = "按此编码解码（WHATWG 标签：utf-8、gbk、gb18030、big5、shift_jis、utf-16le…）；默认自动识别"
+    )]
     #[arg(long)]
     pub encoding: Option<String>,
-    /// 起始字节偏移；继续读下一段时传上一段的 nextOffset
+    /// Starting byte offset. Pass the previous response's nextOffset to continue.
+    #[arg(help = "起始字节偏移；继续读下一段时传上一段的 nextOffset")]
     #[arg(long)]
     pub offset: Option<u64>,
-    /// 本段最多读取的字节数（4–2097152）
+    /// Maximum bytes to read in this range (4–2097152).
+    #[arg(help = "本段最多读取的字节数（4–2097152）")]
     #[arg(long, default_value_t = 2_097_152)]
     pub max_bytes: usize,
 }
@@ -74,22 +85,28 @@ pub enum StringEncoding {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StringsArgs {
-    /// 文件
+    /// File.
+    #[arg(help = "文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 字符编码
+    /// Character encoding.
+    #[arg(help = "字符编码")]
     #[arg(long, value_enum, default_value_t = StringEncoding::Ascii)]
     pub encoding: StringEncoding,
-    /// 最少字符数（1–4096）
+    /// Minimum string length in characters (1–4096).
+    #[arg(help = "最少字符数（1–4096）")]
     #[arg(long, default_value_t = 4)]
     pub min_length: u64,
-    /// 起始字节偏移
+    /// Starting byte offset.
+    #[arg(help = "起始字节偏移")]
     #[arg(long, default_value_t = 0)]
     pub offset: u64,
-    /// 扫描的字节数；默认到文件末尾
+    /// Bytes to scan. Defaults to the end of the file.
+    #[arg(help = "扫描的字节数；默认到文件末尾")]
     #[arg(long)]
     pub length: Option<u64>,
-    /// 最多返回的字符串数（1–100000）
+    /// Maximum returned strings (1–100000).
+    #[arg(help = "最多返回的字符串数（1–100000）")]
     #[arg(long, default_value_t = 10_000)]
     pub limit: u64,
 }
@@ -97,10 +114,12 @@ pub struct StringsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HashArgs {
-    /// 文件（可列出多个）
+    /// Files. Multiple paths are accepted.
+    #[arg(help = "文件（可列出多个）")]
     #[arg(value_parser = parse_address, value_name = "路径", required = true)]
     pub paths: Vec<Address>,
-    /// 算法，逗号分隔
+    /// Comma-separated algorithms.
+    #[arg(help = "算法，逗号分隔")]
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Algo::Md5, Algo::Sha1, Algo::Sha256])]
     pub algo: Vec<Algo>,
 }
@@ -108,7 +127,8 @@ pub struct HashArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentifyArgs {
-    /// 文件
+    /// File.
+    #[arg(help = "文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
 }
@@ -116,7 +136,8 @@ pub struct IdentifyArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamsArgs {
-    /// 文件或目录
+    /// File or directory.
+    #[arg(help = "文件或目录")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
 }
@@ -124,16 +145,20 @@ pub struct StreamsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportArgs {
-    /// 要导出的文件或目录（可列出多个）
+    /// Files or directories to export. Multiple paths are accepted.
+    #[arg(help = "要导出的文件或目录（可列出多个）")]
     #[arg(value_parser = parse_address, value_name = "路径", required = true)]
     pub paths: Vec<Address>,
-    /// 目标：一个文件或目录时为新的输出路径；多个时为新目录，各项按名称放入
+    /// New output path for one file or directory. For multiple inputs, create a new directory and place each item in it by name.
+    #[arg(help = "目标：一个文件或目录时为新的输出路径；多个时为新目录，各项按名称放入")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "输出路径")]
     pub output: HostPath,
-    /// 目录导出为 ZIP 文件
+    /// Export directories as ZIP files.
+    #[arg(help = "目录导出为 ZIP 文件")]
     #[arg(long)]
     pub zip: bool,
-    /// 导出命名数据流而不是主数据
+    /// Export a named data stream instead of the main file contents.
+    #[arg(help = "导出命名数据流而不是主数据")]
     #[arg(long, value_name = "流名")]
     pub stream: Option<String>,
 }
@@ -141,10 +166,12 @@ pub struct ExportArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BodyfileArgs {
-    /// 卷或目录
+    /// Volume or directory.
+    #[arg(help = "卷或目录")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 输出的 body 文件（必须不存在）
+    /// Output body file, which must not exist yet.
+    #[arg(help = "输出的 body 文件（必须不存在）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
 }

@@ -299,7 +299,7 @@ pub(crate) fn walk_btrfs_volume(
 
     // The partition root listing the generic walker records: the default
     // subvolume's root children plus independent subvolume roots (exactly
-    // `partition_children`), then the whole-volume "$未分配簇" leaf the
+    // `partition_children`), then the whole-volume unallocated-clusters leaf the
     // generic dispatcher appends (Btrfs has no orphan container).
     let build = (|| -> anyhow::Result<()> {
         let root_nodes = {

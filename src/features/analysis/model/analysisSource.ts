@@ -5,7 +5,7 @@ import type { ImageId } from '../../../lib/ipc/ids';
 export interface AnalysisSource {
   /** The path inside its volume, or the node id. */
   label: string;
-  /** Where in the source the record is (`第 12 行`). */
+  /** Location within the source, such as "Line 12". */
   note: string | null;
   target: FileLocationTarget;
 }

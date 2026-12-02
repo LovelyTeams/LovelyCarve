@@ -1,6 +1,6 @@
-// 结果树、列与枚举值的名称:插件声明的标签按界面语言取包内译文(插件已卸载时
-// 保留存下的标签)。查表在调用方的 computed / 渲染里进行,语言与插件目录变化
-// 时随之重算。
+// Get localized names for result nodes, columns, and enum values from the plugin package. If it is
+// uninstalled, use the saved labels. Look up names in the caller's computed state or render path so
+// locale and plugin catalog changes update them.
 import { tr } from '../../../composables/useLocale';
 import type { AnalysisResultNode, RecordColumn } from '../../../lib/ipc/analysisResults';
 import { categoryLabel, pluginTextKey } from '../../../lib/models/pluginText';

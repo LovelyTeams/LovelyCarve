@@ -339,8 +339,8 @@ fn create_mount_dir_impl(root: &str, image_id: &str, name: &str) -> Result<Strin
             "默认挂载根目录不存在或不是文件夹：{trimmed_root}"
         )));
     }
-    // 镜像分组层：用镜像 id 建一层，把同一镜像的各分区挂载目录归到一起。可能
-    // 已被本镜像上一个分区的挂载建好，create_dir_all 幂等。
+    // Create a directory named for the image ID to group its partition mounts. An earlier partition
+    // may have created it already, so use the idempotent `create_dir_all`.
     let image_dir = root_path.join(sanitize_dir_name(image_id));
     std::fs::create_dir_all(&image_dir).map_err(|err| {
         AppError::from_io(
@@ -356,20 +356,22 @@ fn create_mount_dir_impl(root: &str, image_id: &str, name: &str) -> Result<Strin
             format!("{base} ({attempt})")
         };
         let candidate = image_dir.join(&leaf);
-        // 存在性用 symlink_metadata（lstat，不跟随重解析点）判：Dokan 文件夹挂载
-        // 卸载后常留下一个悬空的重解析点目录，`Path::exists` 会跟随它指向已消失
-        // 的目标而误判为「不存在」，随后 create_dir 撞上残留条目报「已存在」。
+        // Check for the directory entry with `symlink_metadata` (lstat), which does not follow
+        // reparse points. Dokan often leaves a dangling directory reparse point after unmounting.
+        // `Path::exists` follows the missing target and returns false, then `create_dir` fails
+        // because the entry already exists.
         match std::fs::symlink_metadata(&candidate) {
             Err(_) => {
-                // 物理上确实没有此条目 → 新建挂载点。
+                // Create the mount point when the directory entry is absent.
                 std::fs::create_dir(&candidate).map_err(|err| {
                     AppError::from_io(format!("无法新建挂载文件夹：{}", candidate.display()), err)
                 })?;
                 return Ok(candidate.to_string_lossy().into_owned());
             }
             Ok(_) => {
-                // 已有同名条目（常见：上次挂载卸载后残留的空目录 / 悬空重解析点）。
-                // 能当空目录读 → 直接复用（挂载点正需一个已存在的空目录）。
+                // Reuse an existing entry if it can be read as an empty directory. An earlier
+                // unmount can leave an empty directory or a dangling reparse point. Mounting
+                // requires an empty directory in place.
                 let reusable_empty = candidate.is_dir()
                     && std::fs::read_dir(&candidate)
                         .map(|mut entries| entries.next().is_none())
@@ -377,10 +379,10 @@ fn create_mount_dir_impl(root: &str, image_id: &str, name: &str) -> Result<Strin
                 if reusable_empty {
                     return Ok(candidate.to_string_lossy().into_owned());
                 }
-                // 否则尝试把它清掉再重建：残留的悬空重解析点目录用 remove_dir 可移除
-                // （删的是重解析点本身，不是目标）。删成功就重建复用同名，避免每次
-                // 卸载重挂都累加后缀。删不掉（真有内容 / 仍被占用 / 是文件）就让给
-                // 下一个后缀名。
+                // If possible, remove the entry and recreate it under the same name to avoid adding
+                // a suffix on every remount. `remove_dir` can delete a dangling directory reparse
+                // point without touching the target. Try the next suffix if the entry contains
+                // data, is still in use, or is a file.
                 if std::fs::remove_dir(&candidate).is_ok() {
                     std::fs::create_dir(&candidate).map_err(|err| {
                         AppError::from_io(

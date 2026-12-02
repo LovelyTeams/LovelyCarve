@@ -1,17 +1,17 @@
 //! Case lifecycle IPC.
 //!
-//! | 命令 | 语义 |
+//! | Command | Purpose |
 //! |---|---|
-//! | `case_create` | 建案件目录与台账 `case.db`,加进程锁 |
-//! | `case_open` | 打开案件(进程锁 + 自愈)并登记到本地案件列表 |
-//! | `case_close` | 记审计后释放台账连接与进程锁,卸载运行态镜像 |
-//! | `case_lock` / `case_unlock` | 翻转逻辑锁 |
-//! | `case_remove` | 删除案件自己的文件并注销登记 |
-//! | `case_list` | 本地登记簿 + 台账档案摘要 |
-//! | `case_rename` | 改名并同步登记簿 |
-//! | `case_option_query` / `case_option_save` | 台账 `setting` 表的案件级 KV |
-//! | `case_link` | 案件或其中某处的 `lovelycarve://` 链接 |
-//! | `case_evidence_platform_set` | 手动指定检材平台,优先于自动识别;`auto` 恢复自动结论 |
+//! | `case_create` | Create the case directory and `case.db` ledger, then acquire the process lock. |
+//! | `case_open` | Acquire the process lock, recover the case, and add it to the local registry. |
+//! | `case_close` | Write an audit entry, release the ledger connection and process lock, and unload runtime images. |
+//! | `case_lock` / `case_unlock` | Set or clear the logical lock. |
+//! | `case_remove` | Delete the case's own files and remove its registry entry. |
+//! | `case_list` | List registered cases and ledger summaries. |
+//! | `case_rename` | Rename the case and update the registry. |
+//! | `case_option_query` / `case_option_save` | Read or write per-case key-value settings in `setting`. |
+//! | `case_link` | Create a `lovelycarve://` link to the case or an item within it. |
+//! | `case_evidence_platform_set` | Override the detected platform. Use `auto` to restore the detected result. |
 //!
 //! Snapshot orchestration and the `snapshot_*` commands live in
 //! `commands::casework::case_snapshot`.

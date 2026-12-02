@@ -1,7 +1,7 @@
 <template>
   <div class="report-viewer elf-viewer">
     <template v-if="report">
-      <!-- 概览 -->
+      <!-- Overview. -->
       <header class="report-head">
         <div class="report-icon"><Binary :size="20" /></div>
         <div class="report-title">
@@ -32,7 +32,7 @@
         <div v-if="report.build_id" class="wide"><dt>Build ID</dt><dd>{{ report.build_id }}</dd></div>
       </dl>
 
-      <!-- 解析警告 -->
+      <!-- Parse warnings. -->
       <section v-if="report.parse_warnings.length" class="ui-alert warn report-warnings" role="note">
         <AlertTriangle :size="14" />
         <div class="warn-body">
@@ -41,7 +41,7 @@
         </div>
       </section>
 
-      <!-- 依赖库 -->
+      <!-- Dependencies. -->
       <section v-if="report.needed.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("依赖库（DT_NEEDED）") }} <span class="ui-count">{{ report.needed.length }}</span></h4></div>
         <div class="tag-list">
@@ -49,7 +49,7 @@
         </div>
       </section>
 
-      <!-- 运行时库搜索路径 -->
+      <!-- Runtime library search paths. -->
       <section v-if="report.rpaths.length || report.runpaths.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("运行时库搜索路径") }}</h4></div>
         <dl class="report-fields">
@@ -58,7 +58,7 @@
         </dl>
       </section>
 
-      <!-- 程序头（段） -->
+      <!-- Program headers and segments. -->
       <section v-if="report.program_headers.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("程序头（段）") }} <span class="ui-count">{{ report.program_headers.length }}</span></h4></div>
         <div class="table-scroll">
@@ -78,7 +78,7 @@
         </div>
       </section>
 
-      <!-- 节（含熵） -->
+      <!-- Sections and entropy. -->
       <section v-if="report.sections.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("节") }} <span class="ui-count">{{ report.sections.length }}</span></h4></div>
         <div class="table-scroll">
@@ -105,7 +105,7 @@
         </div>
       </section>
 
-      <!-- 符号摘要 -->
+      <!-- Symbol summary. -->
       <section class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("符号摘要") }}</h4>
@@ -136,9 +136,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// ELF 文件的「原类型视图」：由 BinaryViewer 传入已解析的 ElfReport，按取证视角
-// 渲染（机器/ABI、安全缓解、解释器/soname/依赖、build-id、段/节熵、符号摘要）。
-// 版式与 PeViewer 一致。
+// Native ELF preview. BinaryViewer supplies an ElfReport with architecture/ABI, security
+// mitigations, interpreter, soname, dependencies, build ID, segment and section entropy, and
+// symbols. Match PeViewer's report layout.
 import { computed, ref } from 'vue';
 import { AlertTriangle, Binary, Search } from 'lucide-vue-next';
 import type { ElfReport } from '../../../../lib/ipc/binary';
@@ -161,7 +161,8 @@ function entropyClass(e: number): string {
   return 'low';
 }
 
-// 安全缓解标签上色：可执行栈是危险（红），stripped 是中性提醒（黄），其余正面（绿）。
+// Color mitigation badges by meaning: executable stack in red, stripped in amber, and present
+// protections in green.
 function sevClass(flag: string): string {
   if (flag.includes('危险')) return 'danger';
   if (flag.includes('剥离') || flag.includes('stripped')) return 'warn';

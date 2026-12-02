@@ -133,10 +133,11 @@ function clampProgress(n: number): number {
 .toast-item.error { --toast-accent: var(--sev-critical-fg); }
 .toast-item.info { --toast-accent: var(--primary-color); }
 
-/* While a dialog or a menu is open, standing notices (persistent toasts such
-   as 「检测到 BitLocker」 or export progress) step aside so they never cover
-   its actions — the statusbar theme menu opens right under this stack — and
-   return when it closes. Timed feedback still shows on top. */
+/*
+ * Hide persistent notices, such as BitLocker detection or export progress, while a dialog or menu
+ * is open so its actions stay accessible. Restore them when it closes. This also keeps the status
+ * bar's theme menu clear. Timed feedback can still appear above it.
+ */
 body:has(.ui-modal-overlay, .ui-menu) .toast-item.persistent {
   display: none;
 }

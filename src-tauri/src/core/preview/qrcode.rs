@@ -1,56 +1,63 @@
-//! 原类型视图「二维码识别」引擎。模仿 LoveLy-QRCode-Scanner：用 OpenCV 的检测器
-//! 配合「暴力变换」—— 对图像做 灰度 / 对比度 / 亮度 / 高斯模糊 / 缩放 / 反色 / 二值化
-//! 的组合后反复尝试解码，直到凑齐期望数量或穷举完毕。借此把被 AI 生成、退化、
-//! 局部遮挡的二维码也尽量解出来。变换扫描覆盖到「重高斯模糊」（核最大 25，与
-//! LoveLy-QRCode-Scanner 一致）—— 重模糊能把 AI 艺术化纹理抹平到只剩定位/校正图案，
-//! 因此即便标准检测器也能解出这类退化二维码。
+//! Native-preview QR engine based on LoveLy-QRCode-Scanner. Try OpenCV decoding on combinations of
+//! grayscale, contrast, brightness, Gaussian blur, scaling, inversion, and thresholding until the
+//! expected count is reached or the search ends. This helps recover QR codes that are AI-stylized,
+//! degraded, or partially obscured. Strong blur with kernels up to 25 can remove decorative texture
+//! while preserving finder and alignment patterns, allowing the standard detector to decode some of
+//! these images.
 //!
-//! 扫描按「成本感知」分阶段排序（标准检测器的单次成本主要由图像面积决定，重模糊
-//! 又只在小尺寸上才划算）：① 原尺寸几乎不变换、命中即秒退干净码；② 小尺寸（每次
-//! 便宜）配重高斯模糊，低成本攻坚 AI 艺术化 / 退化码（实测 Tiger 类码本阶段首次即解）；
-//! ③ 极小尺寸兜底更糊更小的码；④ 大尺寸只做轻处理，规避重模糊在大图上的高耗时；
-//! ⑤ 反色 + 强曝光小尺寸兜底。如此把艺术化码从「约 1300 次尝试 / 数十秒」降到亚秒级。
+//! Order the stages by expected success and cost. Detector cost grows with image area, and heavy
+//! blur is most useful at small sizes.
+//! 1. Try the original image with minimal changes to return quickly on clean codes.
+//! 2. Downscale and apply strong Gaussian blur for stylized or degraded codes. Tiger-style samples
+//!    first decoded in this stage.
+//! 3. Try even smaller images for badly blurred small codes.
+//! 4. Apply only cheap transforms at larger sizes.
+//! 5. Try small images with inversion and strong exposure changes. This reduced the stylized-code
+//!    benchmark from roughly 1,300 tries and tens of seconds to under a second.
 //!
-//! 检测器分两档：`qrcode` 用标准 `objdetect::QRCodeDetector`（官方 OpenCV 预编译包即可）；
-//! `qrcode-wechat` 另启用 WeChat 检测器（需 OpenCV 带 contrib）。
-//! opencv crate 仅在这两个 feature 下编译（需系统 OpenCV + LLVM）；未启用时 `scan`
-//! 直接返回带指引的错误，保证默认构建完全不依赖 OpenCV。
+//! `qrcode` uses OpenCV's standard `objdetect::QRCodeDetector` from an ordinary OpenCV build.
+//! `qrcode-wechat` also requires contrib for the WeChat detector. Either feature builds the OpenCV
+//! Rust bindings and needs system OpenCV and LLVM. With both disabled, `scan` explains how to
+//! enable support, and the default build has no OpenCV dependency.
 
 use serde::Serialize;
 
-/// 一个识别出的二维码。
+/// One decoded QR code.
 #[derive(Debug, Clone, Serialize)]
 pub struct QrFinding {
-    /// 解码后的文本内容。
+    /// Decoded text.
     pub text: String,
-    /// 4 个角点 `[x, y]`，**原始图像像素坐标**（已按缩放因子还原），供前端画框。
-    /// 标准检测器可靠给出 4 点；WeChat 检测器个别情况下可能为空，此时仅展示文本。
+    /// Four `[x, y]` corners in original-image pixels, adjusted for the detection scale so the
+    /// frontend can draw an outline. The standard detector returns four corners. Some WeChat
+    /// results have no corners and are shown as text only.
     pub points: Vec<[f32; 2]>,
-    /// 命中该码的变换组合描述（如「缩放×2 · 灰度 · 二值化」），便于复现。
+    /// Description of the successful transform combination for reproduction, for example scale ×2,
+    /// grayscale, threshold.
     pub transform: String,
 }
 
-/// 一次扫描的产物。
+/// Result of one scan.
 #[derive(Debug, Clone, Serialize)]
 pub struct QrScanOutcome {
-    /// 去重后的全部识别结果。
+    /// All decoded results after deduplication.
     pub codes: Vec<QrFinding>,
-    /// 解码出的原图宽 / 高（像素）—— 前端据此把检测框 SVG 缩放对齐到 `<img>`。
+    /// Width and height of the original decoded image in pixels for aligning the SVG boxes to
+    /// `<img>`.
     pub width: u32,
     pub height: u32,
-    /// 实际尝试的变换组合次数。
+    /// Number of transform combinations attempted.
     pub attempts: u32,
-    /// 是否被用户取消（取消时返回已找到的部分结果）。
+    /// Whether the user cancelled. Cancellation returns the codes found up to that point.
     pub cancelled: bool,
-    /// 实际使用的检测器：`"wechat"` 或 `"standard"`。
+    /// Detector that ran, either `"wechat"` or `"standard"`.
     pub detector: String,
 }
 
 #[cfg(feature = "qrcode-wechat")]
 pub use enabled::scan;
 
-/// 未启用 `qrcode-wechat` feature 时的占位实现：保持与真实 `scan` 完全一致的签名，
-/// 命令层无需 cfg 即可调用；运行时返回带启用指引的错误。
+/// Stub with the same `scan` signature when `qrcode-wechat` is unavailable. This keeps feature
+/// handling outside the command layer. The error explains how to enable support.
 #[cfg(not(feature = "qrcode-wechat"))]
 pub fn scan(
     _bytes: &[u8],
@@ -75,10 +82,11 @@ mod enabled {
     use opencv::wechat_qrcode;
     use opencv::{imgcodecs, imgproc, objdetect};
 
-    // ---- 暴力变换参数集（成本感知、分阶段排序，命中即退出）----
-    /// 一组「同构」的变换参数（按阶段分组）。阶段按「便宜且高命中优先」排序：
-    /// 先在原尺寸做极少量尝试秒退干净码，再用小尺寸 + 重高斯模糊低成本地攻坚
-    /// AI 艺术化 / 退化二维码，最后才在大尺寸只做轻处理（避免重模糊在大图上的高耗时）。
+    // ---- Cost-ordered transform stages with early exit ----
+    /// Transform combinations grouped into stages. Try a few cheap, likely variants at the original
+    /// size first. A small image with strong Gaussian blur gives a low-cost route for stylized or
+    /// degraded QR codes. Use only light processing at larger sizes to avoid the high cost of
+    /// strong blur.
     struct Stage {
         scales: &'static [f64],
         contrasts: &'static [f64],
@@ -89,7 +97,8 @@ mod enabled {
     }
 
     const STAGES: &[Stage] = &[
-        // 1) 干净码快速通道：原尺寸、几乎不变换，命中即秒退（含反色/二值化覆盖普通与反相码）。
+        // 1. Fast path for clean codes. Use the original size and minimal transforms, including
+        //    inversion and thresholding, to cover ordinary and negative codes. Stop on a hit.
         Stage {
             scales: &[1.0],
             contrasts: &[1.0],
@@ -98,8 +107,10 @@ mod enabled {
             binarize: &[false, true],
             invert: &[false, true],
         },
-        // 2) 艺术化/退化码主力：小尺寸（每次便宜）+ 重模糊（把艺术纹理抹平到只剩定位图案）。
-        //    对比度 2 与重模糊 23 排在最前 —— 实测 Tiger 类码在本阶段第 1 次尝试即解出。
+        // 2. Main path for stylized and degraded codes. Downscale to make each attempt cheap and
+        //    apply strong blur to flatten decorative textures while preserving finder patterns. Try
+        //    contrast 2 and blur 23 first. Tiger-style samples decoded on the first attempt in this
+        //    stage.
         Stage {
             scales: &[0.5, 0.4, 0.6, 0.7],
             contrasts: &[2.0, 3.0, 1.0],
@@ -108,7 +119,7 @@ mod enabled {
             binarize: &[false, true],
             invert: &[false],
         },
-        // 3) 极小尺寸兜底：更便宜，覆盖更糊/更小的码。
+        // 3. Try very small images at lower cost to pick up more blurred or smaller codes.
         Stage {
             scales: &[0.3, 0.25, 0.2],
             contrasts: &[2.0, 1.0, 3.0],
@@ -117,7 +128,8 @@ mod enabled {
             binarize: &[false, true],
             invert: &[false],
         },
-        // 4) 大尺寸仅轻处理：照顾小幅/高密度码，只用轻模糊，规避大图重模糊的高耗时。
+        // 4. Use larger images and light processing for small or dense codes. Avoid the high cost
+        //    of strong blur on a large image.
         Stage {
             scales: &[1.0, 1.3, 2.0],
             contrasts: &[1.0, 2.0, 3.0],
@@ -126,7 +138,8 @@ mod enabled {
             binarize: &[false, true],
             invert: &[false],
         },
-        // 5) 反色 + 强曝光兜底：小尺寸便宜地补全反相 / 过曝 / 欠曝场景。
+        // 5. Try small inverted images with strong exposure changes for negative, overexposed, or
+        //    underexposed codes.
         Stage {
             scales: &[0.5, 0.3],
             contrasts: &[2.0, 1.0, 3.0],
@@ -137,10 +150,11 @@ mod enabled {
         },
     ];
 
-    /// 判定两个角点集是否指向「同一个码」的中心距阈值（像素）。
+    /// Maximum center distance in pixels for two corner sets to represent the same QR code.
     const DUP_DIST: f32 = 50.0;
 
-    /// 检测器抽象：WeChat（需 contrib）优先，标准 `QRCodeDetector` 兜底。
+    /// Detector abstraction that tries WeChat when contrib is available and falls back to the
+    /// standard `QRCodeDetector`.
     enum Detector {
         #[cfg(feature = "qrcode-wechat")]
         WeChat(wechat_qrcode::WeChatQRCode),
@@ -148,7 +162,8 @@ mod enabled {
     }
 
     impl Detector {
-        /// 对单张（已变换的）图像检测并解码，返回 `(文本, 角点)` 列表（角点为该图坐标系）。
+        /// Detect and decode one transformed image. Return text and corners in the transformed
+        /// image's coordinate system.
         fn detect(&mut self, img: &Mat) -> opencv::Result<Vec<(String, Vec<[f32; 2]>)>> {
             match self {
                 #[cfg(feature = "qrcode-wechat")]
@@ -172,7 +187,8 @@ mod enabled {
                     if !found {
                         return Ok(Vec::new());
                     }
-                    // 标准检测器把所有码的 4 角点平铺进一个 Mat（每码 4 点，按码顺序）。
+                    // The standard detector stores four corners per code in a single Mat, in
+                    // detection order.
                     let flat = corners_of(&pts);
                     let mut out = Vec::with_capacity(texts.len());
                     for i in 0..texts.len() {
@@ -189,7 +205,8 @@ mod enabled {
         }
     }
 
-    /// 从角点 `Mat` 读出 `[x, y]` 列表，兼容 `CV_32FC2`（Point2f）与 `CV_32F`(N×2) 两种布局。
+    /// Read `[x, y]` points from a corner Mat in either `CV_32FC2` (Point2f) or `CV_32F` (N×2)
+    /// layout.
     fn corners_of(m: &Mat) -> Vec<[f32; 2]> {
         if m.empty() {
             return Vec::new();
@@ -203,8 +220,8 @@ mod enabled {
         Vec::new()
     }
 
-    /// 扫描图像字节中的二维码。`expected` 为期望数量（达到即停），`on_progress`
-    /// 收到 `(已尝试, 总组合数, 已找到)`，`is_cancelled` 用于协作式取消。
+    /// Scan image bytes for QR codes. Stop at `expected` matches. `on_progress` receives attempts,
+    /// total combinations, and codes found. Poll `is_cancelled` for cooperative cancellation.
     pub fn scan(
         bytes: &[u8],
         expected: u32,
@@ -222,7 +239,8 @@ mod enabled {
 
         let (mut detector, detector_name) = build_detector()?;
 
-        // 成本感知分阶段：总次数为各阶段笛卡尔积之和（阶段顺序见 STAGES 注释）。
+        // Plan stages by cost. Total attempts are the sum of each stage's Cartesian product, in the
+        // order documented by STAGES.
         let total: u32 = STAGES
             .iter()
             .map(|s| {
@@ -270,7 +288,8 @@ mod enabled {
                                         if text.is_empty() {
                                             continue;
                                         }
-                                        // 角点从「缩放后图」还原回原图坐标。
+                                        // Map corners from the scaled image back to the original
+                                        // pixel coordinates.
                                         let points: Vec<[f32; 2]> = corners
                                             .iter()
                                             .map(|p| [p[0] / factor as f32, p[1] / factor as f32])
@@ -308,7 +327,8 @@ mod enabled {
         })
     }
 
-    /// 优先构造 WeChat 检测器（仅 `qrcode-wechat`，带捆绑模型）；否则用标准检测器。
+    /// Try the WeChat detector and bundled models under `qrcode-wechat` first. Otherwise, construct
+    /// the standard detector.
     fn build_detector() -> anyhow::Result<(Detector, String)> {
         #[cfg(feature = "qrcode-wechat")]
         {
@@ -323,8 +343,8 @@ mod enabled {
         Ok((Detector::Standard(d), "standard".to_string()))
     }
 
-    /// 用外置的 4 个 caffe 模型（`resources/qrcode/`，见 [`resource_path`]）构造 WeChat 检测器。
-    /// WeChat 检测器只接受磁盘路径，直接使用这些外置文件。
+    /// Build the WeChat detector from the four external Caffe files in `resources/qrcode/`,
+    /// resolved by [`resource_path`]. The detector takes paths on disk.
     #[cfg(feature = "qrcode-wechat")]
     fn wechat_detector() -> anyhow::Result<wechat_qrcode::WeChatQRCode> {
         let p = |rel: &str| -> anyhow::Result<String> {
@@ -340,7 +360,7 @@ mod enabled {
         Ok(detector)
     }
 
-    /// 按缩放因子重采样；因子≈1 时原样返回。
+    /// Resample by the scale factor. Return the original when the factor is approximately one.
     fn resized(src: &Mat, factor: f64) -> opencv::Result<Mat> {
         if (factor - 1.0).abs() < f64::EPSILON {
             return src.try_clone();
@@ -362,8 +382,8 @@ mod enabled {
         Ok(dst)
     }
 
-    /// 图像预处理链：反色 → 灰度 → 二值化 → 对比度/亮度 → 模糊。
-    /// 始终转灰度，二值化仅在单通道上做。
+    /// Invert, convert to grayscale, threshold, adjust contrast/brightness, and blur in that order.
+    /// Always convert to grayscale. Thresholding needs a single channel.
     fn adjust(
         src: &Mat,
         invert: bool,
@@ -378,7 +398,7 @@ mod enabled {
             core::bitwise_not_def(&work, &mut dst)?;
             work = dst;
         }
-        // 转灰度。
+        // Convert to grayscale.
         {
             let mut dst = Mat::default();
             imgproc::cvt_color_def(&work, &mut dst, imgproc::COLOR_BGR2GRAY)?;
@@ -409,8 +429,8 @@ mod enabled {
         Ok(work)
     }
 
-    /// 同一个码常在多种变换下被反复解出：文本相同且中心点足够接近 → 视为重复。
-    /// 任一方缺角点时退化为纯文本去重（避免把同内容反复计入）。
+    /// Multiple transforms can decode the same code. Deduplicate matching text when centers are
+    /// close. If either detection lacks corners, deduplicate by text alone.
     fn is_duplicate(found: &[QrFinding], text: &str, points: &[[f32; 2]]) -> bool {
         for f in found {
             if f.text != text {

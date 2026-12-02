@@ -1,19 +1,19 @@
-//! 插件任务调度 IPC。
+//! IPC for plugin task scheduling.
 //!
-//! | 命令 | 用途 |
+//! | Command | Purpose |
 //! |---|---|
-//! | `sched_task_functions` | 列出可调度功能 |
-//! | `sched_targets_list` | 检材上的目标:识别出的操作系统与探测器找到的目标 |
-//! | `sched_task_create` | 创建任务 |
-//! | `sched_task_batch_create` | 为一个插件在一个目标上的多个分析器建一批任务 |
-//! | `sched_task_cancel` / `start` / `restart` / `remove` | 控制任务生命周期 |
-//! | `sched_evidence_post_actions_set` | 检材收尾动作写入 |
+//! | `sched_task_functions` | List schedulable functions. |
+//! | `sched_targets_list` | List detected operating systems and targets found by detectors on the evidence. |
+//! | `sched_task_create` | Create a task. |
+//! | `sched_task_batch_create` | Create tasks for multiple analyzers from one plugin on one target. |
+//! | `sched_task_cancel` / `start` / `restart` / `remove` | Control the task lifecycle. |
+//! | `sched_evidence_post_actions_set` | Save post-processing actions for the evidence. |
 //!
-//! 插件任务与内置任务一起由任务中心列出(`task_list`,
-//! [`crate::app::workflows::task_center`]),变更走统一的 `task-entry` 事件。
+//! The task center lists plugin and built-in tasks through `task_list` and
+//! [`crate::app::workflows::task_center`]. Changes use the shared `task-entry` event.
 //!
-//! 读写台账的同步调度器方法都放到阻塞线程池执行([`on_blocking`]),
-//! 插件任务密集提交时不会占住异步运行时。
+//! Run synchronous scheduler methods that access the ledger through [`on_blocking`] on the blocking
+//! thread pool so bursts of plugin writes do not stall the async runtime.
 
 use crate::core::common::ids::{ImageId, NodeId};
 use crate::host::State;
@@ -39,7 +39,7 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub struct SchedTaskCreateResponse {
     pub task: SchedTaskRecord,
-    /// false 表示命中单实例约束,返回的是已存在的任务。
+    /// False means the singleton constraint matched and the command returned the existing task.
     pub created: bool,
 }
 

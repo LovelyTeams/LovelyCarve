@@ -252,7 +252,7 @@ function scopeLabel(scope: AnalyzerScope) {
 .plugin-card { padding: 12px 16px; }
 .plugin-card-heading { display: flex; align-items: center; gap: 8px; }
 .plugin-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; margin-right: 4px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
-/* 插件自带图标时直接显示图标本身。 */
+/* Use the plugin's own icon when present. */
 .plugin-icon.own { background: transparent; }
 .plugin-details dd.record-types { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--font-ui); }
 .record-type { display: inline-flex; align-items: center; gap: 4px; color: var(--text-primary); }

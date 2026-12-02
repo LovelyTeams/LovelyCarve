@@ -1,28 +1,27 @@
-//! 插件记录库 `records.db`:运行、记录类型、按类型分表的记录、
-//! 时间点与运行告警,存在检材目录下。
+//! The evidence directory contains `records.db`, which stores plugin runs, record types, per-type
+//! tables, timestamps, and run warnings.
 //!
-//! 写入流程:
+//! Write sequence.
 //!
-//! 1. [`begin_run`] 以 `staging` 状态登记一次运行:作业键、目标、选项、
-//!    输入文件、结构哈希。
-//! 2. 运行期间插件分批提交记录,[`RecordWriter::insert_batch`] 每批一个
-//!    `BEGIN IMMEDIATE` 事务,按记录类型写入各自的表;告警经
-//!    [`RecordWriter::warn`] 随运行保存。持锁时间受批大小约束,同一检材的
-//!    多条运行交替提交。
-//! 3. 成功收尾时 [`publish`] 在一个事务里条件发布:本运行仍是 `staging`
-//!    才改为 `published`;同一作业此前发布的运行改为 `superseded` 并删除其
-//!    记录(运行行与告警留作审计)。失败、取消或被替换的执行由 [`discard`]
-//!    删除。
+//! 1. [`begin_run`] inserts a `staging` run with its job key, target, options, input file, and
+//!    schema hash.
+//! 2. During execution, [`RecordWriter::insert_batch`] writes each batch to its type tables in a
+//!    `BEGIN IMMEDIATE` transaction. [`RecordWriter::warn`] saves warnings with the run. Batch size
+//!    bounds write-lock duration, allowing runs on the same evidence to interleave.
+//! 3. On success, [`publish`] marks the run `published` only if it is still `staging`. In the same
+//!    transaction, it marks the prior published run for the job `superseded` and deletes its
+//!    records, retaining its run row and warnings for audits. [`discard`] removes failed,
+//!    cancelled, or replaced runs.
 //!
-//! 查询只读 `published` 运行。进程异常退出留下的 `staging` 运行带着旧进程
-//! 的属主令牌,下一次 [`begin_run`] 时删除——案件进程锁保证没有别的进程在
-//! 写这个案件。
+//! Queries read only `published` runs. The next [`begin_run`] removes orphaned `staging` runs left
+//! with the previous process's owner token. The case process lock prevents a second process from
+//! writing to the case.
 //!
-//! 记录类型以 (类型名, 字段结构哈希) 登记在 `record_type`,每个类型一张
-//! `rec_<type_id>` 表:字段按 schema 顺序成列 `c<i>`,时间戳字段另有排序列
-//! `s<i>`(微秒;未带时区的本地时间按墙上时间计,只用于排序)。公共信封
-//! (标题、严重度、来源)在 `record` 表;带时间线角色的时间戳另写入
-//! `record_time`,供时间线投影。
+//! Register each type by name and schema hash in `record_type` and store its records in
+//! `rec_<type_id>`. Columns `c<i>` follow schema order, and timestamps also have microsecond sort
+//! columns `s<i>`. Local times without a zone sort by wall-clock time. The common envelope in
+//! `record` holds title, severity, and source. Timestamp fields with timeline roles also go into
+//! `record_time` for projection.
 
 use std::{collections::HashMap, path::Path, sync::LazyLock, time::Duration};
 
@@ -72,7 +71,7 @@ impl BlobSource for NoBlobs {
     }
 }
 
-/// `records.db` 结构。记录类型的表在首次登记时建立(见 [`TypeTable`])。
+/// `records.db` schema. Create each type's table on first registration through [`TypeTable`].
 pub(crate) const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Records,
     // ASCII "LCRC".

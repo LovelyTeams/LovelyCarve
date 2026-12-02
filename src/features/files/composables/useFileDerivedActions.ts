@@ -36,12 +36,13 @@ export function useFileDerivedActions(options: {
     let ok = 0;
     let failed = 0;
     let lastErr = '';
-    // 本轮新算出的条目，循环结束一次性落盘（取消/切镜像前算出的也是有效结果）。
+    // Persist all digests computed in this batch once at the end. Results finished before
+    // cancellation or image switch still belong to the original evidence.
     const computed: Record<string, StoredDigest> = {};
     for (const f of files) {
       if (cancelled) break;
-      // 切镜像后节点 id 指向另一块盘的文件，立即停手，别把旧镜像的哈希
-      // 写进新镜像的缓存。
+      // Stop work on an image switch because node IDs now refer to a different image. Do not
+      // populate the new cache with old digests.
       if (gen !== options.data.generation()) {
         cancelled = true;
         break;
@@ -88,7 +89,7 @@ export function useFileDerivedActions(options: {
       action: undefined,
     });
     toast.dismiss(failed > 0 ? 6000 : 3200);
-    // 算完自动把对应哈希列亮出来，省得用户去设置列里找。
+    // Show the relevant hash columns automatically when hashing finishes.
     if (ok > 0) {
       options.revealColumns(algos);
     }
@@ -114,7 +115,8 @@ export function useFileDerivedActions(options: {
     let failed = 0;
     let lastErr = '';
     let lastResult: FsTypeIdent | null = null;
-    // 本轮新识别出的条目，循环结束一次性落盘（取消/切镜像前识别出的也有效）。
+    // Persist findings from this batch together. Findings finished before cancellation or evidence
+    // switch remain valid.
     const identified: Record<string, FsTypeIdent> = {};
     for (const f of files) {
       if (cancelled) break;
@@ -145,9 +147,10 @@ export function useFileDerivedActions(options: {
       }
       toast.update({ detail: `${ok + failed}/${files.length}${failed > 0 ? tr(" · 失败 {0}", { 0: failed }) : ''}` });
     }
-    // 识别结果落盘（开案件后跨会话复用，省得重跑推理）；无案件是 no-op。
+    // Save identification results for reuse across case sessions. Without a case, persistence does
+    // nothing.
     persistFtypes(imageId, identified);
-    // 单文件直接把结论写进通知，不用去表里找。
+    // Include the single-file finding in the completion notification.
     const single = files.length === 1 && lastResult !== null;
     const parts = single
       ? [`${lastResult!.label}（${lastResult!.mime_type}）`]

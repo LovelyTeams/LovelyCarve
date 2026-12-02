@@ -42,13 +42,16 @@ pub enum Format {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KdbxKeyArgs {
-    /// KeePass 主密码（@文件、- 或在终端中输入）
+    /// KeePass master password from `@file`, stdin (`-`), or a terminal prompt.
+    #[arg(help = "KeePass 主密码（@文件、- 或在终端中输入）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub password: Option<Secret>,
-    /// KeePass 密钥文件（主机上的文件）
+    /// KeePass keyfile on the host.
+    #[arg(help = "KeePass 密钥文件（主机上的文件）")]
     #[arg(long, value_parser = parse_host_path, value_name = "文件")]
     pub keyfile: Option<HostPath>,
-    /// KeePass 转换密钥（64 个十六进制字符）
+    /// KeePass transformed key, 64 hex characters.
+    #[arg(help = "KeePass 转换密钥（64 个十六进制字符）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub transformed_key: Option<Secret>,
 }
@@ -93,19 +96,24 @@ impl KdbxKeyArgs {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteKeyArgs {
-    /// SQLCipher 口令（@文件、- 或在终端中输入）
+    /// SQLCipher passphrase from `@file`, stdin (`-`), or a terminal prompt.
+    #[arg(help = "SQLCipher 口令（@文件、- 或在终端中输入）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub passphrase: Option<Secret>,
-    /// SQLCipher 原始密钥（十六进制）
+    /// Raw SQLCipher key in hex.
+    #[arg(help = "SQLCipher 原始密钥（十六进制）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub raw_key: Option<Secret>,
-    /// SQLCipher 兼容版本（1–4）
+    /// SQLCipher compatibility version (1–4).
+    #[arg(help = "SQLCipher 兼容版本（1–4）")]
     #[arg(long, value_name = "版本")]
     pub cipher_compat: Option<u8>,
-    /// SQLCipher 页大小
+    /// SQLCipher page size.
+    #[arg(help = "SQLCipher 页大小")]
     #[arg(long, value_name = "字节")]
     pub cipher_page_size: Option<u32>,
-    /// SQLCipher KDF 迭代次数
+    /// SQLCipher KDF iteration count.
+    #[arg(help = "SQLCipher KDF 迭代次数")]
     #[arg(long, value_name = "次数")]
     pub kdf_iter: Option<u32>,
 }
@@ -149,13 +157,16 @@ impl SqliteKeyArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectArgs {
-    /// 文件
+    /// File.
+    #[arg(help = "文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 按此格式解析；默认按文件头与扩展名识别
+    /// Parse using this format. Defaults to detection from the file header and extension.
+    #[arg(help = "按此格式解析；默认按文件头与扩展名识别")]
     #[arg(long = "as", value_enum, default_value_t = Format::Auto)]
     pub format: Format,
-    /// CSV 分隔符；默认自动识别
+    /// CSV delimiter. Defaults to automatic detection.
+    #[arg(help = "CSV 分隔符；默认自动识别")]
     #[arg(long, value_name = "字符")]
     pub delimiter: Option<String>,
     #[command(flatten)]
@@ -175,20 +186,25 @@ pub struct SqliteArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SqliteCommand {
-    /// 表、视图与索引的结构及行数
+    /// Show schemas and row counts for tables, views, and indexes.
+    #[command(about = "表、视图与索引的结构及行数")]
     Tables(SqliteTarget),
-    /// 分页读取一张表的记录
+    /// Read a table's records one page at a time.
+    #[command(about = "分页读取一张表的记录")]
     Rows(SqliteRows),
-    /// 执行一条只读 SELECT（或 WITH … SELECT）；自动读取同目录的 WAL
+    /// Execute one read-only SELECT or WITH … SELECT and automatically read a WAL in the same directory.
+    #[command(about = "执行一条只读 SELECT（或 WITH … SELECT）；自动读取同目录的 WAL")]
     Query(SqliteQuery),
-    /// 从空闲页、日志与 WAL 中恢复删除的记录
+    /// Recover deleted records from free pages, journals, and the WAL.
+    #[command(about = "从空闲页、日志与 WAL 中恢复删除的记录")]
     Deleted(SqliteTarget),
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteTarget {
-    /// 数据库文件
+    /// Database file.
+    #[arg(help = "数据库文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
     #[command(flatten)]
@@ -198,22 +214,28 @@ pub struct SqliteTarget {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteRows {
-    /// 数据库文件
+    /// Database file.
+    #[arg(help = "数据库文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 表名
+    /// Table name.
+    #[arg(help = "表名")]
     #[arg(value_name = "表")]
     pub table: String,
-    /// 跳过的行数
+    /// Rows to skip.
+    #[arg(help = "跳过的行数")]
     #[arg(long, default_value_t = 0)]
     pub offset: i64,
-    /// 每页行数
+    /// Rows per page.
+    #[arg(help = "每页行数")]
     #[arg(long, default_value_t = 100)]
     pub limit: i64,
-    /// 排序列
+    /// Sort column.
+    #[arg(help = "排序列")]
     #[arg(long, value_name = "列")]
     pub order_by: Option<String>,
-    /// 降序
+    /// Sort in descending order.
+    #[arg(help = "降序")]
     #[arg(long)]
     pub desc: bool,
     #[command(flatten)]
@@ -223,19 +245,24 @@ pub struct SqliteRows {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteQuery {
-    /// 数据库文件
+    /// Database file.
+    #[arg(help = "数据库文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 单条只读 SELECT 或 WITH … SELECT；? 或 ?1 为占位符
+    /// One read-only SELECT or WITH … SELECT. Use `?` or `?1` as placeholders.
+    #[arg(help = "单条只读 SELECT 或 WITH … SELECT；? 或 ?1 为占位符")]
     #[arg(value_name = "SQL")]
     pub sql: String,
-    /// 绑定参数，按顺序对应占位符（可重复）；JSON 标量保持类型，其余按字符串
+    /// Repeatable bind values in placeholder order. Preserve JSON scalar types and treat other values as strings.
+    #[arg(help = "绑定参数，按顺序对应占位符（可重复）；JSON 标量保持类型，其余按字符串")]
     #[arg(long = "param", value_name = "值", allow_hyphen_values = true)]
     pub params: Vec<String>,
-    /// 跳过的行数；下一页传上一页的 nextOffset
+    /// Rows to skip. Pass the previous page's nextOffset to continue.
+    #[arg(help = "跳过的行数；下一页传上一页的 nextOffset")]
     #[arg(long, default_value_t = 0)]
     pub offset: u32,
-    /// 每页行数（1–100）
+    /// Rows per page (1–100).
+    #[arg(help = "每页行数（1–100）")]
     #[arg(long, default_value_t = 50)]
     pub limit: u32,
     #[command(flatten)]
@@ -245,7 +272,8 @@ pub struct SqliteQuery {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageArgs {
-    /// 图片文件
+    /// Image file.
+    #[arg(help = "图片文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
 }
@@ -253,10 +281,12 @@ pub struct ImageArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QrArgs {
-    /// 图片文件
+    /// Image file.
+    #[arg(help = "图片文件")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 找到这么多个二维码后提前停止；0 表示找全
+    /// Stop after finding this many QR codes. Zero searches for all of them.
+    #[arg(help = "找到这么多个二维码后提前停止；0 表示找全")]
     #[arg(long, default_value_t = 0)]
     pub expect: u32,
 }

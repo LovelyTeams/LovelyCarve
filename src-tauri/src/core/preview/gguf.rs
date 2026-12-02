@@ -1,16 +1,15 @@
-//! GGUF（llama.cpp / ggml 的大模型权重容器）解析器，为「原类型视图」提供
-//! 结构化报告。
+//! Parse GGUF, the llama.cpp and ggml model container, for the native structured preview.
 //!
-//! 手写解析（仅依赖已有的 `byteorder`）：只读取文件**前部**的头部 + 元数据 KV +
-//! 张量信息，**绝不读取张量权重数据本体**——一个 7B 模型的头区通常只有几百 KB，
-//! 而权重有数 GB。覆盖 GGUF v2 / v3（两者头区布局一致）；v1 用 u32 计数/长度，
-//! 早已绝迹，明确报「不支持」而非半解析出乱码。
+//! Use byteorder to read the header, metadata key-value pairs, and tensor descriptors at the start
+//! of the file. Skip the tensor weights, which take gigabytes even when a 7B model's header is only
+//! a few hundred KiB. Support GGUF v2 and v3 because their header layouts agree. Reject obsolete v1
+//! with its u32 counts and lengths.
 //!
-//! 取证容错：未识别的张量量化类型只记入 `parse_warnings`（按 `Unknown(id)` 显示），
-//! 不影响其余字段；只有「根本不是 GGUF」「版本不支持」「头区被截断 / 损坏」才返回
-//! `Err`。所有计数、长度都来自镜像内任意文件，按敌意数据对待——**绝不**用文件声明
-//! 的计数去 `Vec::with_capacity` 预分配，而是按需 push、越界即
-//! 报错；超大数组（如十万级 token 词表）只保留前若干元素的预览，其余跳过不分配。
+//! Report unknown quantization IDs as `Unknown(id)` in `parse_warnings` and keep other fields.
+//! Return `Err` for non-GGUF input, unsupported versions, or broken or truncated headers. Treat
+//! every count and length as untrusted. Grow vectors as needed instead of allocating from a
+//! declared count. For large arrays such as vocabularies, retain only an initial preview and skip
+//! the rest without allocating.
 
 use std::io::{Cursor, Read};
 
@@ -20,10 +19,10 @@ use serde::Serialize;
 
 use crate::core::common::error::Failure;
 
-/// Magic：ASCII `GGUF` 按小端 u32 读出。
+/// Magic bytes `GGUF` read as a little-endian u32.
 const GGUF_MAGIC: u32 = 0x4655_4747;
 
-// ── GGUF 元数据值类型标签（u32） ───────────────────────────────────────────
+// ── GGUF metadata value tags stored as u32 ──
 const VT_UINT8: u32 = 0;
 const VT_INT8: u32 = 1;
 const VT_UINT16: u32 = 2;
@@ -38,53 +37,57 @@ const VT_UINT64: u32 = 10;
 const VT_INT64: u32 = 11;
 const VT_FLOAT64: u32 = 12;
 
-/// 数组值在报告里保留的预览元素数上限——tokenizer 词表 / merges 动辄十万级，
-/// 全量既无取证意义又会撑爆前端，只留头部样本。
+/// Keep only a prefix of large array values in the preview. Tokenizer vocabularies and merges can
+/// contain hundreds of thousands of entries.
 const MAX_ARRAY_PREVIEW: usize = 16;
-/// 张量表保留的条目数上限（超大模型张量可达数千；`total_parameters` 与
-/// `tensor_types` 汇总仍遍历全部张量，截断只影响明细表）。
+/// Cap displayed tensor rows. `total_parameters` and `tensor_types` still summarize every tensor,
+/// including those omitted from the preview.
 const MAX_TENSORS: usize = 2048;
-/// 单个 GGUF 字符串的长度上限——防御损坏的长度域触发巨量分配。键、字符串值、
-/// 张量名都远小于此。
+/// Cap one GGUF string to prevent huge allocations from a corrupt length field. Normal keys,
+/// values, and tensor names are much smaller.
 const MAX_STRING_LEN: u64 = 64 * 1024 * 1024;
-/// 张量维度数上限——ggml 实际 ≤4，放宽到 8 留余量并防御损坏的 n_dims。
+/// Allow up to eight tensor dimensions as headroom over ggml's usual four, while bounding corrupt
+/// n_dims values.
 const MAX_DIMS: u32 = 8;
-/// 元数据声明缺省时的张量数据对齐（GGUF 约定 `general.alignment` 默认 32）。
+/// Default tensor-data alignment when metadata omits `general.alignment`, which GGUF defines as 32.
 const DEFAULT_ALIGNMENT: u64 = 32;
 
 #[derive(Debug, Serialize)]
 pub struct GgufReport {
     pub version: u32,
-    /// 张量总数（文件头声明值，可能 > `tensors.len()`，见 `tensors_truncated`）。
+    /// Tensor count declared in the header. It may exceed `tensors.len()` when `tensors_truncated`
+    /// is true.
     pub tensor_count: u64,
     pub metadata_kv_count: u64,
     pub file_size: u64,
-    /// 张量数据对齐（`general.alignment` 或默认 32）。
+    /// Tensor-data alignment from `general.alignment`, or 32 by default.
     pub alignment: u64,
-    /// 张量数据区起点 = 张量信息区结束位置按 `alignment` 上取整。
+    /// Start of tensor data, aligned up from the end of the tensor descriptors.
     pub tensor_data_offset: u64,
-    /// 全部张量元素数（各维度之积）之和——即模型参数量。
+    /// Total elements across tensors, obtained by summing each tensor's dimension product. This is
+    /// the model parameter count.
     pub total_parameters: u64,
-    /// `general.architecture`，如 `llama` / `qwen2` / `hunyuan-dense`。
+    /// `general.architecture`, such as `llama`, `qwen2`, or `hunyuan-dense`.
     pub architecture: Option<String>,
     /// `general.name`。
     pub name: Option<String>,
-    /// `general.file_type`（量化方案 ID）。
+    /// `general.file_type`, the quantization scheme ID.
     pub file_type: Option<u32>,
-    /// `file_type` 的可读量化名，如 `Q4_K_M` / `BF16`。
+    /// Display name for `file_type`, such as `Q4_K_M` or `BF16`.
     pub quantization: Option<String>,
-    /// 按 ggml 张量类型聚合的分布（遍历全部张量统计）。
+    /// Distribution by ggml tensor type across every tensor.
     pub tensor_types: Vec<TypeCount>,
-    /// 全部元数据 KV（标量给 `value`；数组给 `array_len` + 头部预览）。
+    /// All metadata key-value pairs. Scalars have `value`. Arrays have `array_len` and a prefix
+    /// preview.
     pub metadata: Vec<MetaEntry>,
-    /// 张量明细（最多 `MAX_TENSORS` 条）。
+    /// Tensor details, capped at `MAX_TENSORS` entries.
     pub tensors: Vec<TensorEntry>,
-    /// 张量明细是否因上限被截断。
+    /// Whether the detail list hit the tensor cap.
     pub tensors_truncated: bool,
     pub parse_warnings: Vec<String>,
 }
 
-/// 按 ggml 类型聚合的张量分布项。
+/// One entry in the distribution by ggml tensor type.
 #[derive(Debug, Serialize)]
 pub struct TypeCount {
     pub type_name: String,
@@ -92,35 +95,35 @@ pub struct TypeCount {
     pub parameters: u64,
 }
 
-/// 单条元数据 KV。
+/// One metadata key-value pair.
 #[derive(Debug, Serialize)]
 pub struct MetaEntry {
     pub key: String,
-    /// 值类型可读名：标量如 `string` / `u32` / `f32`；数组如 `string[]` / `f32[]`。
+    /// Readable value type such as `string`, `u32`, `f32`, `string[]`, or `f32[]`.
     pub type_name: String,
-    /// 标量值的展示字符串；数组为空串（看 `array_len` / `array_preview`）。
+    /// Formatted scalar value. For arrays this is empty; use `array_len` and `array_preview`.
     pub value: String,
-    /// `Some(n)` 表示该值是数组，`n` 为元素总数。
+    /// `Some(n)` means this metadata value is an array of n elements.
     pub array_len: Option<u64>,
-    /// 数组前 `MAX_ARRAY_PREVIEW` 个元素的展示字符串。
+    /// Formatted first `MAX_ARRAY_PREVIEW` elements of the array.
     pub array_preview: Option<Vec<String>>,
 }
 
-/// 单个张量的元信息（不含权重数据本体）。
+/// One tensor descriptor, without the weight bytes.
 #[derive(Debug, Serialize)]
 pub struct TensorEntry {
     pub name: String,
-    /// ggml 类型名，如 `BF16` / `Q4_K`；未识别为 `Unknown(id)`。
+    /// ggml type name, such as `BF16` or `Q4_K`. Unknown IDs use `Unknown(id)`.
     pub type_name: String,
     pub dimensions: Vec<u64>,
-    /// 元素数 = 各维度之积。
+    /// Element count, computed as the product of the dimensions.
     pub parameters: u64,
-    /// 相对张量数据区起点的偏移。
+    /// Offset relative to the start of tensor data.
     pub offset: u64,
 }
 
-/// 解析 GGUF 头区。`data` 是文件前部（可能被读取上限截断）；`file_size` 是真实
-/// 文件大小（用于一致性校验与展示）。
+/// Read the GGUF header region. `data` holds an available prefix, possibly truncated by the read
+/// limit, and `file_size` is the actual length for validation and display.
 pub fn parse(data: &[u8], file_size: u64) -> Result<GgufReport> {
     let mut cur = Cursor::new(data);
 
@@ -143,9 +146,10 @@ pub fn parse(data: &[u8], file_size: u64) -> Result<GgufReport> {
 
     let mut warnings: Vec<String> = Vec::new();
 
-    // ── 元数据 KV ──────────────────────────────────────────────────────────
-    // 计数不可信：不预分配，按需 push；任一项解析失败（多因头区超出读取上限或
-    // 文件损坏）即整体报错——流位置一旦失准，后续 KV / 张量都无从续读。
+    // ── Metadata key-value pairs ──
+    // Treat counts as untrusted and grow storage only as entries are read. If a value fails to
+    // parse, return an error. After losing the current position, the remaining metadata and tensor
+    // descriptors cannot be read reliably.
     let mut metadata: Vec<MetaEntry> = Vec::new();
     for i in 0..metadata_kv_count {
         match parse_metadata_kv(&mut cur) {
@@ -157,8 +161,8 @@ pub fn parse(data: &[u8], file_size: u64) -> Result<GgufReport> {
         }
     }
 
-    // ── 张量信息 ───────────────────────────────────────────────────────────
-    // 遍历全部张量做汇总；明细表仅保留前 MAX_TENSORS 条。
+    // ── Tensor descriptors ──
+    // Summarize every tensor and retain the first MAX_TENSORS detail entries.
     let mut tensors: Vec<TensorEntry> = Vec::new();
     let mut total_parameters: u64 = 0;
     let mut type_acc: Vec<TypeCount> = Vec::new();
@@ -192,7 +196,7 @@ pub fn parse(data: &[u8], file_size: u64) -> Result<GgufReport> {
         }
     }
 
-    // ── 派生 / 汇总字段 ─────────────────────────────────────────────────────
+    // ── Derived fields and summaries ──
     let alignment = numeric_meta(&metadata, "general.alignment")
         .filter(|&a| a > 0)
         .unwrap_or(DEFAULT_ALIGNMENT);
@@ -234,7 +238,7 @@ pub fn parse(data: &[u8], file_size: u64) -> Result<GgufReport> {
     })
 }
 
-// ── 元数据解析 ─────────────────────────────────────────────────────────────
+// ── Metadata parsing ──
 
 fn parse_metadata_kv(cur: &mut Cursor<&[u8]>) -> Result<MetaEntry> {
     let key = read_string(cur)?;
@@ -246,7 +250,8 @@ fn parse_metadata_kv(cur: &mut Cursor<&[u8]>) -> Result<MetaEntry> {
             bail!(Failure::unsupported("GGUF 不支持嵌套数组"));
         }
         let count = cur.read_u64::<LittleEndian>()?;
-        // 只取前 MAX_ARRAY_PREVIEW 个元素，其余跳过不分配——词表数组可达十万级。
+        // Keep only the first MAX_ARRAY_PREVIEW elements and skip the remainder without allocating.
+        // Vocabulary arrays can have hundreds of thousands of entries.
         let mut preview: Vec<String> = Vec::new();
         for i in 0..count {
             if (i as usize) < MAX_ARRAY_PREVIEW {
@@ -274,8 +279,9 @@ fn parse_metadata_kv(cur: &mut Cursor<&[u8]>) -> Result<MetaEntry> {
     })
 }
 
-/// 读取一个标量值并返回其展示字符串。GGUF 数组元素类型保证是标量 / 字符串
-/// （规范禁止嵌套数组）。浮点用各自原生 `Display`（最短往返表示）。
+/// Read and format one scalar value. GGUF array elements are scalars or strings because the format
+/// prohibits nested arrays. Format floats with their native `Display` for the shortest round-trip
+/// representation.
 fn read_scalar_display(cur: &mut Cursor<&[u8]>, vtype: u32) -> Result<String> {
     Ok(match vtype {
         VT_UINT8 => cur.read_u8()?.to_string(),
@@ -295,7 +301,7 @@ fn read_scalar_display(cur: &mut Cursor<&[u8]>, vtype: u32) -> Result<String> {
     })
 }
 
-/// 跳过一个标量值（不分配）——用于数组里超出预览窗口的元素。
+/// Skip one scalar without allocating. Used for elements after the array preview window.
 fn skip_scalar(cur: &mut Cursor<&[u8]>, vtype: u32) -> Result<()> {
     match scalar_size(vtype) {
         Some(n) => advance(cur, n),
@@ -310,7 +316,7 @@ fn skip_scalar(cur: &mut Cursor<&[u8]>, vtype: u32) -> Result<()> {
     }
 }
 
-/// 标量值类型的定长字节数；字符串 / 数组 / 未知返回 None。
+/// Fixed width in bytes of a scalar type, or None for strings, arrays, and unknown types.
 fn scalar_size(vtype: u32) -> Option<u64> {
     match vtype {
         VT_UINT8 | VT_INT8 | VT_BOOL => Some(1),
@@ -321,7 +327,8 @@ fn scalar_size(vtype: u32) -> Option<u64> {
     }
 }
 
-/// 前移游标 `n` 字节，越界即报错（不读出内容）。
+/// Move the cursor forward `n` bytes. Return an error if the range is out of bounds without reading
+/// it.
 fn advance(cur: &mut Cursor<&[u8]>, n: u64) -> Result<()> {
     let new = cur.position().saturating_add(n);
     if new > cur.get_ref().len() as u64 {
@@ -331,8 +338,9 @@ fn advance(cur: &mut Cursor<&[u8]>, n: u64) -> Result<()> {
     Ok(())
 }
 
-/// 读取 GGUF 字符串：u64 长度 + UTF-8 字节（非 \0 结尾，长度权威）。非法 UTF-8
-/// 用替换符兜底而非报错——取证场景宁可显示残缺也不整体失败。
+/// Read a u64 byte length followed by UTF-8 bytes. The length governs the field, and there is no
+/// NUL terminator. Replace invalid UTF-8 so readable portions remain available for forensic
+/// inspection.
 fn read_string(cur: &mut Cursor<&[u8]>) -> Result<String> {
     let len = cur.read_u64::<LittleEndian>()?;
     if len > MAX_STRING_LEN {
@@ -343,7 +351,7 @@ fn read_string(cur: &mut Cursor<&[u8]>) -> Result<String> {
     Ok(String::from_utf8_lossy_owned(buf))
 }
 
-// ── 张量信息解析 ───────────────────────────────────────────────────────────
+// ── Tensor descriptor parsing ──
 
 fn parse_tensor_info(cur: &mut Cursor<&[u8]>, unknown_types: &mut Vec<u32>) -> Result<TensorEntry> {
     let name = read_string(cur)?;
@@ -383,23 +391,23 @@ fn parse_tensor_info(cur: &mut Cursor<&[u8]>, unknown_types: &mut Vec<u32>) -> R
     })
 }
 
-// ── 元数据查表辅助 ─────────────────────────────────────────────────────────
+// ── Metadata lookup helpers ──
 
-/// 取某个字符串型标量元数据的值。
+/// Get a string-valued metadata scalar.
 fn string_meta(meta: &[MetaEntry], key: &str) -> Option<String> {
     meta.iter()
         .find(|m| m.key == key && m.array_len.is_none() && m.type_name == "string")
         .map(|m| m.value.clone())
 }
 
-/// 取某个整型标量元数据的值（按其展示字符串解析为 u64）。
+/// Read an integer metadata scalar by parsing its formatted value as u64.
 fn numeric_meta(meta: &[MetaEntry], key: &str) -> Option<u64> {
     meta.iter()
         .find(|m| m.key == key && m.array_len.is_none())
         .and_then(|m| m.value.parse::<u64>().ok())
 }
 
-// ── 类型名映射 ─────────────────────────────────────────────────────────────
+// ── Type name mappings ──
 
 fn value_type_name(vtype: u32) -> &'static str {
     match vtype {
@@ -420,7 +428,8 @@ fn value_type_name(vtype: u32) -> &'static str {
     }
 }
 
-/// ggml 张量数据类型名（镜像 ggml 的类型枚举；未识别返回 None → `Unknown(id)`）。
+/// Resolve the ggml tensor type enum to a name. Return None for unknown IDs, displayed as
+/// `Unknown(id)`.
 fn ggml_type_name(id: u32) -> Option<&'static str> {
     Some(match id {
         0 => "F32",
@@ -452,7 +461,8 @@ fn ggml_type_name(id: u32) -> Option<&'static str> {
         28 => "F64",
         29 => "IQ1_M",
         30 => "BF16",
-        // 31/32/33 = 已移除的 Q4_0_4_4 / _4_8 / _8_8（运行时重打包，文件中不再出现）。
+        // IDs 31, 32, and 33 were Q4_0_4_4, Q4_0_4_8, and Q4_0_8_8. These runtime repacking types
+        // no longer appear in files.
         34 => "TQ1_0",
         35 => "TQ2_0",
         39 => "MXFP4",
@@ -460,15 +470,15 @@ fn ggml_type_name(id: u32) -> Option<&'static str> {
     })
 }
 
-/// `general.file_type`（量化方案 ID）→ 可读量化名。镜像 llama.cpp 的 `llama_ftype`
-/// 枚举（注意：与上面的 ggml 张量类型是两套不同的编号）。
+/// Map `general.file_type` to a quantization name using llama.cpp's `llama_ftype` enum. These IDs
+/// are separate from ggml tensor type IDs.
 fn file_type_name(file_type: u32) -> &'static str {
     match file_type {
         0 => "F32",
         1 => "F16",
         2 => "Q4_0",
         3 => "Q4_1",
-        // 4/5/6 = 已移除（Q4_1_SOME_F16 / Q4_2 / Q4_3）。
+        // Removed IDs 4, 5, and 6 were Q4_1_SOME_F16, Q4_2, and Q4_3.
         7 => "Q8_0",
         8 => "Q5_0",
         9 => "Q5_1",
@@ -495,7 +505,8 @@ fn file_type_name(file_type: u32) -> &'static str {
         30 => "IQ4_XS",
         31 => "IQ1_M",
         32 => "BF16",
-        // 33/34/35 = 旧文件里的 Q4_0_4_4 / _4_8 / _8_8（后续移除，保留以识别历史文件）。
+        // Keep file type IDs 33, 34, and 35 to recognize historical Q4_0_4_4, Q4_0_4_8, and
+        // Q4_0_8_8 files.
         33 => "Q4_0_4_4",
         34 => "Q4_0_4_8",
         35 => "Q4_0_8_8",
@@ -508,7 +519,7 @@ fn file_type_name(file_type: u32) -> &'static str {
     }
 }
 
-// ── 单元测试 ───────────────────────────────────────────────────────────────
+// ── Unit tests ──
 
 #[cfg(test)]
 mod tests {
@@ -519,8 +530,8 @@ mod tests {
         b.extend_from_slice(s.as_bytes());
     }
 
-    /// 合成一个最小 GGUF v3：2 个元数据 KV（架构字符串 + file_type=29 BF16）+
-    /// 1 个张量（token_embd.weight，维度 [4,8]，BF16）。
+    /// Build a minimal GGUF v3 with two metadata entries (architecture string and file_type 29 for
+    /// BF16) and one BF16 tensor named token_embd.weight with dimensions [4,8].
     fn minimal_gguf() -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
@@ -543,8 +554,9 @@ mod tests {
         b.extend_from_slice(&30u32.to_le_bytes()); // ggml type BF16
         b.extend_from_slice(&0u64.to_le_bytes()); // offset
 
-        // 对齐填充 + 张量数据本体（BF16 [4,8] = 32 元素 × 2 字节）——真实文件里
-        // 张量数据起点必落在 file_size 之内，补上才不触发「超出 EOF」截断告警。
+        // Add alignment padding and weight bytes for 32 BF16 elements at two bytes each. Put the
+        // tensor-data start inside file_size so the fixture does not produce an EOF truncation
+        // warning.
         b.resize(b.len().div_ceil(32) * 32, 0);
         b.extend_from_slice(&[0u8; 64]);
         b
@@ -640,7 +652,7 @@ mod tests {
     #[test]
     fn truncated_header_errors() {
         let mut b = minimal_gguf();
-        b.truncate(20); // 砍到头部中段
+        b.truncate(20); // Truncate partway through the header.
         assert!(parse(&b, 20).is_err());
     }
 }

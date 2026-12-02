@@ -134,10 +134,10 @@ try {
   node.value = null;
 }
 
-// 预览数据（真实类型 ident、内容哈希 digest）：开窗时由 URL 携带主窗口已知的值
-// （列表缓存 / 面板就地识别）作初值，开窗后则经 usePreviewSync 的跨窗口通道随
-// 主窗口实时更新——保证内嵌面板与独立窗显示一致。本窗自己识别时回传
-// onIdentified，再广播给主窗口（哈希计算只在主窗口发起，本窗只收不发）。
+// The opening URL supplies the type identification (`ident`) and content hash (`digest`) already
+// known to the main window from its list cache or pane. After opening, `usePreviewSync` keeps the
+// pane and detached window in sync. An identification performed here calls `onIdentified` and is
+// broadcast back. Hashing starts in the main window, and this window only receives the result.
 const ident = ref<FsTypeIdent | null>(null);
 try {
   const raw = params.get('ident');

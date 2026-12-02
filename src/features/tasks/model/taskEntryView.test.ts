@@ -73,7 +73,7 @@ describe('native task status lines', () => {
     expect(builtinMessage(detected)).toBe('Windows 磁盘镜像');
     expect(builtinMessage({ ...detected, view: view({ labels: { platform: 'drone', platformName: '无人机 DJI', evidenceType: 'disk' } }) }))
       .toBe('无人机 DJI 磁盘镜像');
-    // 备份的显示名已写明备份工具，不再重复“备份”。
+    // The backup's display name already identifies the backup tool.
     expect(builtinMessage({ ...detected, view: view({ labels: { platform: 'android', platformName: 'Android Huawei 华为 OTG 备份', evidenceType: 'huaweiotgbackuptotar' }, flags: ['backup'] }) }))
       .toBe('Android Huawei 华为 OTG 备份');
     expect(builtinMessage({ ...detected, view: view({ labels: { platform: 'android', evidenceType: 'backup' }, flags: ['backup'] }) }))

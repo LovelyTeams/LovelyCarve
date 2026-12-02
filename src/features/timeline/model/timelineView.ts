@@ -1,12 +1,13 @@
 import { sourceText, type Translator } from '../../../i18n/translate';
-// 时间线面板的纯展示逻辑:柱状图钻取时收窄时间范围并降低粒度,
-// 历史范围压栈以支持撤销。
+// Pure presentation logic for the timeline panel. Drilling into a histogram bar narrows the time
+// range and decreases granularity. Push previous ranges onto a stack so drill-downs can be undone.
 //
-// 关键约定：桶标签（date_str）是后端 strftime 按 `time_zone_hours` 偏移
-// 聚合出来的「显示时区」字符串；把桶标签换算回 unix 秒区间时必须再减去
-// 同一时区偏移，与明细表 formatEpoch 的加偏移互逆。
+// The backend offsets timestamps by `time_zone_hours` before aggregating and formats bucket labels
+// (`date_str`) with strftime in that display time zone. Subtract the same offset to recover the
+// Unix-second interval from the label. This reverses the offset applied by `formatEpoch` in the
+// event table.
 
-/** 粒度梯子：年/月/日/时/分/秒，默认 year。 */
+/** Granularity levels: year, month, day, hour, minute, and second. Defaults to year. */
 export const TIMELINE_UNITS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
 
 export type TimelineUnitValue = (typeof TIMELINE_UNITS)[number];
@@ -20,25 +21,32 @@ export const UNIT_LABELS: Record<TimelineUnitValue, string> = {
   second: '秒',
 };
 
-/** 钻取降档（点柱子：范围收窄到该桶 + 粒度降一档；秒已到底）。 */
+/**
+ * Clicking a bar narrows the range to its bucket and moves down one granularity level, stopping at
+ * seconds.
+ */
 export function drillDown(unit: TimelineUnitValue): TimelineUnitValue {
   const index = TIMELINE_UNITS.indexOf(unit);
   return TIMELINE_UNITS[Math.min(index + 1, TIMELINE_UNITS.length - 1)];
 }
 
-/** 放大反向（回到上一档）。 */
+/** Zoom back out to the previous level. */
 export function zoomUp(unit: TimelineUnitValue): TimelineUnitValue {
   const index = TIMELINE_UNITS.indexOf(unit);
   return TIMELINE_UNITS[Math.max(index - 1, 0)];
 }
 
-/** 浏览器本地时区偏移小时数（东八区 = 8；可能与聚合参数一致使用）。 */
+/**
+ * The browser's local UTC offset in hours (8 for UTC+8). It can also be used for aggregation.
+ */
 export function localTimeZoneHours(): number {
   return -new Date().getTimezoneOffset() / 60;
 }
 
-/** 解析 strftime 桶标签：`2024` / `2024-05` / `2024-05-12` /
- *  `2024-05-12 08` / `2024-05-12 08:30` / `2024-05-12 08:30:59`（零填充定长）。 */
+/**
+ * Parse zero-padded, fixed-width strftime bucket labels: `2024`, `2024-05`, `2024-05-12`,
+ * `2024-05-12 08`, `2024-05-12 08:30`, and `2024-05-12 08:30:59`.
+ */
 function parseBucketParts(dateStr: string): {
   year: number;
   month: number;
@@ -74,12 +82,14 @@ function partsToEpoch(
     parts.minute,
     parts.second,
   );
-  // 桶标签是显示时区表示 → 换算回 UTC epoch 需减偏移。
+  // Bucket labels use the display time zone. Subtract the offset to convert back to the UTC epoch.
   return Math.round(epochMs / 1000 - tzHours * 3600);
 }
 
-/** 一个桶的闭区间 unix 秒 `[start, end]`（end = 下一桶起点 - 1，供查询
- *  参数 start/end 直接使用）。 */
+/**
+ * A bucket's inclusive Unix-second interval `[start, end]`. The end is one second before the next
+ * bucket starts, so the bounds can go straight into the query's start and end parameters.
+ */
 export function bucketRange(
   dateStr: string,
   unit: TimelineUnitValue,
@@ -108,11 +118,14 @@ export function bucketRange(
       bumped.second += 1;
       break;
   }
-  // Date.UTC 自动进位（月 13 → 次年 1，秒 60 → 下一分）。
+  // `Date.UTC` carries overflow automatically. Month 13 becomes January of the next year, and
+  // second 60 rolls into the next minute.
   return { start, end: partsToEpoch(bumped, tzHours) - 1 };
 }
 
-/** 明细表「时间」列：按聚合时区把 unix 秒格式化为 `YYYY-MM-DD HH:MM:SS`。 */
+/**
+ * Format the event table's Time column as `YYYY-MM-DD HH:MM:SS` in the aggregation time zone.
+ */
 export function formatEpoch(epoch: number, tzHours: number): string {
   const shifted = new Date((epoch + tzHours * 3600) * 1000);
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -122,7 +135,10 @@ export function formatEpoch(epoch: number, tzHours: number): string {
   );
 }
 
-/** 柱状图轴标签：最右一段有意义的分量（tooltip 仍显示完整 date_str）。 */
+/**
+ * Use the rightmost meaningful component for the axis label. The tooltip still shows the full
+ * `date_str`.
+ */
 export function bucketShortLabel(dateStr: string, unit: TimelineUnitValue, tr: Translator = sourceText): string {
   switch (unit) {
     case 'year':
@@ -140,12 +156,12 @@ export function bucketShortLabel(dateStr: string, unit: TimelineUnitValue, tr: T
   }
 }
 
-/** 供人读的时间范围文本（钻取提示/撤销按钮 title）。 */
+/** Human-readable range text for drill-down hints and the Undo button's title. */
 export function formatRange(start: number, end: number, tzHours: number): string {
   return `${formatEpoch(start, tzHours)} ~ ${formatEpoch(end, tzHours)}`;
 }
 
-/** 状态中文标签。 */
+/** Chinese status labels. */
 export function statusLabel(status: string, tr: Translator = sourceText): string {
   switch (status) {
     case 'buildRequired':
@@ -161,7 +177,10 @@ export function statusLabel(status: string, tr: Translator = sourceText): string
   }
 }
 
-/** datatype 编号 → 展示名（后端注册表镜像：1=文件 2=插件时间线）。 */
+/**
+ * Map datatype IDs to display names, mirroring the backend registry (1 = file, 2 = plugin
+ * timeline).
+ */
 export function dataTypeLabel(dataType: number, tr: Translator = sourceText): string {
   switch (dataType) {
     case 1:

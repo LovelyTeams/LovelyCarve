@@ -3,29 +3,38 @@ import type { ImageId, NodeId } from './ids';
 
 
 
-// ---- CSV / TSV 预览（原类型视图）。类型镜像 core/csv_table.rs 的 Serialize
-// 输出（camelCase）。解析在 Rust，前端只负责渲染 + 搜索/排序交互。 ----------
+// CSV and TSV preview in the native-format view. These types mirror the camelCase serialized output
+// of `core/csv_table.rs`. Rust parses the data, and the frontend renders it and handles search and
+// sort interactions.
 
-/** 后端解析的 CSV / TSV 表格。 */
+/** CSV or TSV table parsed by the backend. */
 export interface CsvTable {
-  /** 实际使用的分隔符（单字符："," / ";" / "\t" / "|"）。 */
+  /** Delimiter actually used: one of `","`, `";"`, `"\t"`, or the pipe character. */
   delimiter: string;
-  /** 分隔符是否为后端自动嗅探（true）还是调用方明确指定（false）。 */
+  /**
+   * True if the backend detected the delimiter automatically, false if the caller specified it.
+   */
   sniffed: boolean;
-  /** 所有返回行（含可能的表头行），按文件序；ragged（行可不等长，按 colCount 补齐）。 */
+  /**
+   * All returned rows in file order, including any header. Rows can have different lengths and are
+   * padded to `colCount`.
+   */
   rows: string[][];
-  /** 最大列宽（跨返回行），渲染时补齐成矩形。 */
+  /** Maximum column count across returned rows. Pad to this width when rendering. */
   colCount: number;
-  /** 读取窗口内解析到的总行数（用于「共 N 行」提示）。 */
+  /** Total rows parsed within the read window, for the “N rows” indicator. */
   totalRows: number;
-  /** 行数超上限，rows 只含前若干行。 */
+  /** The row limit was exceeded, so `rows` contains only the first rows. */
   truncatedRows: boolean;
-  /** 文件大于读取上限，仅解析了前缀字节。 */
+  /** The file exceeded the read limit, so only its initial bytes were parsed. */
   truncatedBytes: boolean;
 }
 
-/** 解析镜像内 CSV / TSV 文件为表格。`delimiter` 省略 / 'auto' 时后端自动嗅探；
- *  传 ',' / ';' / '\t' / '|' 则按该分隔符解析（前端切换分隔符时重新调用）。 */
+/**
+ * Parse a CSV or TSV file in the image into a table. Omit `delimiter` or pass `'auto'` to let the
+ * backend detect it. Pass `','`, `';'`, `'\t'`, or `'|'` to select it explicitly. The frontend
+ * calls again when the delimiter changes.
+ */
 export function fsCsvPreview(args: {
   imageId: ImageId;
   nodeId: NodeId;

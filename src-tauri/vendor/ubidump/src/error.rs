@@ -1,46 +1,46 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-/// UBIFS Dumper 错误类型
+/// UBIFS dumper error type.
 pub enum UbiDumpError {
-    /// I/O错误
+    /// I/O error.
     #[error("I/O错误: {0}")]
     Io(#[from] std::io::Error),
 
-    /// 解析错误
+    /// Parse error.
     #[error("解析错误: {0}")]
     ParseError(String),
 
-    /// CRC校验错误
+    /// CRC validation error.
     #[error("CRC校验错误: 预期 {expected}, 实际 {actual}")]
     CrcError {
-        /// 预期的CRC值
+        /// Expected CRC.
         expected: u32,
-        /// 实际的CRC值
+        /// Computed CRC.
         actual: u32,
     },
 
-    /// 魔术数字错误
+    /// Invalid magic number.
     #[error("魔术数字错误: 预期 {expected}, 实际 {actual}")]
     MagicError {
-        /// 预期的魔术数字
+        /// Expected magic number.
         expected: u32,
-        /// 实际的魔术数字
+        /// Actual magic number.
         actual: u32,
     },
 
-    /// 卷未找到错误
+    /// Volume not found.
     #[error("卷未找到: {0}")]
     VolumeNotFound(u32),
 
-    /// 压缩错误
+    /// Compression error.
     #[error("压缩/解压缩错误: {0}")]
     CompressError(String),
 
-    /// 未实现功能错误
+    /// Unimplemented feature.
     #[error("未实现功能: {0}")]
     NotImplemented(String),
 }
 
-/// UBIFS Dumper 结果类型
+/// UBIFS dumper result type.
 pub type Result<T> = std::result::Result<T, UbiDumpError>;

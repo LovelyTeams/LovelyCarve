@@ -1,11 +1,11 @@
-//! 案件进程锁:同一案件同一时间只被一个 LovelyCarve 进程打开。
+//! Process lock allowing one LovelyCarve process to open a case at a time.
 //!
-//! 锁是案件目录下的 `case.lock` 上的操作系统独占文件锁(std `File::try_lock`:
-//! Windows 为 `LockFileEx`,其它平台为 `flock`),案件打开期间持有,关闭时随
-//! 句柄释放;进程崩溃时由操作系统回收,不会留下需要人工清理的陈旧锁。锁按句柄
-//! 生效,同一进程里重复打开同一案件同样被拒绝。
+//! Take an exclusive OS file lock on `case.lock` through `File::try_lock`. This uses LockFileEx on
+//! Windows and flock elsewhere. Hold the handle while the case is open. The OS releases it on close
+//! or crash without manual cleanup. The lock is per handle, so a second open in the same process is
+//! also refused.
 //!
-//! 逻辑锁(用户在界面上「锁定案件」)是另一回事,存在台账的案件档案里。
+//! The user's logical case lock is stored separately in the ledger's case profile.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -14,14 +14,15 @@ use anyhow::Context;
 
 use crate::core::casework::case_paths;
 
-/// 持有中的案件进程锁;`Drop` 时释放。
+/// Held case process lock, released on `Drop`.
 pub struct CaseLock {
     file: File,
     path: PathBuf,
 }
 
 impl CaseLock {
-    /// 锁住案件目录;已被其它进程(或本进程的另一次打开)持有时立即失败。
+    /// Lock the case directory. Fail immediately if another process or another open in this process
+    /// already holds it.
     pub fn acquire(case_dir: &Path) -> anyhow::Result<Self> {
         let path = case_paths::lock_path(case_dir);
         let file = OpenOptions::new()
@@ -50,7 +51,7 @@ impl CaseLock {
 
 impl Drop for CaseLock {
     fn drop(&mut self) {
-        // 关闭句柄必然释放锁;显式解锁只是缩短窗口。
+        // Closing the handle releases the lock. Explicit unlocking shortens the release window.
         if let Err(error) = self.file.unlock() {
             tracing::debug!("case lock: unlock {} failed: {error}", self.path.display());
         }

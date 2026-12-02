@@ -49,31 +49,45 @@ pub struct ResultsArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResultsCommand {
-    /// 列出结果（默认）：每行一个目标上的一种记录类型，带条数、已删除数、运行、告警数与是否过期
+    /// List results. The default view shows one record type per target with record count, deleted count, run, warning count, and staleness.
+    #[command(
+        about = "列出结果（默认）：每行一个目标上的一种记录类型，带条数、已删除数、运行、告警数与是否过期"
+    )]
     Ls(LsArgs),
-    /// 分页读取一种记录：检材里产出它的全部已发布运行，可按目标、分析器或运行缩小
+    /// Read a record type by page from its published runs on the evidence. Filter by target, analyzer, or run.
+    #[command(
+        about = "分页读取一种记录：检材里产出它的全部已发布运行，可按目标、分析器或运行缩小"
+    )]
     Rows(RowsArgs),
-    /// 把一种记录流式导出到新文件（JSONL 或 CSV）
+    /// Stream a record type to a new JSONL or CSV file.
+    #[command(about = "把一种记录流式导出到新文件（JSONL 或 CSV）")]
     Export(ExportArgs),
-    /// 列出记录列的去重值与出现次数
+    /// List distinct values from a record column and their counts.
+    #[command(about = "列出记录列的去重值与出现次数")]
     Facets(FacetsArgs),
-    /// 一条记录的详情
+    /// Show one record in detail.
+    #[command(about = "一条记录的详情")]
     Show(RecordArgs),
-    /// 一次运行的审计：输入、选项、画像事实、告警与补零的源字节
+    /// Show the run audit: input, options, profile facts, warnings, and zero-filled source bytes.
+    #[command(about = "一次运行的审计：输入、选项、画像事实、告警与补零的源字节")]
     Run(RunId),
-    /// 一种记录类型的字段与类型
+    /// Show fields and field types for a record type.
+    #[command(about = "一种记录类型的字段与类型")]
     Schema(SchemaArgs),
-    /// 把 BCP 数据包（作为检材打开的 ZIP 或目录）发布为分析结果
+    /// Publish a BCP package opened as evidence, from a ZIP or directory, as analysis results.
+    #[command(about = "把 BCP 数据包（作为检材打开的 ZIP 或目录）发布为分析结果")]
     Import(ImportArgs),
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsArgs {
-    /// 只列这份检材；默认列出案件的全部检材
+    /// List only this evidence item. Defaults to all evidence in the case.
+    #[arg(help = "只列这份检材；默认列出案件的全部检材")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 只列这个目标（target.id，如 linux@part:2；整个检材为空串）
+    /// List only this target ID, such as `linux@part:2`. An empty string selects the whole evidence item.
+    #[arg(help = "只列这个目标（target.id，如 linux@part:2；整个检材为空串）")]
     #[arg(long, value_name = "目标ID")]
     pub target: Option<String>,
 }
@@ -81,19 +95,26 @@ pub struct LsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopeArgs {
-    /// 记录类型（results ls 的 recordType，如 linux.user）
+    /// Record type from `results ls`, such as `linux.user`.
+    #[arg(help = "记录类型（results ls 的 recordType，如 linux.user）")]
     #[arg(value_name = "记录类型")]
     pub record_type: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 只读这个目标上的运行（results ls 的 target.id，如 linux@part:2；整个检材为空串）
+    /// Read runs on this target only. Use the target ID from `results ls`, such as `linux@part:2`, or an empty string for the whole evidence item.
+    #[arg(
+        help = "只读这个目标上的运行（results ls 的 target.id，如 linux@part:2；整个检材为空串）"
+    )]
     #[arg(long, value_name = "目标ID")]
     pub target: Option<String>,
-    /// 只读这个分析器的运行（插件/分析器，或分析器 ID）
+    /// Read runs from this analyzer only, specified as plugin/analyzer or an analyzer ID.
+    #[arg(help = "只读这个分析器的运行（插件/分析器，或分析器 ID）")]
     #[arg(long, value_name = "分析器")]
     pub analyzer: Option<String>,
-    /// 固定读取这次运行（可重复）；它已被替换时以 sourceChanged 失败
+    /// Pin these run IDs. Repeatable. Return sourceChanged if a pinned run has been replaced.
+    #[arg(help = "固定读取这次运行（可重复）；它已被替换时以 sourceChanged 失败")]
     #[arg(long = "run", value_name = "运行ID")]
     pub runs: Vec<String>,
 }
@@ -101,25 +122,32 @@ pub struct ScopeArgs {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterArgs {
-    /// 关键词：匹配标题与文本类列（ASCII 不区分大小写）
+    /// Match a keyword in titles and text columns. Ignore ASCII case.
+    #[arg(help = "关键词：匹配标题与文本类列（ASCII 不区分大小写）")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// 列值筛选（列id=值，可重复；同列或、跨列且；空串匹配空单元格）
+    /// Repeatable column-value filter in `column-id=value` form. Combine values with OR within a column and AND across columns. An empty string matches empty cells.
+    #[arg(help = "列值筛选（列id=值，可重复；同列或、跨列且；空串匹配空单元格）")]
     #[arg(long = "filter", value_name = "列=值")]
     pub filters: Vec<String>,
-    /// 排序列：列 id 或 title；默认按产出顺序
+    /// Sort by a column ID or `title`. Defaults to record production order.
+    #[arg(help = "排序列：列 id 或 title；默认按产出顺序")]
     #[arg(long, value_name = "列")]
     pub sort: Option<String>,
-    /// 降序
+    /// Sort in descending order.
+    #[arg(help = "降序")]
     #[arg(long)]
     pub desc: bool,
-    /// 只看分组字段的这个子项（空串为无值的记录）
+    /// Show only this value in the grouping field. An empty string selects records without a value.
+    #[arg(help = "只看分组字段的这个子项（空串为无值的记录）")]
     #[arg(long, value_name = "值")]
     pub group: Option<String>,
-    /// BCP：只看这些原始应用编码（可重复）
+    /// BCP source application codes to include. Repeatable.
+    #[arg(help = "BCP：只看这些原始应用编码（可重复）")]
     #[arg(long = "bcp-app", value_name = "编码")]
     pub bcp_apps: Vec<String>,
-    /// BCP：只看这个账号；空字符串表示无账号的记录
+    /// BCP account to include. An empty string selects records without an account.
+    #[arg(help = "BCP：只看这个账号；空字符串表示无账号的记录")]
     #[arg(long, value_name = "账号")]
     pub bcp_account: Option<String>,
 }
@@ -132,21 +160,26 @@ pub struct RowsArgs {
     #[command(flatten)]
     #[serde(default)]
     pub filter: FilterArgs,
-    /// 每页记录数（1–500）
+    /// Records per page (1–500).
+    #[arg(help = "每页记录数（1–500）")]
     #[arg(long, default_value_t = 100)]
     pub limit: i64,
-    /// 从上一页的 nextCursor 继续；游标固定了它读的运行
+    /// Continue from the previous nextCursor. The cursor pins the runs it reads.
+    #[arg(help = "从上一页的 nextCursor 继续；游标固定了它读的运行")]
     #[arg(long, value_name = "游标")]
     pub cursor: Option<String>,
-    /// 一次读完全部页
+    /// Read all pages.
+    #[arg(help = "一次读完全部页")]
     #[arg(long, conflicts_with = "cursor")]
     #[serde(default)]
     pub all: bool,
-    /// 读取旧版本插件的结果（results ls 中 legacy 为 true 时；用 --run 指定运行）
+    /// Read legacy plugin results when `results ls` reports `legacy: true`. Select the run with `--run`.
+    #[arg(help = "读取旧版本插件的结果（results ls 中 legacy 为 true 时；用 --run 指定运行）")]
     #[arg(long)]
     #[serde(default)]
     pub legacy: bool,
-    /// 旧版本结果跳过的记录数（--legacy）
+    /// Rows to skip in legacy results (`--legacy`).
+    #[arg(help = "旧版本结果跳过的记录数（--legacy）")]
     #[arg(long, default_value_t = 0, requires = "legacy")]
     #[serde(default)]
     pub offset: i64,
@@ -155,10 +188,12 @@ pub struct RowsArgs {
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
-    /// 每行一条记录的 JSON
+    /// JSON with one record per line.
+    #[value(help = "每行一条记录的 JSON")]
     #[default]
     Jsonl,
-    /// 表格：每列一个字段
+    /// Tabular output with one field per column.
+    #[value(help = "表格：每列一个字段")]
     Csv,
 }
 
@@ -170,14 +205,17 @@ pub struct ExportArgs {
     #[command(flatten)]
     #[serde(default)]
     pub filter: FilterArgs,
-    /// 输出文件（必须不存在；导出成功后才出现）
+    /// Output file, which must not exist yet. It appears only after a successful export.
+    #[arg(help = "输出文件（必须不存在；导出成功后才出现）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
-    /// 格式
+    /// Output format.
+    #[arg(help = "格式")]
     #[arg(long, value_enum, default_value_t = ExportFormat::Jsonl)]
     #[serde(default)]
     pub format: ExportFormat,
-    /// 把插件解出的媒体（blob 字段）另存到这个新目录，每个值一个文件
+    /// Save plugin-extracted media from blob fields in this new directory, one file per value.
+    #[arg(help = "把插件解出的媒体（blob 字段）另存到这个新目录，每个值一个文件")]
     #[arg(long, value_parser = parse_host_path, value_name = "目录")]
     #[serde(default)]
     pub media: Option<HostPath>,
@@ -186,37 +224,48 @@ pub struct ExportArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FacetsArgs {
-    /// 运行 ID（results ls 中的 runId）
+    /// Run ID from `results ls`.
+    #[arg(help = "运行 ID（results ls 中的 runId）")]
     #[arg(value_name = "运行ID")]
     pub run_id: String,
-    /// 记录类型（results ls 中的 recordType，如 chat.msg）
+    /// Record type from `results ls`, such as `chat.msg`.
+    #[arg(help = "记录类型（results ls 中的 recordType，如 chat.msg）")]
     #[arg(value_name = "记录类型")]
     pub record_type: String,
-    /// 要统计的列 id（results schema 中的字段 id）
+    /// Column ID to count, from the field IDs in `results schema`.
+    #[arg(help = "要统计的列 id（results schema 中的字段 id）")]
     #[arg(value_name = "列")]
     pub column: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 关键词：与 results rows 同一口径，先过滤再统计
+    /// Apply the same keyword filter as `results rows` before counting.
+    #[arg(help = "关键词：与 results rows 同一口径，先过滤再统计")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// 已生效的列值筛选（列id=值，可重复；统计本列时自动排除自身条件）
+    /// Repeatable active filters in `column-id=value` form. Ignore this column's own filter when counting its values.
+    #[arg(help = "已生效的列值筛选（列id=值，可重复；统计本列时自动排除自身条件）")]
     #[arg(long = "filter", value_name = "列=值")]
     pub filters: Vec<String>,
-    /// 最多返回的去重值个数（1–500，默认 200）
+    /// Maximum number of distinct values to return (1–500, default 200).
+    #[arg(help = "最多返回的去重值个数（1–500，默认 200）")]
     #[arg(long, default_value_t = 200)]
     pub limit: i64,
-    /// 读取旧版本插件的结果（results ls 中 legacy 为 true 时）
+    /// Read legacy plugin results when `results ls` reports `legacy: true`.
+    #[arg(help = "读取旧版本插件的结果（results ls 中 legacy 为 true 时）")]
     #[arg(long)]
     pub legacy: bool,
-    /// BCP：只看这些原始应用编码（可重复）
+    /// BCP source application codes to include. Repeatable.
+    #[arg(help = "BCP：只看这些原始应用编码（可重复）")]
     #[arg(long = "bcp-app", value_name = "编码")]
     pub bcp_apps: Vec<String>,
-    /// BCP：只看这个账号；空字符串表示无账号的记录
+    /// BCP account to include. An empty string selects records without an account.
+    #[arg(help = "BCP：只看这个账号；空字符串表示无账号的记录")]
     #[arg(long, value_name = "账号")]
     pub bcp_account: Option<String>,
-    /// 只统计分组字段的这个子项（与 results rows --group 同一口径）
+    /// Count only this value in the grouping field, using the same filter as `results rows --group`.
+    #[arg(help = "只统计分组字段的这个子项（与 results rows --group 同一口径）")]
     #[arg(long, value_name = "值")]
     pub group: Option<String>,
 }
@@ -224,10 +273,12 @@ pub struct FacetsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordArgs {
-    /// 记录 ID（results rows 返回的 recordId）
+    /// Record ID returned by `results rows`.
+    #[arg(help = "记录 ID（results rows 返回的 recordId）")]
     #[arg(value_name = "记录ID")]
     pub record_id: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -235,10 +286,12 @@ pub struct RecordArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunId {
-    /// 运行 ID
+    /// Run ID.
+    #[arg(help = "运行 ID")]
     #[arg(value_name = "运行ID")]
     pub run_id: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -246,10 +299,12 @@ pub struct RunId {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaArgs {
-    /// 记录类型（如 linux.user）
+    /// Record type, for example `linux.user`.
+    #[arg(help = "记录类型（如 linux.user）")]
     #[arg(value_name = "记录类型")]
     pub record_type: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -257,10 +312,12 @@ pub struct SchemaArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportArgs {
-    /// BCP 检材的别名；只有一份检材时可省略
+    /// BCP evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "BCP 检材的别名；只有一份检材时可省略")]
     #[arg(value_name = "别名")]
     pub evidence: Option<String>,
-    /// 重新读取源件，成功后替换上一次导入的结果
+    /// Re-read the source and replace the previous import after a successful run.
+    #[arg(help = "重新读取源件，成功后替换上一次导入的结果")]
     #[arg(long)]
     pub replace: bool,
 }
@@ -625,7 +682,7 @@ fn record_schema(source: &ResultSource, schema: &SchemaArgs) -> Result<Output, C
     })))
 }
 
-/// `--filter 列=值` options as per-column filters: each column's values in
+/// `--filter column=value` options as per-column filters: each column's values in
 /// the order given (an empty value is the empty cells), the value split at the
 /// first `=`.
 fn column_filters(entries: &[String]) -> Result<Vec<ColumnFilter>, CliError> {

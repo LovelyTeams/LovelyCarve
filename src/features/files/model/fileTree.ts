@@ -15,8 +15,10 @@ export interface TreeNodeData {
   loaded: boolean;
   loading: boolean;
   childCount: number | null;
-  /** 源 Windows 系统给该卷分配的原始盘符（如 "C:"）。仅分区根节点经
-   *  `fetchDriveLetters` 异步回填；其余节点恒为 null。 */
+  /**
+   * Original source Windows drive letter such as "C:". `fetchDriveLetters` populates partition
+   * roots asynchronously and other nodes remain null.
+   */
   driveLetter: string | null;
 }
 
@@ -32,16 +34,17 @@ export interface TreeRow {
 
 export function visibleFileTreeRows(nodes: ReadonlyMap<string, TreeNodeData>, childrenOf: ReadonlyMap<string, string[]>, emptySubtreeOf: ReadonlyMap<string, boolean>, roots: readonly string[], hideEmpty: boolean): TreeRow[] {
   const out: TreeRow[] = [];
-  // onPath 防御渲染环：扁平存储里坏数据（自引用的 childrenOf）不该挂死 UI。
+  // Track onPath during rendering to prevent corrupt self-referential childrenOf entries from
+  // creating a cycle.
   const onPath = new Set<string>();
   const walk = (ids: string[], depth: number, prefix: string) => {
     for (const id of ids) {
       const node = nodes.get(id);
       if (!node || onPath.has(id)) continue;
-      // 隐藏空目录：跳过「整棵子树无文件」的子级目录。优先用后端快照的子树判定
-      // （emptySubtreeOf：含「里面全是空目录」的递归情形）；尚未判定且子项计数也
-      // 未返回时先隐藏，避免重新装载时把未知目录短暂当成非空目录画出来。分区根
-      // （depth 0，可能因上锁/不支持而报空）与文件叶子一律保留。
+      // Hide child directories with no files anywhere below them. Prefer the backend emptySubtreeOf
+      // result, including recursive emptiness. Until subtree and child-count data arrive, briefly
+      // hide unknown directories to prevent flicker. Keep partition roots and file leaves visible
+      // even when a root reports empty because it is locked or unsupported.
       if (
         hideEmpty
         && depth > 0

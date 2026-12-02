@@ -23,7 +23,7 @@ export function useZipMember(options: { imageId: () => ImageId; nodeId: () => No
     memberLoading.value = false;
     memberBytes.value = null;
     memberError.value = null;
-    if (e.kind !== 'file') return; // 符号链接 / 加密 / 不支持：模板直接给出说明
+    if (e.kind !== 'file') return; // Show an inline explanation for symlinks, encryption, or unsupported compression.
     if (e.size === 0) {
       memberBytes.value = new Uint8Array();
       return;
@@ -37,7 +37,7 @@ export function useZipMember(options: { imageId: () => ImageId; nodeId: () => No
         memberPath: path,
         maxBytes: MEMBER_FETCH_CAP,
       });
-      if (disposed || captured !== generation) return; // 已切换到别的成员，丢弃过期结果
+      if (disposed || captured !== generation) return; // Discard results after the active member changes.
       const bytes = new Uint8Array(buf);
       memberBytes.value = bytes;
       memberTab.value = looksTextual(bytes) ? 'text' : 'hex';

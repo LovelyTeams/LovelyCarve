@@ -31,7 +31,10 @@
        on white. */
     --text-secondary: #65635e;
     --accent-color: #a6482a;
-    /* 文件全显(deepsearch)激活态:面包屑标记与两态按钮的高亮色。 */
+    /*
+     * Accent for the all-files view (`deepsearch`) when active, used by the breadcrumb indicator
+     * and toggle.
+     */
     --showall-accent: #6a4fc0;
     --border-color: #e6e5df;
     --titlebar-bg: #f5f4f0;
@@ -164,7 +167,7 @@
     --sev-info-tag-fg: #1a4f91;
     --sev-info-tag-bg: rgba(42, 120, 214, 0.14);
 
-    /* ReFS 文件快照行染色（与警告同一赭金色系） */
+    /* ReFS file snapshot row tint, using the warning palette's ochre tones */
     --sev-snapshot-bg: rgba(212, 167, 44, 0.14);
     --sev-snapshot-bg-hover: rgba(212, 167, 44, 0.24);
     --sev-snapshot-border: rgba(191, 135, 0, 0.65);
@@ -310,7 +313,7 @@
     --sev-info-tag-fg: #dbeafe;
     --sev-info-tag-bg: rgba(66, 140, 230, 0.26);
 
-    /* ReFS 文件快照行染色（与警告同一赭金色系） */
+    /* ReFS file snapshot row tint, using the warning palette's ochre tones */
     --sev-snapshot-bg: rgba(212, 167, 44, 0.12);
     --sev-snapshot-bg-hover: rgba(212, 167, 44, 0.22);
     --sev-snapshot-border: rgba(226, 184, 72, 0.60);

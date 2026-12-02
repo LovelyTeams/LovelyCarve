@@ -24,10 +24,11 @@ export interface FilePreviewWindowArgs {
   /** The FsNode, serialized into the URL so the new window can render the
    *  metadata pane without an extra round-trip. */
   node: unknown;
-  /** Already-known Magika identification (from the list cache / in-pane
-   *  identify), serialized so the pop-out opens showing the real type instead
-   *  of an un-identified "识别真实类型". Live updates after open ride the
-   *  cross-window storage channel (see usePreviewSync). */
+  /**
+   * Serialize any existing Magika identification from the list cache or the preview pane so the
+   * pop-out opens with the detected type already visible. Later updates use the cross-window
+   * storage channel (see `usePreviewSync`).
+   */
   ident?: unknown;
   /** Already-computed content hashes (from the list digestCache), serialized so
    *  the pop-out opens with the hash rows filled. Live updates ride the same

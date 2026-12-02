@@ -1,6 +1,7 @@
-// 任务中心的数据源:后端统一列出的插件任务与内置任务(`task_list`),由
-// `task-entry` 事件增量合并。模块级单例:订阅一次,案件切换时整表重拉;
-// 调度通知(执行器离线 / 进度超时 / 全部完成 / 收尾失败)转成 toast。
+// The task center reads plugin and built-in tasks from the backend's unified `task_list` and merges
+// incremental `task-entry` events. This module-level singleton subscribes once and reloads the full
+// list when the case changes. Turn scheduler notifications into toasts when a runner goes offline,
+// progress times out, all tasks finish, or finalization fails.
 import { computed, effectScope, ref, shallowRef, triggerRef, watch } from 'vue';
 
 import { tr } from '../../../composables/useLocale';

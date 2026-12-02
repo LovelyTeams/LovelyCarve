@@ -12,8 +12,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// KeePass KDBX 的原类型视图：先读取无需密钥的外部头部，用密码、密钥文件或转换密钥解密后
-// 浏览群组、条目、历史版本、附件与数据库元数据。
+// Native KeePass KDBX preview. Inspect the outer header before decrypting with a password, keyfile,
+// or transformed key. After unlocking, browse groups, entries, history, attachments, and database
+// metadata.
 import { ref, watch } from 'vue';
 import { CircleAlert } from 'lucide-vue-next';
 import { IpcCommandError } from '../../../../lib/ipc/client';
@@ -26,7 +27,7 @@ import KdbxUnlockForm, { type KdbxUnlockError } from './KdbxUnlockForm.vue';
 const props = defineProps<{
   imageId: ImageId;
   nodeId: NodeId;
-  /** 数据库所在目录，列出同目录的候选密钥文件。 */
+  /** Directory containing the database provides candidates for a sibling keyfile. */
   parentId?: NodeId | null;
 }>();
 
@@ -34,7 +35,8 @@ const header = ref<KdbxHeader | null>(null);
 const headerLoading = ref(false);
 const headerError = ref<string | null>(null);
 const database = ref<KdbxDatabase | null>(null);
-// 解密后的读取（附件）改用转换密钥，不再保留密码，也不再重跑密钥派生。
+// Read decrypted attachments with the transformed key. Drop the password and reuse the key
+// derivation result.
 const sessionCredentials = ref<KdbxCredentials>({});
 const unlocking = ref(false);
 const unlockError = ref<KdbxUnlockError | null>(null);

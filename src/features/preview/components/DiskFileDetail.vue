@@ -1,7 +1,9 @@
 <template>
-  <!-- 文件预览：视图栏（切换视图 + 当前视图的工具）、按需出现的查找栏、内容区、状态栏
-       （文件的真实类型、大小、编码与翻页）。各查看器经 PreviewChromeSlot 把自己的工具与
-       统计放进视图栏和状态栏，不再各自叠一层工具条。 -->
+  <!--
+    File preview layout: view tools, an on-demand find bar, content, and a status bar for
+    identified type, size, encoding, and paging. Viewers publish their actions and statistics
+    through PreviewChromeSlot in the shared bars.
+  -->
   <section class="file-preview" @keydown="onPreviewKeydown">
     <PreviewViewBar
       ref="viewBar"
@@ -50,7 +52,7 @@
         </PreviewState>
         <PreviewState v-else-if="node.size === 0" :icon="FileX" :title="tr('空文件')" />
 
-        <!-- 原类型视图：按文件原生类型渲染 -->
+        <!-- Native view renders the file according to its detected format. -->
         <template v-else-if="activeTab === 'raw'">
           <div v-if="category === 'markdown'" :ref="previewSearch.mdEl" class="md-body document"></div>
 
@@ -82,8 +84,10 @@
 
           <PlistViewer v-else-if="category === 'plist'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" />
 
-          <!-- 文档 / 办公 / 邮件 / 非 zip 压缩包 / CAD / 3D / 图表等「rich」类别统一交给
-               Flyfish File Viewer（RichPreviewViewer），库内按扩展名分派渲染器。 -->
+          <!--
+            Send documents, Office files, email, non-ZIP archives, CAD, 3D, and diagrams to
+            Flyfish File Viewer through RichPreviewViewer. It selects a renderer by extension.
+          -->
           <RichPreviewViewer v-else-if="category === 'rich'" :key="node.id" class="viewer-fill" :image-id="imageId" :node="node" />
 
           <ZipViewer v-else-if="category === 'zip'" :key="node.id" class="viewer-fill" :image-id="imageId" :node-id="node.id" />
@@ -105,9 +109,13 @@
         </template>
 
         <template v-else-if="activeTab === 'text'">
-          <!-- 只读取了文件开头时由状态栏提示。无关键字时按纯文本渲染，且切成块、用 content-visibility 让浏览器只布局可视块——
-               否则上百万字符（尤其二进制文件解码后几乎无换行）一次性整体布局会卡死（切到文本视图很卡）。
-               仅在搜索时才走单个 <pre v-html>（注入 <mark> 高亮，命中导航需整块在 DOM 里）。 -->
+          <!--
+            The status bar reports a prefix-only read. Without a search term, render plain text in
+            blocks and use content-visibility to skip layout offscreen. Laying out millions of
+            characters at once can freeze the view when decoded binary text has few line breaks.
+            Search uses one `<pre v-html>` with `<mark>` matches so navigation can see all hits in
+            the DOM.
+          -->
           <pre v-if="searchQuery" :ref="previewSearch.textEl" class="text-view document mono" v-html="highlightedTextHtml"></pre>
           <div v-else :ref="previewSearch.textEl" class="text-view document text-chunks mono">
             <div v-for="(chunk, ci) in textChunks" :key="ci" class="text-chunk">{{ chunk }}</div>
@@ -236,8 +244,8 @@ import FileMediaPreview from './FileMediaPreview.vue';
 import FileRangePreview from './viewers/FileRangePreview.vue';
 import type { UiSelectOption } from '../../../components/ui/UiSelect.vue';
 import type { ImageId, NodeId } from '../../../lib/ipc/ids';
-// 重型原类型视图懒加载：CodeMirror 语言包、Flyfish File Viewer（rich）等只在打开对应
-// 文件时拉取，不拖累文件列表/详情面板的常用路径。
+// Load heavy native previews only when files need them, including CodeMirror language packages and
+// Flyfish File Viewer, to keep file browsing responsive.
 const CodeViewer = defineAsyncComponent(() => import('./viewers/CodeViewer.vue'));
 const StructuredViewer = defineAsyncComponent(() => import('./viewers/StructuredViewer.vue'));
 const CsvViewer = defineAsyncComponent(() => import('./viewers/CsvViewer.vue'));
@@ -258,20 +266,24 @@ const props = defineProps<{
   imageId: ImageId;
   node: FsNode;
   fullPath: string;
-  /** 已计算的内容哈希（来自文件列表的 digestCache）；按算法可缺省——只算过
-   *  MD5 就只显示 MD5 行。整组缺省时哈希行不渲染——不显示「—」以免被解读
-   *  成「该文件无哈希」。 */
+  /**
+   * Content hashes already calculated in the list's digestCache. Show only algorithms that were
+   * run. If none are available, omit the section instead of displaying a dash that could be read
+   * as a finding.
+   */
   digest?: { md5?: string | null; sha1?: string | null; sha256?: string | null; sm3?: string | null } | null;
-  /** Magika 按内容识别的真实类型（来自列表 ftypeCache）。驱动「原类型视图」
-   *  按真实类型而非扩展名渲染——可看穿改后缀伪装；缺省时退回扩展名判定。
-   *  状态栏也可就地识别填充（见 identifyType）。 */
+  /**
+   * Magika content type from the file list's ftypeCache. Use it over the extension for native
+   * preview selection so a changed suffix cannot disguise the format. Fall back to the extension
+   * when no identification exists. The status bar can also invoke identifyType.
+   */
   ident?: FsTypeIdent | null;
   focusTarget?: { offset: number; length: number };
   readingState?: FilePreviewReadingState;
 }>();
 
 const emit = defineEmits<{
-  /** 就地识别成功后上报，父组件据此回灌列表「识别类型」列缓存。 */
+  /** Publish a successful in-panel identification so the parent can update the list cache. */
   (e: 'identified', payload: { nodeId: NodeId; ident: FsTypeIdent }): void;
 }>();
 
@@ -281,8 +293,8 @@ const page = ref(1);
 const pageSize = ref(2048);
 const previewBody = ref<HTMLElement | null>(null);
 
-// 视图栏与状态栏是本实例的「外框」：查看器把工具和统计放进来（保持挂载的隐藏标签页
-// 各有自己的一份，不会画到当前标签页上）。
+// Each preview instance owns its view bar and status bar. Hidden mounted tabs keep their own tools
+// and statistics without rendering them in the active tab.
 const viewBar = ref<InstanceType<typeof PreviewViewBar> | null>(null);
 const statusBar = ref<InstanceType<typeof PreviewStatusBar> | null>(null);
 const findBar = ref<InstanceType<typeof PreviewFindBar> | null>(null);
@@ -315,11 +327,14 @@ const ext = computed(() => {
   return i > 0 && i < props.node.name.length - 1 ? props.node.name.slice(i + 1) : '';
 });
 
-/** 有内容可读的文件：目录与离线索引只有「详细信息」。 */
+/**
+ * Only files with readable content can open a content preview. Directories and offline indexes
+ * show details.
+ */
 const fileContent = computed(() => props.node.kind === 'file' && !props.indexOnly);
 
-// ---- Magika 识别结果驱动的类别 ------------------------------------------
-// 识别结果可能来自列表（prop.ident）或本面板就地识别（localIdent）。
+// ---- Category selected by Magika ----
+// Identification can come from the list through prop.ident or from this panel through localIdent.
 const effectiveIdent = computed<FsTypeIdent | null>(() => props.ident ?? localIdent.value);
 const {
   category,
@@ -349,7 +364,8 @@ const truncated = computed(() => props.node.kind === 'file' && props.node.size >
 
 const renderedMarkdown = computed(() => renderMarkdownPreview(decodedText.value));
 
-// 状态栏「真实类型」的提示：未识别时说明用途，识别后给出类型、依据与伪装判断。
+// The identified-type tooltip explains the action before identification and shows the type, basis,
+// and extension mismatch afterward.
 const identBtnTitle = computed<string>(() => {
   const t = effectiveIdent.value;
   if (!t) return tr("Magika 按文件内容识别真实类型，不依赖扩展名，可发现修改扩展名伪装的文件");
@@ -415,7 +431,8 @@ const {
   searchQuery,
 });
 
-// 十六进制视图的右键菜单：右键处的字节不在选区内时先选中它，菜单作用于选区。
+// When right-clicking a hex byte outside the current selection, select it first so the menu
+// operates on that byte.
 const { menu: hexMenu, openFromEvent: openHexMenu } = useContextMenu<{ charset: CharsetOption | null }>();
 function onHexContextMenu(event: MouseEvent) {
   event.preventDefault();
@@ -446,8 +463,9 @@ const previewSearch = usePreviewSearch({
 });
 const { currentMatch, matchCount, csvMatchCount, sqliteViewerRef, gotoMatch, onSearchKeydown, resetMatchNav } = previewSearch;
 
-// ---- 查找 ---------------------------------------------------------------
-// 只在有可查找文本的视图里提供；查找栏按查找开关 / Ctrl+F 打开，有查找词时一直显示。
+// ---- Find ----
+// Offer search only for views with searchable text. Open it with the toolbar or Ctrl+F and keep it
+// visible while a term exists.
 const findBarId = `preview-find-${useId()}`;
 const findOpen = ref(false);
 const hasContent = computed(() => fileContent.value && props.node.size > 0);
@@ -493,8 +511,8 @@ function onPreviewKeydown(event: KeyboardEvent) {
   openFind();
 }
 
-// ---- 状态栏 -------------------------------------------------------------
-/** 读取文件开头一段的视图（文本、十六进制与文本类原类型视图）。 */
+// ---- Status bar ----
+/** Views that read an initial file segment: text, hex, and text-based native previews. */
 const usesPrefix = computed(() => activeTab.value === 'text'
   || (activeTab.value === 'hex' && !props.focusTarget)
   || (activeTab.value === 'raw' && (category.value === 'markdown' || category.value === 'code' || category.value === 'structured')));
@@ -522,8 +540,8 @@ watch(activeTab, (t) => {
   }
 });
 
-// 进入文本类视图、或识别异步翻转 category 后，按需拉取后端解码文本。loadPreview 末尾亦
-// 显式调用一次；二者经 ensureDecodedText 内的去重（nodeId 命中即返回），重复触发无害。
+// Fetch decoded text on entering a text-based view or when async identification changes the
+// category. loadPreview requests it too. ensureDecodedText deduplicates by node ID.
 watch(needsDecodedText, (need) => {
   if (need && !props.indexOnly) void ensureDecodedText();
 });
@@ -572,8 +590,11 @@ defineExpose({ getReadingState });
   font-size: 12px;
 }
 
-/* 内容区：文档类视图（文本、Markdown、十六进制）随内容增高、由这里滚动；自管布局的
-   查看器（viewer-fill）撑满并自己滚动。点进内容后它取得焦点，Ctrl+F 就能打开查找。 */
+/*
+ * Let content-height views such as text, Markdown, and hex scroll in this body. Self-contained
+ * viewer-fill components fill it and provide their own scrolling. Click the content to focus it
+ * for Ctrl+F.
+ */
 .preview-body {
   display: flex;
   flex: 1;
@@ -617,9 +638,12 @@ defineExpose({ getReadingState });
   line-height: 1.6;
 }
 
-/* 分块文本容器：每块用 content-visibility 让浏览器跳过视口外块的布局/绘制，切到文本视图与
-   滚动都不再卡。contain-intrinsic-size 给视口外块一个占位高度（auto 记住实际渲染高度），
-   滚动条与定位大致准确。white-space / word-break 由 .text-view 继承到各块。 */
+/*
+ * Split plain text into blocks with content-visibility so browsers skip painting and layout
+ * offscreen. Use an intrinsic height placeholder with auto retaining measured heights to keep
+ * scroll size and navigation approximately correct. Blocks inherit white-space and word-break from
+ * .text-view.
+ */
 .text-chunk {
   content-visibility: auto;
   contain-intrinsic-size: auto 700px;
@@ -627,17 +651,24 @@ defineExpose({ getReadingState });
 
 .hex-view {
   line-height: 1.6;
-  /* 撑满预览区宽度，让文本列的 1fr 按列数均分、铺满不留空；列多到放不下时各列
-     退到 18ch 下限并溢出，由 .preview-body 横向滚动，所有行随之一同平移。 */
+  /*
+   * Fill the preview width by distributing equal 1fr text columns. When they no longer fit, keep
+   * each at least 18ch and let .preview-body scroll horizontally with all rows together.
+   */
   width: 100%;
   min-width: max-content;
-  /* 永久禁用原生文本选择：十六进制视图有自己的字节级拖选，原生选择会与之叠加
-     （还会选中偏移列）。须常开——只在拖动时设会因 class 异步生效而来不及。 */
+  /*
+   * Disable native text selection throughout the hex view so it cannot compete with custom byte
+   * selection or include the offset column. A class added only on drag would take effect too late.
+   */
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* 表头吸顶：负外边距铺满内边距，滚动时只露出列名一行。 */
+/*
+ * Keep the header sticky and use negative margins across the padding so scrolling leaves just the
+ * labels visible.
+ */
 .hex-header-row {
   position: sticky;
   top: -12px;
@@ -652,8 +683,10 @@ defineExpose({ getReadingState });
 
 .hex-row {
   display: grid;
-  /* 列数随所选字符集变化，由 .hex-view 的内联 --hex-grid-cols 提供（自定义
-     属性可继承）；兜底为「偏移 + 字节 + 四列」。 */
+  /*
+   * The .hex-view element provides its variable column count through the inherited
+   * --hex-grid-cols. Default to offset, bytes, and four encoding columns.
+   */
   grid-template-columns: var(--hex-grid-cols, 56px minmax(360px, max-content) repeat(4, minmax(19ch, 1fr)));
   gap: 12px;
   width: 100%;
@@ -666,13 +699,18 @@ defineExpose({ getReadingState });
 
 .hex-bytes {
   white-space: pre;
-  /* 偏移与字节区之间的分隔线，与各字符集列的分隔线一致，形成整齐栅格。 */
+  /*
+   * Use the same divider treatment between offsets and bytes and between adjacent encoding
+   * columns.
+   */
   border-left: 1px solid var(--border-color);
   padding-left: 12px;
 }
 
-/* 多编码文本列：ANSI/ASCII · UTF-8 · UTF-16(LE) · UTF-16 BE，逐行 16 字节
-   解码、定宽对齐；相邻列以细分隔线区分，超出列宽按列裁切。 */
+/*
+ * Decode each 16-byte line into ANSI/ASCII, UTF-8, UTF-16LE, and UTF-16BE. Align columns at fixed
+ * widths, add fine separators, and clip overflow within each column.
+ */
 .hex-text-col {
   color: var(--text-secondary);
   white-space: pre;
@@ -681,8 +719,10 @@ defineExpose({ getReadingState });
   padding-left: 12px;
 }
 
-/* 单个字节 / 字符单元：默认无底色，按命中（搜索）/ 当前命中 / 选区着色。多态可
-   叠加，靠源码顺序定优先级：选区 > 命中，当前命中最高。 */
+/*
+ * Bytes and characters start without a fill. Paint hits, active hits, and selection in source
+ * order so active hits have highest priority, then selection, then other hits.
+ */
 .hb,
 .hc {
   border-radius: 2px;
@@ -695,7 +735,10 @@ defineExpose({ getReadingState });
 
 .hb.sel,
 .hc.sel {
-  /* 半透明强调色铺底——拖选区在字节列与各字符集列同步出现（允许的半透明叠层）。 */
+  /*
+   * Use a translucent accent fill to highlight the same drag selection in the byte and encoding
+   * columns.
+   */
   background: color-mix(in srgb, var(--primary-color) 26%, transparent);
 }
 

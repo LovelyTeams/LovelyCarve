@@ -1,6 +1,8 @@
 <template>
   <div class="structured-viewer">
-    <!-- 图 / 树切换放进视图栏；格式与节点数放进状态栏。 -->
+    <!--
+      Put the graph/tree switch in the view bar and format and node count in the status bar.
+    -->
     <PreviewChromeSlot area="tools">
       <div class="ui-seg structure-mode" role="group" :aria-label="tr('结构视图')">
         <button type="button" class="ui-seg-item" :aria-pressed="view === 'graph'" :title="tr('节点图')" @click="view = 'graph'">
@@ -16,12 +18,12 @@
       <span v-if="okScene" class="ui-footbar-stat"><strong>{{ nodeCount.toLocaleString() }}</strong> {{ tr("节点") }}</span>
     </PreviewChromeSlot>
 
-    <!-- 错误 / 空 -->
+    <!-- Error and empty states. -->
     <PreviewState v-if="scene.kind === 'error'" tone="error" :icon="CircleAlert" :title="tr('无法解析为 {0} 结构', { 0: format.toUpperCase() })"
       :description="scene.message" mono-description />
     <PreviewState v-else-if="scene.kind === 'empty'" :icon="Braces" :title="tr('空文档')" />
 
-    <!-- 图视图 -->
+    <!-- Graph view. -->
     <div
       v-else-if="view === 'graph'"
       ref="canvasEl"
@@ -75,7 +77,9 @@
         </div>
       </div>
 
-      <!-- 画布控件浮在右下角：展开 / 折叠与缩放只属于节点图。 -->
+      <!--
+        Float canvas controls at the lower right. Expansion and zoom apply only to the graph.
+      -->
       <div class="canvas-controls" @pointerdown.stop>
         <button type="button" class="ui-icon-btn sm" :title="tr('全部展开')" :aria-label="tr('全部展开')" @click="expandAll"><ChevronsUpDown :size="14" /></button>
         <button type="button" class="ui-icon-btn sm" :title="tr('全部折叠')" :aria-label="tr('全部折叠')" @click="collapseAll"><ChevronsDownUp :size="14" /></button>
@@ -87,7 +91,7 @@
       </div>
     </div>
 
-    <!-- 树视图 -->
+    <!-- Tree view. -->
     <div v-else class="tree-wrap">
       <StructuredTreeNode :label="null" :value="scene.value" :depth="0" :query="query" />
     </div>
@@ -97,9 +101,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// JSON / YAML / XML 的「原类型视图」：仿 jsoncrack 把结构化文本渲染成可折叠的
-// 节点图（图）与缩进折叠列表（树）。解析全在前端（parse.ts），不走后端/IPC——
-// 文本由父级 decodedText 经 :text 传入，与 CodeViewer 同源。
+// Native JSON, YAML, and XML preview with a collapsible node graph and indented tree inspired by
+// jsoncrack. Parse in the frontend through parse.ts. The parent supplies decodedText via text, as
+// it does for CodeViewer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
@@ -136,11 +140,13 @@ const canvasEl = ref<HTMLElement | null>(null);
 const { panX, panY, zoom, isPanning, onWheel, onPointerDown, onPointerMove, onPointerUp, fit, zoomByButton, reset } =
   useGraphPanZoom();
 
-// 解析 → 全量图（仅随文本/格式变；折叠不重建）。
+// Parse text into the complete graph. Rebuild when text or format changes, independently of
+// expansion.
 const parsed = computed(() => parseStructured(props.text ?? '', props.format, tr));
 const fullGraph = computed(() => (parsed.value.value ? buildGraph(parsed.value.value, tr) : null));
 
-// 折叠感知的布局 + 可见子集。layoutGraph 会就地写回节点坐标。
+// Lay out the graph according to expansion and select visible nodes. layoutGraph assigns positions
+// in place.
 const scene = computed(() => {
   const p = parsed.value;
   if (p.error === 'empty') return { kind: 'empty' as const, format: p.format };
@@ -177,8 +183,8 @@ const viewportStyle = computed(() => ({
 }));
 
 const q = computed(() => (props.query ?? '').trim().toLowerCase());
-// 命中预计算：只随查询词 / 可见节点变化重算（computed 缓存），平移重渲染时
-// 仅做 O(1) 的 Set.has，不会每帧重扫全部节点行。
+// Cache match highlighting by term and visible nodes. Panning uses O(1) Set.has lookups without
+// rescanning all node rows each frame.
 const matched = computed(() => {
   const ids = new Set<string>();
   const rows = new Set<string>();
@@ -222,7 +228,7 @@ function edgePath(e: GEdge): string {
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
-// ── 折叠 ──
+// ── Expand and collapse ──
 function toggle(childId: string): void {
   const s = new Set(collapsed.value);
   if (s.has(childId)) s.delete(childId);
@@ -242,7 +248,7 @@ function collapseAll(): void {
   nextTick(doFit);
 }
 
-// ── 缩放/适应 ──
+// ── Zoom and fit ──
 function viewportSize() {
   const r = canvasEl.value?.getBoundingClientRect();
   return { width: r?.width ?? 0, height: r?.height ?? 0 };
@@ -301,7 +307,7 @@ watch(view, (v) => {
   min-height: 0;
   background: var(--surface-primary);
 }
-/* ── 画布 ── */
+/* ── Canvas ── */
 .canvas {
   position: relative;
   flex: 1;
@@ -338,7 +344,10 @@ watch(view, (v) => {
 .node {
   position: absolute;
   box-sizing: border-box;
-  /* 6px 上下内边距 = graph.ts 的 NODE_PAD_Y，rowCenterY/节点高度据此对齐边端口。 */
+  /*
+   * Use the same six-pixel vertical padding as NODE_PAD_Y so node height and rowCenterY align edge
+   * ports.
+   */
   padding: 6px 0;
   background: var(--surface-secondary);
   border: 1px solid var(--border-color);
@@ -450,7 +459,10 @@ watch(view, (v) => {
   background: var(--sev-warn-bg);
   color: var(--sev-warn-fg);
 }
-/* 浮在画布右下角的控件条：一个闭合表面，里面的图标按钮不再套框。 */
+/*
+ * Draw the floating bottom-right controls as one outlined surface. The icon buttons inside it have
+ * no individual outlines.
+ */
 .canvas-controls {
   position: absolute;
   right: 12px;
@@ -494,7 +506,7 @@ watch(view, (v) => {
   outline-offset: -2px;
 }
 
-/* ── 树视图 ── */
+/* ── Tree view ── */
 .tree-wrap {
   flex: 1;
   min-height: 0;

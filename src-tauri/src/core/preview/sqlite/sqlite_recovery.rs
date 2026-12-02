@@ -1,5 +1,5 @@
 //! Deleted-record recovery for a SQLite database inside an image — the
-//! 「已删除记录」 view of the SQLite browser.
+//! Deleted Records view of the SQLite browser.
 //!
 //! The database (and its `-wal`, or failing that its `-journal`) is parsed by
 //! the vendored `sqlite-core` reader, not by SQLite: freelist pages, in-page

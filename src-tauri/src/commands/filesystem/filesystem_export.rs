@@ -148,7 +148,7 @@ pub async fn fs_export_dir(
         let _resource_permit = resource_permit;
         // First per-entry tick may wait up to PROGRESS_THROTTLE; the
         // `current.is_none()` force-flush at start (in `export_dir`) makes
-        // sure the toast doesn't sit at "准备中" while we wait for the
+        // sure the toast does not stay at "Preparing" while we wait for the
         // throttle to elapse.
         let last_emit: Mutex<Instant> = Mutex::new(Instant::now());
         let on_progress = |summary: &FsExportSummary, current: Option<&str>| {

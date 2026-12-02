@@ -47,7 +47,9 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
     if (selectedRunning.value) return filesDoneLabel.value;
     return (selectedTask.value?.files_scanned ?? 0).toLocaleString();
   });
-  /** 标题栏的模式标签：关键词在前、正则在后，最多显示 4 个，其余折成 +N。 */
+  /**
+   * Show keywords before regexes in the header, up to four patterns. Fold the rest into +N.
+   */
   const selectedPatterns = computed(() => {
     const task = selectedTask.value;
     const patterns = task

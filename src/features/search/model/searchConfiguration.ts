@@ -3,7 +3,7 @@ import type { GlobalSearchOptions, SearchCodePage } from '../../../lib/ipc/searc
 import { parseSearchPatterns } from './searchResults';
 
 export const CODE_PAGES: SearchCodePage[] = ['ASCII', 'UTF-8', 'UTF-16LE', 'UTF-16BE', 'GBK'];
-/** 默认搜索编码页。 */
+/** Default search encodings. */
 export const DEFAULT_CODE_PAGES: SearchCodePage[] = ['UTF-8', 'GBK', 'UTF-16LE', 'UTF-16BE'];
 export const SCOPE_TABS = [
   { id: 'partitions', label: '按分区' },

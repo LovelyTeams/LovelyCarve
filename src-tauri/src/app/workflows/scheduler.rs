@@ -31,7 +31,7 @@ use crate::core::{
     timeline::{timeline_project, timeline_store},
 };
 
-/// 执行中的插件实例,按任务 id 登记(附执行 `seq`)。
+/// Running plugin instances, keyed by task ID and tagged with the execution `seq`.
 type WorkerSlots = Arc<Mutex<HashMap<i64, WorkerSlot>>>;
 
 struct WorkerSlot {
@@ -59,7 +59,7 @@ struct FinishedRun {
 
 type StagedRuns = Arc<Mutex<HashMap<(i64, u64), StagedRun>>>;
 
-/// 生产执行器:把任务交给插件 worker 的 `run.start`。
+/// The production executor dispatches tasks through the plugin worker's `run.start`.
 pub struct PluginTaskRunner {
     images: Arc<tokio::sync::Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>>,
@@ -91,7 +91,7 @@ impl PluginTaskRunner {
     }
 }
 
-/// 一次执行在异步任务里需要的全部状态。
+/// All state needed by one execution in its async task.
 struct Execution {
     images: Arc<tokio::sync::Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     manager: Arc<PluginManager>,
@@ -269,8 +269,8 @@ impl Execution {
     }
 }
 
-/// 分析期间登记执行的插件实例,供 `terminate_worker` / `worker_alive`
-/// 找到它;离开作用域(分析结束,或执行被丢弃)即注销。
+/// Register the running plugin instance so `terminate_worker` and `worker_alive` can find it.
+/// Dropping the registration removes it on normal completion or when the execution is discarded.
 struct WorkerRegistration {
     workers: WorkerSlots,
     task_id: i64,
@@ -404,8 +404,8 @@ impl TaskRunner for PluginTaskRunner {
                 Some(_) | None => None,
             }
         };
-        // 尚在启动的实例没有登记:撤销的 token 让执行丢弃启动中的 future,
-        // 子进程随之被结束(kill-on-drop)。
+        // Instances still starting have no registration. Cancellation drops the startup future, and
+        // kill-on-drop terminates its subprocess.
         Box::pin(async move {
             if let Some(slot) = slot {
                 slot.worker.terminate().await;
@@ -414,7 +414,7 @@ impl TaskRunner for PluginTaskRunner {
     }
 
     fn worker_alive(&self, task_id: i64, seq: u64) -> BoxFuture<'static, bool> {
-        // 尚在启动或已经结束的执行不算离线。
+        // An execution that is still starting or has already finished does not count as offline.
         let alive = self
             .workers
             .lock()
@@ -425,8 +425,8 @@ impl TaskRunner for PluginTaskRunner {
     }
 }
 
-/// 删除任务已发布的运行(新版 `records.db`,旧案件的 `analysis.db`)与它的
-/// 时间线投影。时间线只在已建立时按 tid 删。
+/// Delete the task's published run from the current `records.db` or the legacy `analysis.db` and
+/// remove its timeline projection. Delete by tid only if a timeline exists.
 fn remove_task_results(case_dir: &std::path::Path, task: &SchedTaskRecord) -> anyhow::Result<()> {
     let Some(run_id) = task
         .result

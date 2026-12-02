@@ -1,9 +1,9 @@
 //! lifecycle implementation.
 use super::*;
 
-// ── 任务元数据 CRUD ────────────────────────────────────────────────────
+// ── Task metadata operations ──
 
-/// 搜索启动即落任务行(`running`)——任务即历史。
+/// Insert the `running` row immediately so the search is visible in history at startup.
 pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
     let conn = open_store(case_dir, &meta.image_id)?;
     conn.execute(
@@ -41,11 +41,12 @@ pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Resul
     Ok(())
 }
 
-/// 搜索收尾：改写终态与全部计数；`record_count` 以命中表实数为准，并滚动
-/// 删除超出 [`HISTORY_MAX_PER_IMAGE`] 的旧搜索（含命中行）。
+/// Finalize the terminal status and counts. Derive `record_count` from the hit table and prune
+/// searches beyond [`HISTORY_MAX_PER_IMAGE`], including their hit rows.
 ///
-/// 任务行已经不在(搜索在跑时被删除——删除只等扫描停下 10 s——或被滚动删除)
-/// 时,之后落库的命中一并删掉,不能留下没有任务行的命中。
+/// If the task row was already deleted, remove later hits as well. An active search can survive the
+/// deletion wait of ten seconds or lose its task row to history pruning. Do not leave orphaned
+/// hits.
 pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
     let conn = open_store(case_dir, &meta.image_id)?;
     let tx = evidence_db::write_transaction(&conn)?;
@@ -80,7 +81,8 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
            AND NOT EXISTS (SELECT 1 FROM global_search_history WHERE search_id = ?1)",
         rusqlite::params![meta.search_id],
     )?;
-    // 滚动删除:每个检材只留最新 N 条(含运行中),命中行随任务级联删除。
+    // Keep only the newest N searches per evidence, including active ones. Hit rows cascade when
+    // tasks are removed.
     let stale: Vec<String> = {
         let mut stmt = tx.prepare(
             "SELECT search_id FROM global_search_history
@@ -106,13 +108,13 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 任务列表（新→旧，运行中的排最前）。
+/// List searches from newest to oldest, with running tasks first.
 ///
-/// `live_search_ids` 返回本进程在跑的搜索，读行之后才调用：启动先登记在跑
-/// 再落 `running` 行、收尾先落终态再移除登记，所以读到的 `running` 行不在
-/// 存活集里，就是应用重启或收尾落库失败遗留的孤儿，改判 `failed`。
-/// 修复之后重读：挑出
-/// 孤儿之后才正常收尾的搜索显示真实终态，没能落库的孤儿就地按中断呈现。
+/// Read rows before calling `live_search_ids`. Searches register live before writing a `running`
+/// row and persist their terminal status before unregistering. A running row missing from the live
+/// set is an orphan from restart or failed finalization. Mark it `failed`. Re-read after the repair
+/// so work that finished in the meantime shows its actual terminal state and unpersisted repairs
+/// still display as interrupted.
 pub fn history_list(
     case_dir: &Path,
     image_id: &str,
@@ -174,7 +176,7 @@ pub(super) fn read_history(
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-/// 取单个任务元数据。
+/// Fetch one metadata row.
 pub fn history_get(
     case_dir: &Path,
     image_id: &str,
@@ -192,7 +194,7 @@ pub fn history_get(
     .map_err(Into::into)
 }
 
-/// 删除整次搜索(任务 + 命中)。
+/// Delete a search and all of its hits.
 pub fn delete(case_dir: &Path, image_id: &str, search_id: &str) -> anyhow::Result<bool> {
     let Some(conn) = open_existing(case_dir, image_id, SCHEMA.busy_timeout)? else {
         return Ok(false);
@@ -210,8 +212,9 @@ pub fn delete(case_dir: &Path, image_id: &str, search_id: &str) -> anyhow::Resul
     Ok(changed > 0)
 }
 
-/// 把 [`history_list`] 挑出的孤儿 `running` 行改判 `failed`。仍以
-/// `status = 'running'` 为条件,挑出之后才收尾的搜索保留真实终态。
+/// Mark orphaned `running` rows selected by [`history_list`] as `failed`. Keep the
+/// `status = 'running'` predicate so tasks that finished after selection retain their actual
+/// result.
 pub(super) fn fail_orphaned_running(
     case_dir: &Path,
     image_id: &str,
@@ -232,7 +235,7 @@ pub(super) fn fail_orphaned_running(
     Ok(())
 }
 
-/// 批量落命中(单批便捷入口,扫描路径用 [`HitWriter`])。
+/// Convenience entry point for one write batch. Scans use [`HitWriter`].
 pub fn append_hits(
     case_dir: &Path,
     image_id: &str,
@@ -245,7 +248,8 @@ pub fn append_hits(
     HitWriter::open(case_dir, image_id, search_id)?.append(hits)
 }
 
-/// 回填某源全部命中的 md5/sha256(单源便捷入口,扫描路径用 [`HitWriter`])。
+/// Convenience entry point for updating all hits from one source with its MD5 and SHA-256. Scans
+/// use [`HitWriter`].
 pub fn set_source_hashes(
     case_dir: &Path,
     image_id: &str,

@@ -166,7 +166,7 @@ pub(crate) fn walk_refs_volume(
                 )
             });
 
-            // The volume root additionally carries the FS-level "$未分配簇"
+            // The volume root additionally carries the filesystem's unallocated-clusters
             // node the generic dispatcher appends after the sorted children
             // (ReFS has no orphan container). Appended unsorted, exactly as the
             // generic root listing builds it.

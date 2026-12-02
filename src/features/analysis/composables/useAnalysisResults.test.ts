@@ -42,8 +42,8 @@ import {
 import { registerAnalysisContext } from './analysisContext';
 import { runNodeId } from '../model/analysisResultView';
 
-// 按命令路由后端响应:useTaskCenter 首次接入时也会发 sched_* 引导调用,
-// 不能用一次性的 mockResolvedValueOnce 占位。
+// Route mock responses by command. On first use, useTaskCenter makes sched_* bootstrap requests, so
+// a one-shot mockResolvedValueOnce can be consumed by the wrong call.
 let treeResponse: AnalysisResultNode[] = [];
 let pageResponse: AnalysisRecordsPage = { total: 0, columns: [], items: [] };
 let pagesQueue: AnalysisRecordsPage[] | null = null;
@@ -283,17 +283,17 @@ describe('useAnalysisResults', () => {
     results.applyColumnFilter('username', ['root', 'daemon']);
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', pageArgs({ filters: [{ column: 'username', values: ['root', 'daemon'] }] }));
 
-    // 值原样传递;空串表示空单元格。
+    // Pass filter values through as-is. An empty string means an empty cell.
     results.applyColumnFilter('username', ['a=b', '']);
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', pageArgs({ filters: [{ column: 'username', values: ['a=b', ''] }] }));
 
-    // 另一列的筛选与它相且。
+    // Combine another column's filter with AND.
     results.applyColumnFilter('title', ['']);
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', pageArgs({ filters: [{ column: 'username', values: ['a=b', ''] }, { column: 'title', values: [''] }] }));
     results.applyColumnFilter('title', []);
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', pageArgs({ filters: [{ column: 'username', values: ['a=b', ''] }] }));
 
-    // 清除全部与切换结果项重置。
+    // Clearing all filters and switching result items both reset the state.
     results.clearFilters();
     expect(invokeMock).toHaveBeenLastCalledWith('analysis_records_page', pageArgs());
     results.applyColumnFilter('username', ['root']);
@@ -319,7 +319,7 @@ describe('useAnalysisResults', () => {
     expect(results.columnValues.value?.truncated).toBe(true);
     expect(results.columnValues.value?.values[1].value).toBeNull();
 
-    // 失败可重试,不留旧数据。
+    // Allow retry after failure and clear stale data.
     invokeMock.mockImplementationOnce(command => command === 'analysis_record_values'
       ? Promise.reject(new Error('facet failed')) : Promise.resolve(pageResponse));
     void results.loadColumnValues('direction');

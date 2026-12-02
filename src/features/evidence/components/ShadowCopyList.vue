@@ -36,13 +36,13 @@ import type { ShadowCopyInfo, ShadowVolumeInfo } from '../../../lib/ipc/shadow';
 import { shadowCopyKey } from '../composables/useShadowCopies';
 import { formatEpochSeconds } from '../../../utils/format';
 
-// 镜像信息页分区行展开后的卷影副本列表：一个 NTFS 卷的副本（最早在前），
-// 或该卷 VSS 元数据的读取错误。打开由页面统一调度，这里只发出所选副本。
+// On expansion, list the NTFS volume's shadow copies oldest first or report a VSS metadata read
+// error. Emit the selected copy and let the parent page open it.
 defineProps<{
   volume: ShadowVolumeInfo;
-  /** 正在重建的副本（`shadowCopyKey`）；有值时所有「打开」暂不可用。 */
+  /** `shadowCopyKey` of the copy being rebuilt. Disable all Open actions while set. */
   opening: string | null;
-  /** 本卷上一次打开失败的原因。 */
+  /** Last failure to open a copy of this volume. */
   error: string | null;
 }>();
 const emit = defineEmits<{ open: [copy: ShadowCopyInfo] }>();

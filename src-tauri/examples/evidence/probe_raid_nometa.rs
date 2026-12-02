@@ -5,7 +5,7 @@
 //! Loads each raw member image, runs the full RAID auto-detection (including
 //! the metadata-less heuristic pass), then materialises every assembled array
 //! as a synthetic `DiskImage` and walks its filesystem tree — exactly what the
-//! GUI does after "打开重组镜像". Proves both detection and browsing on real
+//! GUI does after "Open reconstructed image". Verifies detection and browsing on real
 //! hardware-RAID dumps that carry no mdadm/LVM metadata.
 
 use std::env;

@@ -1,8 +1,9 @@
-//! 插件包 IPC:列出、检视与安装(.lcpkg)、卸载、读取说明。
+//! IPC to list plugin packages, inspect and install .lcpkg packages, uninstall packages, and read
+//! descriptions.
 //!
-//! 安装分两步:`plugin_inspect` 只读出插件包是什么,`plugin_install` 带上检视
-//! 时的 SHA-256 才安装同一份字节。分析器不再直接调用:文件、系统与检材分析一律
-//! 建任务(`sched_task_create`),结果进分析结果树。
+//! Installation has two steps. `plugin_inspect` reads package metadata and `plugin_install` uses
+//! the inspected SHA-256 to install the same bytes. File, system, and evidence analyzers run as
+//! tasks from `sched_task_create` and publish to the analysis results tree.
 
 use std::sync::Arc;
 

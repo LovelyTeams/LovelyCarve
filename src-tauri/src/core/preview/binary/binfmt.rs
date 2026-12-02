@@ -1,10 +1,10 @@
-//! 二进制「原类型视图」的统一入口：按文件魔数把镜像内任意文件分派到 ELF /
-//! Mach-O / PE / Unix ar 的结构化解析器（全部基于 [`goblin`]）。
+//! Entry point for native binary previews. Dispatch by file magic to goblin-based ELF, Mach-O, PE,
+//! or Unix ar parsers.
 //!
-//! 分派用 goblin 的 [`peek_bytes`](goblin::peek_bytes) 取 16 字节魔数提示，再交给
-//! 对应子模块。PE 走 [`binfmt_pe`](crate::core::preview::binary::binfmt_pe) 的 `Permissive` 路径而非
-//! `Object::parse` 的 `Strict` PE 分支，以容忍截断/敌意 PE（取证场景常见）。返回值
-//! 是带 `kind` 标签的联合，前端按 `kind` 选子视图渲染。
+//! Use goblin's [`peek_bytes`](goblin::peek_bytes) to inspect the first 16 bytes and choose a
+//! parser. For PE, use [`binfmt_pe`](crate::core::preview::binary::binfmt_pe) in Permissive mode to
+//! tolerate truncated or hostile evidence. The frontend selects its viewer using the returned
+//! `kind` tag.
 
 use goblin::{archive, elf, mach, Hint};
 use serde::Serialize;
@@ -16,8 +16,8 @@ pub use crate::core::preview::binary::binfmt_pe::PeReport;
 
 use crate::core::common::error::Failure;
 
-/// 四类二进制的结构化报告联合。`#[serde(tag = "kind")]` 使前端可按
-/// `report.kind`（`"elf"` / `"macho"` / `"pe"` / `"archive"`）分派子视图。
+/// Tagged union of reports for four binary formats. `#[serde(tag = "kind")]` lets the frontend
+/// select the ELF, Mach-O, PE, or archive viewer from `report.kind`.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum NativeReport {
@@ -27,8 +27,9 @@ pub enum NativeReport {
     Archive(ArchiveReport),
 }
 
-/// `data` 是文件前缀（可能被读取上限截断），`file_size` 是真实文件大小。无法识别
-/// 为受支持的二进制格式时返回解释性 `Err`（前端直接展示）。
+/// `data` is the available prefix, which can be truncated by the read cap. `file_size` is the full
+/// file length. Return an explanatory `Err` for unsupported input so the frontend can display the
+/// reason.
 pub fn parse(data: &[u8], file_size: u64) -> anyhow::Result<NativeReport> {
     let hint_bytes: &[u8; 16] = data
         .get(0..16)
@@ -69,7 +70,8 @@ pub fn parse(data: &[u8], file_size: u64) -> anyhow::Result<NativeReport> {
         Hint::Unknown(magic) => {
             anyhow::bail!("无法识别为受支持的二进制格式（magic = 0x{magic:x}）")
         }
-        // Hint 是 #[non_exhaustive]：goblin 未来新增格式时回到此处补显式分支。
+        // goblin's Hint is non-exhaustive. Add an explicit branch here when supporting a newly
+        // introduced format.
         _ => anyhow::bail!(Failure::unsupported("不支持的二进制格式")),
     }
 }

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
-// 时间线柱状图。
-// 点击柱子 = 钻取：时间范围收窄到该桶 + 粒度降一档（由父面板处理）。
-// 悬停 tooltip 显示桶区间与计数；X 轴标签按桶数抽稀。
+// Timeline histogram.
+// Clicking a bar drills down to its time bucket and decreases the granularity by one level. The
+// parent panel handles the drill-down.
+// The tooltip shows the bucket's interval and count. Thin the x-axis labels based on the number of
+// buckets.
 import { computed, ref, watch } from 'vue';
 
 import type { TimelineBucket } from '../../../lib/ipc/timeline';
@@ -42,7 +44,7 @@ const maxCount = computed(() =>
   props.buckets.reduce((max, bucket) => Math.max(max, bucket.count), 0),
 );
 
-/** X 轴标签抽稀：最多 ~24 个刻度。 */
+/** Show at most about 24 x-axis ticks. */
 const labelEvery = computed(() => Math.max(1, Math.ceil(props.buckets.length / 24)));
 
 function barHeightRatio(bucket: TimelineBucket): number {

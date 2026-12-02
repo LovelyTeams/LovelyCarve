@@ -1,6 +1,6 @@
 import type { SchedTaskStatus } from '../../../lib/ipc/tasks';
 
-/** 任务展示分组:created/queued 归为 todo。 */
+/** Task display groups. Created and queued tasks count as todo. */
 export type SchedTaskGroup = 'todo' | 'running' | 'success' | 'failed' | 'cancel' | 'pause' | 'offline';
 
 const TASK_GROUP: Record<SchedTaskStatus, SchedTaskGroup> = {

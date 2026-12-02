@@ -1,34 +1,35 @@
-//! 归档/备份文件识别与备份类型到平台、厂商的映射。
+//! Detect archive and backup formats and map their types to platforms and vendors.
 //!
-//! 按三种线索判备份:
+//! Use three kinds of backup evidence.
 //!
-//! 1. **特征文件名**(精确条目名):`huaweicheck.json`、`thunderforensic.json`、
+//! 1. **Exact entry names**, including `huaweicheck.json` and `thunderforensic.json`,
 //!    `kunlunmobile.json`、`backupinfo.ini`、`backupHistoryInfo.xml`、
 //!    `SmartSwitchBackupInf.bk`、`com.tencent.mm.tar/.zip`、
 //!    `com.tencent.mobileqq.tar/.zip`、`weixin_resource.zip`、`info.xml`。
-//! 2. **条目名关键词**:厂商词 `huawei/xiaomi/meizu/coolpad/samsung/vivo/miui…`
-//!    与大类词 `ios/android/backup/HUAWEI/compressfile`;跳过扩展名表内的条目。
-//! 3. **字节魔数**:adb 备份 `ANDROID BACKUP`,小米 `.bak` 是带
-//!    私有前缀的同一格式。
+//! 2. **Entry-name keywords.** Check vendor names such as
+//!    `huawei/xiaomi/meizu/coolpad/samsung/vivo/miui…` and general terms such as
+//!    `ios/android/backup/HUAWEI/compressfile`. Skip entries with excluded extensions.
+//! 3. **Byte signatures.** ADB backups start with `ANDROID BACKUP`. Xiaomi `.bak` uses the same
+//!    format after a proprietary prefix.
 //!
-//! 结论的 `backup_type` 使用备份类型枚举词(写入 `evidence.type`),工具/
-//! 厂商的人读名放在 `tool`;具体工具没有独立枚举词时归 `backup` 大类。
+//! Use a backup type enum value for `backup_type` and persist it in `evidence.type`. Store the tool
+//! or vendor's display name in `tool`. Use `backup` for tools without a dedicated enum value.
 
 use serde::{Deserialize, Serialize};
 
 use super::EvidencePlatform;
 
-/// 归档检测跳过的条目扩展名(不参与关键词比对)。
+/// Skip entries with these extensions when matching archive keywords.
 pub const SKIP_EXTENSIONS: [&str; 17] = [
     ".apk", ".bat", ".cmd", ".com", ".css", ".exe", ".gif", ".htm", ".jpg", ".log", ".mjs", ".pdf",
     ".png", ".svg", ".tar", ".xml", ".zip",
 ];
 
-/// 随包资源 `huaweicheck.json`(38 字节)的默认内容:华为生态品牌白名单——
-/// 荣耀、中国移动/天翼定制机、PTAC、JRD、鼎桥。
+/// Default Huawei ecosystem allowlist from the bundled 38-byte `huaweicheck.json`: Honor, China
+/// Mobile and Tianyi carrier editions, PTAC, JRD, and TD Tech.
 pub const HUAWEI_CHECK_BRANDS: [&str; 6] = ["HONOR", "CMDC", "TIANYI", "PTAC", "JRD", "tdtech"];
 
-/// 厂商关键词。`miui` 归小米。
+/// Vendor keywords. Treat `miui` as Xiaomi.
 pub const BRAND_KEYWORDS: [&str; 12] = [
     "huawei",
     "xiaomi",
@@ -44,19 +45,21 @@ pub const BRAND_KEYWORDS: [&str; 12] = [
     "oneplus",
 ];
 
-/// 大类枚举词 `backup`:没有专属枚举词的备份都归此类。
+/// Generic `backup` enum value for backups without their own value.
 pub const BACKUP_TYPE_GENERIC: &str = "backup";
 
-/// adb 备份文件头魔数(含换行,`android.app.backup` 格式第一行)。
+/// ADB backup signature, including the newline on the first line of the `android.app.backup`
+/// format.
 pub const ANDROID_BACKUP_MAGIC: &[u8] = b"ANDROID BACKUP\n";
 
-/// 小米 `.bak` 私有前缀的搜索窗口:魔数不在偏移 0 但落在窗口内即判小米包装。
+/// Search window for the proprietary Xiaomi `.bak` prefix. A match within the window at a nonzero
+/// offset identifies the Xiaomi wrapper.
 const XIAOMI_BAK_SCAN_WINDOW: usize = 64 * 1024;
 
-/// 关键词走查的条目上限,防止超大归档拖慢首任务。
+/// Maximum entries in keyword detection so large archives cannot stall the initial task.
 pub const KEYWORD_SCAN_LIMIT: usize = 4096;
 
-/// 一条特征文件签名。
+/// One marker-file signature.
 #[derive(Clone, Copy, Debug)]
 struct Signature {
     entry: &'static str,
@@ -66,8 +69,8 @@ struct Signature {
     manufactor: Option<&'static str>,
 }
 
-/// 特征文件表。顺序即优先级:越前越具体(华为 OTG/取证导出包 → 厂商
-/// 备份 → 手机助手应用包 → HiSuite info.xml → iTunes 清单)。
+/// Marker files in priority order, from specific Huawei OTG and forensic exports to vendor backups,
+/// phone-assistant app packages, HiSuite info.xml, and iTunes manifests.
 const SIGNATURES: &[Signature] = &[
     Signature {
         entry: "huaweicheck.json",
@@ -176,25 +179,26 @@ const SIGNATURES: &[Signature] = &[
     },
 ];
 
-/// 酷派备份的第二个配置文件;与 `backupinfo.ini` 同时出现时作为佐证记入特征。
+/// Second Coolpad configuration file. Record it as corroboration when it appears alongside
+/// `backupinfo.ini`.
 const COOLPAD_COMPANION: &str = "backup_config.json";
 
-/// 备份识别结论。
+/// Backup detection result.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BackupConclusion {
-    /// 备份类型枚举词,回写 `evidence.type`。
+    /// Backup type enum value saved as `evidence.type`.
     pub backup_type: String,
-    /// 人读的工具/厂商备份名。
+    /// Human-readable backup tool or vendor name.
     pub tool: String,
     pub platform: EvidencePlatform,
     pub manufactor: Option<String>,
-    /// 命中的特征文件、关键词或魔数,按发现顺序。
+    /// Matched marker files, keywords, and signatures in discovery order.
     pub features: Vec<String>,
-    /// 加密备份且未预填密码。
+    /// Encrypted backup without a supplied password.
     pub needs_password: bool,
 }
 
-/// 条目扩展名是否在跳过表中(大小写不敏感)。
+/// Check for an excluded entry extension without regard to case.
 pub fn is_skipped_entry(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     SKIP_EXTENSIONS
@@ -202,8 +206,8 @@ pub fn is_skipped_entry(name: &str) -> bool {
         .any(|extension| lower.ends_with(extension))
 }
 
-/// adb 备份 / 小米 `.bak` 魔数判定。`head` 为文件起始若干字节(至少覆盖
-/// [`XIAOMI_BAK_SCAN_WINDOW`] 才能识别小米包装)。
+/// Detect ADB and Xiaomi `.bak` signatures. `head` holds the first bytes of the file and needs at
+/// least [`XIAOMI_BAK_SCAN_WINDOW`] bytes to fully test the Xiaomi wrapper.
 pub fn detect_android_backup_header(head: &[u8]) -> Option<BackupConclusion> {
     let window = &head[..head.len().min(XIAOMI_BAK_SCAN_WINDOW)];
     let offset = memchr::memmem::find(window, ANDROID_BACKUP_MAGIC)?;
@@ -240,8 +244,8 @@ pub fn detect_android_backup_header(head: &[u8]) -> Option<BackupConclusion> {
     })
 }
 
-/// 归档检测:`entries` 为归档内条目相对路径(`/` 分隔),
-/// `huaweicheck` 为归档内 `huaweicheck.json` 的文本(有则读)。
+/// Detect a backup from `entries`, the slash-separated relative archive paths, and `huaweicheck`,
+/// the optional text of `huaweicheck.json`.
 pub fn detect_archive_backup(
     entries: &[String],
     huaweicheck: Option<&str>,
@@ -309,7 +313,7 @@ fn file_name(entry: &str) -> &str {
     entry.rsplit('/').next().unwrap_or(entry)
 }
 
-/// 解析 `huaweicheck.json`:一行一个品牌,忽略空行。
+/// Read one brand per line from `huaweicheck.json`, skipping blank lines.
 pub fn parse_huawei_check(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim)
@@ -317,7 +321,7 @@ pub fn parse_huawei_check(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// 关键词走查结果。
+/// Result of scanning entry names for keywords.
 #[derive(Debug, Default)]
 struct KeywordHits {
     manufactor: Option<String>,
@@ -333,7 +337,8 @@ impl KeywordHits {
         self.saw_backup || self.manufactor.is_some()
     }
 
-    /// 关键词能把平台从默认值改写:`ios` 优先于 `android`,鸿蒙词再覆盖。
+    /// Keywords can override the default platform. `ios` takes precedence over `android`, and
+    /// HarmonyOS keywords override either.
     fn platform_override(&self, default: EvidencePlatform) -> EvidencePlatform {
         if self.saw_hmos {
             EvidencePlatform::HuaweiHmos
@@ -362,7 +367,7 @@ fn scan_keywords(entries: &[String], features: &mut Vec<String>) -> KeywordHits 
                 features.push(format!("keyword:{brand} ← {entry}"));
             }
         }
-        // `HUAWEI` 比对是大小写敏感的独立词,单独记一笔。
+        // Match `HUAWEI` as a case-sensitive standalone word and record it separately.
         if entry.contains("HUAWEI") && hits.manufactor.is_none() {
             hits.manufactor = Some("huawei".to_owned());
             features.push(format!("keyword:HUAWEI ← {entry}"));
@@ -391,7 +396,7 @@ fn scan_keywords(entries: &[String], features: &mut Vec<String>) -> KeywordHits 
     hits
 }
 
-/// 厂商词归一:`miui` 是小米系统名。
+/// Normalize vendor keywords. Xiaomi uses `miui` as its OS name.
 pub fn normalize_brand(brand: &str) -> &str {
     match brand {
         "miui" => "xiaomi",
@@ -399,8 +404,8 @@ pub fn normalize_brand(brand: &str) -> &str {
     }
 }
 
-/// 备份/导出类型枚举词 → (平台, 厂商)。厂商取
-/// 枚举词内含的厂商关键词。未知词返回 `None`。
+/// Map backup or export enum values to a platform and vendor based on the vendor keyword in the
+/// value. Return `None` for unknown values.
 pub fn resolve_backup_type(token: &str) -> Option<(EvidencePlatform, Option<&'static str>)> {
     const ANDROID_TOKENS: [&str; 26] = [
         "androiddatamining",
@@ -471,7 +476,7 @@ pub fn resolve_backup_type(token: &str) -> Option<(EvidencePlatform, Option<&'st
     Some((platform, manufactor))
 }
 
-/// 平台的人读短名。
+/// Human-readable platform short name.
 pub fn gen_friend_platform_name(platform: Option<EvidencePlatform>) -> String {
     match platform {
         Some(EvidencePlatform::Android) => "Android",
@@ -488,7 +493,7 @@ pub fn gen_friend_platform_name(platform: Option<EvidencePlatform>) -> String {
     .to_owned()
 }
 
-/// 平台显示名:短名、厂商与备份工具,以空格连接。
+/// Platform display name made from the short name, vendor, and backup tool, separated by spaces.
 pub fn gen_display_platform_name(
     platform: Option<EvidencePlatform>,
     manufactor: Option<&str>,
@@ -695,7 +700,8 @@ mod tests {
 
     #[test]
     fn keyword_ios_overrides_platform_and_skip_table_applies() {
-        // 跳过表:.zip 条目不参与关键词比对,所以只剩 txt 触发。
+        // The skip list excludes .zip names from keyword matching, leaving only the .txt entry to
+        // trigger detection.
         let conclusion = detect_archive_backup(
             &entries(&["android_backup.zip", "ios_backup/notes.txt"]),
             None,
@@ -712,7 +718,8 @@ mod tests {
     fn upper_case_huawei_word_is_a_separate_probe() {
         let conclusion =
             detect_archive_backup(&entries(&["HUAWEI P40/backup.db"]), None).expect("hw");
-        // 小写 contains 已先命中 huawei,大写探针不重复登记。
+        // The lowercase substring search has already matched huawei, so the uppercase probe does
+        // not add a duplicate.
         assert_eq!(conclusion.manufactor.as_deref(), Some("huawei"));
         assert_eq!(
             conclusion

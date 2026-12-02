@@ -1,7 +1,8 @@
-//! 源读故障审计的持久化(案件台账 `read_fault` 表)。
+//! Persist source read-fault audits in the case ledger's `read_fault` table.
 //!
-//! 容错读取会为读不出的扇区合成零字节;镜像在内存里登记这些区间,本模块把
-//! 它们合并进台账,关闭再打开案件后这份事实仍在。区间按偏移归一、合并。
+//! Tolerant reads synthesize zeroes for unreadable sectors. The image records those ranges in
+//! memory and this module merges them into the ledger across case sessions. Normalize and merge
+//! ranges by offset.
 
 use std::path::Path;
 
@@ -10,7 +11,7 @@ use crate::core::casework::case_ledger_evidence;
 use crate::core::casework::case_paths;
 use crate::core::evidence::image::{BadRegion, ReadFaultReport};
 
-/// 检材已持久化的读故障报告。
+/// Persisted read-fault report for an evidence item.
 pub fn load(case_dir: &Path, image_id: &str) -> anyhow::Result<ReadFaultReport> {
     let conn = case_ledger::open(&case_paths::ledger_path(case_dir))?;
     Ok(ReadFaultReport::from_regions(
@@ -18,8 +19,8 @@ pub fn load(case_dir: &Path, image_id: &str) -> anyhow::Result<ReadFaultReport> 
     ))
 }
 
-/// 把新观察到的区间并入已持久化的记录并返回合并后的报告。检材不在案件中时
-/// 不落库,只返回合并结果。
+/// Merge newly observed ranges into the persisted report and return the combined result. For
+/// evidence outside the case, return the merge without writing to the ledger.
 pub fn merge_save(
     case_dir: &Path,
     image_id: &str,

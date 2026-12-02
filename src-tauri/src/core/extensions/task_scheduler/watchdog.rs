@@ -1,14 +1,14 @@
-//! 看门狗,由调度循环周期调用。
+//! Watchdog invoked periodically by the scheduler.
 //!
-//! 每轮扫描 `status=running` 的任务:
-//! - 进度更新超时("found update timeout task:")→ 置 `failed`,终止 worker,
-//!   推送 `tasktimeout` 通知;
-//! - worker 进程离线("found offline task:")→ 置 `offline`,推送 `taskoffline`
-//!   通知,交离线处理器分流(`auto` 重排队 / 手动判失败);
-//! - 台账里 `running` 却没有进程内登记的孤儿任务(进程异常路径)→ 同离线。
+//! Inspect all `status=running` tasks during each pass.
+//! - A progress timeout marks the task `failed`, stops the worker, and emits `tasktimeout`.
+//! - A missing worker marks the task `offline`, emits `taskoffline`, and invokes offline handling.
+//!   Automatic tasks requeue and manual tasks fail.
+//! - A running row without a live registration is treated as offline after an abnormal exit.
 //!
-//! 只终止判定超时/离线的那次执行的 worker;同时运行的其他任务不受影响。
-//! 状态改写只从 `running` 迁出,与同时到达的 commit 竞争时以先写者为准。
+//! Terminate only the worker for the timed-out or offline attempt. Other tasks keep running. Change
+//! state only from `running`, so a concurrent commit and watchdog transition respect the first
+//! write.
 
 use std::{sync::Arc, time::Instant};
 
@@ -102,7 +102,8 @@ impl TaskScheduler {
         }
     }
 
-    /// 快照中仍为 `running` 的任务行;已删除或已结束的执行顺手移除登记。
+    /// Keep task rows that are still running in the snapshot. Also remove registrations for deleted
+    /// or finished work.
     fn running_rows(
         &self,
         bound: &BoundCase,
@@ -122,7 +123,8 @@ impl TaskScheduler {
                 }
             };
             if task.status != SchedTaskStatus::Running {
-                // queued 尚在拉起;终态/暂停由控制面负责清理。
+                // Queued tasks are still starting. The control path cleans up terminal or paused
+                // tasks.
                 let publication = self.publication_gate(entry.task_id);
                 let idle = publication.as_ref().and_then(|gate| gate.try_lock());
                 if !task.status.is_active() && idle.is_some() {
@@ -135,8 +137,8 @@ impl TaskScheduler {
         rows
     }
 
-    /// 撤销这次执行(不触碰任务状态):撤销 token、移除登记,终止它的插件
-    /// 实例。
+    /// Revoke this attempt without modifying task status: cancel its token, remove the live
+    /// registration, and terminate its plugin instance.
     async fn cancel_execution(&self, bound: &Arc<BoundCase>, task: &SchedTaskRecord, seq: u64) {
         let task_id = task.id;
         let withdrawn = self
@@ -212,7 +214,8 @@ impl TaskScheduler {
         }
     }
 
-    /// 台账 `running` 但进程内无登记且开始时间已超过离线阈值 → 离线。
+    /// Treat a running ledger row as offline when it has no live registration and the start time is
+    /// older than the offline threshold.
     fn sweep_orphans(&self, bound: &BoundCase) {
         let running_rows = match bound.store.list_by_status(SchedTaskStatus::Running) {
             Ok(rows) => rows,

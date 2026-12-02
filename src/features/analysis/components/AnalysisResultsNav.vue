@@ -8,9 +8,12 @@
       <template v-else>
       <BcpResultDirectory v-for="directory in visibleBcp" :key="directory.run.nodeId" :directory="directory"
         :selected-id="selectedNode?.nodeId" :searching="!!search.trim()" :node-label="nodeLabel" @select="openResult" />
-      <!-- 目标（识别出的系统、分析的文件或整个检材）做小节标题；每个分类一组：插件图标与分类名，下面是带图标的
-           记录类型、条数（有删除标记时红色已删除数 / 总数），声明了分组字段的记录类型还能展开出各取值的子项。
-           运行信息从记录类型打开。 -->
+      <!--
+        Use evidence targets as section headings, whether detected systems, analyzed files, or
+        entire evidence. Each category has a plugin icon and rows for record type icons and
+        counts, with red deleted counts where available. A grouping field adds children for its
+        values. Open run details from a record type.
+      -->
       <section v-for="section in sections" :key="section.id" class="result-section">
         <h3 class="section-label" :title="section.target">{{ section.target }}</h3>
         <div v-for="group in section.groups" :key="group.id" class="result-group">
@@ -164,7 +167,10 @@ watch(() => props.imageId, imageId => {
 .result-section + .result-section { margin-top: 8px; }
 .section-label { margin: 0; padding: 12px 8px 4px; overflow: hidden; color: var(--text-secondary); font-size: 11px; font-weight: 600; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 分类标题：左侧是折叠按钮，右侧整块同样折叠；插件图标后是分类名。 */
+/*
+ * The left disclosure and the wider title area both toggle the category. Show the plugin icon
+ * before the category name.
+ */
 .run-row { display: flex; align-items: stretch; min-width: 0; border-radius: var(--radius-md); transition: background var(--transition-fast); }
 .run-row:hover { background: var(--sidebar-hover-bg); }
 .run-toggle { display: grid; place-items: center; flex: none; width: 24px; padding: 0; border: 0; border-radius: var(--radius-md) 0 0 var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; }
@@ -178,8 +184,11 @@ watch(() => props.imageId, imageId => {
 .run-open .ui-badge { flex-shrink: 0; }
 .run-warnings { gap: 3px; font-family: var(--font-mono); }
 
-/* 记录类型挂在一条中性树形缩进线上：展开按钮、图标、名称与右对齐的等宽条数；
-   已删除数是红色，0 条的类型整行退为次要色。子项再缩进一级。 */
+/*
+ * Use a neutral tree guide for record types. Show the disclosure, icon, name, and right-aligned
+ * monospaced count. Deleted counts use red, zero-record rows use secondary text, and group
+ * children are indented one level further.
+ */
 .result-list { margin: 2px 0 6px 12px; padding: 0 0 0 4px; border-left: 1px solid var(--border-color); list-style: none; }
 .sub-list { margin: 0 0 2px 22px; padding: 0 0 0 4px; border-left: 1px solid var(--border-color); list-style: none; }
 .result-row { display: flex; align-items: center; min-width: 0; }

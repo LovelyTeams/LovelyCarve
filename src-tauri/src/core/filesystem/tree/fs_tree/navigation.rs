@@ -160,7 +160,7 @@ pub(super) fn children_for_image_with_options(
             .map(|partition| partition_node(image, partition))
             .collect();
         // Surface the gaps between/around partitions (and the image tail) as
-        // virtual "未使用空间N" files alongside the partitions.
+        // virtual “Unused space N” files alongside the partitions.
         if options.include_unallocated_nodes {
             nodes.extend(disk_gap_nodes(image));
         }
@@ -444,7 +444,7 @@ pub(super) fn children_for_image_with_options(
             PartitionKind::Refs => RefsVolume::open(Arc::clone(image), partition)?.root_children(),
             _ => Ok(Vec::new()),
         };
-        // Append a "$未分配簇" virtual file for the partition's unallocated
+        // Append an unallocated-clusters virtual file for the partition's unallocated
         // space (a filesystem-level free-cluster node, sibling to the real
         // files). `fs_unalloc_nodes` returns empty for kinds with no physical
         // unallocated concept (LVM/locked containers/read-only/aggregate), so the

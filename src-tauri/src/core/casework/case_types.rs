@@ -1,4 +1,5 @@
-//! 案件的线上形态(检材、卷发布、案件视图)与台账行之间的转换。
+//! Convert between ledger rows and case transport models for evidence, volume publication, and the
+//! case view.
 
 use std::path::PathBuf;
 
@@ -9,9 +10,9 @@ use crate::core::casework::case_ledger_volumes::VolumeRecord;
 use crate::core::casework::case_paths;
 use crate::core::catalog::volume_index::VolumeIndex;
 use crate::core::evidence::image::ImageFormat;
-/// 案件里的一个检材(前端线上形态)。`evidence_type` 是自动识别回写的结论;
-/// `platform` 是生效的平台:检验人手动指定的平台,没有时取自动识别结论。
-/// 加载器只读这三项。
+/// Evidence item as sent to the frontend. `evidence_type` comes from autodetection. `platform` is
+/// the effective platform: the examiner's manual selection if present, otherwise the detected
+/// value. The loader reads only these three fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvidenceRef {
     pub image_id: String,
@@ -21,12 +22,14 @@ pub struct EvidenceRef {
     pub added_at: String,
     #[serde(default)]
     pub platform: Option<String>,
-    /// 检验人手动指定的平台;`None` 时 `platform` 来自自动识别。
+    /// Examiner's manual platform selection. When it is `None`, `platform` comes from
+    /// autodetection.
     #[serde(default)]
     pub manual_platform: Option<String>,
     #[serde(default)]
     pub evidence_type: Option<String>,
-    /// 检材内直接打开的镜像(`nested://` 路径)所在的父检材;由路径推出,不入台账。
+    /// Parent evidence for an image opened through a `nested://` path. Derive it from the path
+    /// rather than storing it in the ledger.
     #[serde(default)]
     pub parent_image_id: Option<String>,
 }
@@ -45,7 +48,8 @@ pub struct SnapshotRef {
     pub indexed: bool,
 }
 
-/// 卷发布状态加一个新鲜度标记,`stale` 由能看到已加载镜像的命令层计算。
+/// Volume publication with a freshness flag. The command layer computes `stale` because it can see
+/// the loaded image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotInfo {
     #[serde(flatten)]
@@ -53,19 +57,19 @@ pub struct SnapshotInfo {
     pub stale: bool,
 }
 
-/// 活动案件的完整视图(前端线上形态)。
+/// Complete active-case view sent to the frontend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaseInfo {
-    /// 案件 uid,建案时生成,移动目录后不变。
+    /// Case UID generated at creation and retained when the directory is moved.
     pub id: String,
     pub case_number: String,
     pub name: String,
     pub dir: String,
     pub examiner: String,
     pub description: String,
-    /// 逻辑锁:锁定后拒绝改名、移除检材与重建快照。
+    /// A locked case rejects renames, evidence removal, and snapshot rebuilds.
     pub locked: bool,
-    /// 台账结构版本。
+    /// Ledger schema version.
     pub schema_version: i32,
     pub created_at: String,
     pub updated_at: String,
@@ -73,7 +77,7 @@ pub struct CaseInfo {
     pub snapshots: Vec<SnapshotRef>,
 }
 
-/// 建案参数。未给的编号 / 检验人取默认值。
+/// New case parameters. Use defaults if the number or examiner is omitted.
 #[derive(Debug, Clone, Default)]
 pub struct CreateCaseOptions {
     pub name: String,
@@ -82,14 +86,15 @@ pub struct CreateCaseOptions {
     pub examiner: Option<String>,
 }
 
-/// [`CaseState::register_evidence`] 的结果。
+/// Outcome of [`CaseState::register_evidence`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidenceRegistration {
-    /// 首次登记(检材上线:自动识别与首任务由调用方拉起)。
+    /// First registration. The caller starts autodetection and the initial background task when the
+    /// evidence comes online.
     Added,
-    /// 已登记;来源属性有变化时已刷新。
+    /// Already registered. Source attributes were refreshed if they changed.
     Known,
-    /// 同一来源已是另一个检材,本次不登记。
+    /// Skip registration because the source belongs to a different evidence item.
     SourceTaken { existing_image_id: String },
 }
 
@@ -118,14 +123,14 @@ pub fn memory_snapshot_ref(index: &VolumeIndex) -> SnapshotRef {
     }
 }
 
-/// 检材移除后的文件清理,在案件锁外的阻塞线程上执行。
+/// File cleanup after evidence removal. Run on a blocking thread outside the case lock.
 pub struct EvidenceRemovalCleanup {
     pub(super) evidence_dir: PathBuf,
 }
 
 impl EvidenceRemovalCleanup {
-    /// 删除检材目录。Windows 上仍被打开的文件删不掉时短暂重试;仍失败的残留
-    /// 在下次打开案件时清理。
+    /// Delete the evidence directory. On Windows, retry briefly if files are open. The next case
+    /// open cleans up any leftovers.
     pub fn run(self) {
         for attempt in 0..3 {
             match case_paths::remove_dir_if_exists(&self.evidence_dir) {

@@ -116,7 +116,7 @@
     color: var(--primary-color);
 }
 
-/* Inline text action inside tables and summaries (定位 / 详情 / 恢复). */
+/* Inline text action inside tables and summaries, such as Locate, Details, or Recover. */
 .ui-btn:where(.link) {
     --ui-btn-h: 24px;
     padding: 0 6px;
@@ -1001,9 +1001,11 @@
     margin-left: auto;
 }
 
-/* ── Footer bar (context, counts and hints under a workspace) ─
- * Carries what a title bar used to: the current task, its state and the
- * key figures. <span class="ui-footbar-stat">命中 <strong>213</strong> 处</span> */
+/*
+ * Footer bar for context, counts, and hints below a workspace. It carries the current task, its
+ * state, and key figures formerly shown in the title bar, such as
+ * `<span class="ui-footbar-stat"><strong>213</strong> hits</span>`.
+ */
 .ui-footbar {
     display: flex;
     align-items: center;
@@ -1147,8 +1149,10 @@
     margin-right: auto;
 }
 
-/* Dialog actions are at least twice as wide as they are tall, so a short
-   「取消」 does not shrink to a near-square next to its wider primary action. */
+/*
+ * Dialog actions are at least twice as wide as they are tall so a short “Cancel” label does not
+ * produce a nearly square button next to the wider primary action.
+ */
 .ui-modal-footer > :where(.ui-btn:not(.icon, .link)) {
     min-width: calc(var(--ui-btn-h) * 2);
 }

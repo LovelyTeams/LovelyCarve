@@ -76,8 +76,10 @@ onScopeDispose(() => { initGeneration++; });
       :action-label="statusError ? tr('重试') : tr('创建时间线')" :action-icon="statusError ? RefreshCw : Plus"
       @action="statusError ? initPanel() : buildButtonClicked()" />
     <template v-else>
-    <!-- 页面不设标题栏：工具条左侧为检索与筛选，右侧为构建状态与操作；
-         覆盖时间段与计数放在底部状态栏。 -->
+    <!--
+      The toolbar serves as the header, with search and filters on the left and build status and
+      actions on the right. The bottom status bar shows the time span and count.
+    -->
     <form class="ui-toolbar tl-filter-row" @submit.prevent="applyFilters">
       <div class="ui-search tl-search"><Search :size="14" /><input v-model="filterTextDraft" type="text" :placeholder="tr('搜索事件内容或文件路径')" :aria-label="tr('搜索时间线')" /><button class="ui-btn sm ghost tl-search-submit" type="submit">{{ tr("搜索") }}</button></div>
       <button type="button" class="ui-btn" :class="{ active: typeFilterActive }" @click="openConfigDialog"><SlidersHorizontal :size="14" />{{ typeFilterActive ? tr("{0} 类事件", { 0: selectedPairs.length }) : tr("全部类型") }}</button>
@@ -97,7 +99,10 @@ onScopeDispose(() => { initGeneration++; });
       </div>
     </form>
 
-    <!-- 概览、事件表与状态栏在左，单击事件后详情从右侧展开。 -->
+    <!--
+      The overview, event table, and status bar sit on the left. Clicking an event opens its
+      details on the right.
+    -->
     <div class="tl-workspace">
       <div class="tl-column">
         <div class="tl-body">

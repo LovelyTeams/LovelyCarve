@@ -50,7 +50,7 @@ pub(crate) fn fat_system_nodes(image: &Arc<EvidenceSession>, partition: &Partiti
     nodes
 }
 
-/// Filesystem-level "$未分配簇" virtual files for `partition`: the clusters
+/// Filesystem-level unallocated-clusters virtual files for `partition`. The clusters
 /// the filesystem does not allocate to any file, surfaced as sibling nodes to
 /// the real files.
 ///
@@ -193,7 +193,7 @@ pub(crate) fn fs_unalloc_nodes(image: &Arc<EvidenceSession>, partition: &Partiti
     fs_unalloc_nodes_from_free(partition.id, part_offset, part_len, &members, free)
 }
 
-/// Turn a [`VolumeFree`] report into one or more "$未分配簇" nodes. Exact
+/// Turn a [`VolumeFree`] report into one or more unallocated-clusters nodes. Exact
 /// (`Allocated`) reports yield one node per free segment; coarse reports yield
 /// a single node spanning the partition with the best `size` available, and
 /// a whole-volume report covers each `members` device range as well.
@@ -385,8 +385,8 @@ pub(crate) fn partition_node(image: &Arc<EvidenceSession>, partition: &Partition
 }
 
 fn partition_name(partition: &Partition) -> String {
-    // 导航名只留序号：文件系统类型和几何（起始 LBA 等）在分区列表卡片与
-    // 详情面板里都有，放进名字只会拉长面包屑和全路径。GPT 卷标存在时
-    // 优先用卷标（见 partition_node）。
+    // Keep only the number in the navigation name. Partition cards and details already show
+    // filesystem type and geometry, such as starting LBA, and repeating them would lengthen paths
+    // and breadcrumbs. Prefer a GPT volume label when available. See partition_node.
     format!("分区{}", partition.id)
 }

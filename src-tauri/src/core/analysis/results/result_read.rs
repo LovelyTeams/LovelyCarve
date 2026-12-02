@@ -52,7 +52,7 @@ pub struct ReadRun {
     pub record_count: u64,
     pub warning_count: u64,
     pub synthetic_bytes: u64,
-    /// An upstream run this run read has been replaced since ("依赖已更新").
+    /// An upstream run this run read has since been replaced ("Dependency updated").
     pub stale: bool,
     pub published_at: String,
 }

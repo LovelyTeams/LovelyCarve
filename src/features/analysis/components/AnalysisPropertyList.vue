@@ -1,6 +1,9 @@
 <template>
   <div class="property-list" :aria-label="nodeLabel(node)">
-    <!-- 插件声明了属性角色：一张属性表，左列名称（下方是英文键名），右列值与来源。 -->
+    <!--
+      If the plugin declares property roles, show one property table with names and English keys
+      on the left and values and sources on the right.
+    -->
     <dl v-if="layout" class="property-sheet">
       <div v-for="record in records" :key="record.recordId" class="property-row" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId }" @contextmenu="onContextMenu($event, record.recordId)">
         <dt :data-column="layout.label?.id">
@@ -13,7 +16,10 @@
         </dd>
       </div>
     </dl>
-    <!-- 没有属性角色：每条记录一张卡片，字段按可用宽度排成多列。 -->
+    <!--
+      Without property roles, use one card per record and lay out fields in columns according to
+      width.
+    -->
     <div v-else class="record-sheets">
       <article v-for="record in records" :key="record.recordId" class="record-sheet" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId }" @contextmenu="onContextMenu($event, record.recordId)">
         <header class="record-sheet-head">
@@ -69,7 +75,10 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .property-list { min-height: 100%; padding: 20px 24px 32px; background: var(--surface-primary); }
 .property-sheet, .record-sheets { max-width: 1040px; margin: 0 auto; }
 
-/* 属性表：一张卡片，行间细分隔线；选中行与表格一致（浅底 + 1px 主题色描边）。 */
+/*
+ * Use one property card with fine dividers. Selected rows get the same tint and one-pixel accent
+ * outline as the table.
+ */
 .property-sheet { overflow: hidden; border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--surface-secondary); box-shadow: var(--card-shadow); }
 .property-row { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; padding: 10px 16px; transition: background var(--transition-fast); }
 .property-row + .property-row { border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); }
@@ -93,7 +102,10 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .source-link > span { overflow: hidden; text-overflow: ellipsis; }
 .source-more { --ui-btn-h: 24px; padding: 0 4px; font-size: 11px; }
 
-/* 记录卡片：标题行，下面字段按宽度自动分列；值为空时退为次要色。 */
+/*
+ * Show the record title above fields that flow into columns by available width. Use secondary text
+ * for empty values.
+ */
 .record-sheets { display: flex; flex-direction: column; gap: 12px; }
 .record-sheet { border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--surface-secondary); box-shadow: var(--card-shadow); }
 .record-sheet-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 12px 8px 16px; border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); }

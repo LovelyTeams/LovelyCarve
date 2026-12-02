@@ -9,7 +9,10 @@
 .scope-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .category-icon { display: inline-grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--category-tone) 14%, transparent); color: color-mix(in srgb, var(--category-tone) 70%, var(--text-primary)); }
 .file-name-content .read-warning { flex-shrink: 0; color: var(--sev-warn-fg); }
-/* 置信度：细条 + 百分比，≥85 绿、60–84 主题色、<60 琥珀。 */
+/*
+ * Confidence uses a thin bar and percentage. Use green for 85 and up, the theme accent for 60–84,
+ * and amber below 60.
+ */
 .confidence { display: inline-flex; align-items: center; gap: 8px; }
 .confidence-bar { width: 48px; }
 .confidence.high .confidence-bar > span { background: var(--sev-success-fg); }
@@ -34,7 +37,7 @@
 .partition-field { max-width: 360px; }
 .advanced-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .advanced-fields .ui-select { width: 100%; }
-/* 恢复方式：两张选择卡并排，勾选即启用对应阶段。 */
+/* Place the recovery choices side by side. Checking a card enables its scan phase. */
 .method-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .method-choice { align-items: flex-start; gap: 10px; padding: 12px; }
 .method-choice > input { margin-top: 2px; }

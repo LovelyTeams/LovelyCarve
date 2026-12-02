@@ -32,14 +32,14 @@ export function projectFileRows(input: ClientFileRows, tr: Translator = sourceTe
     tagOfNode, fullPathOf, sizeFilter, appliedSizePredicate,
     activeTimeFilterKeys, matchesTimeFilter, hideEmptyDirs, stackDepth, emptySubtree, dirCounts,
     sortKey, sortDir, sortContext } = input;
-  // 全显：过滤与排序都已在服务端完成（同一查询决定行序与总数），已加载页
-  // 原样展示——在客户端再过滤只会让「无匹配」与「尚未加载」混淆。
+  // Flat-view filters and sort already run on the server, where one query determines row order and
+  // total. Show loaded pages as returned so unloaded rows are not mistaken for nonmatching rows.
   if (deepsearch || !directoryClientFilter) return entries;
   let out = entries.slice();
 
-  // text filters（读 effectiveFilters：大列表下与输入解耦、按 200ms 去抖）
-  // 通配符查询不 trim：锚定整名匹配下 "*.exe " 的尾空格是有意为之（追查尾空
-  // 格规避名），trim 会悄悄改写语义；纯关键字仍 trim 保持旧行为。
+  // Use effectiveFilters, debounced by 200 ms for large lists. Preserve whitespace in a full-name
+  // wildcard pattern such as "*.exe ", where a trailing space may be intentional. Continue trimming
+  // plain keywords.
   const rawNameQ = effectiveFilters.name ?? '';
   const nameQ = (/[*?]/.test(rawNameQ) ? rawNameQ : rawNameQ.trim()).toLowerCase();
   if (nameQ) {
@@ -83,8 +83,8 @@ export function projectFileRows(input: ClientFileRows, tr: Translator = sourceTe
   const pathQ = effectiveFilters.path?.trim().toLowerCase();
   if (pathQ) {
     if (pathQ.startsWith('/')) {
-      // 路径形态：锚定前缀匹配，"/etc/" 不再误中 "/backup/etc/"。统一补一个
-      // 尾 "/" 再比，查询带尾 "/" 时目录自身行（路径无尾斜杠）也算命中。
+      // For anchored paths, match the prefix so "/etc/" cannot match "/backup/etc/". Normalize both
+      // sides with a trailing slash so a directory row itself can match the query.
       out = out.filter(n => `${fullPathOf(n).toLowerCase()}/`.startsWith(pathQ));
     } else {
       out = out.filter(n => fullPathOf(n).toLowerCase().includes(pathQ));
@@ -97,22 +97,21 @@ export function projectFileRows(input: ClientFileRows, tr: Translator = sourceTe
   }
   if (sizeFilter.active) {
     const pred = appliedSizePredicate();
-    // 目录的 size 是目录块大小，对取证筛选没有意义，大小过滤一律排除目录。
+    // Skip directories in size filters because the displayed size is the size of the directory
+    // block.
     if (pred) out = out.filter(n => n.kind !== 'dir' && pred(n.size));
   }
 
-  // 时间范围过滤：读「激活」时的边界快照，与展示格式做字典序比较（该格式
-  // 字典序即时间序）。缺时间戳或格式异常的条目无法落入范围，一律排除。
+  // Compare inclusive range bounds against display-formatted timestamps lexicographically. Exclude
+  // missing or malformed times while the filter is active.
   for (const key of activeTimeFilterKeys) {
     out = out.filter(node => matchesTimeFilter(node, key));
   }
 
-  // 隐藏空目录（只在客户端过滤模式走到这里；服务端分页时由后端
-  // DirectoryQuery.hideEmptyDirs 判定）：开关开启、且不在根（根列出的是分区，不该按空隐藏整卷）时，
-  // 丢掉「整棵子树无文件」的目录行。优先用快照子树判定（emptySubtree，含递归
-  // 只有空目录的情形，如 sbin / usr）；尚未判定时保留导航入口，
-  // 待可见行计数返回再隐藏确认为空的目录。Docker 容器根是必须可见的导航/
-  // 挂载入口，不参与此过滤；文件 / 符号链接也一律保留。
+  // Hide empty folders here only under client filtering. DirectoryQuery.hideEmptyDirs handles
+  // server pages. Keep partition roots, Docker roots, files, and symlinks visible. Prefer
+  // emptySubtree snapshot results to hide directories without files anywhere below them. Keep
+  // unknown directories navigable until child counts confirm which are empty.
   if (hideEmptyDirs && stackDepth > 1) {
     out = out.filter(n => {
       if (n.kind !== 'dir' || isHostDockerContainerRootId(n.id)) return true;
@@ -131,8 +130,8 @@ export function projectFileRows(input: ClientFileRows, tr: Translator = sourceTe
     });
     return out;
   }
-  // Schwartzian：先一次性算出每行的排序键，比较器只比键。比较器内逐次
-  // sortValue（按路径排序时每次比较重拼 fullPathOf）在百万行上是数量级差距。
+  // Precompute row sort keys once, then compare the keys. Building fullPathOf inside every
+  // comparison would be much slower on million-row lists.
   const dir = sortDir === 'asc' ? 1 : -1;
   const keyed: Array<{ d: number; k: string | number; n: FsNode }> = new Array(out.length);
   for (let i = 0; i < out.length; i++) {

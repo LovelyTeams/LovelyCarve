@@ -99,7 +99,7 @@ const props = withDefaults(defineProps<{
   parentId: NodeId | null;
   sqliteKey: SqliteKey | null;
   initialTable: string | null;
-  /** 本视图正在显示：只有这时它的翻页才放进预览的状态栏。 */
+  /** Publish pagination controls to the status bar only when this view is active. */
   active?: boolean;
 }>(), { active: true });
 

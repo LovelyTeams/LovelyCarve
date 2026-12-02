@@ -326,7 +326,7 @@ const currentVolumes = computed<VolumeChoice[]>(() => {
   // synthetic `root` volume (no partition table) — mirror the backend
   // `browsable_volume_keys`, which keys them all by "root". Without these here
   // the modal would fall through to the empty `partitions` list and show
-  //「没有可快照的卷」, hiding the build/rebuild control even though the backend
+  // "No volumes available for snapshot", hiding the build/rebuild control even though the backend
   // snapshots them.
   if (
     info.source_format === 'docker' ||

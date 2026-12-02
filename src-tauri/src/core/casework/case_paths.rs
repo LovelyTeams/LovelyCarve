@@ -31,36 +31,37 @@
 
 use std::path::{Path, PathBuf};
 
-/// 案件台账文件名。
+/// Case ledger file name.
 pub const LEDGER_FILE: &str = "case.db";
-/// 进程锁文件名。
+/// Process lock file name.
 pub const LOCK_FILE: &str = "case.lock";
-/// 构建中间产物目录。
+/// Directory for intermediate build artifacts.
 pub const STAGING_DIR: &str = "staging";
-/// 检材目录的父目录。
+/// Parent directory for evidence item directories.
 pub const EVIDENCE_DIR: &str = "evidence";
-/// 检材目录下的卷目录。
+/// Volume directory inside an evidence item.
 pub const VOLUMES_DIR: &str = "volumes";
-/// 检材目录下的可丢弃缓存目录。
+/// Disposable cache directory inside an evidence item.
 pub const CACHE_DIR: &str = "cache";
 
 /// Prefix and extension of a volume index file (`index-<token>.lcx`).
 pub const INDEX_PREFIX: &str = "index-";
 pub const INDEX_EXTENSION: &str = volume_index::FILE_EXTENSION;
 
-/// 卷目录名的长度上限。更长的卷键(Docker 容器根)截断后接哈希,控制整条
-/// 路径长度。
+/// Maximum length of a volume directory name. Truncate long volume keys, such as Docker roots, and
+/// append a hash to bound the full path length.
 const VOLUME_SEGMENT_MAX: usize = 32;
 
-/// 检材目录下按写者划分的数据库。每个库只有一类写者:
+/// Databases under the evidence directory, partitioned by writer. Each database has one type of
+/// writer.
 ///
-/// | 库 | 写者 | 写入形态 |
+/// | Database | Writer | Write pattern |
 /// |---|---|---|
-/// | `facts.db` | 哈希 / 类型识别命令 | 批量 upsert,短事务 |
-/// | `records.db` | 运行中的插件任务 | 记录分批落库,收尾一次条件发布 |
-/// | `analysis.db` | 无(旧版结果只读展示,任务删除时删除其运行) | — |
-/// | `timeline.db` | 重建任务、插件收尾投影 | 分批事务 |
-/// | `search.db` | 运行中的全局搜索 | 命中分批落库 |
+/// | `facts.db` | Hash and type identification commands | Batch upserts in short transactions |
+/// | `records.db` | Running plugin tasks | Batch inserts, followed by one conditional publication |
+/// | `analysis.db` | Legacy results are read-only | Delete runs when their tasks are removed |
+/// | `timeline.db` | Rebuild tasks and plugin completion hooks | Batched transactions |
+/// | `search.db` | Running global searches | Batch inserts of hits |
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EvidenceDb {
     Facts,
@@ -90,7 +91,8 @@ impl EvidenceDb {
     }
 }
 
-/// 目录名安全化:保留 ASCII 字母数字、`-`、`_`、`.`,`:` 换成 `-`,其余换成 `_`。
+/// Make a safe directory name. Keep ASCII letters, digits, `-`, `_`, and `.`. Replace `:` with `-`
+/// and other characters with `_`.
 pub fn path_segment(raw: &str, empty_fallback: &str) -> String {
     let mut segment = String::with_capacity(raw.len());
     for character in raw.chars() {
@@ -108,8 +110,8 @@ pub fn path_segment(raw: &str, empty_fallback: &str) -> String {
     }
 }
 
-/// 卷目录名:`part:1` → `part-1`,`lvm:2:0` → `lvm-2-0`。过长的卷键截断后接
-/// 8 位十六进制哈希,不同卷键不会落到同一目录。
+/// Map volume keys to directory names, for example `part:1` to `part-1` and `lvm:2:0` to `lvm-2-0`.
+/// For long keys, truncate and append eight hex digits of a hash to distinguish directories.
 pub fn volume_segment(volume_key: &str) -> String {
     let segment = path_segment(volume_key, "root");
     if segment.len() <= VOLUME_SEGMENT_MAX {
@@ -137,7 +139,7 @@ pub fn evidence_root(case_dir: &Path) -> PathBuf {
     case_dir.join(EVIDENCE_DIR)
 }
 
-/// 检材目录 `evidence/<uid>`。
+/// Evidence directory `evidence/<uid>`.
 pub fn evidence_dir(case_dir: &Path, image_id: &str) -> PathBuf {
     evidence_root(case_dir).join(path_segment(image_id, "evidence"))
 }
@@ -154,12 +156,12 @@ pub fn volumes_dir(case_dir: &Path, image_id: &str) -> PathBuf {
     evidence_dir(case_dir, image_id).join(VOLUMES_DIR)
 }
 
-/// 卷目录 `evidence/<uid>/volumes/<卷名>`。
+/// Volume directory `evidence/<uid>/volumes/<volume-name>`.
 pub fn volume_dir(case_dir: &Path, image_id: &str, volume_key: &str) -> PathBuf {
     volumes_dir(case_dir, image_id).join(volume_segment(volume_key))
 }
 
-/// 一次构建的随机文件名令牌(8 位十六进制)。
+/// Random eight-digit hex token for one build's file names.
 pub fn new_token() -> String {
     let token = uuid::Uuid::new_v4().simple().to_string();
     token[..8].to_string()
@@ -169,9 +171,9 @@ pub fn index_file_name(token: &str) -> String {
     format!("{INDEX_PREFIX}{token}.{INDEX_EXTENSION}")
 }
 
-/// 删除一个文件及其 SQLite 边车(`-wal` / `-shm` / `-journal`)。不存在的文件
-/// 忽略;返回第一个其它错误(Windows 上被打开的文件删不掉,由调用方决定是否
-/// 留待下次清理)。
+/// Remove a file and its SQLite `-wal`, `-shm`, and `-journal` sidecars. Ignore missing files and
+/// return the first other error. Windows refuses to remove open files, so the caller decides
+/// whether to defer cleanup.
 pub fn remove_database_files(path: &Path) -> std::io::Result<()> {
     let mut first_error = None;
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -191,7 +193,7 @@ pub fn remove_database_files(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 删除目录树;不存在视为成功。
+/// Delete a directory tree. A missing directory counts as success.
 pub fn remove_dir_if_exists(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

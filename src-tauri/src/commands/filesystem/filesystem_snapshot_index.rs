@@ -56,7 +56,7 @@ impl SnapshotIndexTarget {
 pub(crate) enum IndexCoverage {
     /// Any indexed volume, including walks cut short by the entry cap.
     Any,
-    /// Only complete walks (全显 must not silently miss files).
+    /// Use only complete walks so flat view does not silently omit files.
     Complete,
 }
 

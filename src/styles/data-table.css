@@ -1,8 +1,14 @@
-/* 文件列表是应用表格的视觉基准。通过 SFC scoped style 引入，避免影响外部预览器。
-   表头是一条安静的浅色带（次要文字、常规字重），行高固定 36px（虚拟列表依赖），
-   选中行是浅底加一圈 1px 主题色描边。 */
+/*
+ * The file list sets the visual baseline for application tables. Import these styles as scoped SFC
+ * styles to avoid affecting external viewers. A light band, secondary text, and regular weight
+ * distinguish the header. The virtual list depends on a fixed 36px row height. A subtle fill and a
+ * 1px accent outline mark the selected row.
+ */
 .data-table {
-  /* 选中行描边色；自绘底色的吸附列用它补齐自己那一段描边。 */
+  /*
+   * Outline color for the selected row. Sticky columns that draw their own background use it to
+   * complete their segment of the outline.
+   */
   --row-selected-ring: color-mix(in srgb, var(--primary-color) 70%, transparent);
   width: 100%;
   border-collapse: separate;
@@ -48,9 +54,13 @@
   background: var(--surface-tertiary);
 }
 
-/* 描边画在行内侧（offset -1px），在三套主题下对画布都不低于 3:1；只靠浅底时，
-   选中行与悬停行在浅色主题下几乎分不开。快照等取证状态行选中时
-   可保留自己的行底，只靠描边表示选中。键盘聚焦（下一条规则）换成实线主题色。 */
+/*
+ * Draw the outline inside the row with a -1px offset. It has at least 3:1 contrast against the
+ * canvas in all three themes. In the light theme a subtle fill alone makes selected and hovered
+ * rows hard to distinguish. Rows with forensic states such as snapshots can keep their own fill
+ * and use the outline to indicate selection. Keyboard focus uses a solid accent outline in the
+ * next rule.
+ */
 .data-table tbody tr:is(.selected, .active, [data-selected], [aria-selected='true']) {
   background: var(--sidebar-active-bg);
   outline: 1px solid var(--row-selected-ring);
@@ -67,13 +77,19 @@
   cursor: pointer;
 }
 
-/* 行内操作（定位 / 恢复 / 详情）平时退为次要色，悬停、选中或键盘聚焦到该行时才亮起主题色：
-   整列同色链接会抢走表格内容的注意力，而操作仍一直可见、可点。 */
+/*
+ * Use the secondary color for inline actions such as Locate, Recover, and Details. Switch to the
+ * accent color on row hover, selection, or keyboard focus. This keeps the actions visible and
+ * clickable without letting a full column of links compete with the table contents.
+ */
 .data-table tbody tr:not(:hover, :focus-within, .selected, .active, [data-selected], [aria-selected='true']) .ui-btn.link:not(:disabled) {
   color: var(--text-secondary);
 }
 
-/* 占位行必须保持虚拟列表计算出的精确高度，不参与普通行的尺寸和交互。 */
+/*
+ * Placeholder rows retain the exact height computed by the virtual list and are excluded from
+ * normal row sizing and interactions.
+ */
 .data-table :where(.virtual-spacer, .vspacer) > td {
   height: 0;
   padding: 0;

@@ -54,21 +54,23 @@ fn date_formats_by_token() {
         .unwrap()
         .and_hms_opt(9, 30, 5)
         .unwrap();
-    // 仅时间标记（无 y/d，且无 m）→ 时间。注意 numFmt 的 'm' 同时是「月」标记，这是
-    // 从原 JS 移植的歧义，故纯时间格式须不含 m 才走「时间-only」分支。
+    // A time-only format has no y, d, or m marker. The earlier JS code also interprets m as a
+    // month, so time-only formatting applies only to patterns without m.
     assert_eq!(format_date(dt, "hh:ss"), "09:30:05");
-    // 含 m（分钟）即被判为「含日期标记」（与原 JS `[ymd]` 正则一致的歧义）→ 日期 + 时间。
+    // An m marker, even for minutes, is detected as a date marker by the original JS `[ymd]`
+    // pattern, so display both date and time.
     assert_eq!(format_date(dt, "hh:mm:ss"), "2024-03-09 09:30:05");
-    // 含日期标记 + 有时间分量 → 日期 + 时间。
+    // With a date marker and a nonzero time component, display both date and time.
     assert_eq!(format_date(dt, "yyyy-mm-dd hh:mm"), "2024-03-09 09:30:05");
-    // 仅日期、无时间分量、且 numFmt 不含 h/m/s（"yyyy" 仅年标记）→ 仅日期。
+    // With no time component and no h, m, or s marker, display the date only. `yyyy` contributes a
+    // year marker.
     let d2 = chrono::NaiveDate::from_ymd_opt(2024, 3, 9)
         .unwrap()
         .and_hms_opt(0, 0, 0)
         .unwrap();
     assert_eq!(format_date(d2, "yyyy"), "2024-03-09");
-    // 但含 m 的常见日期格式（"yyyy-mm-dd"）因 m 同时是「月/分」标记的歧义（移植自原 JS
-    // `[ymd]`/`[hms]` 正则）被判为含时间标记，故附 00:00:00——保持与旧前端渲染一致。
+    // The m in common date format `yyyy-mm-dd` also matches the old JS `[hms]` test, so append
+    // 00:00:00 to match the previous preview.
     assert_eq!(format_date(d2, "yyyy-mm-dd"), "2024-03-09 00:00:00");
 }
 
@@ -82,25 +84,26 @@ fn border_and_align_maps() {
     assert_eq!(align_h_css("general"), None);
 }
 
-/// 端到端：用 umya 写一本含值/样式/合并/隐藏 sheet/数字格式的 xlsx 到临时文件，
-/// 读回字节后过 `parse`，核对值、合并锚点/覆盖、隐藏标注与格式化文本。
+/// Write a workbook containing values, styles, merged cells, a hidden sheet, and a number format
+/// through umya. Parse the file bytes and verify values, merge anchors and covered cells, hidden
+/// status, and formatted text.
 #[test]
 #[allow(deprecated)]
 fn roundtrip_xlsx_values_styles_merge_hidden() {
     use umya_spreadsheet as umya;
 
     let mut book = umya::new_file();
-    // 默认已有 "Sheet1"。
+    // The workbook starts with Sheet1.
     let ws = book.get_sheet_mut(&0).unwrap();
     ws.get_cell_mut("A1").set_value("Name");
     ws.get_cell_mut("B1").set_value("Amount");
     ws.get_cell_mut("A2").set_value("Alice");
     ws.get_cell_mut("B2").set_value_number(1234.5);
-    // 合并 A1:B1。
+    // Merge A1:B1.
     ws.add_merge_cells("A1:B1");
 
-    // 再加一个隐藏 sheet。注意：set_sheet_state 写的是另一个字段，writer 不读它；
-    // 要让写出的 workbook.xml 带 state="hidden"，须用 set_state(枚举)。
+    // Add a hidden sheet. The writer reads `set_state`'s enum value when emitting state="hidden" in
+    // workbook.xml. `set_sheet_state` updates a different field.
     let hidden = book.new_sheet("Secret").unwrap();
     hidden.set_state(umya::SheetStateValues::Hidden);
     hidden.get_cell_mut("A1").set_value("hush");
@@ -118,11 +121,11 @@ fn roundtrip_xlsx_values_styles_merge_hidden() {
     let s0 = &table.sheets[0];
     assert_eq!(s0.name, "Sheet1");
     assert!(!s0.hidden);
-    // A1 是合并锚点，跨 2 列。
+    // A1 is the merge anchor and spans two columns.
     let a1 = &s0.rows[0][0];
     assert_eq!(a1.text, "Name");
     assert_eq!(a1.colspan, Some(2));
-    // B1 被合并覆盖，本行物化后只剩 1 个单元格。
+    // B1 is covered by the merge, leaving one cell in the materialized row.
     assert_eq!(s0.rows[0].len(), 1);
     // A2 / B2。
     assert_eq!(s0.rows[1][0].text, "Alice");
@@ -133,9 +136,9 @@ fn roundtrip_xlsx_values_styles_merge_hidden() {
     assert!(s1.hidden);
 }
 
-/// 安全回归：远角单元格（A1 + XFD1048576）绝不能触发 calamine 的稠密化
-/// （vec![Empty; 1048576*16384] ≈ 170 亿格 → 进程 abort）。流式 reader 应只读两格、
-/// 超窗即弃，秒级完成并标截断；窗口内的 A1 仍在。无修复时本测试会 OOM/挂死。
+/// Regression for distant cells A1 and XFD1048576. A dense calamine range would allocate roughly 17
+/// billion cells. The streaming reader bounds work to the preview window, keeps A1, and reports
+/// truncation without allocating the entire grid.
 #[test]
 #[allow(deprecated)]
 fn far_corner_cell_does_not_densify() {
@@ -151,16 +154,18 @@ fn far_corner_cell_does_not_densify() {
 
     let table = parse(&bytes, false).expect("parse far-corner xlsx");
     let s0 = &table.sheets[0];
-    // 远角格在行上限之外：流式读到 A1 后行升序越过 ROW_CAP 即停（根本不读到远角，
-    // 故绝不稠密化、不 OOM）。标 truncated_rows，窗口内的 A1 保留；超窗 → 跳过重活。
+    // The far cell is past the row cap. Stop streaming past ROW_CAP, retain A1, mark
+    // truncated_rows, and skip expensive processing without reaching or materializing the far
+    // corner.
     assert!(s0.truncated_rows);
     assert!(s0.rows.len() <= ROW_CAP);
-    assert_eq!(s0.rows[0][0].text, "near"); // 窗口内的格仍忠实呈现
+    assert_eq!(s0.rows[0][0].text, "near"); // The cell within the preview window retains its value.
     assert!(table.heavy_skipped);
 }
 
-/// 安全回归：整表大合并（A1:XFD1048576）的被覆盖集必须夹到渲染窗口，否则按原始
-/// 矩形铺会插入约 170 亿项 → OOM。锚点仍带完整跨度（浏览器再夹）。无修复时会 OOM。
+/// Regression for a whole-sheet merge such as A1:XFD1048576. Clip the covered set to the display
+/// window to avoid allocating roughly 17 billion entries. Retain the anchor's full span for the
+/// browser to clip.
 #[test]
 #[allow(deprecated)]
 fn whole_sheet_merge_is_window_bounded() {
@@ -183,8 +188,9 @@ fn whole_sheet_merge_is_window_bounded() {
     assert!(s0.truncated_rows && s0.truncated_cols);
 }
 
-/// 性能门控回归：超高 sheet（> ROW_CAP 行）应触发「跳过重活」——只给值、秒级响应，
-/// heavy_skipped=true（格式本支持样式，仅因体量被跳过）；流式读越过行上限即停。
+/// Regression for a sheet taller than ROW_CAP. Stop the stream at the cap and return values quickly
+/// without expensive style and merge work. `heavy_skipped=true` records that the size, rather than
+/// the format, caused the omission.
 #[test]
 #[allow(deprecated)]
 fn tall_sheet_skips_heavy_styling() {
@@ -192,21 +198,22 @@ fn tall_sheet_skips_heavy_styling() {
     let mut book = umya::new_file();
     let ws = book.get_sheet_mut(&0).unwrap();
     ws.get_cell_mut("A1").set_value("head");
-    ws.get_cell_mut("A3000").set_value("tail"); // 行 3000 > ROW_CAP(2000) → 超窗
+    ws.get_cell_mut("A3000").set_value("tail"); // Row 3000 exceeds ROW_CAP (2000).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tall.xlsx");
     umya::writer::xlsx::write(&book, &path).unwrap();
     let bytes = std::fs::read(&path).unwrap();
 
     let table = parse(&bytes, false).expect("parse tall xlsx");
-    assert!(table.heavy_skipped); // 因体量跳过了样式/合并
-    assert!(!table.styles_unavailable); // 格式本支持样式，只是被跳过
+    assert!(table.heavy_skipped); // The workbook size caused styles and merges to be skipped.
+    assert!(!table.styles_unavailable); // The file format supports styles, even though this preview omitted them.
     let s0 = &table.sheets[0];
     assert!(s0.truncated_rows);
-    assert_eq!(s0.rows[0][0].text, "head"); // 窗口内的值仍忠实呈现
+    assert_eq!(s0.rows[0][0].text, "head"); // Values inside the preview window retain their contents.
 }
 
-/// 非 Excel 输入 → Err（前端报错态），不 panic。
+/// Return an error for non-spreadsheet input so the frontend can show an error state without a
+/// panic.
 #[test]
 fn rejects_non_spreadsheet() {
     assert!(parse(b"not a spreadsheet at all", false).is_err());

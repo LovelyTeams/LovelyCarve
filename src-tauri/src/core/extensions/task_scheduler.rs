@@ -1,26 +1,27 @@
-//! 插件任务调度全生命周期。
+//! Plugin task scheduling and lifecycle.
 //!
-//! | 职责 | 模块 |
+//! | Responsibility | Module |
 //! |---|---|
-//! | 案件台账的 `task` / `task_followup` 表 | `store.rs` / `store_evidence.rs` |
-//! | 状态机 created/queued/running/success/failed/cancel/offline | `model.rs` |
-//! | 从插件包清单注册可调度功能 | `functions.rs` |
-//! | 调度循环与任务派发 | `scheduler.rs` |
-//! | 插件执行、提交结果与进度广播 | `lifecycle.rs` + `executor.rs` |
-//! | 取消、启动、重启与删除任务 | `control.rs` |
-//! | 一个插件在一个目标上的一批任务 | `batch.rs` |
-//! | 每个作业的状态:任务、已发布的运行与未运行的分析器 | `job_status.rs` |
-//! | 离线/超时巡检与分流 | `watchdog.rs` + `lifecycle.rs::handle_offline` |
-//! | 检材上线首任务与画像事实触发的后续任务 | `dependence.rs` |
-//! | 分析器之间的读取关系:产出方、缺少产出方与成环 | `read_graph.rs` |
-//! | 按需先跑产出方与派发前的依赖等待 | `upstream.rs` |
+//! | `task` and `task_followup` tables in the case ledger | `store.rs`, `store_evidence.rs` |
+//! | States: created, queued, running, success, failed, cancel, offline | `model.rs` |
+//! | Register schedulable functions from package manifests | `functions.rs` |
+//! | Scheduling loop and task dispatch | `scheduler.rs` |
+//! | Run plugins, publish results, and broadcast progress | `lifecycle.rs`, `executor.rs` |
+//! | Cancel, start, restart, and delete tasks | `control.rs` |
+//! | Tasks for one plugin on one target | `batch.rs` |
+//! | Per-job tasks, published runs, and analyzers that have never run | `job_status.rs` |
+//! | Detect offline or timed-out tasks and handle them | `watchdog.rs`, `lifecycle.rs::handle_offline` |
+//! | Initial tasks when evidence opens and follow-ups triggered by profile facts | `dependence.rs` |
+//! | Analyzer read dependencies, missing producers, and cycles | `read_graph.rs` |
+//! | Start producers on demand and wait for dependencies before dispatch | `upstream.rs` |
 //! | `PostActionWatcher` | `post_action.rs` |
-//! | `LOVELYCARVE_TASK_*` 环境变量 | `config.rs` |
+//! | `LOVELYCARVE_TASK_*` environment variables | `config.rs` |
 //!
-//! 一个作业是 (function, 检材, 目标):目标是识别出的系统、选中的文件,
-//! 或整个检材。worker 是为每次执行单独拉起的插件实例(lc-plugin-host 子
-//! 进程);同一插件的多条任务并行,总数受 `LOVELYCARVE_TASK_MAX_RUNNING`
-//! 限制。任务不能暂停:取消即结束执行,重启从头再跑。
+//! A job identifies a function, an evidence item, and a target. The target can be a detected
+//! system, a selected file, or the whole evidence item. Each execution starts a separate plugin
+//! instance in an lc-plugin-host child process. Tasks from the same plugin can run concurrently,
+//! bounded by `LOVELYCARVE_TASK_MAX_RUNNING` across all plugins. Cancellation ends execution.
+//! Restarting runs it again from the beginning.
 
 mod batch;
 mod config;

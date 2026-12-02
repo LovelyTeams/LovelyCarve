@@ -1,12 +1,14 @@
-//! 无头关键词扫描：真实镜像全文件扫描，使用与 `commands/keyword_search.rs` 一致的
-//! 的数据通路（文件树 walk → `stream_file_chunks` → `MatcherSet`），输出
-//! 命中统计、扫描速率与按文件大小的分桶计时（定位 FS 层 vs IO 层瓶颈）。
-//! 默认关键词 `password`，可追加任意个；`--no-match` 只流式读不做匹配。
+//! Headless keyword benchmark that scans every file in a real image using the same data path as
+//! `commands/keyword_search.rs`: walk the file tree, stream chunks, and match with `MatcherSet`.
+//! Report hits, throughput, and timings by file-size bucket to distinguish filesystem overhead from
+//! I/O. The default keyword is `password`. Supply additional keywords as needed, or use
+//! `--no-match` to stream without matching.
 //! Usage: cargo run --example keyword_scan -- <image> [keyword...] [--no-match] [--threads N] [--chunk-mb N]
 //!
-//! `--threads N`（默认 1）：N 个 worker 线程各自打开一份镜像句柄（libvmdk/
-//! EWF 读取器支持定位读取，`ImageSource` 保留的 FairMutex 使共享句柄的并行读
-//! 退化为串行）——每线程独立 `EvidenceSession` + `FsSession`，匹配器经 Arc 共享。
+//! `--threads N` defaults to one worker. Each worker opens a separate image handle. libvmdk and EWF
+//! support positioned reads, while the FairMutex in `ImageSource` serializes reads through a shared
+//! handle. Give each thread its own `EvidenceSession` and `FsSession` and share the matcher through
+//! an Arc.
 use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,8 +20,8 @@ use lovelycarve_lib::core::filesystem::tree::fs_tree_walk::{walk_image_from, FsW
 use lovelycarve_lib::core::filesystem::unalloc::is_virtual_unalloc_id;
 use lovelycarve_lib::core::search::keyword::keyword_search::MatcherSet;
 
-/// 按文件大小分桶：小文件段暴露 FS 层固定开销（inode/树块随机读），
-/// 大文件段暴露底层 IO 带宽。
+/// Bucket files by size. Small files expose per-file filesystem costs such as random reads of
+/// inodes or tree blocks. Large files expose underlying I/O bandwidth.
 struct Bucket {
     count: usize,
     bytes: u64,
@@ -71,7 +73,8 @@ fn bucket_of(size: u64) -> usize {
     }
 }
 
-/// 跨线程聚合的扫描计数器（单线程路径同样使用，取 load 即读）。
+/// Scan counters shared across threads. The single-threaded path also reads them through atomic
+/// loads.
 struct Counters {
     files: AtomicUsize,
     bytes: AtomicU64,
@@ -90,30 +93,30 @@ impl Counters {
     }
 }
 
-/// 每个 worker 的私有统计（结束后合并）。
+/// Accumulate private worker statistics and merge them when the worker finishes.
 struct WorkerStats {
     buckets: Vec<Bucket>,
 }
 
-/// 大文件切段大小。
+/// Segment size for large files.
 const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
-/// 达到该大小的文件切成段跨 worker 扫描。
+/// Split files at or above this size across workers.
 const SPLIT_MIN: u64 = 2 * SEGMENT_BYTES;
 
-/// 一个可扫单元：普通文件整体，或大文件（≥ `SPLIT_MIN`）的一段 64 MiB。
-/// 大文件切段后按跨步摊到多个 worker，单个巨型文件（如 swap）不再独占
-/// 一个 worker 扫到末尾、其余 worker 空等；各段 worker 都从文件头顺序流，
-/// 读的是同一批页，OS 页缓存吸收重复流式的开销。
+/// One scan unit is either a whole ordinary file or a 64 MiB segment of a file at least `SPLIT_MIN`
+/// bytes long. Stride assignment spreads a large file such as swap across workers so one worker
+/// does not hold up the others. Segment workers stream from the beginning and share cached pages,
+/// which amortizes the repeated reads.
 struct WorkItem {
     entry_idx: usize,
-    /// 段起始偏移；0 表示整文件路径。
+    /// Segment start offset. Zero denotes the whole-file path.
     seg_start: u64,
-    /// 段长度（整文件路径时为文件大小）。
+    /// Segment length, or the file size for the whole-file path.
     seg_len: u64,
 }
 
-/// 段扫描提前结束的哨兵：流到 `seg_end + carry` 即中止（`stream_file` 的
-/// 访客返回 Err 即停，与 `read_file_range` 的 RangeComplete 同法）。
+/// Signal that the segment scan can stop once it reaches `seg_end + carry`. Returning an error from
+/// the `stream_file` visitor stops streaming, as `RangeComplete` does in `read_file_range`.
 #[derive(Debug)]
 struct SegmentDone;
 
@@ -125,9 +128,8 @@ impl std::fmt::Display for SegmentDone {
 
 impl std::error::Error for SegmentDone {}
 
-/// 按 `start + k * stride` 的跨步方式扫描 items 子集（walk 顺序）。每个线程
-/// 持有自己的 `EvidenceSession`（自己的 libyal 句柄）与 `FsSession`，因此 IO 真正
-/// 并行。
+/// Scan the walk-order subset with indexes `start + k * stride`. Each thread owns an
+/// `EvidenceSession` with its own libyal handle and an `FsSession`, allowing parallel I/O.
 #[allow(clippy::too_many_arguments)]
 fn scan_entries(
     image: &Arc<EvidenceSession>,
@@ -145,12 +147,13 @@ fn scan_entries(
         .unwrap_or(1)
         .saturating_sub(1);
     let mut buckets: Vec<Bucket> = (0..4).map(|_| Bucket::new()).collect();
-    // 跨 chunk 复用的缓冲：symlink 没有可扫内容（ext4 的 symlink 是 inode 内
-    // 的目标字符串，kind 标注为 Symlink），只扫普通文件。
+    // Reuse buffers across chunks. Scan regular files only. Symlinks have no scannable payload
+    // here: ext4 stores the target in the inode and marks the entry as `Symlink`.
     let mut scan_buf: Vec<u8> = Vec::with_capacity(chunk_size + carry_len);
     let mut hitbuf: Vec<lovelycarve_lib::core::search::keyword::keyword_search::ByteHit> =
         Vec::new();
-    // 一个 session 扫整树：卷按卷根缓存，而不是每个文件重开一次文件系统。
+    // Use one session for the whole tree. Cache volumes by root instead of reopening the filesystem
+    // for every file.
     let mut session = FsSession::new(image);
 
     let mut pos = start;
@@ -159,7 +162,7 @@ fn scan_entries(
         let entry = &entries[item.entry_idx];
         let whole = item.seg_start == 0 && item.seg_len == entry.node.size;
         if whole || item.seg_start == 0 {
-            // 分段文件的首段负责计数（每文件只计一次）。
+            // Count a segmented file on its first segment only.
             counters.files.fetch_add(1, Ordering::Relaxed);
         }
         let bucket = bucket_of(entry.node.size);
@@ -194,11 +197,11 @@ fn scan_entries(
                 }
             }
         } else {
-            // 段扫描：从头顺序流，跳过本段之前的字节；命中按绝对偏移过滤到
-            // [seg_start, seg_end)。跨段边界的模式由上一段负责（它扫到
-            // seg_start + carry 为止），本段丢弃 start < seg_start 的命中。
+            // Stream from the start and skip bytes before the segment. Keep hits whose absolute
+            // start lies in `[seg_start, seg_end)`. The previous segment reads through this
+            // boundary plus carry and owns hits that start before `seg_start`.
             let seg_end = item.seg_start + item.seg_len;
-            let mut base: u64 = 0; // 下一个 chunk 的文件偏移
+            let mut base: u64 = 0; // File offset of the next chunk.
             let mut scanned_any = false;
             match session.stream_file(&entry.node.id, chunk_size, |chunk| {
                 let chunk_base = base;
@@ -207,8 +210,8 @@ fn scan_entries(
                     return Ok(());
                 }
                 if !scanned_any && chunk_base < item.seg_start {
-                    // 含 seg_start 的首个 chunk：chunk 前缀属于上一段，作
-                    // carry 传入并过滤掉从中起头的命中。
+                    // For the first chunk that contains `seg_start`, keep the prefix as carry but
+                    // discard hits that start in it. Those belong to the previous segment.
                     scanned_any = true;
                     let skip = (item.seg_start - chunk_base) as usize;
                     if let Some(matchers) = matchers {
@@ -240,7 +243,8 @@ fn scan_entries(
                         carry.extend_from_slice(&chunk[chunk.len() - keep..]);
                     }
                 }
-                // 扫过 seg_end + carry 后中止：跨边界模式已在上一 chunk 集齐。
+                // Stop after scanning through `seg_end + carry`. The preceding chunk already
+                // completed any pattern that could cross the boundary.
                 if base >= seg_end + carry_len as u64 {
                     return Err(SegmentDone.into());
                 }
@@ -265,8 +269,8 @@ fn scan_entries(
         b.elapsed += file_elapsed.elapsed();
         if hits > 0 {
             counters.total_hits.fetch_add(hits, Ordering::Relaxed);
-            // 命中按文件归并（分段文件的各段都累进同一槽），main 侧据此算
-            // matched_files 与 most-hits，跨段精确。
+            // Merge hits by file. All segments share the same slot, so main computes accurate
+            // matched_files and most-hits totals across boundaries.
             hit_counts[item.entry_idx].fetch_add(hits, Ordering::Relaxed);
         }
         pos += stride;
@@ -360,8 +364,8 @@ fn main() -> anyhow::Result<()> {
         t0.elapsed().as_secs_f32()
     );
 
-    // 可扫单元（walk 顺序）：普通文件整体；≥ SPLIT_MIN 的大文件切成 64 MiB
-    // 段摊到多个 worker，巨型文件不再独占一个 worker 扫到末尾。
+    // Scan units in walk order. Keep ordinary files whole and split files at least SPLIT_MIN bytes
+    // long into 64 MiB segments, so a large file does not tie up one worker.
     let mut items: Vec<WorkItem> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         if entry.node.kind == NodeKind::File
@@ -395,8 +399,8 @@ fn main() -> anyhow::Result<()> {
     );
 
     let counters = Counters::new();
-    // 每文件一个命中槽：分段文件的各段累进同一槽，结束侧算 matched_files
-    // 与 most-hits（分段摊派后单段命中无法代表整文件）。
+    // Keep one hit slot per file and accumulate every segment in that slot. Compute matched_files
+    // and most-hits after the workers finish rather than treating each segment as a file.
     let hit_counts: Vec<AtomicUsize> = (0..entries.len()).map(|_| AtomicUsize::new(0)).collect();
     let done = Arc::new(AtomicBool::new(false));
     let scan_start = Instant::now();
@@ -406,7 +410,7 @@ fn main() -> anyhow::Result<()> {
         buckets: (0..4).map(|_| Bucket::new()).collect(),
     };
     let merged = std::thread::scope(|scope| -> anyhow::Result<WorkerStats> {
-        // 进度汇报线程：每 2s 读一次原子计数器。
+        // The progress thread reads atomic counters every two seconds.
         {
             let done = done.clone();
             let counters = &counters;
@@ -434,8 +438,8 @@ fn main() -> anyhow::Result<()> {
             });
         }
 
-        // 扫描 worker：worker 0 复用主线程已打开的镜像，其余在线程内各自
-        // 开新句柄（libyal 句柄非线程安全，每线程一份才能并行 IO）。
+        // Worker zero reuses the main thread's image. Each other worker opens its own handle
+        // because libyal handles are not thread-safe and parallel I/O needs independent handles.
         let mut handles = Vec::new();
         for worker in 0..threads {
             let entries = entries.clone();
@@ -464,8 +468,8 @@ fn main() -> anyhow::Result<()> {
                 )
             }));
         }
-        // 先收齐所有 worker 的结果（含 panic），置位 done 再传播错误——否则
-        // 进度线程不退出，scope 会卡在 join。
+        // Collect every worker result, including panics, and set done before propagating errors.
+        // Otherwise, the progress thread keeps running and the scope blocks on join.
         let mut results = Vec::new();
         for handle in handles {
             results.push(

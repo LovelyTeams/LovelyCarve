@@ -59,7 +59,7 @@ const snapshotTone = computed(() => ({ building: 'info', ready: 'success', stale
 </script>
 
 <style scoped>
-/* ── 页脚：左侧条目数与勾选统计，右侧卷快照状态 ── */
+/* ── Footer: entry and checked counts on the left, snapshot state on the right ── */
 .list-footer {
   padding-right: 12px;
 }

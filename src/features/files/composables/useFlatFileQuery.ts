@@ -77,9 +77,11 @@ export function useFlatFileQuery(options: {
     options.hydrated(rows, gen);
   }
 
-  /** 按需补页到全局行号 `through`（含）：可视区间接近已加载末尾、拖滚动条或
-   *  键盘跳转越过已加载行时调用。同一时刻只有一个补页请求在途，后到的目标
-   *  只把 flatWantedThrough 推后；跨越大段留白时改用大页拉齐。 */
+  /**
+   * Load pages through global row `through` inclusive as visibility approaches the loaded tail, or
+   * a scrollbar or keyboard jump passes it. Keep only one page request in flight and advance
+   * flatWantedThrough to the furthest target. Use a larger page when crossing a long unloaded gap.
+   */
   async function ensureFlatLoadedThrough(through: number) {
     if (disposed || !options.enabled() || loading.value) return;
     flatWantedThrough = Math.max(flatWantedThrough, through);
@@ -87,13 +89,14 @@ export function useFlatFileQuery(options: {
     flatFetching = true;
     const gen = options.generation();
     const parentId = options.parentId();
-    // 循环因装载代际更替而退出时，新一代首页装载期间滚动到的目标只记在
-    // flatWantedThrough 里，没有人再发起补页——收尾时按当前状态再跑一轮。
+    // A superseded load loop may exit before serving a target recorded during the new first-page
+    // load. On completion, recheck current state and cover flatWantedThrough.
     let supersededByReload = false;
     try {
       while (options.enabled() && entries.value.length <= flatWantedThrough) {
         if (!current(gen) || options.signature() !== lastLoadedFlatSignature) {
-          // 首页重载在途 / 过滤排序已变：补页会拼进不同查询的行，让重载接手。
+          // Skip paging while the first page is reloading or filters changed. Otherwise, appending
+          // could combine rows from different queries.
           supersededByReload = true;
           return;
         }
@@ -119,7 +122,8 @@ export function useFlatFileQuery(options: {
         }
         flatTotal.value = page.total;
         flatTruncated.value = page.truncated;
-        // 总数在两页之间缩水（源卷变化）：没有更多行可拼，别空转。
+        // The total shrank between pages, for example after a source changed. Stop if there are no
+        // more rows to append.
         if (page.items.length === 0) return;
         const rows = flatRowsFromPage(page.items, skip);
         options.beforeAppend();

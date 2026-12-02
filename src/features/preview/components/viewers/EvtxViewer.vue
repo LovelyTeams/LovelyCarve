@@ -120,8 +120,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// Windows 事件日志的「原类型视图」：后端一次索引全部记录，这里按关键字、事件 ID、来源与级别
-// 筛选，按时间排序，滚动时分页取数；选中一行在下方（宽时在右侧）显示事件字段与 XML。
+// Native Windows event-log preview. The backend indexes all records once. Filter by keyword, ID,
+// provider, and level, sort by time, and load pages during scrolling. Selecting a row shows its
+// fields and XML below the list or to its right on wider layouts.
 import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue';
 import { AlertTriangle, ArrowDown, ArrowUp, CircleAlert, Loader2, ScrollText, Search } from 'lucide-vue-next';
 import UiSelect, { type UiSelectOption } from '../../../../components/ui/UiSelect.vue';

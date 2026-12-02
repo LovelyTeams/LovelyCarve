@@ -242,7 +242,7 @@ async function cancelInstall() {
 .market-card { padding: 12px 16px; }
 .market-card-heading { display: flex; align-items: center; gap: 8px; }
 .market-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; margin-right: 4px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
-/* 已安装的插件显示它自带的图标。 */
+/* Display the installed plugin's own icon. */
 .market-icon.own { background: transparent; }
 .market-title { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .market-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }

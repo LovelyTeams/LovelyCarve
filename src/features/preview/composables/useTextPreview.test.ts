@@ -8,7 +8,8 @@ vi.mock('../../../lib/ipc/fs/read', () => ({ fsPreviewTextEncoding: mocks.detect
 const scopes: ReturnType<typeof effectScope>[] = [];
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 const guess = (encoding: string, from_bom = false, continues = false) => ({ encoding, from_bom, had_errors: false, continues });
-// “你好世界” in GBK: it is not valid UTF-8, so the result shows which decoder ran.
+// The GBK bytes for "Hello, world" in Chinese are invalid UTF-8, so the result distinguishes the
+// decoder.
 const GBK = Uint8Array.from([0xC4, 0xE3, 0xBA, 0xC3, 0xCA, 0xC0, 0xBD, 0xE7]);
 const request = { imageId: 'image-a', nodeId: 'file-a', maxBytes: 1024 * 1024 };
 function setup(content: Uint8Array = GBK) {
@@ -37,7 +38,7 @@ describe('text decoding request owner', () => {
     expect(state.text.decodedText.value).toBe('AB'); expect(state.text.autoEncodingLabel.value).toBe('自动 · UTF-16LE');
   });
   it('leaves a character cut at the end out of the text only when more of the file follows', async () => {
-    // “你好” plus the first byte of “世”.
+    // The first two GBK characters plus the first byte of the third.
     const cut = GBK.subarray(0, 5);
     mocks.detect.mockResolvedValue(guess('GBK', false, true));
     const head = setup(cut); await head.text.ensureDecodedText();

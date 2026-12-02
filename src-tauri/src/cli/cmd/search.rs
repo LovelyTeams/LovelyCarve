@@ -22,13 +22,17 @@ pub struct SearchArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SearchCommand {
-    /// 列出案件中保存的搜索（默认）
+    /// List searches saved in the case. This is the default.
+    #[command(about = "列出案件中保存的搜索（默认）")]
     Ls(SearchList),
-    /// 分页读取一次搜索的命中
+    /// Page through a search's hits.
+    #[command(about = "分页读取一次搜索的命中")]
     Hits(SearchHits),
-    /// 把命中导出为 CSV
+    /// Export hits to CSV.
+    #[command(about = "把命中导出为 CSV")]
     Export(SearchExport),
-    /// 删除一次搜索及其命中
+    /// Delete a search and all its hits.
+    #[command(about = "删除一次搜索及其命中")]
     Rm(SearchId),
 }
 
@@ -51,10 +55,12 @@ impl Distinct {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchList {
-    /// 检材别名；默认全部检材
+    /// Evidence alias. Defaults to all evidence.
+    #[arg(help = "检材别名；默认全部检材")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 每份检材最多列出的条数
+    /// Maximum searches to list per evidence item.
+    #[arg(help = "每份检材最多列出的条数")]
     #[arg(long, default_value_t = 100)]
     pub limit: u32,
 }
@@ -62,22 +68,28 @@ pub struct SearchList {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHits {
-    /// 搜索 ID（grep 输出的 searchId）
+    /// Search ID returned by `grep` as searchId.
+    #[arg(help = "搜索 ID（grep 输出的 searchId）")]
     #[arg(value_name = "搜索ID")]
     pub search_id: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 跳过的命中数
+    /// Hits to skip.
+    #[arg(help = "跳过的命中数")]
     #[arg(long, default_value_t = 0)]
     pub offset: u64,
-    /// 每页命中数
+    /// Hits per page.
+    #[arg(help = "每页命中数")]
     #[arg(long, default_value_t = 200)]
     pub limit: u64,
-    /// 只看路径或上下文包含此文本的命中
+    /// Show hits whose path or context contains this text.
+    #[arg(help = "只看路径或上下文包含此文本的命中")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// 按文件或按 SHA-256 去重
+    /// Deduplicate by file or SHA-256.
+    #[arg(help = "按文件或按 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
 }
@@ -85,19 +97,24 @@ pub struct SearchHits {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchExport {
-    /// 搜索 ID
+    /// Search ID.
+    #[arg(help = "搜索 ID")]
     #[arg(value_name = "搜索ID")]
     pub search_id: String,
-    /// 输出的 CSV 文件（必须不存在）
+    /// Output CSV file, which must not exist yet.
+    #[arg(help = "输出的 CSV 文件（必须不存在）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 只导出路径或上下文包含此文本的命中
+    /// Export only hits whose path or context contains this text.
+    #[arg(help = "只导出路径或上下文包含此文本的命中")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// 按文件或按 SHA-256 去重
+    /// Deduplicate by file or SHA-256.
+    #[arg(help = "按文件或按 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
 }
@@ -105,10 +122,12 @@ pub struct SearchExport {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchId {
-    /// 搜索 ID
+    /// Search ID.
+    #[arg(help = "搜索 ID")]
     #[arg(value_name = "搜索ID")]
     pub search_id: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }

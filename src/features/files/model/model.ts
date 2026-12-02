@@ -12,7 +12,10 @@ export interface ColumnDef {
   key: string;
   label: string;
   filterMode: 'text' | 'size' | 'time' | 'bool' | 'none';
-  /** false = 数据来源尚未接通：设置列面板灰显禁选，防止整列「—」被解读成否定性结论。 */
+  /**
+   * False means the data source is unavailable. Disable the column in settings so a column of
+   * dashes cannot be read as a negative finding.
+   */
   ready?: boolean;
 }
 

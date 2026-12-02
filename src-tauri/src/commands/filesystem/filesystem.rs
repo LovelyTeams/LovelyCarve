@@ -253,9 +253,10 @@ pub async fn fs_subtree_empty_dirs(
     .await
 }
 
-// ── 节点定位（全局搜索跳转 / jump2Page 支撑）─────────────────────────
+// ── Node location for global-search jumps and jump2Page ──
 
-/// 祖先帧：根→目标所在目录链上的一级（与文件列表 dirStack 帧同构）。
+/// One ancestor frame in the path from the root to the target's directory, using the same shape as
+/// a file-list dirStack frame.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FsLocateNode {
     pub id: String,
@@ -263,8 +264,9 @@ pub struct FsLocateNode {
     pub kind: String,
 }
 
-/// `fs_node_locate` 的返回：`frames` 是根相对祖先帧链（不含目标本身），
-/// `file_id` 是目标文件节点（目标为目录时为 None——frames 末位即目标）。
+/// `fs_node_locate` returns a root-relative ancestor chain in `frames`. For a file target,
+/// `file_id` identifies the file and the chain stops at its parent. For a directory target,
+/// `file_id` is None and the target is the final frame.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FsLocateResult {
     pub node_id: String,
@@ -273,10 +275,10 @@ pub struct FsLocateResult {
     pub file_id: Option<String>,
 }
 
-/// 把一个节点解析为可导航的祖先帧链，用于跳回文件页定位目录树。
-/// 文件走所在卷索引的 pid 链；分区/未分配/系统区/
-/// 磁盘间隙虚拟节点按 id 前缀合成。解析不到（索引缺行）时报错，前端回退
-/// 为提示而不跳转。
+/// Resolve a node to a navigable ancestor chain so the file page can locate it in the tree. Follow
+/// parent IDs in the file's volume index. Derive partition, unallocated, system-area, and disk-gap
+/// virtual nodes from their ID prefixes. Missing index rows return an error so the frontend can
+/// show a notice without navigating.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_node_locate(
     state: State<'_, AppState>,
@@ -299,7 +301,7 @@ pub async fn fs_node_locate(
         .map_err(|err| AppError::not_found(format!("无法定位节点 {node_id}：{err:#}")))
 }
 
-/// 阻塞侧定位实现。
+/// Blocking implementation of node location.
 fn locate_node(
     image: &Arc<EvidenceSession>,
     targets: &[SnapshotIndexTarget],
@@ -322,7 +324,7 @@ fn locate_node(
         })
     };
 
-    // 虚拟节点族：id 前缀直接给出父级。
+    // Virtual node families encode the parent in the ID prefix.
     if let Some(rest) = node_id
         .strip_prefix("unalloc:part:")
         .and_then(|rest| rest.split(':').next())
@@ -384,8 +386,8 @@ fn locate_node(
         }
     }
 
-    // 索引 pid 链：在目标所在卷的索引里，目标行 → 父行 → … 直到链顶（父为
-    // 分区/根节点，不在索引中）。
+    // Follow parent IDs from the target row through its volume index to the top of the chain. The
+    // top row's parent is a partition or root node outside the index.
     let mut located = None;
     for target in targets {
         let index = target.open()?;
@@ -416,9 +418,11 @@ fn locate_node(
         });
         top_parent = parent.pid;
     }
-    // 目标为目录：目标帧留在链上（file_id=None）；目标为文件：链去尾。
+    // Keep a directory target in the chain with file_id=None. Drop the final frame for a file
+    // target.
     let mut frames = vec![root_frame()];
-    // 链顶父节点是分区帧（part:N / unsupported:N）时补上；'root'/空则不补。
+    // Append the parent at the top if it is a partition frame (`part:N` or `unsupported:N`). Skip a
+    // missing parent or `root`.
     if let Some(partition_id) = top_parent
         .strip_prefix("part:")
         .or_else(|| top_parent.strip_prefix("unsupported:"))

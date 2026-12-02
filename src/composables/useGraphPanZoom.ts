@@ -1,6 +1,6 @@
-// 节点图画布的平移/缩放状态机：CSS transform 方案——
-// viewport = translate(panX,panY) scale(zoom)，世界坐标 → 屏幕：screen = pan + world*zoom。
-// 滚轮以光标为锚缩放，拖拽平移，fit 把整图居中铺满视口。纯 DOM/指针数学，不碰 Tauri。
+// Pan and zoom a graph canvas with a CSS viewport transform. Screen position is pan plus world
+// position scaled by zoom. Anchor wheel zoom at the pointer, drag to pan, and fit the graph into
+// the centered viewport. All calculations use DOM and pointer coordinates.
 import { ref } from 'vue';
 
 export interface Size {
@@ -25,7 +25,7 @@ export function useGraphPanZoom() {
   let lastX = 0;
   let lastY = 0;
 
-  // 以某屏幕点为锚把缩放改到 newZoom，保持该点下的世界坐标不动。
+  // Set zoom to newZoom around a screen point while keeping the world position beneath it fixed.
   function zoomAround(sx: number, sy: number, newZoom: number): void {
     const nz = clamp(newZoom, MIN_ZOOM, MAX_ZOOM);
     const worldX = (sx - panX.value) / zoom.value;
@@ -66,7 +66,7 @@ export function useGraphPanZoom() {
     (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
   }
 
-  // 整图居中铺满视口（留一点边距）。
+  // Center the graph and fit it in the viewport with a small margin.
   function fit(content: Size, viewport: Size): void {
     if (content.width <= 0 || content.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
       return;
@@ -81,7 +81,7 @@ export function useGraphPanZoom() {
     panY.value = (viewport.height - content.height * z) / 2;
   }
 
-  // 工具栏按钮：以视口中心为锚缩放。
+  // Toolbar zoom uses the viewport center as its anchor.
   function zoomByButton(factor: number, viewport: Size): void {
     zoomAround(viewport.width / 2, viewport.height / 2, zoom.value * factor);
   }

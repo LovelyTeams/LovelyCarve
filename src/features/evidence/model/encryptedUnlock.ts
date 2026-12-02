@@ -1,5 +1,5 @@
-// 加密卷解锁的纯模型：哪些格式、哪些区域可以解锁，以及每种格式接受的凭据。
-// BitLocker、LUKS、VeraCrypt、FileVault 走同一个解锁命令，区别只在这里。
+// Pure model for unlockable formats and regions and the credentials each format accepts. BitLocker,
+// LUKS, VeraCrypt, and FileVault all use the same unlock command.
 import { sourceText, type Translator } from '../../../i18n/translate';
 import type { EncryptionScheme, VeracryptHeader, VeracryptPrf } from '../../../lib/ipc/encrypted';
 import type { DiskPartition, ImageInfo } from '../../../lib/ipc/image';

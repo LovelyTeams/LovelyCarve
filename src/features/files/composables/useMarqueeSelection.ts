@@ -7,44 +7,45 @@ export interface MarqueeRect {
   height: number;
 }
 
-const MARQUEE_THRESHOLD = 5; // 拖动超过该像素数才算框选，普通单击不受影响
-const MARQUEE_EDGE = 28; // 指针距上下边缘该像素数内触发自动滚动
-const MARQUEE_MAX_STEP = 18; // 自动滚动每帧最大像素数
-const MARQUEE_ROW_SLOP = 6; // 行命中容差：选择框只擦过一行边缘几个像素不算框中
-// 框选结束后这段时间内派生的 click / dblclick 视为框选残留，调用方据此忽略。
+const MARQUEE_THRESHOLD = 5; // Drag must exceed this pixel threshold so a normal click stays a click.
+const MARQUEE_EDGE = 28; // Start autoscroll when the pointer is within this distance of the top or bottom edge.
+const MARQUEE_MAX_STEP = 18; // Maximum autoscroll pixels per animation frame.
+const MARQUEE_ROW_SLOP = 6; // Hit tolerance. Grazing a row's edge by just a few pixels does not include it.
+// Treat click and dblclick events in this window after drag completion as leftover drag events.
 const MARQUEE_CLICK_GUARD_MS = 200;
 
 /**
- * 左键框选勾选。在表体按住左键拖出选择框，框到的行按拖动起始时的勾选状态逐行
- * 翻转：未勾的框到打勾，已勾的框到取消（再框一次即撤销上一次框选）。从行复选框
- * 上按下拖动同样能起框（顺着复选框列往下扫一列就全翻转），原地单击仍是普通勾选。
- * Alt+拖动放行浏览器原生文本选取，留作复制单元格文本的逃生口。
+ * Drag with the left button from the table body or a row checkbox. Toggle each covered row
+ * relative to its initial checked state. A stationary checkbox click works normally. Alt+drag uses
+ * browser text selection for copying cell text.
  *
- * 行高固定（`rowHeight`）且虚拟滚动的占位行同样按行高撑开，所以框到哪些行用
- * 纵向区间除以行高即可精确算出，不依赖框内行是否真的渲染在 DOM 里。
+ * Rows and virtualization spacers use a fixed `rowHeight`, so divide the vertical interval by it
+ * to find covered rows independently of the rendered DOM.
  */
 export function useMarqueeSelection(options: {
-  /** 表格滚动容器（含 sticky 表头）。 */
+  /** Scrolling table container, including the sticky header. */
   container: Ref<HTMLElement | null>;
-  /** 当前可见（已过滤、排序）的行，顺序与表格一致。 */
+  /** Filtered and sorted rows in display order. */
   rows: Readonly<Ref<readonly { id: string }[]>>;
   rowHeight: number;
   checkedIds: Ref<Set<string>>;
-  /** 返回 true 时不起框（例如装载中：表格只剩状态行，行数据仍是旧目录的）。 */
+  /**
+   * Return true to block starting a drag, such as while loading with a state row above stale data.
+   */
   isBlocked: () => boolean;
 }) {
   const { container, rows, rowHeight, checkedIds } = options;
 
   const marqueeRect = ref<MarqueeRect | null>(null);
-  let anchor = { x: 0, y: 0 }; // 起点，容器内容坐标（含滚动偏移）
-  let pointer = { x: 0, y: 0 }; // 指针当前位置，视口坐标
+  let anchor = { x: 0, y: 0 }; // Anchor in scrolling content coordinates.
+  let pointer = { x: 0, y: 0 }; // Current pointer in viewport coordinates.
   let base = new Set<string>();
   let tracking = false;
   let headerHeight = 0;
   let rafId: number | null = null;
   let endedAt = -Infinity;
-  // 上一次应用过的命中行区间：行区间和列表都没变就不必重建勾选 Set——
-  // 全显模式下列表可达数十万行，逐像素重建是肉眼可见的卡顿。
+  // Last applied hit interval. If the rows and interval are unchanged, avoid rebuilding the checked
+  // set for every pixel over a large flat list.
   let applied = { first: 0, last: -1, listLen: -1 };
 
   function onMarqueeMouseDown(e: MouseEvent) {
@@ -52,37 +53,35 @@ export function useMarqueeSelection(options: {
     if (options.isBlocked()) return;
     const wrap = container.value;
     if (!wrap) return;
-    // thead 覆盖全选复选框、漏斗与排序；行复选框（input）不排除，从它上面
-    // 拖动也能起框，原地单击的勾选语义由阈值保证。
+    // Exclude header select-all, funnel, and sort controls. Row checkboxes can start a drag, and
+    // the movement threshold preserves stationary clicks.
     if ((e.target as HTMLElement).closest('button, a, thead')) return;
     const rect = wrap.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
-    // 点在滚动条上不框选
+    // Ignore drags starting on the scrollbar.
     if (px >= wrap.clientWidth || py >= wrap.clientHeight) return;
-    // 抑制按下后的原生文本选取/拖拽；click（含复选框翻转）不受 mousedown
-    // preventDefault 影响。preventDefault 同时挡掉了点击聚焦，表格快捷键
-    // （Ctrl+A 等）依赖容器持焦，这里显式补上。
+    // Prevent default text selection and drag behavior on mousedown without suppressing click.
+    // Explicitly focus the container because shortcuts such as Ctrl+A depend on its focus.
     e.preventDefault();
     wrap.focus({ preventScroll: true });
     anchor = { x: px + wrap.scrollLeft, y: py + wrap.scrollTop };
     pointer = { x: e.clientX, y: e.clientY };
-    // 框选是翻转语义：以拖动起始的勾选为基底，框中的行逐行取反——未勾的
-    // 并进去，已勾的取消（对已勾选区域再框一次即撤销）。基底固定在按下
-    // 一刻，选择框缩回去的行随帧恢复基底状态，不会越翻越乱；不框到的
-    // 勾选不受影响。整体清空走 Escape / 状态栏「清空勾选」/ 表头全选框。
+    // Toggle rows against the fixed selection from initial press. A row leaving the rectangle
+    // restores its original state, and rows never covered stay unchanged. Escape, Clear Checked, or
+    // the header checkbox clears the selection.
     base = new Set(checkedIds.value);
     headerHeight = wrap.querySelector('thead')?.offsetHeight ?? 0;
     applied = { first: 0, last: -1, listLen: -1 };
     tracking = true;
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
-    // 按住期间滚轮滚动也要跟着重算选择框与命中行
+    // Recompute the rectangle and covered rows if the user scrolls while holding the button.
     wrap.addEventListener('scroll', update);
   }
 
   function onMouseMove(e: MouseEvent) {
-    // 错过了 mouseup（Alt-Tab、原生对话框抢走焦点）：左键已松就收尾
+    // If focus loss prevented mouseup, finish when the left button is no longer held.
     if ((e.buttons & 1) === 0) {
       onMouseUp();
       return;
@@ -102,7 +101,7 @@ export function useMarqueeSelection(options: {
       Math.abs(cx - anchor.x) < MARQUEE_THRESHOLD &&
       Math.abs(cy - anchor.y) < MARQUEE_THRESHOLD
     ) {
-      return; // 还没拖出阈值，保持普通单击语义
+      return; // Below the movement threshold, retain ordinary click behavior.
     }
     const top = Math.min(anchor.y, cy);
     const bottom = Math.max(anchor.y, cy);
@@ -113,12 +112,13 @@ export function useMarqueeSelection(options: {
       height: bottom - top,
     };
     const list = rows.value;
-    // 带容差的命中：框沿只擦过一行最后几个像素时不算框中——肉眼看起来
-    // 从第 2 行开始的框不该把第 1 行也勾上（连带表头全选框跟着亮）。
+    // A marquee grazing the bottom few pixels of the first row should start selecting on the second
+    // row, not inadvertently check both.
     let first = Math.max(0, Math.floor((top - headerHeight + MARQUEE_ROW_SLOP) / rowHeight));
     let last = Math.min(list.length - 1, Math.floor((bottom - headerHeight - 1 - MARQUEE_ROW_SLOP) / rowHeight));
     if (first > last) {
-      // 框比容差还小（行内微拖）：退回任意相交语义，按下那一行仍可框中。
+      // For a rectangle smaller than the tolerance, use any intersection so a short within-row drag
+      // can still select its row.
       first = Math.max(0, Math.floor((top - headerHeight) / rowHeight));
       last = Math.min(list.length - 1, Math.floor((bottom - headerHeight - 1) / rowHeight));
     }
@@ -135,15 +135,15 @@ export function useMarqueeSelection(options: {
     if (rafId === null) rafId = requestAnimationFrame(autoScroll);
   }
 
-  // 框选中把指针拖到表格上下边缘附近时自动滚动，让选择框越过当前视口。
+  // Autoscroll near the top or bottom table edge so drag selection extends beyond the viewport.
   function autoScroll() {
     const wrap = container.value;
     if (!wrap || !marqueeRect.value) {
       rafId = null;
       return;
     }
-    // 先续订下一帧再调 update：它看到 rafId 非空才不会重复排帧，
-    // 否则每帧翻倍，自动滚动会指数级失控。
+    // Request the next frame before calling update, so update sees an active rafId and does not
+    // schedule a second loop.
     rafId = requestAnimationFrame(autoScroll);
     const rect = wrap.getBoundingClientRect();
     const py = pointer.y - rect.top;
@@ -161,7 +161,7 @@ export function useMarqueeSelection(options: {
   }
 
   function onMouseUp(e?: MouseEvent) {
-    // 框选期间松开右/中键（如呼出行右键菜单）不结束左键的框选
+    // Releasing a right or middle button during a left-button drag does not end the selection.
     if (e && e.button !== 0) return;
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mouseup', onMouseUp);
@@ -170,8 +170,8 @@ export function useMarqueeSelection(options: {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    // 框选刚结束时 mouseup 会在落点元素上派生一次 click，
-    // 调用方经 marqueeJustEnded() 据此忽略
+    // A release can synthesize a click at its endpoint. Callers ignore it through
+    // marqueeJustEnded().
     if (marqueeRect.value) endedAt = performance.now();
     tracking = false;
     marqueeRect.value = null;
@@ -182,9 +182,12 @@ export function useMarqueeSelection(options: {
   return {
     marqueeRect,
     onMarqueeMouseDown,
-    /** 中止进行中的框选（装载会清空勾选并换掉列表时调用）。 */
+    /** Abort an active drag when a reload clears checks and replaces the rows. */
     cancelMarquee: () => onMouseUp(),
-    /** 刚结束一次框选：此刻落到行 / 复选框上的 click、dblclick 是框选残留。 */
+    /**
+     * After dragging, ignore click and dblclick events on rows or checkboxes caused by the
+     * release.
+     */
     marqueeJustEnded: () => performance.now() - endedAt < MARQUEE_CLICK_GUARD_MS,
   };
 }

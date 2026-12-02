@@ -22,12 +22,14 @@ export interface ConfirmOptions {
   title: string;
   /** Body text. Plain string; rendered as-is (no v-html). */
   message: string;
-  /** Defaults to "确认". */
+  /** Defaults to "Confirm". */
   confirmText?: string;
-  /** Defaults to "取消". */
+  /** Defaults to "Cancel". */
   cancelText?: string;
-  /** Red confirm button + alert icon when true. Use for destructive
-   *  actions ("删除", "清空", "丢弃修改"). */
+  /**
+   * Show a red confirmation button and alert icon for destructive actions such as deleting,
+   * clearing, or discarding edits.
+   */
   danger?: boolean;
   /** Optional checkbox for one-off preferences such as "don't ask again". */
   checkbox?: {
@@ -53,14 +55,13 @@ interface ActiveConfirm extends Required<Omit<ConfirmOptions, 'danger' | 'checkb
 const active = ref<ActiveConfirm | null>(null);
 
 /**
- * Show a custom confirm dialog. Resolves `true` if the user clicks the
- * confirm button, `false` for cancel / Esc / overlay click / a newer
- * confirm replacing this one.
+ * Open a custom confirmation dialog. Resolve `true` for confirmation and `false` for Cancel, Esc,
+ * an overlay click, or a new confirmation that replaces it.
  *
  * Usage:
- *   if (await confirm({ title: '删除', message: '...', danger: true })) {
- *     doDelete();
- *   }
+ *     if (await confirm({ title: 'Delete', message: '...', danger: true })) {
+ *       doDelete();
+ *     }
  */
 function openConfirm(opts: ConfirmOptions): Promise<ConfirmResult> {
   // If something is already pending, resolve it `false` first so the

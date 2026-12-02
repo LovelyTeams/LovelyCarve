@@ -1,7 +1,7 @@
 //! Cell display text and spreadsheet number/date formatting.
 use super::*;
 
-/// 把 calamine 单元格值渲染为显示文本（移植 `xlsx.ts::cellText` 的分支）。
+/// Render calamine values as display text using the branches from `xlsx.ts::cellText`.
 pub(super) fn render_cell(cell: &Data, numfmt: &str) -> String {
     match cell {
         Data::Empty => String::new(),
@@ -28,12 +28,14 @@ pub(super) fn render_cell(cell: &Data, numfmt: &str) -> String {
     }
 }
 
-/// f64 → 最短往返字符串，对齐 JS `String(value)`（3.0→"3"，3.5→"3.5"）。
+/// Format f64 as its shortest round-trip string to match JS `String(value)`, for example 3.0 as "3"
+/// and 3.5 as "3.5".
 pub(super) fn trim_float(value: f64) -> String {
     value.to_string()
 }
 
-/// 数字按 numFmt 还原百分比 / 小数位 / 千分位 / 货币前缀（移植 `xlsx.ts::formatNumber`）。
+/// Apply numFmt percentages, decimal precision, thousands separators, and currency prefixes as in
+/// `xlsx.ts::formatNumber`.
 pub(super) fn format_number(value: f64, num_fmt: &str) -> String {
     if num_fmt.is_empty() {
         return trim_float(value);
@@ -65,7 +67,7 @@ pub(super) fn format_number(value: f64, num_fmt: &str) -> String {
     trim_float(value)
 }
 
-/// `.(\d+)%` 中 `\d+` 的位数（百分比小数精度）；无则 None。
+/// Decimal places for a percentage, from `.(\d+)%`, or None if absent.
 pub(super) fn frac_digits_before_percent(fmt: &str) -> Option<usize> {
     let bytes = fmt.as_bytes();
     for i in 0..bytes.len() {
@@ -82,7 +84,7 @@ pub(super) fn frac_digits_before_percent(fmt: &str) -> Option<usize> {
     None
 }
 
-/// `0\.(0+)(_|;|$)` 中 `0+` 的位数（小数精度）；无则 0。
+/// Number of decimal zeroes in `0\.(0+)(_|;|$)`, or zero if absent.
 pub(super) fn decimal_precision(fmt: &str) -> usize {
     let bytes = fmt.as_bytes();
     if bytes.len() < 2 {
@@ -103,7 +105,7 @@ pub(super) fn decimal_precision(fmt: &str) -> usize {
     0
 }
 
-/// 整数部分三位分组（移植 `xlsx.ts` 的手写千分位；负号前不插逗号）。
+/// Group the integer part by threes, as in `xlsx.ts`. Leave the minus sign outside the grouping.
 pub(super) fn group_thousands(result: &str) -> String {
     let (int_part, frac_part) = match result.split_once('.') {
         Some((a, b)) => (a, Some(b)),
@@ -124,7 +126,8 @@ pub(super) fn group_thousands(result: &str) -> String {
     }
 }
 
-/// calamine ExcelDateTime → 显示字符串（UTC 取值，纪元正确）；无法转日期则退回原始序列号。
+/// Render an ExcelDateTime with UTC components and the correct workbook epoch. Fall back to the raw
+/// serial number if it cannot be converted.
 pub(super) fn format_excel_datetime(dt: &ExcelDateTime, num_fmt: &str) -> String {
     match dt.as_datetime() {
         Some(ndt) => format_date(ndt, num_fmt),
@@ -132,8 +135,9 @@ pub(super) fn format_excel_datetime(dt: &ExcelDateTime, num_fmt: &str) -> String
     }
 }
 
-/// 日期格式化（移植 `xlsx.ts::formatDate`）：numFmt 仅含时间标记时输出 HH:MM:SS；
-/// 含时间分量时附时间，否则只给 YYYY-MM-DD。NaiveDateTime 的分量即原 JS 的 UTC 分量。
+/// Port `xlsx.ts::formatDate`. Use HH:MM:SS for a time-only format, append time when the value has
+/// a time component, and otherwise return YYYY-MM-DD. The NaiveDateTime components match the
+/// original JavaScript UTC components.
 pub(super) fn format_date(dt: NaiveDateTime, num_fmt: &str) -> String {
     let fmt = num_fmt.to_lowercase();
     let h = dt.hour();

@@ -108,8 +108,10 @@
 import { tr } from '../../../../composables/useLocale';
 import { joinList } from '../../../../i18n/translate';
 
-// 注册表配置单元的「原类型视图」：左侧键树（按需展开；从空闲单元恢复的已删除键与值单列在根旁），
-// 右侧所选键的值与值详情。搜索覆盖键名、值名与值数据（含已删除的项），命中列表代替键树。
+// Native registry hive view. Expand keys on demand in the left tree and list deleted keys and
+// values recovered from free cells separately at the root. Show the selected key's values and
+// details on the right. Search key names, value names, and data, including deleted items. Hits
+// replace the tree during search.
 import { computed, nextTick, ref, watch, type Component } from 'vue';
 import {
   AlertTriangle, ChevronRight, CircleAlert, FileText, Folder, FolderOpen, FolderTree, FolderX, History, ListX,
@@ -130,7 +132,7 @@ import RegistryValueDetail from './RegistryValueDetail.vue';
 const props = defineProps<{
   imageId: ImageId;
   nodeId: NodeId;
-  /** 配置单元所在目录，用来查找同目录的 .LOG1 / .LOG2。 */
+  /** Directory containing the hive, used to locate sibling .LOG1 and .LOG2 files. */
   parentId?: NodeId | null;
 }>();
 

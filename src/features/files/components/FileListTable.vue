@@ -210,7 +210,10 @@
   ></div>
 </div>
   <div v-if="loading && !state" class="load-bar" aria-hidden="true"><span></span></div>
-  <!-- 状态盖在表头下方的可视区域中央：横向滚动的宽表格里也不会跑出视口。 -->
+  <!--
+    Center the state below the header within the viewport, even when the table scrolls
+    horizontally.
+  -->
   <div v-if="state" class="table-state">
     <div v-if="state === 'loading'" class="ui-empty" role="status">
       <span class="ui-empty-icon accent"><Loader2 :size="22" class="spin" /></span>
@@ -222,7 +225,9 @@
       <p class="ui-empty-desc mono">{{ error }}</p>
       <div class="ui-empty-actions"><button class="ui-btn" type="button" @click="emit('retry')"><RefreshCw :size="14" />{{ tr("重试") }}</button></div>
     </div>
-    <!-- 有条件时绝不说成「空目录」：取证列表必须区分「被筛掉」与「本来就空」。 -->
+    <!--
+      Distinguish a filtered-out result from an empty directory whenever a condition applies.
+    -->
     <div v-else-if="state === 'filtered'" class="ui-empty" role="status">
       <span class="ui-empty-icon"><FilterX :size="24" /></span>
       <p class="ui-empty-title">{{ tr("没有符合条件的条目") }}</p>
@@ -347,12 +352,15 @@ function parentPathOf(node: DiskFsNode): string {
   overflow: auto;
   background: var(--surface-secondary);
   min-height: 120px;
-  /* 框选矩形（.marquee-box）的定位上下文：绝对定位子元素按内容坐标随滚动走 */
+  /*
+   * Position .marquee-box relative to the scrolling content so its absolute coordinates follow the
+   * rows.
+   */
   position: relative;
   outline: none;
 }
 
-/* tabindex=0 的容器：键盘聚焦时给一圈内嵌提示，鼠标点击聚焦不显示。 */
+/* Draw an inset focus ring on the tabindex=0 container for keyboard focus only. */
 .table-wrap:focus-visible {
   outline: 1px solid var(--primary-color);
   outline-offset: -1px;
@@ -362,7 +370,10 @@ function parentPathOf(node: DiskFsNode): string {
   cursor: progress;
 }
 
-/* 重新加载目录：旧行留在原处淡化，等新一页到达再整体替换，避免整表闪白。 */
+/*
+ * During a directory reload, dim the old rows in place until the new page arrives, then replace
+ * them together.
+ */
 .table-wrap.stale tbody {
   opacity: 0.5;
   pointer-events: none;
@@ -430,7 +441,7 @@ function parentPathOf(node: DiskFsNode): string {
 
 .marquee-box {
   position: absolute;
-  /* 盖在行上，但压不过 sticky 表头（z-index: 2） */
+  /* Overlay rows while keeping the sticky header at z-index 2 above it. */
   z-index: 1;
   pointer-events: none;
   border: 1px solid var(--primary-color);
@@ -446,7 +457,10 @@ function parentPathOf(node: DiskFsNode): string {
   color: var(--text-secondary);
 }
 
-/* ── 表头：标签即排序按钮，未排序时只在悬停显示排序图标；漏斗靠列边缘、平时淡显 ── */
+/*
+ * ── The header label doubles as the sort button. Show the icon on hover for unsorted columns and
+ * keep the funnel faint near the edge. ──
+ */
 .head-cell {
   user-select: none;
 }
@@ -512,7 +526,7 @@ function parentPathOf(node: DiskFsNode): string {
   opacity: 1;
 }
 
-/* 数值列右对齐：标签贴右与数值对齐，漏斗换到左侧。 */
+/* For numeric columns, align labels and values right and move the funnel left. */
 .head-cell.numeric .head-inner {
   flex-direction: row-reverse;
 }
@@ -523,7 +537,10 @@ function parentPathOf(node: DiskFsNode): string {
   text-align: right;
 }
 
-/* 漏斗平时隐藏，指针进入表头时整行淡入、所在列全亮；有条件的列常亮。 */
+/*
+ * Dim the funnels at rest, reveal them across the header on hover, and fully show the hovered
+ * column. Keep active funnels visible.
+ */
 .head-funnel {
   display: inline-grid;
   place-items: center;
@@ -562,14 +579,17 @@ thead:hover .head-funnel {
   outline-offset: -2px;
 }
 
-/* 全显下不能服务端过滤的列：漏斗留在原位但灰掉，避免「只过滤已加载页」的假象。 */
+/*
+ * Disable filters that the flat-view backend cannot apply. Leave the funnel in place but dim it to
+ * avoid implying that only loaded pages would be filtered.
+ */
 thead:hover .head-funnel:disabled,
 .head-cell:hover .head-funnel:disabled {
   opacity: 0.25;
   cursor: not-allowed;
 }
 
-/* 该列有生效的过滤条件：漏斗填充并染上主题色，一眼可辨。 */
+/* Fill the funnel with the theme accent while a column filter is active. */
 .head-funnel.active,
 thead:hover .head-funnel.active {
   color: var(--primary-color);
@@ -582,15 +602,19 @@ thead:hover .head-funnel.active {
 }
 
 /* ── Table ── */
-/* 固定布局：列宽由 colgroup 决定而不是可见行内容——虚拟滚动整批换行时
-   列宽不再随长文件名/长路径左右抖动，浏览器也省去每批的布局推导。 */
+/*
+ * Use a fixed table layout with colgroup widths. Virtualized rows with long names or paths cannot
+ * shift column widths or trigger width recalculation for each batch.
+ */
 
 .col-check { width: 34px; }
 .col-index { width: 64px; }
-/* 名称/全路径也给显式宽度：fixed 布局下 auto 列只分得「正剩余」，固定列
-   填满容器时 auto 列会塌成 0px（哈希列自动亮出后必然发生）。全列定宽 +
-   width:100% 时浏览器按比例分配富余，窄窗走容器的横向滚动。默认四列的宽度
-   与目录树一起不超过预览栏留出的 880px（FilePreviewDock）。 */
+/*
+ * Set width for name and full-path columns too. With fixed layout, auto columns can collapse to
+ * zero when explicit columns fill the viewport, especially after enabling hash columns. Explicit
+ * widths and width:100% distribute spare space proportionally. Enable horizontal scrolling in
+ * narrow windows. Keep four default columns and the tree within the 880px left by FilePreviewDock.
+ */
 .col-name { width: 240px; }
 .col-path { width: 400px; }
 .col-ext { width: 80px; }
@@ -617,11 +641,13 @@ thead:hover .head-funnel.active {
   vertical-align: middle;
 }
 
-/* ── 取证状态：快照底色与删除标识 ── */
+/* ── Forensic row states for snapshots and deletions ── */
 
-/* ReFS 文件快照及其所属文件使用琥珀色行底。选中时保留行底，
-   选中由 data-table.css 的描边标出；悬停时加深。
-   NTFS 命名数据流（ADS）及其所属文件只用图标与「数据流」标签标识，沿用普通行底色。 */
+/*
+ * Use amber fill for ReFS stream snapshots and host files. Retain the fill when selected, with
+ * selection shown by the data-table.css outline, and darken on hover. NTFS named streams and host
+ * files keep ordinary fills and use icon and Data Stream badge.
+ */
 .body-row.has-snapshot,
 .body-row.snapshot-row,
 .body-row.has-snapshot[data-selected],
@@ -640,8 +666,10 @@ thead:hover .head-funnel.active {
   background: var(--sev-snapshot-tag-bg);
 }
 
-/* 已删除条目通过各列红字、划线名称与「已删除」标签标识；
-   行底色、悬停与选中反馈沿用普通表格规则。 */
+/*
+ * Use red text across deleted rows, strike through the name, and add a Deleted badge. Keep the
+ * standard row, hover, and selection fills.
+ */
 .body-row.deleted .cell {
   color: var(--sev-critical-fg);
 }
@@ -652,7 +680,10 @@ thead:hover .head-funnel.active {
   text-decoration-color: color-mix(in srgb, var(--sev-critical-fg) 70%, transparent);
 }
 
-/* 数值列右对齐 + 等宽数字，'3.52 MB' 与 '128 B' 可纵向比对数量级。 */
+/*
+ * Right-align numeric columns with tabular figures so magnitudes such as 3.52 MB and 128 B can be
+ * compared vertically.
+ */
 .cell-index,
 .cell-size,
 .head-index,
@@ -665,7 +696,7 @@ thead:hover .head-funnel.active {
   color: var(--text-secondary);
 }
 
-/* 名称单元格：名称先省略，状态徽章与计数保持完整。 */
+/* Ellipsize the name first so status badges and counts stay fully visible. */
 .name-cell {
   display: flex;
   align-items: center;
@@ -673,12 +704,17 @@ thead:hover .head-funnel.active {
   min-width: 0;
 }
 
-/* 图标颜色由 FileNodeIcon 自带（与目录树共用一份）；这里只管布局。 */
+/*
+ * FileNodeIcon supplies icon colors for both the tree and this table. This rule handles layout.
+ */
 .kind-icon {
   flex-shrink: 0;
 }
 
-/* 名称与整行一样单击选中、双击打开；目录名加字重，便于在文件中扫出目录。 */
+/*
+ * Names follow row gestures: click to select, double-click to open. Give directory names more
+ * weight for scanning.
+ */
 .name-text {
   min-width: 0;
   overflow: hidden;
@@ -690,7 +726,10 @@ thead:hover .head-funnel.active {
   font-weight: 500;
 }
 
-/* 递归列出时，名称后淡显它相对当前目录所在的子目录。 */
+/*
+ * In recursive view, show the containing subdirectory relative to the current directory after the
+ * filename in secondary text.
+ */
 .name-parent {
   flex-shrink: 1;
   min-width: 24px;
@@ -709,7 +748,10 @@ thead:hover .head-funnel.active {
   margin-left: auto;
 }
 
-/* 符号链接指向，跟在名称后弱化显示；目标可能很长，截断并靠 title 看全 */
+/*
+ * Show a symlink target in muted text after the name. Truncate long targets and expose the full
+ * target using title.
+ */
 .link-target {
   flex-shrink: 1;
   min-width: 24px;

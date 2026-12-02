@@ -1,5 +1,6 @@
-// 运行前编辑的分析器参数（`[[analyzer.option]]`）：把一个插件各功能声明的参数排成一张表单，
-// 再按功能取出提交给 sched_task_create 的值。纯模型，不含响应式状态。
+// Analyzer options edited before a run (`[[analyzer.option]]`). Combine the options declared by a
+// plugin's functions into one form, then extract each function's values to submit to
+// `sched_task_create`. This model has no reactive state.
 import type { SchedFunction, SchedFunctionOption } from '../../../lib/ipc/tasks';
 
 /** One field of the form. `key` holds its value: the option id when every

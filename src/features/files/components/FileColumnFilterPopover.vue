@@ -325,7 +325,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
 </script>
 
 <style scoped>
-/* ── 列头漏斗过滤气泡（Teleport 到 body；外观来自 ui-menu）── */
+/* ── Column filter popover teleported to body with ui-menu styling ── */
 .disk-filter-popover {
   position: fixed;
   z-index: 9000;
@@ -351,7 +351,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   color: var(--text-primary);
 }
 
-/* ── 大小/时间列的结构化过滤表单（行布局复用同一套 disk-size-* 类）── */
+/* ── Structured size and time filters share the disk-size-* row classes ── */
 .disk-size-form {
   display: flex;
   flex-direction: column;
@@ -389,7 +389,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   flex-shrink: 0;
 }
 
-/* ── 时间列的范围过滤输入 ── */
+/* ── Time range filter inputs ── */
 .disk-time-wrap {
   position: relative;
   flex: 1;
@@ -403,15 +403,17 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   padding-right: 28px;
 }
 
-/* 隐形的 datetime-local 已移除——日历改为自绘面板（见 .disk-time-cal）。 */
+/* The custom calendar panel replaces the hidden datetime-local input. See .disk-time-cal. */
 .disk-time-pick {
   position: absolute;
   right: 2px;
   --ui-icon-btn-size: 22px;
 }
 
-/* ── 自绘月历 + 时间轮（颜色全部走主题 token，三套主题自动同步）──
-   日历格与时间轮单元共用 --cal-cell-w/h，保证两边长宽高严格对齐。 */
+/*
+ * ── Calendar and time wheels use theme tokens ──
+ * Calendar and wheel cells share --cal-cell-w/h so their widths and heights align.
+ */
 .disk-time-cal {
   --cal-cell-w: 34px;
   --cal-cell-h: 26px;
@@ -528,7 +530,10 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   height: var(--cal-cell-h);
 }
 
-/* 仿原生选择器右侧的 时/分/秒 滚动选值列；单元尺寸与日历格一致。 */
+/*
+ * Use scrolling hour, minute, and second columns like a native picker. Match their cell sizes to
+ * the calendar.
+ */
 .cal-time-cols {
   display: flex;
   gap: 2px;
@@ -538,15 +543,20 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
 .cal-time-col {
   position: relative;
   width: var(--cal-cell-w);
-  /* 列高 = 日历区总高（头 26 + gap 4 + 网格 7×26+12 + gap 4 + 脚 26 = 254px），
-     即 9 行单元 + 20px 间距。不能用 height:100%——列内容会反过来把
-     flex 行撑高，面板被拉到全部 24/60 项的高度，滚动失效。 */
+  /*
+   * Set column height to the calendar's 254px total: 26px header, 4px gap, seven 26px grid rows
+   * and 12px spacing, 4px gap, and 26px footer. This is nine cell heights plus 20px. A 100% height
+   * would let the full 24 or 60 items stretch the flex row and disable scrolling.
+   */
   height: calc(var(--cal-cell-h) * 9 + 20px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* 原生时间轮无可见滚动条；Windows 滚动条会占掉列宽破坏与日历格的对齐。 */
+  /*
+   * Hide wheel scrollbars. Windows scrollbars would consume column width and misalign the cells
+   * with the calendar.
+   */
   scrollbar-width: none;
 }
 
@@ -583,7 +593,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   color: var(--accent-contrast);
 }
 
-/* ── bool 列（已删除）的单选过滤 ── */
+/* ── Single-choice Boolean filter for deleted status ── */
 .disk-bool-options {
   display: flex;
   align-items: center;
@@ -608,7 +618,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
   padding-left: 26px;
 }
 
-/* ── 全路径列的自动补全候选 ── */
+/* ── Full-path autocomplete suggestions ── */
 .disk-path-suggest {
   display: flex;
   flex-direction: column;
@@ -617,7 +627,7 @@ const { filterPopover, filterPopoverColumn, hideFilterPopover, sizeFilter, sizeF
 }
 
 .disk-path-suggest-list {
-  position: relative; /* 键盘导航用 offsetTop 手动滚动，需要自身是定位参照 */
+  position: relative; /* The container is the positioning reference for keyboard scrolling via offsetTop. */
   max-height: 196px;
   overflow-y: auto;
   display: flex;

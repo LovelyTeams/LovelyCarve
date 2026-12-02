@@ -298,9 +298,9 @@ export function usePreviewCategory(options: UsePreviewCategoryOptions) {
     if (looksRegistry(options.bytes())) return 'registry';
     if (looksPlist(options.bytes())) return 'plist';
     const ident = identCategory.value;
-    // 特例：扩展名已指明 rich（Flyfish 渲染）而 magika 只给出泛文本判定时让扩展名
-    // 赢——否则 .eml/.rtf/.mbox 这类文本型扩展会被 text/plain 高置信度识别抢到
-    // 代码视图。其余场景保持 ident 优先（改后缀的 .docx/.7z 靠高置信度识别进 rich）。
+    // Keep an extension-routed Flyfish viewer when Magika reports only a generic text type, so EML,
+    // RTF, and MBOX still use rich rendering. Otherwise prefer identification so renamed DOCX and
+    // 7z files can open in the right viewer.
     if (ident !== 'unsupported' && !(ident === 'code' && extCategory.value === 'rich')) return ident;
     return extCategory.value;
   });

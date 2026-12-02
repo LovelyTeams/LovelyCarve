@@ -10,16 +10,15 @@ export function useFileSelection(options: {
   const checkedIds = ref<Set<string>>(new Set());
 
   const allSelected = computed(() => {
-    // 勾选集比可见去重行数还小就不可能全选——先短路掉 O(n) 的 every，
-    // 否则全显大列表上每次勾选变化（框选每帧）都全表扫一遍。
+    // Skip the O(n) every check when the checked set is smaller than the unique visible rows. Large
+    // flat views would otherwise scan the table on every selection change or drag frame.
     const distinct = filteredById.value.size;
     if (distinct === 0 || checkedIds.value.size < distinct) return false;
     return options.rows().every(n => checkedIds.value.has(n.id));
   });
 
-  // 表头全选框按标准约定反映勾选状态，与选中方式（点框/框选/Shift 范围/
-  // Ctrl+A）无关：全部可见行已勾 = 勾选态，选了但没选全 = 半选横杠，
-  // 没有勾选 = 空。点击在「全选可见行」与「清空可见行」之间切换。
+  // The header checkbox describes the visible selection regardless of how checks were made: checked
+  // for all, indeterminate for some, empty for none. Clicking toggles all visible rows.
   const headerChecked = computed(() => allSelected.value);
   const headerIndeterminate = computed(
     () => !allSelected.value && checkedStats.value.count > 0,
@@ -35,22 +34,21 @@ export function useFileSelection(options: {
     checkedIds.value = next;
   }
 
-  // Shift+点击范围勾选的锚点：上一次单独点过的复选框所在行 id。存 id 而非
-  // 下标——过滤/排序变化后下标会漂移，id 始终指向同一行。
+  // Store the row ID of the last individually clicked checkbox as the Shift+click anchor. Indexes
+  // move after filtering or sorting, while the ID still identifies the row.
   let lastCheckAnchorId: string | null = null;
 
   function onCheckClick(e: MouseEvent, id: string) {
     const box = e.target as HTMLInputElement;
-    // 框选拖动的起止都落在同一个复选框上时，浏览器在 mouseup 后补发的 click
-    // 会原生翻转复选框——不能让它把刚框好的勾选又改掉；把 DOM 勾选恢复成
-    // 真实状态。
+    // If a drag begins and ends on the same checkbox, the browser dispatches a click that toggles
+    // it natively after mouseup. Restore the DOM checkbox to the actual drag-selection state.
     if (options.marqueeJustEnded()) {
       box.checked = checkedIds.value.has(id);
       return;
     }
-    // 不 preventDefault：原生激活在 click 派发前已翻转复选框，这里读到的
-    // checked 就是用户意图的新状态，状态跟着 DOM 走（prevent + 自管状态
-    // 依赖「取消激活回滚」与 Vue 补丁的时序，在 WebView2 上不可靠）。
+    // Let native checkbox activation run. It updates checked before click dispatch, so the handler
+    // reads the intended state. Cancelling the default depends on activation rollback racing Vue's
+    // patch, which is unreliable in WebView2.
     const willCheck = box.checked;
     const next = new Set(checkedIds.value);
     if (e.shiftKey && lastCheckAnchorId && lastCheckAnchorId !== id) {
@@ -122,9 +120,9 @@ export function useFileSelection(options: {
   const checkedFiles = computed(() => checkedOfKind('file'));
   const checkedDirs = computed(() => checkedOfKind('dir'));
 
-  // ── 底部状态栏 ──
-  // 勾选统计走 id → 节点 的索引：索引随过滤结果重建一次（O(n)），之后每次
-  // 勾选变化只遍历勾选集（O(k)）——框选每帧都改 checkedIds，绝不能每帧 O(n)。
+  // ── Bottom status bar ──
+  // Index filtered nodes by ID once in O(n), then compute checked statistics by walking only O(k)
+  // checked IDs. Drag selection updates checks every frame and cannot afford a full-list scan.
   const filteredById = computed(() => {
     const m = new Map<string, FsNode>();
     for (const n of options.rows()) if (!m.has(n.id)) m.set(n.id, n);
@@ -137,7 +135,7 @@ export function useFileSelection(options: {
     const m = filteredById.value;
     for (const id of checkedIds.value) {
       const n = m.get(id);
-      if (!n) continue; // 勾选后被过滤隐藏的行不计入——与导出口径一致
+      if (!n) continue; // Exclude checked rows hidden by a filter, as export does.
       count += 1;
       if (n.kind !== 'dir') bytes += n.size;
     }

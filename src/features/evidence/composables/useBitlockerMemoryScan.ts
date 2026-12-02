@@ -1,5 +1,6 @@
-// 在内存镜像中查找 BitLocker VMK 候选。扫描是后台任务（任务中心可取消），这里
-// 按检材与分区登记进度，关闭解锁对话框后再打开仍能看到；用候选解锁走统一的
+// Search a memory image for BitLocker VMK candidates in a background task cancellable from the task
+// center. Keep progress keyed by evidence and partition so it survives reopening the unlock dialog.
+// Send selected candidates through the common
 // `encrypted_volume_unlock`。
 import { computed, reactive, type ComputedRef } from 'vue';
 import { tr } from '../../../composables/useLocale';

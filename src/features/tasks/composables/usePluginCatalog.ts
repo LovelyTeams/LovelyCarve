@@ -1,6 +1,6 @@
-// 插件包目录:已发现的插件包、加载失败的包与各包的语言包。模块级单例,首次
-// 使用时读取,安装 / 卸载后重读(调度器的功能清单随之刷新)。插件声明的标签
-// 按界面语言取包内译文,缺省为插件声明的中文。
+// Shared catalog of discovered packages, load errors, and package translations. Read on first use
+// and refresh after install or uninstall, along with schedulable functions. Use the current
+// locale's package labels, falling back to declared Chinese labels.
 import { computed, shallowRef } from 'vue';
 
 import { useLocale } from '../../../composables/useLocale';

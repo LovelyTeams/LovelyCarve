@@ -55,7 +55,7 @@ fn value_name(arg: &Arg) -> String {
     }
 }
 
-/// An argument as a synopsis writes it: `<路径>`, `[--limit <limit>]`.
+/// An argument in synopsis form, for example `<path>` or `[--limit <limit>]`.
 fn synopsis(arg: &Arg) -> String {
     let repeat = if arg
         .get_num_args()

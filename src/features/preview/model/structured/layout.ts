@@ -1,10 +1,10 @@
-// 变尺寸节点的「整齐树」布局（Reingold–Tilford 思路），从左到右分层：
-//   - 列（x）：按深度成列，列宽取该列所有可见节点的最大宽度，列间留 MAIN_GAP；
-//   - 堆叠（y）：两趟法——先自底向上求每棵子树所需竖直高度 reqH，再自顶向下把
-//     节点与其子块各自在所属竖直带内居中。子树各占不相交的竖直带，故无重叠。
-// 折叠：collapsed 里的节点连同其子树整体隐藏（其父行显示 + 角标可重新展开），
-// 故 childrenOf 过滤掉被折叠的子节点；根永远可见。
-// 只做 LR 一个朝向——边端口锚定到「父节点的某一行」，右进左出，几何最简洁。
+// Lay out variable-size nodes from left to right using a Reingold–Tilford-style tidy tree.
+// - Allocate one column per depth, sized to its widest visible node, with MAIN_GAP between columns.
+// - Compute each subtree's required height bottom-up. Then center each node and its child block
+//   top-down within separate vertical bands.
+// Exclude collapsed nodes and their descendants from childrenOf. The parent row and its disclosure
+// remain visible, and the root is always visible. Edges go from a parent row's right-hand port to
+// the child on the next column's left.
 import type { GNode } from './graph';
 
 export interface LayoutOpts {
@@ -14,13 +14,13 @@ export interface LayoutOpts {
 export interface LayoutBounds {
   width: number;
   height: number;
-  /** 实际参与布局、应当渲染的节点 id（折叠后代被排除）。 */
+  /** IDs of nodes visible in the current layout. Omit collapsed descendants. */
   visible: Set<string>;
 }
 
-const MAIN_GAP = 90; // 列间距（深度方向）
-const CROSS_GAP = 18; // 兄弟间距（竖直堆叠方向）
-const MARGIN = 48; // 画布四周留白
+const MAIN_GAP = 90; // Horizontal gap between depth columns.
+const CROSS_GAP = 18; // Vertical gap between sibling subtrees.
+const MARGIN = 48; // Canvas padding.
 
 export function layoutGraph(nodes: GNode[], opts: LayoutOpts): LayoutBounds {
   const { collapsed } = opts;
@@ -31,7 +31,7 @@ export function layoutGraph(nodes: GNode[], opts: LayoutOpts): LayoutBounds {
       .map((id) => map.get(id))
       .filter((c): c is GNode => c !== undefined && !collapsed.has(c.id));
 
-  // ── 第一趟：子树所需竖直高度 ──
+  // ── First pass: compute required subtree heights ──
   const req = new Map<string, number>();
   function computeReq(n: GNode): number {
     const kids = childrenOf(n);
@@ -51,7 +51,7 @@ export function layoutGraph(nodes: GNode[], opts: LayoutOpts): LayoutBounds {
   const roots = nodes.filter((n) => n.parentId === null);
   for (const root of roots) computeReq(root);
 
-  // ── 第二趟：在竖直带 [top, top+reqH] 内居中节点与子块 ──
+  // ── Second pass: center the node and child block in its vertical band ──
   const visible = new Set<string>();
   const yOf = new Map<string, number>();
   function place(n: GNode, top: number): void {
@@ -75,7 +75,7 @@ export function layoutGraph(nodes: GNode[], opts: LayoutOpts): LayoutBounds {
     rootCursor += (req.get(root.id) ?? root.height) + CROSS_GAP;
   }
 
-  // ── 列位置：仅可见节点参与，每列宽 = 该列最大节点宽 ──
+  // ── Column positions: use each visible column's maximum node width ──
   let maxDepth = 0;
   for (const id of visible) maxDepth = Math.max(maxDepth, map.get(id)!.depth);
   const colW = new Array<number>(maxDepth + 1).fill(0);
@@ -86,7 +86,7 @@ export function layoutGraph(nodes: GNode[], opts: LayoutOpts): LayoutBounds {
   const colX = new Array<number>(maxDepth + 1).fill(0);
   for (let d = 1; d <= maxDepth; d++) colX[d] = colX[d - 1] + colW[d - 1] + MAIN_GAP;
 
-  // ── 写回坐标 + 求边界 ──
+  // ── Assign coordinates and compute bounds ──
   let w = 0;
   let h = 0;
   for (const id of visible) {

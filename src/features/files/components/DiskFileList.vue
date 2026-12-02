@@ -9,8 +9,11 @@
 
     <div v-if="indexOnly" class="ui-alert info offline-notice" role="status"><CircleAlert :size="16" /><span>{{ tr("离线索引：源镜像不可用") }}</span></div>
 
-    <!-- 目录树、列表与预览共用一个网格：预览在列表右侧，或在列表下方与之上下分栏（目录树始终占满左侧）。
-         换位置只改网格区域，预览里打开的各文件不重新装载。 -->
+    <!--
+      The directory tree, list, and preview share a grid. Put preview to the right of the list or
+      below it, always leaving the tree full-height on the left. Changing layout moves grid areas
+      without reopening files.
+    -->
     <div ref="bodyRef" class="body" :class="{ 'preview-bottom': previewPlacement === 'bottom' }" @mouseup="onBodyMouseUp">
       <UiTransition kind="horizontal"><DiskFileTree
         :key="imageId + ':' + (volumeRevision ?? '')"
@@ -74,7 +77,10 @@
             @close-others="previewTabs.closeOthers" @close-all="previewTabs.closeAll"
             @reveal="revealPreviewTab" @copy-path="copyPreviewTabPath" />
         </template>
-        <!-- 最近用过的几个文件保持挂载、隐藏在当前文件下面：切回去即时显示，视图、搜索与滚动位置都还在。 -->
+        <!--
+          Keep recent previews mounted but hidden below the current file. Returning to one
+          restores its view, search state, and scroll position immediately.
+        -->
         <div v-if="activePreview" ref="previewStack" class="preview-stack">
           <div v-for="tab in mountedPreviewTabs" :key="tab.id" class="preview-instance" :class="{ active: tab.id === activePreview.id }"
             :data-preview-tab="tab.id" :inert="tab.id !== activePreview.id || undefined" :aria-hidden="tab.id !== activePreview.id || undefined">
@@ -262,8 +268,9 @@ import type { ImageId, NodeId } from '../../../lib/ipc/ids';
 
 type FsNode = DiskFsNode;
 
-// 稳定组件名：本面板被 AppShell 用 <KeepAlive> 缓存（切到镜像信息再切回时
-// 保留导航栈 / 滚动 / 勾选状态）。显式命名便于 devtools 辨识，也不依赖文件名推断。
+// Keep the component name stable for AppShell's KeepAlive. Switching to image information and back
+// preserves the navigation stack, scroll position, and checked rows. Explicit naming also helps
+// identify it in devtools.
 defineOptions({ name: 'DiskFileList' });
 
 const props = defineProps<{ imageId: ImageId; indexOnly?: boolean; volumeRevision?: string; activatePreview?: (imageId: ImageId) => boolean }>();
@@ -279,27 +286,29 @@ const {
   formatBytes,
 });
 
-// shallowRef：大目录可达数十万条目，深层 Proxy 包装在过滤/排序全量遍历时是
-// 主要开销；列表只做整体赋值（全显分页追加也是整段 concat），浅响应足够。
+// Use shallowRef for directories that can contain hundreds of thousands of entries. Deep proxies
+// add overhead when filtering and sorting. Updates replace the array, including flat-view appends
+// by concatenation, so shallow tracking is sufficient.
 const entries = shallowRef<FsNode[]>([]);
 
 const loading = ref(false);
 const error = ref<string | null>(null);
-// 单选高亮的「光标行」标识：用行的唯一 rowKey，不是裸 id。全显（递归平铺）
-// 下硬链接文件按 (文件, 父目录) 边各出一行、共享同一个 MFT 记录号（= 同 id），
-// 若按 id 高亮，点其中一行会连带点亮所有同 id 兄弟行（「选一个选中俩」）。
-// 逐级浏览无 rowKey 时回退到 id（每条记录一行，等价旧行为）。
+// Use each row's unique rowKey for the single-selection cursor. In flat view, hard links appear
+// once per file and parent edge and can share one MFT record ID. Keying selection by ID would
+// highlight all linked rows at once. Directory browsing can fall back to ID because each node is
+// represented once.
 const selection = useFileSelection({ rows: () => filteredEntries.value, marqueeJustEnded: () => marqueeJustEnded() });
 const { selectedKey, checkedIds, headerChecked, headerIndeterminate, toggleAll, onCheckClick,
   checkedFiles, checkedDirs, checkedStats, clearChecked } = selection;
-// 「隐藏空目录」开关（与左侧目录树共用同一单例），及当前列表里各目录的子树
-// 判定缓存（id → 整棵子树是否无文件；缺值时过滤退回 dirCounts===0 直接判断）。
+// Share the Hide Empty Folders preference with the tree. Cache whether each displayed folder's
+// subtree contains no files, keyed by node ID. Fall back to dirCounts===0 until a subtree result is
+// present.
 const { hideEmptyDirs } = useEmptyDirFilter();
 
-// ── 预览标签页 ──
-// 预览里可同时打开同一检材的多个文件：单击把文件放进预览位（斜体标签，下一次单击替换它），
-// 双击、Enter 或菜单「预览」保持打开。打开的文件不随列表导航关闭，换目录后仍可直接切回；
-// 每个检材记住自己的一组。
+// ── Preview tabs ──
+// Open several files from the same evidence item. Single-click uses a temporary italic preview tab
+// and the next single-click replaces it. Double-click, Enter, or Preview keeps the tab open.
+// Navigation leaves open tabs available, and each evidence item remembers its own set.
 const previewInstances = new Map<string, { getReadingState: () => FilePreviewReadingState }>();
 const previewTabs = useFilePreviewTabs({
   imageId: () => props.imageId,
@@ -456,12 +465,11 @@ function tagOfNode(n: FsNode): FileTag | undefined {
   return tagOf(props.imageId, n.id);
 }
 
-// ── 文件全显（deepsearch / allowAllFiles）──
-// 列表请求增加一个布尔（前端 deepsearch，后端 allowAllFiles）。
-// 开启后当前节点从「列一层」变成「以该节点为根递归平铺全部文件」；keyword /
-// 列漏斗 / 排序全部由服务端在索引上完成，按 skip/limit 分页，总数随行一次
-// 返回；表格按虚拟滚动位置逐页拉取（infinite 模型），永不把整棵子树拉到
-// 前端。目录行不出现在平铺结果里，导航交给左侧树与面包屑。
+// ── Flat file view (`deepsearch` / `allowAllFiles`) ──
+// Enable recursive flattening below the current node using the frontend deepsearch and backend
+// allowAllFiles flags. The server runs keyword, column filtering, and sorting over the index and
+// returns each page and its total. Virtual scrolling fetches pages on demand instead of loading the
+// whole subtree. Directories stay in the tree and breadcrumbs.
 const browseMode = useFileBrowseMode({
   filters: () => filters, effectiveFilters: () => effectiveFilters,
   rebasePath: () => rebasePathFilterToStack(), loadCurrent,
@@ -469,8 +477,10 @@ const browseMode = useFileBrowseMode({
 const { deepsearch, searchKeyword, appliedKeyword, toggleDeepsearch, onSearchKeywordInput,
   clearSearchKeyword, closeDeepSearch } = browseMode;
 
-/** 列表范围：当前目录（逐级浏览）或所有子目录（文件全显）。关键词搜索本身就在
- *  所有子目录中查找，回到当前目录即清空关键词。 */
+/**
+ * Choose the current directory for directory browsing or its whole subtree for flat view. Keyword
+ * search already spans subdirectories. Returning to the current directory clears the keyword.
+ */
 function setScope(mode: 'directory' | 'recursive') {
   if (mode === 'recursive') {
     if (!deepsearch.value) toggleDeepsearch();
@@ -487,16 +497,16 @@ const { activeCase, snapshotStatus } = useVolumeSnapshotStatus({
 
 const currentDirectory = computed(() => stack.value[stack.value.length - 1]);
 
-/** 菜单里的「打开」目录：进入它。 */
+/** Open a directory from its menu by navigating into it. */
 function onMenuOpenNode() {
   const node = rowMenu.target?.node;
   if (node?.kind === 'dir') onActivate(node);
 }
 
-// 案件在镜像装载之后才创建/打开时：先把会话里已算的哈希补存进案件目录
-// （此前 persist 因无案件被丢弃），再按当前列表节点水合存档里可能已有的
-// 数据（切换到另一个案件时镜像若已登记过哈希/类型）。镜像未变 imageId
-// watch 不会重跑，必须单独听。
+// If a case opens after the image was loaded, save digests from the session because earlier
+// persistence had no case destination. Hydrate any saved digests and types for current rows. Listen
+// separately for case switches because the imageId watcher does not rerun when the image is
+// unchanged.
 watch(
   () => activeCase.value?.id ?? null,
   (caseId, previousCaseId) => {
@@ -511,16 +521,16 @@ watch(
     }
     derivedData.clearHydration();
     void hydrateDigests(entries.value, loadGeneration);
-    // 类型识别同理：换案件后把会话内已识别的补存进新案件目录，再水合
-    // 存档里可能已有的。
+    // After switching cases, persist session type findings into the new case and hydrate its
+    // previously saved results.
     if (ftypeCache.size > 0) {
       const entries: Record<string, FsTypeIdent> = {};
       for (const [nodeId, ident] of ftypeCache) entries[nodeId] = ident;
       persistFtypes(props.imageId, entries);
     }
     void hydrateFtypes(entries.value, loadGeneration);
-    // 标签同理：换案件后已水合标记作废，按当前列表节点重拉；本地优先
-    // 的差异会通过增量 upsert 回写，不覆盖未水合的其它案件标签。
+    // On a case switch, invalidate tag hydration and reload only the visible nodes. Reconcile local
+    // changes with incremental upserts so unhydrated case tags are preserved.
     resetHydration();
     void hydrateTagsForNodes(
       props.imageId,
@@ -545,27 +555,31 @@ const { filters, effectiveFilters, sizeFilter, timeFilters, activeTimeFilterKeys
   filterPopover, toggleFilterPopover, hideFilterPopover,
   rebasePathFilterToStack, resolveAbsoluteDirStack, invalidatePathLevels, invalidatePathFollow } = fileFilters;
 
-// 筛选条：每个生效的列条件一枚标签；点开在标签下方编辑，与列头漏斗共用同一个气泡。
+// Show one chip per active column filter. Click a chip to edit it in the same popover used by the
+// column funnel.
 const filterChips = computed(() => activeFilterChips({ isFiltered: isColumnFiltered, summaryOf: filterSummaryOf }, tr));
 function editColumnFilter(event: MouseEvent, key: string) {
   const column = COLUMNS.find(c => c.key === key);
   if (column) toggleFilterPopover(event, column);
 }
-/** 筛选条「清除全部」：列条件，以及筛选条上显示出来的「隐藏空目录」
- *  （它是记住的偏好，没作为条件显示时不动它）。 */
+/**
+ * Clear All removes column filters and turns off Hide Empty Folders when it appears as an active
+ * condition. Keep a remembered preference that is not shown in the filter bar.
+ */
 function clearListConditions() {
   if (emptyDirsHidden.value) hideEmptyDirs.value = false;
   clearAllFilters();
 }
-/** 空结果里的「清除筛选」：连同关键词一起清掉，回到完整列表。 */
+/** Clear Filters in an empty state also clears the keyword and restores the full list. */
 function resetListView() {
   clearListConditions();
   if (searchKeyword.value || appliedKeyword.value) clearSearchKeyword();
 }
-// 「隐藏空目录」只作用于逐级浏览的非根目录（全显只列文件），此时才算一个条件。
+// Hide Empty Folders applies only to non-root directory browsing. Flat view already lists files
+// only, so count it as a condition only when it applies.
 const emptyDirsHidden = computed(() => hideEmptyDirs.value && stack.value.length > 1 && !deepsearch.value);
-// 任何收窄列表的条件都让空结果显示为「被筛掉」而不是「空目录」：服务端按条件
-// 返回空页时已加载条目也是 0，不能只看已加载数。
+// If any condition restricts the list, an empty result means no matches. A server-filtered empty
+// page also has zero loaded rows, so the loaded count alone cannot determine the empty state.
 const listFiltered = computed(() => activeFilterCount.value > 0 || Boolean(appliedKeyword.value) || emptyDirsHidden.value);
 
 const sortKey = ref<string | null>(null);
@@ -579,20 +593,21 @@ async function loadCurrent() {
     return;
   }
   loadGeneration += 1;
-  // 任何装载（含手动导航、刷新、切镜像）都作废在途的路径跟随，否则慢速取层
-  // 返回后会把面包屑改回旧的筛选路径、覆盖用户刚做的导航。跟随自身的
-  // loadCurrent 在其最后一步，此处自增不会误伤。
+  // Any load, including navigation, refresh, or evidence switch, invalidates a pending path-follow
+  // request. Otherwise slow results could restore stale breadcrumbs after the user navigates. The
+  // path-follow flow calls loadCurrent only as its final step, so incrementing the generation there
+  // is safe.
   invalidatePathFollow();
   const gen = loadGeneration;
   const parentId = stack.value[stack.value.length - 1].id;
   loading.value = true;
   error.value = null;
   selection.reset();
-  // 进行中的框选一并中止：装载会清空勾选并换掉列表，留着框选的下一个
-  // mousemove 会按旧锚点把新列表的行勾回来。
+  // Cancel active drag selections. Loading replaces rows and clears checks, so another mousemove
+  // using the old anchor could accidentally recheck new rows.
   cancelMarquee();
   detailNode.value = null;
-  // 菜单挂着旧列表的节点，任何重载都得收掉，免得菜单动作落在过期目标上。
+  // Close context menus during a reload. Their actions refer to the previous list's nodes.
   hideMenus();
   directoryMetadata.clear();
   directoryCursor.value = null;
@@ -624,8 +639,9 @@ async function loadCurrent() {
 const directoryClientFilter = computed(() => Boolean(effectiveFilters.path?.trim())
   || Object.entries(effectiveFilters).some(([key, value]) => value && !FLAT_SERVER_FILTER_COLUMNS.has(key))
   || Boolean(sortKey.value && !flatSortColumn(sortKey.value)));
-// 条件由后端执行时，返回的总数是符合条件的条目数（页脚改称「符合条件」）；
-// 客户端筛选拿到的是整个目录，页脚另报「显示」数。
+// For backend-filtered pages, the total already counts matches and the footer uses the matching
+// count. For client-side filters, the response contains the directory and the footer reports the
+// separate displayed count.
 const serverNarrowed = computed(() => deepsearch.value
   ? activeFilterCount.value > 0 || Boolean(appliedKeyword.value)
   : !directoryClientFilter.value && activeFilterCount.value > 0);
@@ -639,10 +655,11 @@ const directoryRequestSignature = computed(() => JSON.stringify({
   filters: effectiveFilters, hideEmpty: hideEmptyDirs.value,
 }));
 
-// ── 全显分页装载 ──
+// ── Flat-view page loading ──
 
-/** 当前全显请求的服务端参数：关键词、列漏斗
- *  编成的表达式过滤、排序列与方向。 */
+/**
+ * Server request for flat view: keyword, structured column filters, sort field, and direction.
+ */
 function buildFlatRequest() {
   return {
     keyword: appliedKeyword.value || null,
@@ -657,12 +674,14 @@ function buildFlatRequest() {
   };
 }
 
-// 请求签名：关键词 / 过滤 / 排序任一变化都意味着当前已加载页作废，重新从
-// 第一页装载。
+// Changing keyword, filters, or sort invalidates loaded pages and starts again at the first page.
 const flatRequestSignature = computed(() => JSON.stringify(buildFlatRequest()));
 
-/** 后端路径相对当前节点；拼上面包屑前缀得到与逐级浏览一致的绝对全路径。
- *  行键带全局行号：硬链接同一节点 id 可出现多行。 */
+/**
+ * Prefix paths relative to the query root with breadcrumbs to obtain the same absolute path as
+ * directory browsing. Include the global row index in the row key because hard links can share a
+ * node ID.
+ */
 const directoryMetadata = useDirectoryMetadata({ imageId: () => props.imageId, generation: () => loadGeneration });
 const { dirCounts, emptySubtree, fetchEmptySubtrees } = directoryMetadata;
 const directoryQuery = useDirectoryQuery({
@@ -694,7 +713,7 @@ const flatQuery = useFlatFileQuery({
 });
 const { flatTotal, flatTruncated, loadFlatFirstPage } = flatQuery;
 
-/** 导出目标：有勾选按勾选的文件与文件夹，否则按光标行。 */
+/** Export checked files and folders when available, otherwise export the cursor row. */
 const exportSelection = computed(() => {
   const kind = activeRow.value?.kind;
   return {
@@ -705,9 +724,10 @@ const exportSelection = computed(() => {
   };
 });
 
-// 服务端分页时，开关进入请求签名，变化后整页重载、由后端判定空目录。客户端
-// 过滤模式下 filteredEntries 自己读 hideEmptyDirs：打开时为当前条目补一次子树
-// 判定，让过滤即时生效。
+// In server-paged mode, include the preference in the request signature and let the backend decide
+// which folders are empty. In client-filtered mode, filteredEntries reads the preference directly.
+// When enabled, fill in subtree results for the current entries so filtering takes effect
+// immediately.
 watch(hideEmptyDirs, on => {
   if (on && directoryClientFilter.value) void fetchEmptySubtrees(entries.value, loadGeneration);
 });
@@ -733,8 +753,8 @@ const filteredEntries = computed(() => projectFileRows({
 // scroll position.
 const ROW_HEIGHT = 36;
 const tableWrapRef = ref<HTMLElement | null>(null);
-// 全显下滚动高度按服务端总数撑开（infinite 模型）：未加载的行先留白，可视
-// 区间越过已加载末尾时按需补页。
+// Size the virtual scroll area from the backend total in flat view. Leave unloaded rows blank and
+// fetch additional pages when the viewport reaches them.
 const flatVirtualCount = computed(() => deepsearch.value ? flatTotal.value : directoryClientFilter.value ? 0 : directoryTotal.value);
 const viewport = useFileTableViewport({
   entries, rows: filteredEntries, loading, flatMode: deepsearch, container: tableWrapRef, rowHeight: ROW_HEIGHT,
@@ -745,16 +765,14 @@ const viewport = useFileTableViewport({
 });
 const { visibleItems, paddingTop, paddingBottom, range, sortBusyKey, cycleSort, setSort } = viewport;
 
-// 左键：单击整行（含名称）只选中——文件立即打开详情，目录行在预览已打开或
-// 拆分时同步目录属性；Ctrl+单击勾选或取消该行，Shift+单击勾选从锚点到该行的
-// 一段，二者都不弹出预览；双击或 Enter 打开：目录进入，文件打开预览。
-// 激活导航后 300ms 内这些入口都忽略事件：导航后列表瞬间重载（快照级响应在
-// 双击间隙内就渲染完），双击的第二击/dblclick 会落在新行上——轻则误开详情，
-// 重则误入第二层目录。窗口不做一次性消费：一次双击会同时产生杂散 click 与
-// dblclick 两个事件，消费一次就放过后者。
+// Click selects a row. File clicks show details, and directory clicks update attributes if preview
+// is open or split. Ctrl+click toggles one check and Shift+click checks a range without opening
+// preview. Double-click or Enter enters a directory or opens a file preview. Ignore these events
+// for 300 ms after navigation so a fast reload cannot direct a trailing click or dblclick at a row
+// in the new view. Keep the whole time window rather than consuming only the first stray event.
 function onRowClick(event: MouseEvent, node: FsNode) {
-  // 框选结束的 mouseup 若与按下落在同一行，会派生一次杂散 click——
-  // 不能让它把刚框好的勾选覆盖成单行详情选中。
+  // Ending a drag selection in its starting row can synthesize a click. Ignore it so it does not
+  // replace the checked range with one selected row.
   if (marqueeJustEnded()) return;
   if (withinActivateCooldown()) return;
   if (event.shiftKey || event.ctrlKey || event.metaKey) {
@@ -775,7 +793,7 @@ function onRowClick(event: MouseEvent, node: FsNode) {
 }
 
 function onRowDblClick(node: FsNode) {
-  // 同一行内两次快速框选会被浏览器凑成 dblclick——不当导航
+  // Two quick drags within a row can synthesize a dblclick. Suppress navigation in that case.
   if (marqueeJustEnded()) return;
   if (withinActivateCooldown()) return;
   if (node.kind === 'dir') {
@@ -785,7 +803,7 @@ function onRowDblClick(node: FsNode) {
   keepOpen(node);
 }
 
-/** 鼠标侧键「后退」返回上级；预览里不响应。 */
+/** The mouse Back button returns to the parent directory. Ignore it in previews. */
 function onBodyMouseUp(event: MouseEvent) {
   if (event.button !== 3) return;
   event.preventDefault();
@@ -793,9 +811,10 @@ function onBodyMouseUp(event: MouseEvent) {
   goUp();
 }
 
-// ── 右键菜单 ──
-// 行：作用于右键的那一行；右键的是勾选行时，批量操作作用于全部勾选行（见 useFileRowMenu）。
-// 表格空白处：当前目录与视图；表头：该列的排序、过滤与列设置。
+// ── Context menu ──
+// A row menu acts on the clicked row or all checked rows when that row is checked, as in
+// useFileRowMenu. Empty table space targets the current directory and view. Column headers offer
+// sorting, filtering, and column controls.
 
 function onListBackgroundMenu(event: MouseEvent) {
   event.preventDefault();
@@ -807,9 +826,13 @@ function onHeaderContextMenu(event: MouseEvent) {
   showHeaderMenu({ x: event.clientX, y: event.clientY }, cell?.dataset.column ?? null);
 }
 
-/** ContextMenu 键 / Shift+F10：光标行的菜单开在该行下方，没有光标行时开当前目录的菜单。 */
+/**
+ * The ContextMenu key or Shift+F10 opens the menu under the cursor row. If no row has focus, open
+ * the current directory's menu.
+ */
 function openMenuFromKeyboard(node: FsNode | null) {
-  // 光标行刚被滚进视口：等虚拟列表把它渲染出来再定位。
+  // After scrolling to the cursor row, wait for virtualization to render it before positioning the
+  // menu.
   void nextTick(() => {
     const wrap = tableWrapRef.value;
     if (!wrap) return;
@@ -833,7 +856,7 @@ function sortHeaderMenuColumn(direction: 'asc' | 'desc' | null) {
   if (column) setSort(column.key, direction);
 }
 
-/** 过滤气泡锚在列头的漏斗上：替用户点一下它。 */
+/** Open the filter popover through its column-header funnel anchor. */
 function filterHeaderMenuColumn() {
   const key = headerMenuColumn.value?.key;
   if (!key) return;
@@ -848,7 +871,7 @@ function resetColumns() {
 
 const canReturnToOriginalDir = computed(() => activeFilterCount.value > 0 || deepsearch.value);
 
-/** 空白处菜单「导出此文件夹」：当前目录本身。 */
+/** Export This Folder on empty table space uses the current directory itself. */
 function exportCurrentDirectory() {
   const frame = currentDirectory.value;
   if (!frame || stack.value.length <= 1 || props.indexOnly) return;
@@ -863,13 +886,12 @@ function onTreeExport(node: { id: string; name: string; kind: string }) {
 }
 
 function onRowMouseDown(e: MouseEvent) {
-  // 双击是进入目录的主手势：第二次 mousedown 的默认行为是按词选中单元格
-  // 文本，阻掉它。普通左键拖动现在是框选勾选（见下方），文本拖选复制走
-  // Alt+拖动。
+  // Double-click is the primary gesture for entering a folder. Suppress default word selection on
+  // the second mousedown. Ordinary drag checks rows, while Alt+drag selects text for copying.
   if (e.detail > 1) e.preventDefault();
 }
 
-// ── 左键框选勾选 ──
+// ── Left-button drag selection ──
 const { marqueeRect, onMarqueeMouseDown, cancelMarquee, marqueeJustEnded } = useMarqueeSelection({
   container: tableWrapRef,
   rows: filteredEntries,
@@ -878,24 +900,24 @@ const { marqueeRect, onMarqueeMouseDown, cancelMarquee, marqueeJustEnded } = use
   isBlocked: () => loading.value,
 });
 
-// 返回上级（goUp/goTo）要恢复的滚动位置与「刚退出的子目录」行——后者选中
-// 高亮作视线锚点。前进导航与树/地址栏跳转不武装，仍回到顶部。openDetail：
-// 树里单击文件触发的导航，装载后除选中该子项外，还打开其详情面板。
+// When going up, restore scroll and highlight the directory just left as a visual anchor. Forward
+// navigation and tree or address-bar jumps return to the top. For openDetail from a file clicked in
+// the tree, select the row and open its details after loading.
 function refresh() {
-  // 刷新意味着重新读盘（快照可能已重建），补全的层缓存一并作废；全显下还要
-  // 让后端丢掉该起点的实时遍历缓存重走。
+  // Refresh by rereading disk because the snapshot may have changed. Invalidate cached tree levels
+  // and ask the backend to discard the starting root's live walk in flat view.
   invalidatePathLevels();
   if (deepsearch.value) flatQuery.requestRefresh();
   loadCurrent();
 }
 watch(() => props.volumeRevision, () => refresh());
 
-// ── 表格键盘导航 ──
-// 容器（tabindex=0）持焦时生效。过滤气泡/弹窗都 Teleport 到 body，焦点不在
-// 容器内时不会进到这里，不会劫持输入框里的按键。
-// ↑/↓/PageUp/PageDown/Home/End 移动选中光标，Enter 进目录/开文件详情，
-// Backspace / Alt+← 返回上级，Space 勾选，Ctrl+A 全选；可打印字符累积进
-// 短暂缓冲串做前缀环形查找（type-ahead，纯定位，不改过滤器）。
+// ── Keyboard navigation ──
+// Handle keys only when the tabindex=0 table container has focus. Dialogs and filter popovers
+// teleport to body, so navigation cannot capture their input. Arrow keys, PageUp, PageDown, Home,
+// and End move the cursor. Enter opens, Backspace or Alt+Left goes up, Space checks, and Ctrl+A
+// selects all. Buffer printable characters briefly for wraparound prefix navigation without
+// changing filters.
 const { selectedIndexIn, scrollRowIntoView, onTableKeydown } = useFileTableKeyboard({
   rows: () => filteredEntries.value,
   selectedKey, checkedIds, container: tableWrapRef, rowHeight: ROW_HEIGHT,
@@ -909,8 +931,8 @@ const { selectedIndexIn, scrollRowIntoView, onTableKeydown } = useFileTableKeybo
 
 function toggleColumn(key: string) {
   columnVisible[key] = !columnVisible[key];
-  // 隐藏列时清掉它的过滤条件：列头漏斗随列一起消失，留着条件会变成
-  // 看不见也清不掉（只剩“清除全部”）的隐形过滤，对取证列表太危险。
+  // Clear a column's filter when hiding it. Its funnel disappears with the column, so retaining the
+  // filter would silently restrict the forensic list without a direct way to clear it.
   if (!columnVisible[key]) {
     if (filters[key]) filters[key] = '';
     if (key === 'size') resetSizeFilter();
@@ -919,7 +941,7 @@ function toggleColumn(key: string) {
   }
 }
 
-// 文件类别 → 图标与配色统一在 FileNodeIcon（目录树共用同一份）。
+// Use the same FileNodeIcon mapping for category icon and color in the tree and file list.
 
 function fullPathOf(n: FsNode): string {
   return pathFromStack(n, stack.value);
@@ -950,16 +972,14 @@ watch(
     entries.value = [];
     stack.value = [{ id: 'root', name: '/' }];
     invalidatePathLevels();
-    // 哈希/研判结果按节点 id 缓存，只在本镜像内有效。
+    // Cache hashes and analysis results by node ID within this image only.
     derivedData.reset();
-    // 案件目录里可能存着本镜像此前算过的哈希/类型；loadCurrent 取得
-    // 当前条目后会按节点集合异步回填列缓存。
-    // 标签存档由 loadCurrent 取得当前条目后按节点集合水合，避免切镜像时
-    // 先拉整镜像标签表。
-    // 路径筛选是上一块盘的地址，对新镜像毫无意义，留着会把新镜像的根
-    // 过滤成空表；热切标签页时组件不重建，必须显式清。
+    // loadCurrent hydrates previously persisted hashes, types, and tags for the visible node IDs
+    // after loading rows. Fetching tags by node avoids reading an entire image's tag set on a
+    // switch. Clear the previous image's path filter explicitly because KeepAlive retains the
+    // component and the old path could hide the new root.
     if ((filters.path ?? '').trim().startsWith('/')) filters.path = '';
-    // 全显状态是上一块盘的视图状态，切镜像回到逐级浏览，关键词一并清掉。
+    // Reset flat view and its keyword when switching images, returning to directory browsing.
     browseMode.reset();
     void refreshReadonlyMounts();
     loadCurrent();
@@ -1001,7 +1021,10 @@ function onShowDetail() {
   else keepOpen(node);
 }
 
-/** 菜单「预览勾选文件」：勾选的文件各开一个标签页（一次最多 PREVIEW_BATCH_LIMIT 个），停在第一个。 */
+/**
+ * Preview Checked Files opens a tab for each selected file up to PREVIEW_BATCH_LIMIT and activates
+ * the first.
+ */
 function onPreviewChecked() {
   hideMenus();
   const files = checkedFiles.value;
@@ -1016,7 +1039,10 @@ function onPreviewChecked() {
   }
 }
 
-/** 标签页菜单「在文件列表中定位」：列表转到该文件所在目录并选中它，字节定位保留。 */
+/**
+ * Locate in File List navigates to this preview's parent directory and selects it while retaining
+ * its byte location.
+ */
 async function revealPreviewTab(id: string) {
   const tab = previewTabList.value.find(item => item.id === id);
   if (!tab) return;
@@ -1048,7 +1074,7 @@ async function onReturnToOriginalDir() {
     return;
   }
   clearAllFilters();
-  // 回到原始目录 = 退出全显、按逐级浏览定位到该文件所在层。
+  // Restore the original directory by leaving flat view and locating the file in its directory.
   deepsearch.value = false;
   searchKeyword.value = '';
   appliedKeyword.value = '';
@@ -1057,21 +1083,22 @@ async function onReturnToOriginalDir() {
   loadCurrent();
 }
 
-// 本面板被 <KeepAlive> 缓存，切走不销毁。文档级键盘监听只在面板可见（激活）时
-// 挂载——否则在「镜像信息」等其他面板按 Esc 会误消费到这里（关详情 / 清勾选）。
+// KeepAlive does not destroy this panel on navigation. Attach document keyboard listeners only
+// while it is active so Escape in another panel cannot close file details or uncheck rows here.
 onActivated(() => {
   void refreshReadonlyMounts();
-  // 切走时退出了全显：回来按逐级浏览把当前目录重载一次。
+  // If deactivation left flat view, reload the current directory in directory mode next time it
+  // becomes active.
   if (browseMode.consumeReload()) loadCurrent();
 });
 
 onDeactivated(() => {
   originalDirectoryRequest++;
   navigation.invalidateLocate();
-  // 离开面板时收起可能还开着的右键菜单 / 过滤气泡，免得它们悬在别的面板上。
+  // Close context menus and filter popovers on deactivation so they do not overlay another panel.
   hideMenus();
   hideFilterPopover();
-  // 跳转离开即复位全显状态；重载留到下次激活。
+  // Reset flat view when navigating away and defer the reload until activation.
   closeDeepSearch();
 });
 
@@ -1095,9 +1122,12 @@ onUnmounted(() => {
 .offline-notice { flex-shrink: 0; margin: 8px 12px 0; }
 .offline-notice > svg { flex-shrink: 0; }
 
-/* ── Body ──
-   目录树占满左侧；预览在列表右侧（宽度由预览栏自身决定），或在列表下方与之分栏。
-   各栏的尺寸都写在元素上，网格轨道跟随，开合预览的宽高动画因此直接带动列表伸缩。 */
+/*
+ * ── Body ──
+ * Keep the directory tree full-height on the left. Preview can sit to the right of the list, with
+ * its own width, or below it in a vertical split. Grid tracks follow the element sizes so preview
+ * animations resize the list with them.
+ */
 .body {
   position: relative;
   container: file-workspace / inline-size;
@@ -1128,7 +1158,10 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-/* 打开的文件叠放在一起，只显示当前那个；其余保持挂载但不绘制、不可聚焦，切回时视图与滚动原样。 */
+/*
+ * Stack open previews and render only the current one. Keep the others mounted, hidden, and
+ * unfocusable so their views and scroll positions survive switching.
+ */
 .preview-stack {
   position: relative;
   flex: 1;

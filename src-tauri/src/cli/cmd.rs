@@ -51,19 +51,24 @@ pub struct Cli {
 /// Options every command takes.
 #[derive(Args, Debug, Clone, Default)]
 pub struct Globals {
-    /// 案件目录；默认取 LOVELYCARVE_CASE，或当前目录及其上级中的案件
+    /// Case directory. Defaults to LOVELYCARVE_CASE or a case in the current directory or an ancestor.
+    #[arg(help = "案件目录；默认取 LOVELYCARVE_CASE，或当前目录及其上级中的案件")]
     #[arg(short = 'C', long = "case", global = true, value_parser = parse_host_path, value_name = "目录")]
     pub case: Option<HostPath>,
-    /// 先打开这份检材（可重复）；别名取文件名
+    /// Open this evidence first. Repeat for multiple items. The file name becomes the evidence alias.
+    #[arg(help = "先打开这份检材（可重复）；别名取文件名")]
     #[arg(long = "image", global = true, value_parser = parse_host_path, value_name = "检材路径")]
     pub images: Vec<HostPath>,
-    /// 文件时间的显示时区：auto、evidence、case、UTC、IANA 名称或 ±HH:MM
+    /// Time zone for file timestamps: auto, evidence, case, UTC, an IANA name, or ±HH:MM.
+    #[arg(help = "文件时间的显示时区：auto、evidence、case、UTC、IANA 名称或 ±HH:MM")]
     #[arg(long, global = true, allow_hyphen_values = true, value_parser = parse_zone, value_name = "时区")]
     pub tz: Option<String>,
-    /// 输出 JSON（文件内容为十六进制）；--json=字段1,字段2 只保留列表条目的这些字段
+    /// Emit JSON and encode file bytes as hex. Use `--json=field1,field2` to select fields from list entries.
+    #[arg(help = "输出 JSON（文件内容为十六进制）；--json=字段1,字段2 只保留列表条目的这些字段")]
     #[arg(long, global = true, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "字段")]
     pub json: Option<String>,
-    /// 用 jq 表达式筛选或重组 JSON 结果（自动启用 --json）
+    /// Filter or reshape JSON results with jq. Enables `--json`.
+    #[arg(help = "用 jq 表达式筛选或重组 JSON 结果（自动启用 --json）")]
     #[arg(
         long,
         global = true,
@@ -71,22 +76,28 @@ pub struct Globals {
         value_name = "表达式"
     )]
     pub jq: Option<super::jq::Filter>,
-    /// 不输出进度等非必要信息
+    /// Suppress progress and other nonessential output.
+    #[arg(help = "不输出进度等非必要信息")]
     #[arg(short = 'q', long, global = true)]
     pub quiet: bool,
-    /// 生命周期与进度事件以 JSONL 写到标准错误
+    /// Write lifecycle and progress events as JSONL to stderr.
+    #[arg(help = "生命周期与进度事件以 JSONL 写到标准错误")]
     #[arg(long, global = true)]
     pub events: bool,
-    /// 只显示解析后的请求，不执行
+    /// Show the parsed request without executing it.
+    #[arg(help = "只显示解析后的请求，不执行")]
     #[arg(long, global = true)]
     pub dry_run: bool,
-    /// 确认删除或丢弃数据的操作
+    /// Confirm an operation that deletes or discards data.
+    #[arg(help = "确认删除或丢弃数据的操作")]
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
-    /// 显示帮助
+    /// Show help.
+    #[arg(help = "显示帮助")]
     #[arg(short = 'h', long, global = true)]
     pub help: bool,
-    /// 显示版本
+    /// Show the version.
+    #[arg(help = "显示版本")]
     #[arg(short = 'V', long, global = true)]
     pub version: bool,
 }
@@ -100,94 +111,140 @@ impl Globals {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
-    /// 案件：状态、创建、后台进程、锁定与删除
+    /// Case status, creation, backend control, locking, and deletion.
+    #[command(about = "案件：状态、创建、后台进程、锁定与删除")]
     Case(case::CaseArgs),
-    /// 检材：打开、列出、查看、哈希、导出与移除
+    /// Open, list, inspect, hash, export, and remove evidence.
+    #[command(about = "检材：打开、列出、查看、哈希、导出与移除")]
     Evidence(evidence::EvidenceArgs),
-    /// 检材中的分区与卷：文件系统、加密与索引状态
+    /// Show evidence partitions and volumes with filesystem, encryption, and index status.
+    #[command(about = "检材中的分区与卷：文件系统、加密与索引状态")]
     Volumes(browse::VolumesArgs),
-    /// 列出目录
+    /// List a directory.
+    #[command(about = "列出目录")]
     Ls(browse::LsArgs),
-    /// 递归列出目录树
+    /// List a directory tree recursively.
+    #[command(about = "递归列出目录树")]
     Tree(browse::TreeArgs),
-    /// 文件或目录的属性
+    /// Show file or directory properties.
+    #[command(about = "文件或目录的属性")]
     Stat(browse::StatArgs),
-    /// 输出文件内容（原始字节）
+    /// Write the file's original bytes.
+    #[command(about = "输出文件内容（原始字节）")]
     Cat(read::CatArgs),
-    /// 读取文本：识别编码并转为 UTF-8，分段读取
+    /// Detect the text encoding, convert to UTF-8, and read in ranges.
+    #[command(about = "读取文本：识别编码并转为 UTF-8，分段读取")]
     Text(read::TextArgs),
-    /// 提取可打印字符串
+    /// Extract printable strings.
+    #[command(about = "提取可打印字符串")]
     Strings(read::StringsArgs),
-    /// 计算文件哈希
+    /// Calculate file hashes.
+    #[command(about = "计算文件哈希")]
     Hash(read::HashArgs),
-    /// 识别文件内容类型（不看扩展名）
+    /// Identify the file type from its contents without using its extension.
+    #[command(about = "识别文件内容类型（不看扩展名）")]
     Identify(read::IdentifyArgs),
-    /// 列出命名数据流、资源分叉与扩展属性
+    /// List named data streams, resource forks, and extended attributes.
+    #[command(about = "列出命名数据流、资源分叉与扩展属性")]
     Streams(read::StreamsArgs),
-    /// 导出文件或目录到本机
+    /// Export a file or directory to the local machine.
+    #[command(about = "导出文件或目录到本机")]
     Export(read::ExportArgs),
-    /// 导出 mactime body 文件（文件系统时间线）
+    /// Export a mactime body file for a filesystem timeline.
+    #[command(about = "导出 mactime body 文件（文件系统时间线）")]
     Bodyfile(read::BodyfileArgs),
-    /// 按文件名查找（卷索引）
+    /// Find files by name in the volume index.
+    #[command(about = "按文件名查找（卷索引）")]
     Find(find::FindArgs),
-    /// 在文件内容中搜索关键词或正则
+    /// Search file contents for keywords or regular expressions.
+    #[command(about = "在文件内容中搜索关键词或正则")]
     Grep(find::GrepArgs),
-    /// 文件系统日志：NTFS USN 与 ext4 jbd2
+    /// Read filesystem journals: NTFS USN and ext4 jbd2.
+    #[command(about = "文件系统日志：NTFS USN 与 ext4 jbd2")]
     Journal(find::JournalArgs),
-    /// 解析文件结构：SQLite、Realm、ZIP、CSV、可执行文件、GGUF、Vim 交换文件、KeePass 数据库、Windows 事件日志、注册表配置单元、属性列表
+    /// Parse SQLite, Realm, ZIP, CSV, executables, GGUF, Vim swap files, KeePass databases, Windows event logs, registry hives, and property lists.
+    #[command(
+        about = "解析文件结构：SQLite、Realm、ZIP、CSV、可执行文件、GGUF、Vim 交换文件、KeePass 数据库、Windows 事件日志、注册表配置单元、属性列表"
+    )]
     Inspect(inspect::InspectArgs),
-    /// SQLite 数据库：表、记录、只读查询与删除记录恢复
+    /// Inspect SQLite tables and records, run read-only queries, and recover deleted records.
+    #[command(about = "SQLite 数据库：表、记录、只读查询与删除记录恢复")]
     Sqlite(inspect::SqliteArgs),
-    /// 识别图片中的文字
+    /// Recognize text in an image.
+    #[command(about = "识别图片中的文字")]
     Ocr(inspect::ImageArgs),
-    /// 识别图片中的二维码
+    /// Read QR codes from an image.
+    #[command(about = "识别图片中的二维码")]
     Qr(inspect::QrArgs),
-    /// 加密卷的类型、状态与元数据
+    /// Show encrypted volume types, status, and metadata.
+    #[command(about = "加密卷的类型、状态与元数据")]
     Encryption(crypto::EncryptionArgs),
-    /// 解锁 BitLocker、LUKS、VeraCrypt、FileVault、APFS 或加密的 iOS 备份
+    /// Unlock BitLocker, LUKS, VeraCrypt, FileVault, APFS, or an encrypted iOS backup.
+    #[command(about = "解锁 BitLocker、LUKS、VeraCrypt、FileVault、APFS 或加密的 iOS 备份")]
     // Boxed: its credential and VeraCrypt options outweigh every other command.
     Unlock(Box<crypto::UnlockArgs>),
-    /// RAID 与 LVM 组装
+    /// Assemble RAID arrays and LVM volumes.
+    #[command(about = "RAID 与 LVM 组装")]
     Raid(raid::RaidArgs),
-    /// NTFS 卷影副本
+    /// Inspect NTFS Volume Shadow Copies.
+    #[command(about = "NTFS 卷影副本")]
     Vss(raid::VssArgs),
-    /// 全局搜索的历史与命中
+    /// List global searches and their hits.
+    #[command(about = "全局搜索的历史与命中")]
     Search(search::SearchArgs),
-    /// 时间线：构建、查询与导出
+    /// Build, query, and export timelines.
+    #[command(about = "时间线：构建、查询与导出")]
     Timeline(timeline::TimelineArgs),
-    /// 文件恢复：文件系统记录恢复与签名雕刻
+    /// Recover files from filesystem records or carve by signature.
+    #[command(about = "文件恢复：文件系统记录恢复与签名雕刻")]
     Carve(carve::CarveArgs),
-    /// 插件包与插件市场
+    /// Manage plugin packages and browse the plugin marketplace.
+    #[command(about = "插件包与插件市场")]
     Plugin(plugin::PluginArgs),
-    /// 运行插件分析器
+    /// Run plugin analyzers.
+    #[command(about = "运行插件分析器")]
     Analyze(analysis::AnalyzeArgs),
-    /// 分析结果：按记录类型读取与导出、运行审计与 BCP 导入（只读，不占用案件）
+    /// Read and export results by record type, inspect run audits, and import BCP data. Reads are read-only and do not take the case lock.
+    #[command(about = "分析结果：按记录类型读取与导出、运行审计与 BCP 导入（只读，不占用案件）")]
     Results(results::ResultsArgs),
-    /// 后台任务
+    /// Show background tasks.
+    #[command(about = "后台任务")]
     Tasks(tasks::TasksArgs),
-    /// 卷索引
+    /// Manage volume indexes.
+    #[command(about = "卷索引")]
     Index(tasks::IndexArgs),
-    /// 只读挂载（Windows）；不带参数时列出挂载
+    /// Mount read-only on Windows, or list existing mounts when called without arguments.
+    #[command(about = "只读挂载（Windows）；不带参数时列出挂载")]
     Mount(tasks::MountArgs),
-    /// 卸载挂载
+    /// Unmount a filesystem.
+    #[command(about = "卸载挂载")]
     Umount(tasks::UmountArgs),
-    /// 文件时间的显示时区
+    /// Show or change the display time zone for file timestamps.
+    #[command(about = "文件时间的显示时区")]
     Tz(system::TzArgs),
-    /// 版本、构建功能与组件
+    /// Show the version, build features, and components.
+    #[command(about = "版本、构建功能与组件")]
     System,
-    /// 本机物理磁盘
+    /// List local physical disks.
+    #[command(about = "本机物理磁盘")]
     Disks,
-    /// 命令的参数与输出结构（JSON）
+    /// Describe a command's arguments and output schema as JSON.
+    #[command(about = "命令的参数与输出结构（JSON）")]
     Schema(SchemaArgs),
-    /// 生成 shell 补全脚本
+    /// Generate shell completion scripts.
+    #[command(about = "生成 shell 补全脚本")]
     Completion(CompletionArgs),
-    /// 交互式 shell：在一个进程中连续执行命令
+    /// Run commands interactively in one process.
+    #[command(about = "交互式 shell：在一个进程中连续执行命令")]
     Shell,
-    /// 从标准输入逐行执行 JSONL 请求
+    /// Execute JSONL requests from stdin one line at a time.
+    #[command(about = "从标准输入逐行执行 JSONL 请求")]
     Batch(BatchArgs),
-    /// 按名称调用任意后端命令（与桌面端 IPC 相同的参数）
+    /// Call a backend command by name with the same arguments as desktop IPC.
+    #[command(about = "按名称调用任意后端命令（与桌面端 IPC 相同的参数）")]
     Rpc(RpcArgs),
-    /// 补全候选（由补全脚本调用）
+    /// Return candidates to the shell completion script.
+    #[command(about = "补全候选（由补全脚本调用）")]
     #[command(name = "__complete", hide = true)]
     Complete(system::CompleteArgs),
 }

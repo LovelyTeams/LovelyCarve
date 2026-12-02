@@ -1,7 +1,8 @@
 use super::*;
 use crate::core::search::keyword::keyword_search::MatcherSet;
 
-/// 独立逐字节匹配，按原逐编码通道的优先级报告、按区间去重。
+/// Independent byte-by-byte matcher, using the original encoding priority and deduplicating by
+/// range.
 fn bytewise_hits(
     keywords: &[String],
     encodings: &[SearchEncoding],
@@ -59,7 +60,7 @@ fn combined_encodings_match_bytewise_oracle_for_all_subsets() {
         bytes.extend(encoding.encode("aaABAa 123 密码 登录 Äpfel ÄPFEL äpfel 䅁 慡"));
         bytes.push(0xff);
     }
-    // 包含非法、多字节尾与奇数 UTF-16 对齐的任意输入。
+    // Arbitrary input including malformed data, multibyte tails, and odd UTF-16 alignment.
     let mut state = 0x1234_5678_u32;
     for _ in 0..512 {
         state ^= state << 13;
@@ -93,8 +94,8 @@ fn combined_encodings_match_bytewise_oracle_for_all_subsets() {
 
 #[test]
 fn exact_multibyte_patterns_do_not_fold_ascii_valued_bytes() {
-    // U+4141 与 U+6161 的 UTF-16 字节分别是 AA / aa；GBK 的 U+4E04
-    // (81 41) 与 U+4E64 (81 61) 也只差一个看似 ASCII 大小写的尾字节。
+    // U+4141 and U+6161 encode as AA and aa in UTF-16. GBK sequences for U+4E04 (81 41) and U+4E64
+    // (81 61) also differ only by a trail byte that resembles an ASCII case pair.
     let cases = [
         (SearchEncoding::Utf16Le, "䅁", vec![0x61, 0x61]),
         (SearchEncoding::Utf16Be, "䅁", vec![0x61, 0x61]),
@@ -121,7 +122,8 @@ fn exact_multibyte_patterns_do_not_fold_ascii_valued_bytes() {
 
 #[test]
 fn higher_priority_caseless_hit_wins_over_lower_priority_exact_hit() {
-    // ASCII aa 的忽略大小写通道与 U+4141 的 UTF-16 原样通道都匹配 AA。
+    // AA matches both the case-insensitive ASCII pattern aa and the exact UTF-16 encoding of
+    // U+4141.
     let matcher = MatcherSet::build(&["aa".to_string(), "䅁".to_string()], false);
     let mut hits = Vec::new();
     matcher.scan_chunk(b"AA", 0, &mut hits);

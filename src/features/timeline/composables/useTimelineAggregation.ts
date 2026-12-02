@@ -38,7 +38,8 @@ export function useTimelineAggregation(options: { imageId: () => ImageId; buildQ
     }
   }
 
-  // 年度热力图独立于日内钻取，始终展示当前非时间筛选下的全年分布。
+  // The yearly heatmap always shows the full year's distribution under the current non-time
+  // filters, independently of drill-down within a day.
   async function loadHeatmap() {
     const generation = ++heatmapGeneration;
     loadingHeatmap.value = true;

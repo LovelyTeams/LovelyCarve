@@ -1,19 +1,20 @@
-//! 自动识别检材的平台与备份类型。
+//! Detect an evidence item's platform and backup type.
 //!
-//! 按检材形态分三路:
+//! Use one of three detection paths based on the evidence type.
 //!
-//! 1. **磁盘镜像路**:逐分区(LVM 展开到逻辑卷)按 *文件系统类型门限 + 标志文件
-//!    表* 定平台:严格匹配判"系统分区",再由四平台复核赋平台串
+//! 1. **Disk images.** Expand LVM to logical volumes and check every partition against filesystem
+//!    type gates and marker files. Strict matches identify system partitions, then the four
+//!    platform checks assign a platform identifier
 //!    ([`fstype`]);
-//! 2. **归档/备份文件路**:扫描条目名与特征文件,识别各
-//!    厂商手机备份与取证工具导出包,外加 adb/小米备份魔数([`backup`]);
-//!    合成根已判出电脑、服务器或无人机系统时,备份线索不再改判;
-//! 3. **手机镜像路**:小米固件容器、雷电模拟器备份这类"镜像本身就是手机"的
-//!    形态,分区扫描之后兜底为 Android。
+//! 2. **Archives and backups.** Inspect entry names, markers, and ADB or Xiaomi backup magic to
+//!    detect vendor phone backups and forensic tool exports. See [`backup`]. Keep a computer,
+//!    server, or drone platform already identified from the synthetic root.
+//! 3. **Phone images.** For images that themselves represent a phone, such as Xiaomi firmware
+//!    containers and LDPlayer backups, fall back to Android after scanning partitions.
 //!
-//! 结论回写由命令层完成:`evidence.platform` / `evidence.type` /
-//! `evidence.extra_info`(厂商、显示名、备份特征)/ `evidence.partitions`。平台
-//! 未命中时字段保持空,任务照常提交。
+//! The command layer writes detection results to `evidence.platform`, `evidence.type`,
+//! `evidence.extra_info` (vendor, display name, backup markers), and `evidence.partitions`. A run
+//! completes with those fields empty if no platform matches.
 
 pub mod backup;
 pub mod fstype;
@@ -36,7 +37,7 @@ use crate::core::filesystem::volumes::lvm::{LvmLogicalVolume, LvmVolume};
 pub use backup::BackupConclusion;
 pub use fstype::MarkerCheck;
 
-/// 检材平台词表,存储在 `evidence.platform`。
+/// Platform vocabulary stored in `evidence.platform`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EvidencePlatform {
@@ -52,7 +53,7 @@ pub enum EvidencePlatform {
 }
 
 impl EvidencePlatform {
-    /// 全部平台词,按展示顺序。
+    /// All supported platform names in display order.
     pub const ALL: [Self; 9] = [
         Self::Android,
         Self::Ios,
@@ -65,14 +66,14 @@ impl EvidencePlatform {
         Self::Drone,
     ];
 
-    /// 平台词 → 平台;未知词为 `None`。
+    /// Map a platform name to its enum value. Return `None` for unknown names.
     pub fn from_word(word: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|platform| platform.as_str() == word)
     }
 
-    /// 手机平台:备份识别只在这些平台之间细化结论。
+    /// Phone platforms. Backup detection refines the result only among these platforms.
     pub fn is_phone(self) -> bool {
         match self {
             Self::Android | Self::Ios | Self::Harmony | Self::HuaweiHmos | Self::OtherMobile => {
@@ -97,7 +98,7 @@ impl EvidencePlatform {
     }
 }
 
-/// 检材走的识别路。
+/// Detection path selected for the evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetectRoute {
@@ -106,31 +107,33 @@ pub enum DetectRoute {
     PhoneImage,
 }
 
-/// 磁盘/手机镜像的 `evidence.type`。
+/// `evidence.type` for disk and phone images.
 pub const EVIDENCE_TYPE_DISK: &str = "disk";
-/// 非备份归档/目录检材的 `evidence.type`。
+/// `evidence.type` for non-backup archives and directories.
 pub const EVIDENCE_TYPE_ARCHIVE: &str = "compressfile";
 
-/// 归档条目走查上限:层数与条目数(备份特征文件都在包根或一两层内)。
+/// Bound archive walks by depth and entry count. Backup markers are normally at the root or within
+/// the first two levels.
 const ARCHIVE_WALK_MAX_DEPTH: usize = 3;
 const ARCHIVE_WALK_MAX_ENTRIES: usize = backup::KEYWORD_SCAN_LIMIT;
-/// 备份魔数探测读取的文件头长度(覆盖小米 `.bak` 私有前缀窗口)。
+/// File header bytes required to detect backup magic, including the Xiaomi `.bak` prefix.
 const BACKUP_MAGIC_HEAD_BYTES: usize = 64 * 1024;
-/// `huaweicheck.json` 读取上限(随包资源只有 38 字节)。
+/// Read cap for `huaweicheck.json`. The bundled file is only 38 bytes.
 const HUAWEI_CHECK_READ_CAP: usize = 4096;
 
-/// 一个分区(或 LVM 逻辑卷 / 归档合成根)的平台判定。
+/// Platform finding for a partition, LVM logical volume, or synthetic archive root.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartitionPlatform {
     pub partition_id: u8,
     pub label: String,
     pub kind: String,
-    /// 平台识别使用的文件系统类型码;不在门限表内为 `None`。
+    /// Filesystem type code used for platform detection, or `None` if the type has no matching
+    /// gate.
     pub ftype: Option<u64>,
-    /// 严格匹配结论("系统分区")。
+    /// Result of strict matching, which identifies a system partition.
     pub native_platform: Option<EvidencePlatform>,
     pub native_markers: Vec<MarkerCheck>,
-    /// 平台复核结论。
+    /// Result of the platform-specific check.
     pub platform: Option<EvidencePlatform>,
     pub go_markers: Vec<MarkerCheck>,
     pub filesystem_opened: bool,
@@ -138,35 +141,36 @@ pub struct PartitionPlatform {
     pub error: Option<String>,
 }
 
-/// 自动识别结论(命令层原样返回前端,并据此回写检材行)。
+/// Autodetection result, returned as-is to the frontend and used to update the evidence row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AutoDetectReport {
     pub image_id: String,
     pub route: DetectRoute,
-    /// 主平台(回写 `evidence.platform`)。
+    /// Primary platform persisted as `evidence.platform`.
     pub platform: Option<EvidencePlatform>,
-    /// 各分区命中平台去重。
+    /// Distinct platforms found across all partitions.
     pub platforms: Vec<EvidencePlatform>,
-    /// 回写 `evidence.type`:`disk` / `compressfile` / 备份类型枚举词。
+    /// Persist as `evidence.type`: `disk`, `compressfile`, or a backup type enum value.
     pub evidence_type: String,
     pub is_backup: bool,
     pub manufactor: Option<String>,
-    /// 包含厂商与备份工具信息的平台显示名。
+    /// Platform display name including the vendor and backup tool.
     pub display_platform_name: String,
-    /// 平台的人读短名。
+    /// Human-readable short platform name.
     pub friend_platform_name: String,
     pub partitions: Vec<PartitionPlatform>,
     pub backup: Option<BackupConclusion>,
-    /// 不影响识别继续执行的警告,保留供排障。
+    /// Warnings retained for troubleshooting without stopping detection.
     pub warnings: Vec<String>,
 }
 
-/// 识别因任务取消(卸载镜像或 `task_cancel`)而中止,不产出部分报告。
+/// Cancellation from unloading evidence or `task_cancel` aborts detection without a partial report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("自动识别已取消")]
 pub struct DetectCancelled;
 
-/// 取消检查点:分区、逻辑卷与归档目录之间。单个探测本身有界,不再细分。
+/// Check cancellation between partitions, logical volumes, and archive directories. Each individual
+/// probe is already bounded.
 fn ensure_active(cancel: &CancellationToken) -> Result<(), DetectCancelled> {
     if cancel.is_cancelled() {
         Err(DetectCancelled)
@@ -175,7 +179,7 @@ fn ensure_active(cancel: &CancellationToken) -> Result<(), DetectCancelled> {
     }
 }
 
-/// 入口:对已加载镜像跑完整识别。
+/// Run full detection on an open image.
 pub fn detect_image(
     image: &Arc<EvidenceSession>,
     cancel: &CancellationToken,
@@ -184,7 +188,8 @@ pub fn detect_image(
     let format = image.info().source_format;
     let mut warnings = Vec::new();
 
-    // 字节魔数先行:adb `.ab` / 小米 `.bak` 保留原始备份头，即使文件树已解码。
+    // Check byte signatures first. ADB `.ab` and Xiaomi `.bak` keep their original backup headers
+    // even after the file tree is decoded.
     let header_backup = if image.folder.is_some() {
         None
     } else {
@@ -231,7 +236,7 @@ pub fn detect_image(
     };
     let partitions = walk_partitions(image, cancel)?;
     if partitions.is_empty() {
-        // 未命中平台时记录诊断信息。
+        // Log diagnostic information when no platform matches.
         warnings.push("dont know what's the image type".to_owned());
     }
     let phone_manufactor = match format {
@@ -257,7 +262,7 @@ fn is_archive_like(image: &EvidenceSession) -> bool {
         || image.folder.is_some()
 }
 
-/// adb 备份:读文件头比对 `ANDROID BACKUP`。
+/// Compare the ADB file header against `ANDROID BACKUP`.
 fn probe_backup_magic(
     image: &Arc<EvidenceSession>,
     warnings: &mut Vec<String>,
@@ -275,19 +280,20 @@ fn probe_backup_magic(
     }
 }
 
-// ----- 磁盘镜像路 ------------------------------------------------------------
+// ----- Disk image detection -----------------------------------------------------
 
 fn walk_partitions(
     image: &Arc<EvidenceSession>,
     cancel: &CancellationToken,
 ) -> Result<Vec<PartitionPlatform>, DetectCancelled> {
     let mut out = Vec::new();
-    // 会话的分区视图:已解锁的 LUKS / FileVault / VeraCrypt 分区与文件树一样
-    // 呈现明文文件系统的类型。
+    // The session's partition view exposes the plaintext filesystem type for unlocked LUKS,
+    // FileVault, and VeraCrypt partitions, just as the file tree does.
     let partitions = image.info().partitions;
     for partition in &partitions {
         ensure_active(cancel)?;
-        // 多设备文件系统的成员设备由第一个成员分区打开，这里只列出。
+        // List all member devices here. The first member partition opens the multi-device
+        // filesystem.
         if !partition.opens_volume() {
             out.push(unsupported_partition(partition));
             continue;
@@ -318,7 +324,7 @@ fn walk_partitions(
                 }
             }
             PartitionKind::Lvm => {
-                // 已解锁分区里的 LVM 从该分区的明文视图读取。
+                // Read LVM from the unlocked partition's plaintext view.
                 let reader = image.filesystem_session(&format!("part:{}", partition.id));
                 let container = reader
                     .partitions
@@ -336,7 +342,8 @@ fn walk_partitions(
                         }
                     }
                     Err(err) => {
-                        // LVM 卷组读取失败时保留分区和错误信息。
+                        // Keep the partition and error details when reading an LVM volume group
+                        // fails.
                         let mut entry = unsupported_partition(partition);
                         entry.error = Some(format!("get LVM VG failed: {err}"));
                         out.push(entry);
@@ -400,7 +407,8 @@ fn probe_logical_volume(
     )
 }
 
-/// 对一个 fs_tree 根(`part:N` / `lvm:N:M` / 归档合成根)跑严格匹配与平台复核。
+/// Run strict matching and platform checks on a filesystem root such as `part:N`, `lvm:N:M`, or a
+/// synthetic archive root.
 fn probe_root(
     image: &Arc<EvidenceSession>,
     root_id: String,
@@ -409,7 +417,8 @@ fn probe_root(
     kind: String,
     ftype: Option<u64>,
 ) -> PartitionPlatform {
-    // 先列根目录:把"文件系统打不开"与"打开了但无标志命中"区分开
+    // List the root first so a filesystem-open error can be distinguished from a readable root with
+    // no matching markers.
     if let Err(err) = fs_tree::children_for_image(image, &root_id) {
         return PartitionPlatform {
             partition_id,
@@ -497,7 +506,7 @@ fn partition_label(partition: &Partition) -> String {
         .unwrap_or_else(|| format!("分区{}", partition.id))
 }
 
-// ----- 归档/备份文件路 -------------------------------------------------------
+// ----- Archive and backup detection ----------------------------------------------
 
 fn detect_archive(
     image: &Arc<EvidenceSession>,
@@ -534,7 +543,8 @@ fn detect_archive(
         Ok(serde_json::Value::String(name)) => name,
         _ => "archive".to_owned(),
     };
-    // 合成根跑无门限的平台复核:手机提取 tar/zip 常见 data/system 目录。
+    // Run ungated platform checks on the synthetic root. Tar or ZIP phone extractions often contain
+    // data/system.
     let mut partitions = Vec::new();
     let mut entries = Vec::new();
     for (index, root) in roots.iter().enumerate() {
@@ -625,7 +635,7 @@ fn archive_ios_marker(
     Ok(None)
 }
 
-/// 广度优先走查归档条目(带根 id,便于回读特征文件)。
+/// Walk archive entries breadth first, retaining the root ID so marker files can be read back.
 fn collect_entries(
     image: &Arc<EvidenceSession>,
     root_id: &str,
@@ -668,7 +678,7 @@ fn collect_entries(
     Ok(())
 }
 
-/// 包内 `huaweicheck.json` 有则读出文本。
+/// Read the text of `huaweicheck.json` if it is present in the package.
 fn read_huaweicheck(image: &Arc<EvidenceSession>, entries: &[(String, String)]) -> Option<String> {
     let (root_id, path) = entries
         .iter()
@@ -684,10 +694,11 @@ fn read_huaweicheck(image: &Arc<EvidenceSession>, entries: &[(String, String)]) 
     }
 }
 
-// ----- 聚合与收尾 -------------------------------------------------------------
+// ----- Aggregation and completion ------------------------------------------------
 
-/// 主平台与平台列表:优先严格匹配与平台复核一致的分区,其次首个平台复核
-/// 命中,再次首个严格匹配命中。
+/// Choose the primary platform and build the platform list. Prefer a partition where strict
+/// matching and platform checks agree, then the first platform-check match, then the first strict
+/// match.
 pub fn aggregate_platforms(
     partitions: &[PartitionPlatform],
 ) -> (Option<EvidencePlatform>, Vec<EvidencePlatform>) {
@@ -724,9 +735,10 @@ fn finish(
     mut warnings: Vec<String>,
 ) -> AutoDetectReport {
     let (mut platform, mut platforms) = aggregate_platforms(&partitions);
-    // 根目录本身已判出电脑、服务器或无人机系统时,检材就是该系统:Linux 根文件
-    // 系统的 `var/backups`、DJI 系统树里 AOSP 的 `SharedStorageBackup`、系统树中
-    // 零散的 `info.xml` 都不是手机备份。手机平台仍由备份结论细化。
+    // If the root already identifies a computer, server, or drone, keep that platform. Linux
+    // `var/backups`, an AOSP `SharedStorageBackup` under a DJI tree, and stray `info.xml` files in
+    // system trees do not make them phone backups. Backup findings can still refine phone
+    // platforms.
     let backup = match (backup, platform) {
         (Some(clues), Some(system)) if !system.is_phone() => {
             warnings.push(format!(
@@ -795,7 +807,8 @@ pub(crate) mod test_support {
 
     use crate::core::analysis::identify::os_detect::OsFingerprint;
 
-    /// 内存文件系统:路径统一为前导 `/`,注册文件时自动补父目录。
+    /// In-memory filesystem with paths normalized to a leading slash. Registering a file creates
+    /// missing parent directories.
     #[derive(Default)]
     pub struct MockFs {
         files: BTreeSet<String>,
@@ -917,8 +930,9 @@ mod tests {
 
     #[test]
     fn aggregate_prefers_system_partition_agreed_by_both_layers() {
-        // 分区 1:平台复核单独判 Linux(比如带 etc/issue 的数据盘);
-        // 分区 2:C++ 全匹配 + Go 同意的 Windows 系统盘。
+        // Partition 1 is identified as Linux by platform checks alone, as a data disk with
+        // etc/issue might be. Partition 2 is a Windows system disk confirmed by both the C++ strict
+        // match and Go check.
         let partitions = vec![
             partition(1, None, Some(EvidencePlatform::Linux)),
             partition(
@@ -968,7 +982,7 @@ mod tests {
 
     #[test]
     fn archive_root_system_outranks_backup_clues() {
-        // Debian 根文件系统自带 `var/backups`:检材是 Linux,不是 Android 备份。
+        // A Debian root filesystem contains `var/backups`. Detect Linux in this case.
         let report = folder_report(
             &["etc/issue", "boot/vmlinuz"],
             &["bin", "home", "usr/bin", "var/backups"],

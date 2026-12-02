@@ -1,18 +1,17 @@
-//! 任务调度数据模型:状态机、任务行与广播事件。
+//! Scheduler data model for task states, persisted rows, and broadcast events.
 //!
-//! 持久化约定(案件台账的 `task` 表,见 `core::casework::case_ledger`):状态词表
-//! `created/queued/running/success/failed/cancel/pause/offline` 原样存进
-//! `status` 列,台账以 CHECK 约束;插件、分析器、触发方式、父任务与失败原因
-//! 各有独立列,只有 `params` / `result` 是 JSON。线上形态 [`SchedTaskRecord`]
-//! 仍把它们收在 `info` 里。新任务不再暂停:`pause` 只出现在旧案件的任务行里,
-//! 这样的任务可以启动或取消。
+//! The case ledger stores `created`, `queued`, `running`, `success`, `failed`, `cancel`, `pause`,
+//! and `offline` verbatim in `task.status` and validates them with a CHECK constraint. Plugin,
+//! analyzer, trigger, parent task, and failure reason each have a column. Only `params` and
+//! `result` are JSON. [`SchedTaskRecord`] carries those columns in `info` on the wire. `pause`
+//! exists only in legacy cases, and a paused legacy task can be started or cancelled.
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::extensions::plugin::TaskTrigger;
 
-/// 任务状态。`Offline` 是看门狗/进程退出写入的过渡态,由
-/// 离线处理器决定重排队(`auto` 任务)还是失败(手动任务)。
+/// Task state. The watchdog or process shutdown can mark a task `Offline` until the offline handler
+/// requeues it for an automatic run or fails it for a manual run.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SchedTaskStatus {
@@ -55,18 +54,18 @@ impl SchedTaskStatus {
         Self::ALL.into_iter().find(|status| status.as_str() == text)
     }
 
-    /// 终态:不会再被调度器改写。
+    /// Terminal state. The scheduler does not transition from it.
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Success | Self::Failed | Self::Cancel)
     }
 
-    /// PostActionWatcher 的“已完成”口径:
-    /// 终态即完成;`pause`/`offline` 仍算未完成。
+    /// PostActionWatcher's completion rule. Terminal tasks are complete. Paused and offline tasks
+    /// are still unfinished.
     pub fn is_finished(self) -> bool {
         self.is_terminal()
     }
 
-    /// 取消任务允许的起始状态。
+    /// States from which cancellation is allowed.
     pub fn can_cancel(self) -> bool {
         matches!(
             self,
@@ -74,50 +73,51 @@ impl SchedTaskStatus {
         )
     }
 
-    /// 启动任务允许的起始状态(离线任务,以及旧案件里暂停的任务)。
+    /// States from which a task can be started: offline or paused in a legacy case.
     pub fn can_start(self) -> bool {
         matches!(self, Self::Pause | Self::Offline)
     }
 
-    /// 重启任务允许的起始状态:终态任务重建一条新任务。
+    /// States from which a task can be restarted. Restarting a terminal task creates a new one.
     pub fn can_restart(self) -> bool {
         self.is_terminal() || matches!(self, Self::Offline)
     }
 
-    /// 参与调度器派发/运行计数的状态。
+    /// States counted toward scheduling and active execution.
     pub fn is_active(self) -> bool {
         matches!(self, Self::Created | Self::Queued | Self::Running)
     }
 }
 
-/// 任务参数(`task.params` JSON):作业的目标与用户选定的选项。旧案件任务行
-/// 里的其他字段(平台、子项)读取时忽略。
+/// Task arguments stored as JSON in `task.params`, including the job's target and user-selected
+/// options. Ignore older row fields such as platform and child item.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskParams {
-    /// 文件作用域:分析的文件节点。
+    /// File scope. This is the node to analyze.
     #[serde(default)]
     pub node_id: Option<String>,
     #[serde(default)]
     pub file_name: Option<String>,
-    /// 系统作用域:识别出的系统(`linux@part:2`)。
+    /// System scope. Identifier of the detected system, such as `linux@part:2`.
     #[serde(default)]
     pub system_id: Option<String>,
-    /// 目标的展示名(系统名或文件名)。
+    /// Display name for the target, such as the system or file name.
     #[serde(default)]
     pub target_label: Option<String>,
-    /// 分析器选项(按包描述里分析器声明的选项校验)。
+    /// Analyzer options validated against its package declaration.
     #[serde(default)]
     pub options: serde_json::Map<String, serde_json::Value>,
-    /// 一次创建的一批任务(一个插件在一个目标上的多个分析器)共用的批次号;
-    /// 任务中心按它折叠显示。单独创建的任务没有。
+    /// Batch ID shared by tasks created together for a plugin's analyzers on one target. The task
+    /// center groups rows by it. Standalone tasks have no batch ID.
     #[serde(default)]
     pub batch: Option<String>,
 }
 
 impl TaskParams {
-    /// 作业在检材内的目标:系统 id、文件节点,整个检材为空串。同一
-    /// (function, 检材, 目标) 是同一个作业,单实例约束与结果替换都按它算。
+    /// Job target within the evidence: a system ID, a file node, or an empty string for the entire
+    /// evidence. Singleton constraints and result replacement use the function, evidence, and
+    /// target as the job identity.
     pub fn target_key(&self) -> &str {
         self.system_id
             .as_deref()
@@ -126,7 +126,8 @@ impl TaskParams {
     }
 }
 
-/// 任务的插件与调度元数据(线上形态;台账里各是一列,`image_id` 来自检材行)。
+/// Plugin and scheduling metadata on the wire. The ledger stores columns separately and obtains
+/// `image_id` from the evidence row.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInfo {
@@ -134,15 +135,15 @@ pub struct TaskInfo {
     pub analyzer: String,
     pub image_id: String,
     pub trigger: TaskTrigger,
-    /// 依赖链/重启时的上一级任务 id。
+    /// Previous task ID in a dependency chain or restart.
     #[serde(default)]
     pub parent_tid: Option<i64>,
-    /// 最近一次失败/离线的原因,供前端展示。
+    /// Most recent failure or offline reason for display.
     #[serde(default)]
     pub error: Option<String>,
 }
 
-/// 提交结果(`task.result` JSON)。旧案件的 `artifactCount` 读作记录数。
+/// Commit result in `task.result` JSON. Read legacy `artifactCount` as a record count.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskResult {
@@ -150,31 +151,31 @@ pub struct TaskResult {
     pub summary: Option<String>,
     #[serde(default, alias = "artifactCount")]
     pub record_count: u64,
-    /// 进入时间线的时间点数。
+    /// Number of timestamps projected to the timeline.
     #[serde(default)]
     pub timeline_count: u64,
-    /// 运行留下的告警数(运行审计里可查看)。
+    /// Number of warnings saved during the run. See the run audit for details.
     #[serde(default)]
     pub warning_count: u64,
-    /// 合成(读不出、以零填充)的源字节数。
+    /// Number of source bytes synthesized with zeroes after read faults.
     #[serde(default)]
     pub synthetic_bytes: u64,
-    /// 检材 `records.db`(旧案件为 `analysis.db`)里的运行 id。
+    /// Run ID in the evidence item's `records.db` or legacy `analysis.db`.
     #[serde(default)]
     pub run_id: Option<String>,
 }
 
-/// 一条任务的完整视图,也是前端任务列表/广播事件的载荷。时间戳是台账的
-/// RFC 3339 UTC 字符串。
+/// Complete task view used by the frontend list and broadcast events. Timestamps use the ledger's
+/// UTC RFC 3339 format.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SchedTaskRecord {
     pub id: i64,
-    /// function 名(`<plugin id>/<analyzer>`),依赖匹配键。
+    /// Function name (`<plugin id>/<analyzer>`), used to match dependencies.
     pub name: String,
     pub display_name: String,
     pub type_name: String,
-    /// 台账检材行的整数主键。
+    /// Integer primary key of the ledger evidence row.
     pub evidence_id: i64,
     pub progress: i64,
     pub params: TaskParams,
@@ -185,19 +186,19 @@ pub struct SchedTaskRecord {
     pub can_pause: bool,
     pub single_instance: bool,
     pub internal: bool,
-    /// 已耗时(秒;终态时按开始与结束时间结算)。
+    /// Elapsed seconds. For terminal tasks, calculate from the start and end timestamps.
     pub spend_time_secs: Option<i64>,
-    /// 预计剩余(秒;按进度线性外推)。
+    /// Estimated remaining seconds, extrapolated linearly from progress.
     pub remain_time_secs: Option<i64>,
     pub start_at: Option<String>,
     pub create_at: String,
     pub update_at: String,
 }
 
-/// 建任务输入。检材的 image id 由 `evidence_id` 决定,不重复存储。
+/// Task creation input. Derive the image ID from `evidence_id` rather than storing it twice.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewTask {
-    /// function 名(`<plugin id>/<analyzer>`)。
+    /// Function name (`<plugin id>/<analyzer>`).
     pub name: String,
     pub display_name: String,
     pub type_name: String,
@@ -205,17 +206,18 @@ pub struct NewTask {
     pub plugin_id: String,
     pub analyzer: String,
     pub trigger: TaskTrigger,
-    /// 触发它的上一个任务(事实发布者或重启前的任务)。
+    /// Preceding task that triggered this one, either the fact publisher or the restarted task.
     pub parent_tid: Option<i64>,
     pub params: TaskParams,
     pub single_instance: bool,
     pub internal: bool,
-    /// 它等待的产出方任务(`upstream::format_waits`;没有为空串)。
+    /// Producer tasks that this task waits for, formatted by `upstream::format_waits`. Empty when
+    /// there are none.
     pub depends_on: String,
 }
 
-/// 检材级任务状态聚合,由任务行即时统计(PostActionWatcher 的"全部完成"
-/// 判定),不落库。
+/// Compute per-evidence task status from the current rows. PostActionWatcher uses this to detect
+/// completion without persisting the aggregate.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceTaskStatus {
@@ -258,7 +260,8 @@ impl EvidenceTaskStatus {
     }
 }
 
-/// 看门狗与 PostActionWatcher 的离线、超时和完成通知,推送到前端。
+/// Frontend notifications for offline, timed-out, or completed work from the watchdog and
+/// PostActionWatcher.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SchedNoticeKind {
@@ -277,7 +280,7 @@ pub struct SchedNotice {
     pub message: String,
 }
 
-/// 调度器对外广播。任务行较大,装箱以免撑大每个事件。
+/// Scheduler events. Box task rows to keep other variants small.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SchedEvent {

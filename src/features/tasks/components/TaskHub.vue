@@ -36,7 +36,10 @@ import { tr } from '../../../composables/useLocale';
 
 import { type TaskHubTab } from '../model/types';
 
-/** 右上角「任务中心」浮动面板：任务列表与快速分析两个页签，均限定为顶部当前检材。 */
+/**
+ * The Task Center popover contains Tasks and Quick Analysis. Both use the current evidence
+ * selected at the top.
+ */
 import { computed, defineAsyncComponent, nextTick, ref } from 'vue';
 import { HardDrive, X } from 'lucide-vue-next';
 import AsyncPanelLoading from '../../../components/feedback/AsyncPanelLoading.vue';

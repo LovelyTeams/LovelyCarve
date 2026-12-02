@@ -120,8 +120,12 @@
 import { tr } from '../../../composables/useLocale';
 import { joinList } from '../../../i18n/translate';
 
-/** 目标与检材级分析插件清单：按分类平铺插件，勾选插件即可在底栏上方编辑其声明的参数，并在所选系统、在它里面与整个检材里找到的目标以及整个检材上运行全部分析；
- *  顶部与每个分类各有一个三态全选框，格子右侧的图标是该插件在当前目标上的最近任务状态。 */
+/**
+ * List target- and evidence-scoped plugins by category. Selecting a plugin reveals its declared
+ * options above the footer and runs applicable analyzers on the selected system, targets found
+ * within it or the whole evidence item, and evidence scope itself. Tri-state checkboxes select all
+ * at the top and per category. Each tile shows the latest task status for the current target.
+ */
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
@@ -223,13 +227,15 @@ const activeTargets = computed(() => contextTargets(targets.value, activeSystemI
 
 const availableFunctions = computed(() => preprocessFunctions(functions.value, activeTargets.value));
 
-/** 所选系统与整个检材上可运行的全部插件(不受搜索影响)。 */
+/** All plugins applicable to the selected system or evidence item, independent of search. */
 const availablePlugins = computed(() => groupByPlugin(availableFunctions.value, catalog.text));
 const pluginById = computed(() => new Map(availablePlugins.value.map(plugin => [plugin.id, plugin])));
 const groups = computed(() => buildPluginGroups(availablePlugins.value, { favourites: favouriteNames.value, search: search.value, text: catalog.text }));
 const searching = computed(() => search.value.trim() !== '');
 
-/** 当前列出的插件(搜索时为匹配项);收藏分类里的重复项只算一次。 */
+/**
+ * Plugins currently visible, or matches when searching. Count duplicates in Favorites only once.
+ */
 const visiblePlugins = computed(() => {
   const listed = new Map<string, QuickPlugin>();
   for (const group of groups.value) {
@@ -257,7 +263,7 @@ function jobKeys(fn: SchedFunction): string[] {
   return targetsOf(fn, activeTargets.value).map(target => `${fn.function}#${target.id}`);
 }
 
-/** 本检材任务(每个作业最新一条,状态画回插件格子)。 */
+/** Latest task for each job on this evidence, used to show the status on plugin tiles. */
 const latestTaskByJob = computed(() => {
   const latest = new Map<string, SchedTaskRecord>();
   for (const task of tasks.value) {
@@ -463,8 +469,10 @@ function familyIcon(family: string): LucideIcon {
   return icons[family] ?? Monitor;
 }
 
-/** 确定:已有结果时确认替换,再为每个插件在每个目标上建一批任务,每个分析器一条
- *  (附带已编辑的参数,未填写则沿用默认选项)。 */
+/**
+ * Confirm replacing existing results before creating a batch per plugin and target with one task
+ * per analyzer. Supply edited parameters and use defaults for unset options.
+ */
 async function onConfirm(): Promise<void> {
   const chosen = selectedPlugins.value;
   if (!chosen.length || submitting.value) return;
@@ -523,7 +531,10 @@ async function onConfirm(): Promise<void> {
   }
 }
 
-/** 重新分析该检材的全部任务;新结果成功发布后替换旧结果。 */
+/**
+ * Rerun all analysis tasks for this evidence. Replace previous results after the new ones publish
+ * successfully.
+ */
 async function onRestartAll(): Promise<void> {
   moreOpen.value = false;
   const candidates = evidenceTasks.value;

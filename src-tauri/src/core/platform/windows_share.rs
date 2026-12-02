@@ -1,9 +1,9 @@
-//! Windows SMB 共享（`net share`）封装：把一个已挂载的只读卷发布为局域网共享。
+//! Windows SMB sharing through `net share` for a mounted read-only volume.
 //!
-//! GUI 和 lovelycarve-cli 的 `fs_share_mount` / `fs_unshare_mount` 命令共用这一份
-//! net share 调用逻辑，保持共享名清洗与错误文案单一事实源。创建共享需要进程
-//! 以管理员权限运行并启用 Windows 文件和打印机共享，失败细节由
-//! [`net_share_failure`] 拼装成可操作的中文提示。
+//! The GUI and standalone CLI commands `fs_share_mount` and `fs_unshare_mount` share this logic for
+//! invocation, name sanitization, and errors. Creating a share requires administrator privileges
+//! and Windows file and printer sharing. [`net_share_failure`] turns failures into actionable
+//! Chinese diagnostics.
 
 #![cfg(target_os = "windows")]
 
@@ -11,7 +11,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
-/// 一次成功的 `net share` 创建结果。
+/// Result of a successful `net share` creation.
 #[derive(Debug, Clone)]
 pub struct WindowsShare {
     pub share_name: String,
@@ -19,7 +19,7 @@ pub struct WindowsShare {
     pub unc_path: String,
 }
 
-/// 把 `local_path`（盘符根或文件夹挂载点）发布为只读局域网共享。
+/// Publish `local_path`, a drive root or directory mount point, as a read-only LAN share.
 pub fn create_share(share_name: &str, local_path: &str) -> Result<WindowsShare> {
     let output = Command::new("net")
         .args([
@@ -40,7 +40,7 @@ pub fn create_share(share_name: &str, local_path: &str) -> Result<WindowsShare> 
     })
 }
 
-/// 删除一个由 [`create_share`] 创建的局域网共享。
+/// Delete a LAN share created by [`create_share`].
 pub fn delete_share(share_name: &str) -> Result<()> {
     let output = Command::new("net")
         .args(["share", share_name, "/delete", "/y"])
@@ -53,9 +53,10 @@ pub fn delete_share(share_name: &str) -> Result<()> {
     }
 }
 
-/// 把 net share 的退出输出转成可操作的失败原因。共享名清洗规则与 GUI 一致：
-/// `input` 为空时回退 `LC_<mount_id 前 8 字符>`，Windows 保留字符替换为 `_`，
-/// 去首尾空白与点号，最长 80 字符。
+/// Turn the `net share` process output into an actionable error. Match GUI share naming: default an
+/// empty `input` to `LC_` plus the first eight characters of the mount ID, replace Windows-reserved
+/// characters with underscores, trim leading and trailing whitespace and dots, and cap at 80
+/// characters.
 pub fn sanitized_share_name(input: Option<&str>, mount_id: &str) -> String {
     let fallback = format!("LC_{}", mount_id.chars().take(8).collect::<String>());
     let raw = input.unwrap_or("").trim();

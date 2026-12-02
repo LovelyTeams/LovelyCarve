@@ -52,10 +52,9 @@ export function useCaseWorkspace(options: {
     for (const path of real) {
       if (!current()) return;
       if (unavailable.has(path) || memberAliases.has(raidTabPathKey(path))) continue;
-      // 案件证据都是镜像/文件夹（source_format 属 ImageFormat），统一强制走
-      // image_load 分支。否则文件夹证据（如 C:\Users\…\Downloads，无磁盘镜像
-      // 扩展名）会被扩展名检查拒绝——重开案件时只剩
-      // 路径、丢了 source_format，无法靠扩展名识别。
+      // Force image_load for case evidence, which uses an ImageFormat even for a folder. Reopening
+      // the case restores the path without source_format. A folder such as C:\Users\…\Downloads has
+      // no disk image extension and would be rejected by extension detection.
       const result = await openImagePath(path, { forceImage: true, quiet: true });
       if (!current()) return;
       if (!result.ok) failed.push(`${path.split(/[\\/]/).pop() || path}（${result.error}）`);

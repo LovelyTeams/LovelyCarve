@@ -1,9 +1,9 @@
-//! Mach-O（macOS / iOS 可执行格式）→ 「原类型视图」结构化报告，基于 [`goblin`]。
+//! Parse macOS and iOS Mach-O binaries with goblin for the native preview.
 //!
-//! 取证向：CPU 架构、文件类型、PIE/两级命名空间等标志、入口、LC_UUID、最低系统
-//! 版本、依赖 dylib、加载命令分布、段/节布局（含每节 Shannon 熵）、符号摘要、
-//! 代码签名（LC_CODE_SIGNATURE）与加密（LC_ENCRYPTION_INFO）存在性。通用二进制
-//! （Fat）列出全部架构，仅深解析第一个。
+//! Report CPU architecture, file type, flags such as PIE and two-level namespace, entry point,
+//! LC_UUID, minimum OS, dylib dependencies, load commands, segments and sections with Shannon
+//! entropy, symbols, and the presence of LC_CODE_SIGNATURE and LC_ENCRYPTION_INFO. List all
+//! architectures in fat binaries and parse only the first in detail.
 
 use goblin::mach::{
     constants::cputype,
@@ -19,21 +19,21 @@ const MAX_SEGMENTS: usize = 128;
 const MAX_SECTIONS: usize = 512;
 const MAX_LIBS: usize = 256;
 const MAX_ARCHES: usize = 16;
-/// 符号计数迭代上限，防御损坏的符号表无限迭代。
+/// Bound symbol iteration to protect against damaged symbol tables.
 const MAX_SYM_SCAN: usize = 200_000;
 
 #[derive(Debug, Serialize)]
 pub struct MachoReport {
     pub format: String,
     pub is_fat: bool,
-    /// 通用二进制的全部架构（含未深解析的）。
+    /// All architectures in a universal binary, including those without detailed reports.
     pub arches: Vec<MachoArch>,
     pub cpu: u32,
     pub cpu_label: String,
     pub filetype: u32,
     pub filetype_label: String,
     pub flags: Vec<String>,
-    /// 入口地址（十六进制字符串）。
+    /// Entry address as a hex string.
     pub entry: String,
     pub uuid: Option<String>,
     pub min_os: Option<String>,
@@ -64,7 +64,7 @@ pub struct MachoLoadCmd {
 #[derive(Debug, Serialize)]
 pub struct MachoSegment {
     pub name: String,
-    /// 虚拟地址（十六进制字符串）。
+    /// Virtual address as a hex string.
     pub vmaddr: String,
     pub vmsize: u64,
     pub fileoff: u64,
@@ -79,7 +79,7 @@ pub struct MachoSegment {
 pub struct MachoSection {
     pub name: String,
     pub segname: String,
-    /// 节地址（十六进制字符串）。
+    /// Section address as a hex string.
     pub addr: String,
     pub size: u64,
     pub offset: u64,
@@ -104,8 +104,8 @@ fn vm_perms(prot: u32) -> String {
     )
 }
 
-/// (cputype, cpusubtype) → 架构名。先按原值匹配，未命中再掩掉能力位（高 8 位，
-/// 如 arm64e / x86_64h 的 CPU_SUBTYPE_MASK）重试，最后退回十六进制。
+/// Map CPU type and subtype to a name. Try the original subtype first, then clear the high eight
+/// capability bits using CPU_SUBTYPE_MASK. Fall back to hex if the architecture remains unknown.
 fn arch_label(cpu: u32, subtype: u32) -> String {
     cputype::get_arch_name_from_types(cpu, subtype)
         .or_else(|| cputype::get_arch_name_from_types(cpu, subtype & 0x00ff_ffff))
@@ -228,7 +228,8 @@ fn fat_stub(arches: Vec<MachoArch>, file_size: u64, warnings: Vec<String>) -> Ma
         code_signature: false,
         encrypted: false,
         file_size,
-        // 未深解析首架构（归档或出错），但这不是「读取被上限截断」——保持 false。
+        // If the first architecture could not be deeply parsed because it is an archive or parsing
+        // failed, leave the read-truncation flag false.
         truncated: false,
         parse_warnings: warnings,
     }
@@ -244,7 +245,7 @@ fn macho_report(
 ) -> MachoReport {
     let h = &m.header;
 
-    // 加载命令：分组计数 + 扫描感兴趣的命令
+    // Count load commands by kind and inspect relevant commands.
     let mut lc_order: Vec<&'static str> = Vec::new();
     let mut lc_count: std::collections::HashMap<&'static str, usize> =
         std::collections::HashMap::new();
@@ -297,7 +298,7 @@ fn macho_report(
         })
         .collect();
 
-    // 段与节（节熵直接取 goblin 给出的节数据切片）
+    // Segments and sections. Calculate section entropy from goblin's section byte slices.
     let mut budget = EntropyBudget::new();
     let mut segments = Vec::new();
     for seg in m.segments.iter().take(MAX_SEGMENTS) {
@@ -428,7 +429,7 @@ fn build_symbol_summary(m: &MachO, warnings: &mut Vec<String>) -> MachoSymbolSum
     }
 }
 
-/// 16 字节定长名（段/节名）→ 去尾零的 lossy UTF-8。
+/// Decode a 16-byte segment or section name as lossy UTF-8 after removing trailing zeroes.
 fn lossy_fixed(raw: &[u8; 16]) -> String {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     String::from_utf8_lossy(&raw[..end]).into_owned()
@@ -439,7 +440,7 @@ mod tests {
     use super::*;
     use goblin::Object;
 
-    /// 手工构造一个最小 Mach-O 64（x86-64，EXECUTE），仅头部、零加载命令。
+    /// Construct a minimal header-only x86-64 Mach-O 64 EXECUTE binary without load commands.
     fn minimal_macho64() -> Vec<u8> {
         let mut d = vec![0u8; 32];
         d[0..4].copy_from_slice(&header::MH_MAGIC_64.to_le_bytes());

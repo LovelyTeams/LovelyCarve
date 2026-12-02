@@ -5,7 +5,10 @@
     <div class="result-pane">
       <div v-if="historyError && scan" class="ui-alert danger result-read-error" role="alert"><CircleAlert :size="14" /><span>{{ tr("读取扫描记录失败：{0}", { 0: historyError }) }}</span><button class="ui-btn sm" :disabled="loadingHistory" @click="history.refreshHistory(imageId)">{{ tr("重试") }}</button></div>
       <template v-if="scan">
-        <!-- 页面不设标题栏：顶部工具条放筛选与操作，扫描范围、状态与计数放在底部状态栏。 -->
+        <!--
+          Open with a toolbar for filters and actions. The bottom status bar shows scan scope,
+          state, and counts.
+        -->
         <form class="ui-toolbar result-toolbar result-filters" @submit.prevent="applyFilters">
           <button
             class="ui-btn ghost icon history-switch"
@@ -29,7 +32,10 @@
             <button class="ui-btn primary" type="button" :disabled="initializing || hasActiveScan || recovering" @click="configExpanded = true"><Plus :size="14" />{{ tr("新建扫描") }}</button>
           </div>
         </form>
-        <!-- 目录树、文件表与状态栏在左，单击文件后详情从右侧展开。 -->
+        <!--
+          Show the tree, files, and status to the left. Open details on the right when the user
+          selects a file.
+        -->
         <div class="result-body">
           <div class="result-main">
             <div v-if="filesystemError" class="ui-alert danger result-read-error" role="alert"><CircleAlert :size="14" /><span>{{ tr("读取文件系统恢复结果失败：{0}", { 0: filesystemError }) }}</span><button class="ui-btn sm" :disabled="filesystemLoading" @click="retryFilesystem">{{ tr("重试") }}</button></div>

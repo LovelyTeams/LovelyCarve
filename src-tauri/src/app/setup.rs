@@ -175,9 +175,8 @@ pub(crate) fn plugin_locations(app_data_dir: Option<&Path>) -> (Vec<PathBuf>, Op
                 tracing::debug!("plugin discovery: current directory unavailable: {err}")
             }
         }
-        // `tauri dev` 以 src-tauri 为 cwd,仓库根的 plugins/ 需要
-        // 从编译期 manifest 目录回溯才能命中(PLUGIN_PROTOCOL.md
-        // 声明的开发期发现路径)。
+        // `tauri dev` runs from `src-tauri`. Resolve the repository's `plugins/` directory relative
+        // to the compile-time manifest directory, as documented in `PLUGIN_PROTOCOL.md`.
         if let Some(repository_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
             let candidate = repository_root.join("plugins");
             if !plugin_roots.contains(&candidate) {
@@ -203,9 +202,9 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// 组装任务调度器:function 注册表来自已发现的插件包(发现即信任,全部可
-/// 派发),执行器把任务交给 lc-plugin-host 插件进程;目标作用域的任务从
-/// 识别出的系统与已安装探测器找到的目标里选目标。
+/// Build the scheduler's function registry from discovered plugin packages, all of which are
+/// trusted and eligible for dispatch. The executor sends tasks to the lc-plugin-host process.
+/// Target-scoped tasks select from identified systems and targets returned by installed detectors.
 pub(crate) fn build_task_scheduler(
     images: Arc<Mutex<HashMap<ImageId, Arc<EvidenceSession>>>>,
     plugins: Arc<parking_lot::RwLock<Option<Arc<PluginManager>>>>,

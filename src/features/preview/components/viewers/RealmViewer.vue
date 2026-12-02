@@ -5,7 +5,10 @@
     <PreviewState v-else-if="digest && !digest.tables.length" :icon="Database" :title="tr('库内没有可显示的表。')" />
 
     <template v-else-if="digest">
-      <!-- 面板较窄时表清单收进视图栏的下拉框；库的概况与翻页放进状态栏。 -->
+      <!--
+        On narrow panels, move table selection to the view-bar dropdown. Show the database summary
+        and paging in the status bar.
+      -->
       <PreviewChromeSlot area="tools">
         <UiSelect :model-value="activeTableNumber" class="sm mono source-picker" :options="tableOptions" :aria-label="tr('数据表')"
           @update:model-value="selectTable" />
@@ -152,7 +155,7 @@ function columnTitle(column: RealmColumn): string {
   return parts.join(' · ');
 }
 
-// 窄面板里代替表清单的下拉框。
+// Dropdown that replaces the table list on narrow panels.
 const tableOptions = computed<UiSelectOption<number | null>[]>(() => [
   ...(activeTableNumber.value === null ? [{ value: null, label: tr('选择数据表'), disabled: true }] : []),
   ...(digest.value?.tables ?? []).map(table => ({

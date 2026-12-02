@@ -1,7 +1,7 @@
 //! Parse an in-memory `.zip` archive's central directory into a structured
 //! preview report, and decompress a single member on demand.
 //!
-//! This is the "原类型视图" backend for a ZIP file that lives *inside* a loaded
+//! This is the native preview backend for a ZIP file within loaded
 //! disk image (e.g. a `.zip` stored on an NTFS volume inside a reconstructed
 //! RAID). Unlike [`crate::core::evidence::readers::zip_image::ZipImage`] — which mmaps a standalone
 //! `.zip` to mount it as a logical evidence source — here the archive has no

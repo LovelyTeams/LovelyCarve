@@ -1,17 +1,21 @@
 <template>
   <section class="global-search-panel" :aria-label="tr('全局搜索')">
-    <!-- 左：搜索任务树（检材 → 搜索任务节点）。任务即历史：运行中排最前，
-         删除任务 = 删除整次搜索。 -->
+    <!--
+      Search history groups tasks under evidence items and sorts running tasks first. Deleting a
+      task deletes its search and hits.
+    -->
     <UiTransition kind="horizontal"><SearchHistoryList v-show="historyVisible" :tasks="tasks" :loading-tasks="loadingTasks" :history-error="historyError"
       :selected-search-id="selectedSearchId" :deleting-task-id="deletingTaskId" :progress="runningProgress"
       @close="historyVisible = false" @select="selectTask" @delete="deleteTask" /></UiTransition>
 
-    <!-- 右：任务命中表（服务端分页 / 过滤 / 去重）。 -->
+    <!-- The right panel shows hit rows with server-side paging, filters, and deduplication. -->
     <div class="result-pane">
       <div v-if="historyError && selectedTask" class="ui-alert danger result-read-error" role="alert"><CircleAlert :size="14" /><span>{{ tr("读取搜索记录失败：{0}", { 0: historyError }) }}</span><button class="ui-btn sm" :disabled="loadingTasks" @click="history.refreshTasks()">{{ tr("重试") }}</button></div>
       <template v-if="selectedTask">
-        <!-- 页面不设标题栏：顶部一行即工作工具条（筛选在左、操作在右），
-             当前任务的模式、状态与命中数放在底部状态栏。 -->
+        <!--
+          Use a top toolbar with filters on the left and actions on the right. The bottom status
+          bar shows the current pattern, status, and hit count.
+        -->
         <form class="ui-toolbar result-toolbar result-filters" @submit.prevent="applyFilters">
           <button
             class="ui-btn ghost icon history-switch"
@@ -69,7 +73,10 @@
           </div>
         </form>
 
-        <!-- 表格与状态栏在左，单击命中后详情从右侧展开。 -->
+        <!--
+          Keep the table and status bar on the left. Show hit details to the right after selecting
+          a row.
+        -->
         <div class="result-body">
           <div class="result-main">
             <div v-if="hitsError" class="ui-alert danger result-read-error" role="alert">

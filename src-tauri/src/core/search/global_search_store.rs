@@ -1,24 +1,26 @@
-//! 全局搜索的持久化存储。
+//! Persistent storage for global search.
 //!
-//! 每次搜索 = 一行任务记录（`global_search_history`，含运行状态），命中逐条落
-//! `global_search_hits`（`hit_seq` 递增序号，支持增量刷新与服务端去重）：
+//! Each search has a task row and run state in `global_search_history`. Hits go in
+//! `global_search_hits` with increasing `hit_seq` values for incremental refresh and server-side
+//! deduplication.
 //!
-//! - **任务即历史**：任务行在搜索启动时以 `running` 落库，结束时改写终态；
-//!   删除任务 = 删除整次搜索（含命中）。
-//! - **服务端分页**：命中经 `LIMIT/OFFSET` 分页读取，`total` 用同条件
-//!   `COUNT` 另查；关键词过滤（命中内容/文件名/路径/模式，小写列 LIKE）
-//!   与去重（按文件 `node_id` / 按 `sha256`，窗口函数取每组首条）都在
-//!   SQL 侧完成，前端不整表拉取。
-//! - **增量**：`after_seq` 只取序号大于该值的新命中——扫描进行中前端轮询
-//!   追加。
+//! - **Task history.** Insert the row as `running` at startup and change it to its terminal state
+//!   at completion. Deleting the task deletes the search and its hits.
+//! - **Server paging.** Fetch hits through LIMIT/OFFSET and use a matching COUNT to compute
+//!   `total`. SQL applies lowercase LIKE filters to hit content, file name, path, and pattern.
+//!   Deduplicate by file node_id or sha256 with a window function that selects the first hit in
+//!   each group.
+//! - **Incremental updates.** `after_seq` selects hits after that cursor. The frontend polls and
+//!   appends them while scanning.
 //!
-//! 两张表住在检材目录的 `search.db`:每个检材一个库,只有运行中的搜索在写
-//! (启动、命中分批、收尾)。不同检材的搜索互不排队;检材移除即删除整个
-//! 库文件。搜索对文件系统索引只读——索引是发布后不再修改的独立文件,导入
-//! 期间搜索照常启动并完整落库。
+//! Both tables live in `search.db` under the evidence directory. Active searches write their start
+//! rows, hit batches, and final states to this per-evidence database. Searches on separate evidence
+//! do not queue for the same write lock. Removing the evidence deletes its database. Searches read
+//! immutable published volume indexes and can start and persist results during an index import.
 //!
-//! 读路径(任务列表、命中分页、导出)不建库、不跑建表 DDL、不做无条件写:
-//! 库还不存在就按空结果返回,孤儿 `running` 行的修复只短等写锁。
+//! Task listing, paging, and export do not create a database or schema or write unconditionally.
+//! Return empty results when the database is absent, and wait only briefly for the write lock when
+//! repairing orphaned running rows.
 
 mod lifecycle;
 pub use lifecycle::{
@@ -39,13 +41,13 @@ use crate::core::casework::case_paths::EvidenceDb;
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 
-/// 每镜像保留的搜索任务数上限，超出时删除旧任务。
+/// Maximum retained searches per image. Delete older tasks beyond this limit.
 pub const HISTORY_MAX_PER_IMAGE: usize = 20;
 
-/// 孤儿 `running` 行改判 `failed` 时记录的原因。
+/// Failure reason for converting orphaned `running` rows to `failed`.
 const ORPHANED_ERROR: &str = "应用重启导致搜索中断";
 
-/// `search.db` 结构。
+/// `search.db` schema.
 const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Search,
     // ASCII "LCSR".
@@ -104,17 +106,19 @@ const SCHEMA: StoreSchema = StoreSchema {
         CREATE INDEX global_search_hits_by_node ON global_search_hits (search_id, node_id);
         CREATE INDEX global_search_hits_by_sha ON global_search_hits (search_id, sha256);
     "#,
-    // 只有搜索自己的短事务在写,正常情况下等不满。
+    // Only short search transactions write here, so normal contention should clear before the
+    // timeout.
     busy_timeout: Duration::from_secs(60),
 };
 
-/// 孤儿修复等写锁的上限。修复只是顺手落库：拿不到就只在本次列表结果里
-/// 按中断呈现，下次列表再修，列表轮询不排在长写事务后面。
+/// Maximum write-lock wait for repairing orphans. If it expires, present the search as interrupted
+/// in the current list and retry persistence on a later poll.
 const ORPHAN_FIX_BUSY_WAIT: Duration = Duration::from_millis(250);
 
-// ── Wire 类型（与前端 `src/lib/ipc/search.ts` 镜像，snake_case 原样透传）──
+// ── Snake-case wire types shared with src/lib/ipc/search.ts ──
 
-/// 一条命中记录。`hit_seq` 是该搜索内的递增序号（增量轮询游标）。
+/// One hit row. `hit_seq` is the increasing sequence within a search and serves as its incremental
+/// cursor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct GlobalSearchHit {
     pub hit_seq: u64,
@@ -123,14 +127,14 @@ pub struct GlobalSearchHit {
     pub file_path: String,
     pub file_name: String,
     pub file_size: u64,
-    /// 命中在源（文件 / 未分配节点）内的字节偏移。
+    /// Hit byte offset in the source file or unallocated node.
     pub file_offset: u64,
     pub match_len: u64,
     pub encoding: String,
     pub pattern: String,
     /// `keyword` | `regex`。
     pub pattern_kind: String,
-    /// 该源内命中总数（跨 per-file 截断仍准确）。
+    /// Total hits in the source, even if displayed hits reach the per-file cap.
     pub match_count: u64,
     pub context_preview: String,
     pub context_full: String,
@@ -140,7 +144,7 @@ pub struct GlobalSearchHit {
     pub source_kind: String,
 }
 
-/// 一次搜索任务的元数据行（历史列表 / 任务树节点）。
+/// Search metadata used by the history list and task tree.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSearchMeta {
     pub search_id: String,
@@ -152,7 +156,7 @@ pub struct GlobalSearchMeta {
     pub search_deleted: bool,
     pub search_empty_space: bool,
     pub calc_hash: bool,
-    /// 原始范围 JSON（分区/标签/树节点），前端回显用。
+    /// Raw partition, tag, or tree-node scope JSON for display.
     pub scope_json: String,
     /// `running` | `success` | `cancelled` | `failed`。
     pub status: String,
@@ -168,14 +172,14 @@ pub struct GlobalSearchMeta {
     pub truncated: bool,
 }
 
-/// 命中分页的去重维度。
+/// Deduplication key for hit paging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GlobalSearchDistinct {
     #[default]
     None,
-    /// 每个文件（`node_id`）只保留首条命中。
+    /// Keep the first hit per file `node_id`.
     File,
-    /// 每个哈希只保留首条（未算哈希的行按文件去重兜底）。
+    /// Keep the first hit per digest and fall back to file-based deduplication for unhashed rows.
     Sha256,
 }
 
@@ -198,7 +202,7 @@ impl GlobalSearchDistinct {
     }
 }
 
-/// 命中分页查询。`after_seq` 与 `skip` 可同时给（增量轮询场景 `skip=0`）。
+/// Hit-page query. `after_seq` and `skip` can be combined. Incremental polling uses `skip=0`.
 #[derive(Debug, Clone)]
 pub struct GlobalSearchPageQuery {
     pub search_id: String,
@@ -209,7 +213,8 @@ pub struct GlobalSearchPageQuery {
     pub after_seq: Option<u64>,
 }
 
-/// 分页结果：`total` 是同条件（含去重）下的总数，供前端显示与判定加载完。
+/// `total` is the number of matching rows after filtering and deduplication, independent of page
+/// size. The frontend uses it to display and track completion.
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalSearchPage {
     pub search_id: String,
@@ -221,14 +226,15 @@ const HIT_COLUMNS: &str = "hit_seq, node_id, volume_key, file_path, file_name, f
        file_offset, match_len, encoding, pattern, pattern_kind, match_count,
        context_preview, context_full, md5, sha256, source_kind";
 
-// ── 连接与建表 ─────────────────────────────────────────────────────────
+// ── Connections and schema ──
 
-/// 写路径连接:打开(必要时创建)检材的 `search.db`。
+/// Open the evidence item's `search.db` for writing, creating it if needed.
 fn open_store(case_dir: &Path, image_id: &str) -> anyhow::Result<Connection> {
     evidence_db::open_writer(case_dir, image_id, &SCHEMA)
 }
 
-/// 已有库的连接:不建库、不跑 DDL;检材从未搜索过时返回 `None`。
+/// Connect to an existing database without creating it or running DDL. Return `None` if the
+/// evidence has never been searched.
 fn open_existing(
     case_dir: &Path,
     image_id: &str,
@@ -237,7 +243,7 @@ fn open_existing(
     evidence_db::open_existing(case_dir, image_id, &SCHEMA, busy_timeout)
 }
 
-/// 读路径连接(任务列表、命中分页、导出)。
+/// Reader connection for task listing, hit paging, and export.
 fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connection>> {
     evidence_db::open_reader(case_dir, image_id, &SCHEMA)
 }
@@ -248,10 +254,10 @@ const META_COLUMNS: &str = "search_id, keywords_json, regexes_json, codepages_js
     files_total, files_scanned, matched_file_count, total_matches,
     record_count, read_errors, truncated";
 
-// ── 命中写入与查询 ─────────────────────────────────────────────────────
+// ── Hit persistence and queries ──
 
-/// 一次搜索的命中写入器：扫描全程复用同一条连接。drain 线程每批落库时不再
-/// 重开连接、重跑建表语句——命中密集的搜索要落几百批。
+/// Reuse one writer connection for all hit batches in a scan. A dense search can flush hundreds of
+/// batches, and the drain thread avoids reopening the database or running schema setup each time.
 pub struct HitWriter {
     conn: Connection,
     search_id: String,
@@ -265,9 +271,9 @@ impl HitWriter {
         })
     }
 
-    /// 批量落命中(`hit_seq` 已由调用方编排)。单事务,`INSERT OR REPLACE`
-    /// 使重跑同一 search_id 的残留行被覆盖。失败时整批回滚,调用方留着这批
-    /// 命中随下一批重试即可(同序号覆盖,幂等)。
+    /// Write hits in one transaction with caller-assigned `hit_seq` values. `INSERT OR REPLACE`
+    /// overwrites rows with matching sequence numbers when rerunning a search ID. On failure, roll
+    /// back the batch. Retrying with the same sequence numbers is idempotent.
     pub fn append(&mut self, hits: &[GlobalSearchHit]) -> anyhow::Result<()> {
         if hits.is_empty() {
             return Ok(());
@@ -315,8 +321,9 @@ impl HitWriter {
         Ok(())
     }
 
-    /// 回填若干源全部命中的 md5/sha256（CalcHash 收尾阶段），单事务。每项为
-    /// `(node_id, md5, sha256)`；失败时整批回滚，按源 UPDATE 重试幂等。
+    /// Add CalcHash MD5 and SHA-256 values to every hit from each source in one transaction. Each
+    /// tuple is `(node_id, md5, sha256)`. Roll back the whole batch on failure. Retrying the
+    /// updates by source is idempotent.
     pub fn set_source_hashes(&mut self, hashes: &[(String, String, String)]) -> anyhow::Result<()> {
         if hashes.is_empty() {
             return Ok(());
@@ -339,7 +346,7 @@ impl HitWriter {
 
 #[cfg(test)]
 impl HitWriter {
-    /// 测试用：让本连接的写入立即失败（`query_only`），模拟落库故障。
+    /// Simulate persistence failure by putting this connection in `query_only` mode.
     pub(crate) fn set_read_only(&self, read_only: bool) {
         self.conn
             .pragma_update(None, "query_only", read_only)
@@ -347,7 +354,7 @@ impl HitWriter {
     }
 }
 
-// ── 行映射 ─────────────────────────────────────────────────────────────
+// ── Row mapping ──
 
 fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<GlobalSearchMeta> {
     Ok(GlobalSearchMeta {
@@ -429,7 +436,7 @@ fn from_sqlite(value: i64) -> u64 {
     value.max(0) as u64
 }
 
-/// 搜索存储测试的公共样本（本模块与引擎的测试共用）。
+/// Test fixtures shared by search storage and engine tests.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;

@@ -1,7 +1,7 @@
 <template>
   <div class="report-viewer archive-viewer">
     <template v-if="report">
-      <!-- 概览 -->
+      <!-- Overview. -->
       <header class="report-head">
         <div class="report-icon"><Library :size="20" /></div>
         <div class="report-title">
@@ -18,7 +18,7 @@
         <div class="report-stat"><dt>{{ tr("文件大小") }}</dt><dd>{{ formatBytes(report.file_size) }}</dd></div>
       </dl>
 
-      <!-- 解析警告 -->
+      <!-- Parse warnings. -->
       <section v-if="report.parse_warnings.length" class="ui-alert warn report-warnings" role="note">
         <AlertTriangle :size="14" />
         <div class="warn-body">
@@ -27,7 +27,7 @@
         </div>
       </section>
 
-      <!-- 成员 -->
+      <!-- Archive members. -->
       <section class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("成员") }} <span class="ui-count">{{ report.member_count }}</span></h4>
@@ -61,9 +61,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// Unix ar 归档（.a 静态库 / 导入库）的「原类型视图」：由 BinaryViewer 传入已解析
-// 的 ArchiveReport，列出成员（名称 / 格式 / 大小 / 数据偏移 / 导出符号数）与符号
-// 总数。版式与 PeViewer 一致。
+// Native view for Unix ar static or import libraries. BinaryViewer supplies a parsed ArchiveReport
+// with member names, types, sizes, offsets, export counts, and total symbols. Match PeViewer's
+// layout.
 import { computed, ref } from 'vue';
 import { AlertTriangle, Library, Search } from 'lucide-vue-next';
 import type { ArchiveReport } from '../../../../lib/ipc/binary';

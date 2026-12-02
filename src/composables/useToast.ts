@@ -20,7 +20,7 @@ export interface ToastItem {
   persistent?: boolean;
   /** Optional 0..100 progress bar. Omit for indeterminate/no-bar style. */
   progress?: number;
-  /** Optional action button (e.g. "取消") rendered next to the close button. */
+  /** Optional action button, such as Cancel, next to the close button. */
   action?: ToastAction;
 }
 

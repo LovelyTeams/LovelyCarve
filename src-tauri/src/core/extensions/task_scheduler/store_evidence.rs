@@ -1,6 +1,5 @@
-//! `TaskStore` 的检材侧操作(从 `store.rs` 拆出):image id ↔ 台账检材主键、
-//! 任务状态即时统计,以及收尾动作(台账 `task_followup` 表,PostActionWatcher
-//! 的载荷)。
+//! Evidence operations for `TaskStore`, split from `store.rs`: map image IDs to ledger evidence
+//! keys, count current task states, and manage `task_followup` actions for PostActionWatcher.
 
 use anyhow::Context;
 use rusqlite::{params, OptionalExtension};
@@ -12,12 +11,13 @@ use super::{
 use crate::core::casework::case_ledger::{self, now};
 
 impl TaskStore {
-    /// 台账检材主键(任务的 `evidence_id`)← LovelyCarve image id。
+    /// Look up the ledger evidence key stored in a task's `evidence_id` from a LovelyCarve image
+    /// ID.
     pub fn evidence_id_for_image(&self, image_id: &str) -> anyhow::Result<Option<i64>> {
         case_ledger::evidence_id(&self.conn(), image_id).context("query evidence id")
     }
 
-    /// 检材全部任务的状态统计。
+    /// Counts of tasks by state for one evidence item.
     pub fn evidence_task_status(&self, evidence_id: i64) -> anyhow::Result<EvidenceTaskStatus> {
         let conn = self.conn();
         let mut statement = conn.prepare("SELECT status FROM task WHERE evidence_id = ?1")?;
@@ -41,7 +41,8 @@ impl TaskStore {
         Ok(ids)
     }
 
-    /// `(收尾动作 JSON, 是否已执行)`;检材不在案件中时返回 `None`。
+    /// Post-action JSON plus a flag indicating execution. Return `None` when the evidence is
+    /// absent.
     pub fn evidence_post_actions(
         &self,
         evidence_id: i64,
@@ -63,7 +64,7 @@ impl TaskStore {
             .context("query evidence post actions")
     }
 
-    /// 设置检材的收尾动作并重置执行标记;`None` 清除。
+    /// Set the evidence post-actions and reset the execution marker. `None` clears them.
     pub fn set_evidence_post_actions(
         &self,
         evidence_id: i64,

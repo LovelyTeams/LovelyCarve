@@ -42,9 +42,10 @@ import { useTaskEntries } from '../../tasks/api';
 import { useCaseSession } from '../../cases/api';
 import type { ImageId } from '../../../lib/ipc/ids';
 
-// 镜像信息页头部的平台结论（平台、厂商、检材类型）、手动指定与重新识别按钮。
-// 逐分区判定与告警随回写存入案件，页面只显示结论。手动指定的平台存在案件里，
-// 优先于自动识别，重新识别也不覆盖；选「自动识别」恢复自动结论。
+// The image-information header shows platform, vendor, and evidence type with actions to override
+// the platform or rerun detection. Partition findings and warnings are saved in the case. A saved
+// manual choice takes precedence and survives reruns. Select automatic detection to use the
+// detected result again.
 type PlatformChoice = EvidencePlatform | 'auto';
 
 const props = defineProps<{ imageId: ImageId }>();
@@ -64,7 +65,7 @@ const caseEvidence = computed(() =>
   session.activeCase.value?.evidence.find(evidence => evidence.image_id === props.imageId) ?? null);
 const caseLocked = computed(() => !!session.activeCase.value?.locked);
 const manualPlatform = computed(() => caseEvidence.value?.manual_platform ?? null);
-/** 生效的平台：手动指定优先，否则取自动识别结论。 */
+/** Use the manual platform when present, otherwise use the detected platform. */
 const platform = computed(() => manualPlatform.value ?? report.value?.platform ?? null);
 
 const manufactor = computed(() => manufactorLabel(report.value?.manufactor));
@@ -82,7 +83,8 @@ const chipTitle = computed(() => {
   return detected || undefined;
 });
 
-// 主平台之外的其它命中平台；手动指定时自动结论只留在悬停提示里。
+// Other platforms found besides the primary one. Under manual override the detected result appears
+// only in the tooltip.
 const extraPlatforms = computed(() => manualPlatform.value
   ? []
   : (report.value?.platforms ?? []).filter(item => item !== report.value?.platform));
@@ -104,7 +106,7 @@ const conclusionIcon = computed(() => {
 });
 
 const saving = ref(false);
-/** 选中后、案件刷新前先显示新选择。 */
+/** Show the selected value before the case refresh returns. */
 const pendingChoice = ref<PlatformChoice | null>(null);
 const choiceOptions = computed<UiSelectOption<PlatformChoice>[]>(() => [
   { value: 'auto', label: tr("自动识别") },
@@ -138,8 +140,9 @@ function rerun() {
   void runAutoDetect(props.imageId);
 }
 
-// 首次打开镜像信息页且没有缓存结论、也没有进行中的首任务时自动跑一次
-// (识别只读、回写幂等,与首任务偶尔重叠一次也无害)。
+// On first opening image information, start detection if there is no cached result and no initial
+// task is running. Detection is read-only and persistence is idempotent, so occasional overlap is
+// harmless.
 watch(
   () => props.imageId,
   imageId => {

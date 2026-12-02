@@ -1,17 +1,17 @@
-//! 磁盘镜像路的平台判定:文件系统类型门限 + 标志文件表。
+//! Detect a disk image's platform using filesystem type gates and marker files.
 //!
-//! 判定分两层,按文件系统类型码选择规则:
+//! Choose rules by filesystem type and check them in two stages.
 //!
-//! - **严格匹配**:按 ftype 选一张标志文件表,
-//!   **全部**存在才算命中(AND)。命中即"系统分区"。
-//! - **平台复核**:依次调 macOS → Windows → Linux → Android
-//!   四个检查函数,首个返回真的赋平台串(短路)。四个函数各有自己的门限与
-//!   标志路径,判定多为"任一存在"(OR),Android 例外(见 [`go_detect`])。
+//! - **Strict matching.** Select a marker list by filesystem type. All markers must exist to
+//!   identify a system partition.
+//! - **Platform checks.** Try macOS, Windows, Linux, and Android in that order and stop on the
+//!   first match. Each check has its own gates and marker paths. Most accept any marker. Android
+//!   has separate rules described in [`go_detect`].
 //!
-//! [`PartitionKind`] 通过 [`partition_ftype`] 折算成平台识别使用的 ftype 码。
-//! 未出现在任何门限表中的文件系统(FAT、exFAT、ISO、SquashFS…)
-//! 返回 `None`,只走无门限的 Linux/Android 检查。BitLocker 解锁后按 NTFS
-//! 浏览,取 NTFS 的码;LUKS / FileVault 解锁后由会话的分区视图给出明文类型。
+//! [`partition_ftype`] maps [`PartitionKind`] to the codes used here. Filesystems outside the
+//! gates, such as FAT, exFAT, ISO, and SquashFS, return `None` and reach only the ungated Linux and
+//! Android checks. Use NTFS's code for unlocked BitLocker volumes. Unlocked LUKS and FileVault
+//! volumes use the plaintext type from the session partition view.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,33 +20,33 @@ use crate::core::evidence::image::PartitionKind;
 
 use super::EvidencePlatform;
 
-/// TSK `TSK_FS_TYPE_NTFS`。Windows 严格匹配与平台复核的门限之一。
+/// TSK `TSK_FS_TYPE_NTFS`. One gate for Windows strict matching and platform checks.
 pub const FTYPE_NTFS: u64 = 0x1;
-/// TSK `TSK_FS_TYPE_EXT2`。Linux 严格匹配的门限之一。
+/// TSK `TSK_FS_TYPE_EXT2`. One gate for strict Linux matching.
 pub const FTYPE_EXT2: u64 = 0x80;
-/// TSK `TSK_FS_TYPE_EXT3`。Linux 严格匹配的门限之一。
+/// TSK `TSK_FS_TYPE_EXT3`. One gate for strict Linux matching.
 pub const FTYPE_EXT3: u64 = 0x100;
-/// TSK `TSK_FS_TYPE_HFS`(HFS+/HFSX)。macOS 严格匹配与平台复核的门限之一。
+/// TSK `TSK_FS_TYPE_HFS` (HFS+/HFSX). One gate for strict macOS matching and platform checks.
 pub const FTYPE_HFS: u64 = 0x1000;
-/// TSK `TSK_FS_TYPE_EXT4`。Linux 严格匹配的门限之一。
+/// TSK `TSK_FS_TYPE_EXT4`. One gate for strict Linux matching.
 pub const FTYPE_EXT4: u64 = 0x2000;
-/// TSK `TSK_FS_TYPE_HFS_LEGACY`。仅用于 macOS 平台复核。
+/// TSK `TSK_FS_TYPE_HFS_LEGACY`. Used only in macOS platform checks.
 pub const FTYPE_HFS_LEGACY: u64 = 0x8000;
-/// `HFS | HFS_LEGACY` 组合位。仅用于 macOS 平台复核。
+/// Combined `HFS | HFS_LEGACY` mask for macOS platform checks.
 pub const FTYPE_HFS_ANY: u64 = 0x9000;
-/// Linux 扩展类型码,XFS 映射到本码以使用 Linux 标志文件表。
+/// Linux extension code. Map XFS here to use the Linux marker table.
 pub const FTYPE_LINUX_EXT_A: u64 = 0x10000;
-/// APFS 扩展类型码,用于 macOS 严格匹配与平台复核。
+/// APFS extension code for strict macOS matching and platform checks.
 pub const FTYPE_APFS: u64 = 0x100000;
-/// Linux 扩展类型码,Btrfs 映射到本码以使用 Linux 标志文件表。
+/// Linux extension code. Map Btrfs here to use the Linux marker table.
 pub const FTYPE_LINUX_EXT_B: u64 = 0x200000;
-/// Windows 直接匹配类型码,ReFS 映射到本码,不检查标志文件。
+/// Direct Windows code. ReFS maps here without marker-file checks.
 pub const FTYPE_WINDOWS_DIRECT: u64 = 0x4000000;
 
-/// Windows 严格匹配标志文件表(4 项,AND)。
+/// Four marker files, all required for strict Windows matching.
 pub const NATIVE_WINDOWS_MARKERS: [&str; 4] =
     ["/$MFT", "/Windows/System32", "/Users", "/Program Files"];
-/// macOS 严格匹配标志文件表(8 项,AND)。
+/// Eight marker files, all required for strict macOS matching.
 pub const NATIVE_MACOS_MARKERS: [&str; 8] = [
     "/bin",
     "/sbin",
@@ -57,37 +57,37 @@ pub const NATIVE_MACOS_MARKERS: [&str; 8] = [
     "/System/Library/CoreServices/SystemVersion.plist",
     "/private/var/db/dslocal/nodes/Default/users",
 ];
-/// Linux 严格匹配标志文件表(6 项,AND)。
+/// Six marker files, all required for strict Linux matching.
 pub const NATIVE_LINUX_MARKERS: [&str; 6] =
     ["/boot", "/bin", "/etc/issue", "/home", "/usr", "/var"];
 
-/// macOS 平台复核的标志路径(OR)。
+/// Marker paths for the macOS platform check. Any match suffices.
 pub const GO_MACOS_MARKERS: [&str; 2] = [
     "/System/Library/CoreServices/SystemVersion.plist",
     "/private/var/db/dslocal/nodes/Default/users",
 ];
-/// Windows 平台复核的标志路径(OR,仅 ftype == NTFS 时查)。
+/// Marker paths for the Windows platform check. Try them only for NTFS and accept any match.
 pub const GO_WINDOWS_MARKERS: [&str; 4] =
     ["Windows", "WINDOWS", "Program Files", "Program Files (x86)"];
-/// Linux 平台复核的标志路径(OR,无门限)。
+/// Marker paths for the ungated Linux check. Any match suffices.
 pub const GO_LINUX_MARKERS: [&str; 2] = ["etc/issue", "boot/vmlinuz"];
-/// Android 平台复核的快捷标志:存在即判 Android。
+/// Shortcut marker for Android. Its presence alone identifies Android.
 pub const GO_ANDROID_SHORTCUT_MARKER: &str = "data/com.android.camera";
-/// Android 平台复核的目录组:快捷标志缺席时须**全部**存在(AND)。
+/// When the Android shortcut is absent, require every directory in this group.
 pub const GO_ANDROID_DIR_MARKERS: [&str; 5] = ["system", "data", "misc", "app", "local"];
 
-/// 一个标志路径的探测结果,供前端逐项展示。
+/// Probe result for one marker path, shown individually by the frontend.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MarkerCheck {
     pub path: String,
     pub present: bool,
 }
 
-/// 分区类型 → 平台识别使用的 ftype 码。`None` 表示该文件系统不在
-/// 任何门限表中。
+/// Map the partition type to the code used for platform detection. `None` means no filesystem gate
+/// applies.
 pub fn partition_ftype(kind: PartitionKind) -> Option<u64> {
     match kind {
-        // 锁定的 BitLocker 不做探测;解锁后的卷按 NTFS 浏览。
+        // Skip locked BitLocker volumes. Browse unlocked volumes as NTFS.
         PartitionKind::Ntfs | PartitionKind::Bitlocker => Some(FTYPE_NTFS),
         PartitionKind::Refs => Some(FTYPE_WINDOWS_DIRECT),
         PartitionKind::HfsPlus | PartitionKind::HfsX => Some(FTYPE_HFS),
@@ -156,7 +156,8 @@ pub fn partition_ftype(kind: PartitionKind) -> Option<u64> {
     }
 }
 
-/// 严格匹配规则:ftype → (平台, 标志文件表)。不在表中的 ftype 返回 `None`。
+/// Map a filesystem type code to a strict-match platform and marker list, or return `None` if it
+/// has no rule.
 pub fn native_table(ftype: u64) -> Option<(EvidencePlatform, &'static [&'static str])> {
     match ftype {
         FTYPE_NTFS => Some((EvidencePlatform::Windows, &NATIVE_WINDOWS_MARKERS)),
@@ -168,8 +169,8 @@ pub fn native_table(ftype: u64) -> Option<(EvidencePlatform, &'static [&'static 
     }
 }
 
-/// 严格匹配判定:所选表内每个路径都存在才命中。返回
-/// (命中平台, 逐项探测结果);ftype 不在表中时返回 `(None, [])`。
+/// Require every marker path to exist. Return the matched platform and results for each path, or
+/// `(None, [])` if the type has no strict rule.
 pub fn native_detect(
     ftype: u64,
     fs: &dyn OsFingerprint,
@@ -182,9 +183,9 @@ pub fn native_detect(
     (all_present.then_some(platform), checks)
 }
 
-/// 平台复核:macOS → Windows → Linux → Android 短路。返回
-/// (平台, 实际探测过的标志)。`ftype` 为 `None` 时只有无门限的 Linux/Android
-/// 检查会跑。
+/// Try macOS, Windows, Linux, and Android in order and stop on the first match. Return the platform
+/// and markers actually probed. With no filesystem type code, run only the ungated Linux and
+/// Android checks.
 pub fn go_detect(
     ftype: Option<u64>,
     fs: &dyn OsFingerprint,
@@ -205,7 +206,7 @@ pub fn go_detect(
     (None, checks)
 }
 
-/// macOS 检查:门限 {HFS, HFS_LEGACY, HFS_ANY, APFS},两个标志任一存在即真。
+/// macOS accepts HFS, HFS_LEGACY, HFS_ANY, or APFS with either of two marker paths.
 fn go_macos(ftype: Option<u64>, fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     if !matches!(
         ftype,
@@ -216,8 +217,8 @@ fn go_macos(ftype: Option<u64>, fs: &dyn OsFingerprint, checks: &mut Vec<MarkerC
     probe_any(&GO_MACOS_MARKERS, fs, checks)
 }
 
-/// Windows 检查:ftype == 0x4000000 直接为真;ftype == NTFS 时
-/// 四个标志任一存在即真;其余 ftype 为假。
+/// Windows accepts type `0x4000000` directly. For NTFS, require any one of four markers. Other
+/// types fail.
 fn go_windows(ftype: Option<u64>, fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     match ftype {
         Some(FTYPE_WINDOWS_DIRECT) => true,
@@ -226,13 +227,13 @@ fn go_windows(ftype: Option<u64>, fs: &dyn OsFingerprint, checks: &mut Vec<Marke
     }
 }
 
-/// Linux 检查:无门限,`etc/issue`/`boot/vmlinuz` 任一存在即真。
+/// Linux has no filesystem gate and accepts either `etc/issue` or `boot/vmlinuz`.
 fn go_linux(fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     probe_any(&GO_LINUX_MARKERS, fs, checks)
 }
 
-/// Android 检查:`data/com.android.camera` 存在直接为真;否则
-/// `system`/`data`/`misc`/`app`/`local` 须全部存在。
+/// Android accepts `data/com.android.camera` directly. Otherwise require all of `system`, `data`,
+/// `misc`, `app`, and `local`.
 fn go_android(fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     let shortcut = exists(fs, GO_ANDROID_SHORTCUT_MARKER);
     checks.push(MarkerCheck {
@@ -255,7 +256,7 @@ fn go_android(fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     true
 }
 
-/// 逐项探测整张表,完整记录 AND 判定以便前端显示缺了哪一项。
+/// Probe every marker in an AND rule so the frontend can show each missing path.
 fn probe_all(markers: &[&str], fs: &dyn OsFingerprint) -> Vec<MarkerCheck> {
     markers
         .iter()
@@ -266,7 +267,7 @@ fn probe_all(markers: &[&str], fs: &dyn OsFingerprint) -> Vec<MarkerCheck> {
         .collect()
 }
 
-/// OR 判定:首个标志存在即返回,后面的标志不再探测。
+/// For OR rules, return at the first existing marker and skip later probes.
 fn probe_any(markers: &[&str], fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCheck>) -> bool {
     for marker in markers {
         let present = exists(fs, marker);
@@ -281,8 +282,8 @@ fn probe_any(markers: &[&str], fs: &dyn OsFingerprint, checks: &mut Vec<MarkerCh
     false
 }
 
-/// 文件和目录都可作为标志,这里只问"是否存在"。
-/// 探测出错按"不存在"处理并记 debug 日志。
+/// Files and directories can both be markers. Treat probe errors as missing and log them at debug
+/// level.
 fn exists(fs: &dyn OsFingerprint, path: &str) -> bool {
     match fs.exists(path) {
         Ok(present) => present,
@@ -301,7 +302,8 @@ mod tests {
     #[test]
     fn partition_ftype_maps_every_gated_kind() {
         assert_eq!(partition_ftype(PartitionKind::Ntfs), Some(FTYPE_NTFS));
-        // 解锁后的 BitLocker 卷是 NTFS,严格匹配与平台复核都按 Windows 规则走。
+        // An unlocked BitLocker volume is NTFS and uses Windows rules for strict matching and
+        // platform checks.
         assert_eq!(partition_ftype(PartitionKind::Bitlocker), Some(FTYPE_NTFS));
         assert_eq!(
             partition_ftype(PartitionKind::Refs),
@@ -348,7 +350,7 @@ mod tests {
                 Some(EvidencePlatform::Linux)
             );
         }
-        // 0x4000000 与 HFS_LEGACY 仅用于平台复核,不参与严格匹配。
+        // Use `0x4000000` and HFS_LEGACY only for platform checks.
         assert_eq!(native_table(FTYPE_WINDOWS_DIRECT), None);
         assert_eq!(native_table(FTYPE_HFS_LEGACY), None);
     }
@@ -409,7 +411,8 @@ mod tests {
             go_detect(Some(FTYPE_HFS_ANY), &fs).0,
             Some(EvidencePlatform::MacOs)
         );
-        // 同样的标志放在 NTFS 上不算 macOS(门限不过),也不是 Windows(无 Windows 标志)。
+        // The same markers on NTFS cannot match macOS because the gate fails, or Windows because no
+        // Windows markers exist.
         assert_eq!(go_detect(Some(FTYPE_NTFS), &fs).0, None);
     }
 
@@ -423,7 +426,7 @@ mod tests {
         let ntfs = MockFs::new().with_dirs(&["/Program Files (x86)"]);
         let (platform, checks) = go_detect(Some(FTYPE_NTFS), &ntfs);
         assert_eq!(platform, Some(EvidencePlatform::Windows));
-        // OR 短路:前三个探测为假,第四个命中即停。
+        // The first three probes fail and the fourth matches, ending the OR check.
         assert_eq!(checks.len(), 4);
         assert!(checks[3].present);
     }
@@ -452,7 +455,7 @@ mod tests {
         let missing_local = MockFs::new().with_dirs(&["/system", "/data", "/misc", "/app"]);
         let (platform, checks) = go_detect(None, &missing_local);
         assert_eq!(platform, None);
-        // 快捷标志 + 5 目录都被探测过,最后一项为假。
+        // The test probes the shortcut and all five directories. The last directory is absent.
         let android_checks: Vec<&MarkerCheck> = checks
             .iter()
             .filter(|check| !GO_LINUX_MARKERS.contains(&check.path.as_str()))
@@ -463,7 +466,7 @@ mod tests {
 
     #[test]
     fn go_mapper_prefers_macos_over_linux_on_apfs() {
-        // APFS 根同时带 macOS 与 Linux 风格标志时优先判定 macOS。
+        // When APFS contains both macOS and Linux markers, prefer macOS.
         let fs = MockFs::new().with_files(&[
             "/System/Library/CoreServices/SystemVersion.plist",
             "/etc/issue",

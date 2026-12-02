@@ -1,5 +1,8 @@
-/* ZIP 原类型视图：成员树 + 成员预览。概况在预览的状态栏，路径过滤在视图栏；
-   宽面板左右并排，窄面板上下排列。ZipViewer 与 ZipMemberTree 共用。 */
+/*
+ * Shared ZIP preview layout for ZipViewer and ZipMemberTree. The view bar holds the path filter
+ * and the status bar shows the overview. Arrange the tree and preview side by side when wide and
+ * vertically when narrow.
+ */
 .zip-viewer {
   display: flex;
   flex-direction: column;
@@ -11,7 +14,7 @@
   color: var(--text-primary);
 }
 
-/* ── 注释与解析警告 ── */
+/* ── Archive comments and parse warnings ── */
 .zip-notes {
   flex-shrink: 0;
   display: flex;
@@ -30,7 +33,7 @@
   white-space: nowrap;
 }
 
-/* ── 两栏主体 ── */
+/* ── Tree and preview ── */
 .zip-body {
   flex: 1;
   min-height: 0;
@@ -58,7 +61,7 @@
   }
 }
 
-/* 视图栏里的路径过滤。 */
+/* Path filter in the view bar. */
 .zip-filter {
   width: 200px;
   height: 28px;
@@ -71,7 +74,7 @@
   padding: 4px 0;
 }
 
-/* 固定行高：虚拟列表按 ROW_HEIGHT（24px）计算可视区间。 */
+/* Virtualized rows use the fixed 24px ROW_HEIGHT. */
 .tree-row {
   display: flex;
   align-items: center;
@@ -159,7 +162,7 @@
   color: var(--text-secondary);
 }
 
-/* ── 成员预览 ── */
+/* ── Member preview ── */
 .zip-preview-pane {
   display: flex;
   flex-direction: column;

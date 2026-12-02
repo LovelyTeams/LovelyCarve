@@ -1,15 +1,14 @@
-//! Portable Executable (PE) → 「原类型视图」结构化报告，基于 [`goblin`] 解析。
+//! Parse Portable Executable files with goblin for the native preview.
 //!
-//! goblin 负责 DOS/COFF/可选头、数据目录、节区、导入/导出、调试目录（CodeView
-//! PDB）、Authenticode 证书、CLR/.NET、资源树解析；本模块在其之上补齐 goblin 不
-//! 计算的取证字段：**每节区 Shannon 熵**、**overlay**（末节区后的附加数据）、
-//! **延迟导入**（goblin 的扁平 `imports` 不含）。版本资源沿用自带的 [`pe_rsrc`]
-//! 解析器（goblin 的资源树无一次到位的版本访问器），由本模块从 goblin 已解析的
-//! 节区表建 RVA→文件偏移映射喂入。
+//! goblin reads the DOS, COFF, and optional headers, data directories, sections, imports, exports,
+//! CodeView debug directory, Authenticode certificates, CLR metadata, and resource tree. Add
+//! per-section Shannon entropy, the overlay after the last section, and delay imports, which
+//! goblin's flat `imports` omits. Use [`pe_rsrc`] for version resources because goblin has no
+//! direct accessor. Build its RVA-to-file-offset mapping from goblin's section table.
 //!
-//! 解析对取证场景保持容错：goblin 用 `Permissive` 模式，单个结构损坏只记入
-//! `parse_warnings`，不影响其余字段；只有「根本不是 PE」才返回 `Err`。`PeReport`
-//! 的字段与旧手写解析器逐一对齐，前端 `PeViewer` 无需改动。
+//! Use goblin's Permissive mode for forensic inputs. Record failures of individual structures in
+//! `parse_warnings` and keep the rest of the report. Return `Err` if the input is not PE.
+//! `PeReport` preserves the earlier parser's field contract with `PeViewer`.
 
 use goblin::pe::{self, options::ParseMode};
 use serde::Serialize;
@@ -17,11 +16,12 @@ use serde::Serialize;
 use crate::core::preview::binary::binfmt_util::{cstr, ts_utc, u16le, u32le, u64le, EntropyBudget};
 use crate::core::preview::binary::pe_rsrc;
 
-/// 单个 DLL 的导入函数数量上限；导出表条目同限。超出截断并标记 total。
+/// Cap imports per DLL and exports per table. Truncate lists beyond the cap and retain the total
+/// count.
 const MAX_FUNCS: usize = 1024;
-/// 延迟导入 DLL 数量上限（防御损坏数据死循环）。
+/// Cap the number of delay-import DLLs to bound traversal of broken input.
 const MAX_DELAY_DLLS: usize = 256;
-/// 调试目录条目上限。
+/// Maximum debug directory entries.
 const MAX_DEBUG_ENTRIES: usize = 16;
 
 #[derive(Debug, Serialize)]
@@ -40,7 +40,7 @@ pub struct PeReport {
     pub dll_characteristic_flags: Vec<String>,
     pub entry_point: u32,
     pub entry_section: Option<String>,
-    /// 十六进制字符串（PE32+ 的 u64 会超出 JS 安全整数范围）。
+    /// Hex string. A PE32+ u64 address can exceed JavaScript's safe integer range.
     pub image_base: String,
     pub size_of_image: u32,
     pub size_of_headers: u32,
@@ -50,7 +50,8 @@ pub struct PeReport {
     pub subsystem_version: String,
     pub is_dll: bool,
     pub is_dotnet: bool,
-    /// Security 数据目录非空（存在 Authenticode 签名块；未验证签名本身）。
+    /// The security directory is nonempty, indicating Authenticode data. This does not verify the
+    /// signature.
     pub is_signed: bool,
     pub data_directories: Vec<DataDirEntry>,
     pub sections: Vec<PeSection>,
@@ -79,20 +80,22 @@ pub struct PeSection {
     pub raw_offset: u32,
     pub raw_size: u32,
     pub characteristics: u32,
-    /// 形如 `"r-x"`。
+    /// Permission string, for example `"r-x"`.
     pub perms: String,
     pub is_code: bool,
-    /// Shannon 熵（0..8）。>7.2 通常意味着压缩/加壳/加密。
+    /// Shannon entropy from 0 to 8. Values above 7.2 commonly indicate compression, packing, or
+    /// encryption.
     pub entropy: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PeImport {
     pub dll: String,
-    /// 延迟导入（Delay-load）—— 恶意样本常用来隐藏依赖。
+    /// Delay-load imports, which malware can use to obscure its dependencies.
     pub delayed: bool,
     pub functions: Vec<String>,
-    /// 实际函数总数；大于 `functions.len()` 表示已截断。
+    /// Actual number of functions. A count greater than `functions.len()` means the list was
+    /// truncated.
     pub total: usize,
 }
 
@@ -115,7 +118,8 @@ pub struct PeExportEntry {
 pub struct PeDebugEntry {
     pub kind: String,
     pub timestamp_utc: Option<String>,
-    /// CodeView (RSDS) 才有：原始 PDB 路径，常泄露开发者用户名 / 工程路径。
+    /// Original PDB path from CodeView RSDS only. It can expose the developer's account name or
+    /// project directory.
     pub pdb_path: Option<String>,
     pub guid: Option<String>,
     pub age: Option<u32>,
@@ -127,19 +131,20 @@ pub struct PeOverlay {
     pub size: u64,
 }
 
-// ---- RVA → 文件偏移（从 goblin 节区表重建，供延迟导入 / 版本资源定位）-----
+// ---- Convert RVAs to file offsets for delay imports and version resources ----
 
 struct SectionMap {
     /// (virtual_address, virtual_size, raw_offset, raw_size)
     sections: Vec<(u32, u32, u32, u32)>,
-    /// 头部区（RVA == 文件偏移）恒等映射的上限，截到最小节区文件偏移与文件长度。
+    /// The identity mapping for header RVAs ends at the earlier of the first section's file offset
+    /// and the file length.
     header_limit: u32,
 }
 
 impl SectionMap {
     fn rva_to_off(&self, rva: u32) -> Option<usize> {
         if rva == 0 {
-            return None; // RVA 0 是「无」哨兵，绝不映射到 MZ 头
+            return None; // RVA zero is the absent sentinel and never points to the MZ header.
         }
         if rva < self.header_limit {
             return Some(rva as usize);
@@ -151,14 +156,14 @@ impl SectionMap {
                 if delta < raw_size {
                     return Some(raw_off.checked_add(delta)? as usize);
                 }
-                return None; // 落在未映射到文件的虚拟尾部（bss 等）
+                return None; // The RVA points into a virtual tail such as BSS, with no mapped file bytes.
             }
         }
         None
     }
 }
 
-// ---- 标签映射（与旧手写解析器输出一致）----------------------------------
+// ---- Label mappings compatible with the earlier parser ----
 
 fn machine_label(machine: u16) -> String {
     match machine {
@@ -251,9 +256,10 @@ fn guid_string(g: &[u8; 16]) -> String {
     )
 }
 
-// ---- 主解析入口 -----------------------------------------------------------
+// ---- Main parser ----
 
-/// `data` 是文件前缀（可能被读取上限截断），`file_size` 是真实文件大小。
+/// `data` is the available file prefix and can be truncated by the read cap. `file_size` is the
+/// actual length.
 pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
     let mut warnings: Vec<String> = Vec::new();
 
@@ -274,7 +280,7 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
     let is_pe64 = std_fields.magic == pe::optional_header::MAGIC_64;
     let format = if is_pe64 { "PE32+" } else { "PE32" }.to_string();
 
-    // 节区表 + RVA 映射
+    // Section table and RVA mapping.
     let mut sections: Vec<PeSection> = Vec::new();
     let mut map = SectionMap {
         sections: Vec::new(),
@@ -335,9 +341,9 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
         })
         .and_then(|s| s.name().ok().map(|n| n.to_string()));
 
-    // 导入表：goblin 的扁平表按 DLL 分组（保持首见顺序）
+    // Group goblin's flat import table by DLL in first-seen order.
     let mut imports = group_imports(&pe.imports);
-    // 延迟导入：goblin 不解析，按数据目录手工补
+    // Read delay imports directly from the data directory because goblin omits them.
     if let Some(dd) = opt.data_directories.get_delay_import_descriptor() {
         imports.extend(parse_delay_imports(
             data,
@@ -349,8 +355,9 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
         ));
     }
 
-    // 导出表 / 调试目录：goblin 丢弃导出序号与每条调试目录项的时间戳/类型，故
-    // 自原数据目录解析（取证需要正确序号、纯序号导出与调试时间戳）。
+    // Parse exports and debug entries from the raw data directories. goblin omits export ordinals
+    // and per-entry debug timestamps and types. Preserve correct ordinals, ordinal-only exports,
+    // and debug timestamps for forensics.
     let exp_dir = opt
         .data_directories
         .get_export_table()
@@ -377,7 +384,7 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
         _ => None,
     };
 
-    // overlay：最后一个节区（按文件偏移）之后的数据
+    // The overlay begins after the section with the last file extent.
     let data_end: u64 = map
         .sections
         .iter()
@@ -390,7 +397,7 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
         size: file_size - data_end,
     });
 
-    // 数据目录（保持 16 行命名输出）
+    // Preserve all 16 named data-directory rows.
     let dd = &opt.data_directories;
     let dir_table: [(&str, Option<&pe::data_directories::DataDirectory>); 16] = [
         ("Export", dd.get_export_table()),
@@ -458,9 +465,10 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
             win.major_subsystem_version, win.minor_subsystem_version
         ),
         is_dll: coff.characteristics & 0x2000 != 0,
-        // 取数据目录的「存在性」而非 goblin 解析成功：Authenticode 证书块可能位于
-        // 64 MiB 读取上限之外或被损坏（恶意样本常见），但目录大小已是确定信号；
-        // CLR 目录同理。沿用旧解析器语义，避免大文件/损坏块上的假阴性。
+        // Report whether the directory is present independently of whether goblin could parse it.
+        // An Authenticode certificate can lie beyond the 64 MiB read window or be damaged, while
+        // the directory size still records its presence. The CLR directory follows the same rule.
+        // This preserves the previous parser's behavior for large or damaged files.
         is_dotnet: opt
             .data_directories
             .get_clr_runtime_header()
@@ -482,7 +490,8 @@ pub fn build(data: &[u8], file_size: u64) -> anyhow::Result<PeReport> {
     })
 }
 
-/// goblin 的扁平导入表按 DLL 分组，保持首见顺序，每 DLL 函数截到 `MAX_FUNCS`。
+/// Group goblin's flat imports by DLL in first-seen order and cap each DLL's displayed functions at
+/// `MAX_FUNCS`.
 fn group_imports(imports: &[pe::import::Import]) -> Vec<PeImport> {
     let mut order: Vec<String> = Vec::new();
     let mut by_dll: std::collections::HashMap<String, PeImport> = std::collections::HashMap::new();
@@ -513,7 +522,7 @@ fn group_imports(imports: &[pe::import::Import]) -> Vec<PeImport> {
         .collect()
 }
 
-// ---- 导出表（自原数据目录解析，保正确序号 + 纯序号导出，移植自旧手写解析器）----
+// ---- Parse exports from the raw directory to preserve ordinals and ordinal-only entries ----
 
 fn parse_exports(
     data: &[u8],
@@ -551,7 +560,8 @@ fn parse_exports(
     let addr_names = u32le(data, base + 32).and_then(|r| map.rva_to_off(r));
     let addr_ords = u32le(data, base + 36).and_then(|r| map.rva_to_off(r));
 
-    // 先按名字表建 ordinal → name 映射，再走完整函数表（含纯序号导出）。
+    // Build an ordinal-to-name map from the name table, then walk the entire function table
+    // including ordinal-only exports.
     let mut names_by_index: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
     if let (Some(an), Some(ao)) = (addr_names, addr_ords) {
@@ -575,12 +585,12 @@ fn parse_exports(
             break;
         };
         if func_rva == 0 {
-            continue; // 空槽位（ordinal 间隙）
+            continue; // Empty slot in the ordinal range.
         }
         if entries.len() >= MAX_FUNCS {
             break;
         }
-        // 函数 RVA 落在导出目录范围内 → forwarder 字符串而非代码
+        // A function RVA inside the export directory points to a forwarder string.
         let forwarder = (func_rva >= dir_rva && func_rva < dir_end)
             .then(|| map.rva_to_off(func_rva).and_then(|o| cstr(data, o, 512)))
             .flatten();
@@ -599,7 +609,7 @@ fn parse_exports(
     })
 }
 
-// ---- 调试目录（逐项解析，保每项时间戳 + 全类型 + CodeView PDB，移植自旧实现）----
+// ---- Parse debug entries with their timestamps, types, and CodeView PDB data ----
 
 fn parse_debug(
     data: &[u8],
@@ -659,9 +669,10 @@ fn parse_debug(
     out
 }
 
-/// 延迟导入描述符解析（从旧手写解析器移植）。goblin 的 `pe.imports` 不含延迟导入。
+/// Parse delay-import descriptors as the earlier parser did. goblin's `pe.imports` omits delay
+/// imports.
 /// IMAGE_DELAYLOAD_DESCRIPTOR { Attributes, DllNameRVA, ModuleHandleRVA,
-/// ImportAddressTableRVA, ImportNameTableRVA, ... }（32 字节）。
+/// ImportAddressTableRVA, ImportNameTableRVA, ... } (32 bytes).
 fn parse_delay_imports(
     data: &[u8],
     map: &SectionMap,
@@ -689,9 +700,10 @@ fn parse_delay_imports(
         };
         if raw_name == 0 {
             terminated = true;
-            break; // 全零结束符
+            break; // All-zero terminator.
         }
-        // Attributes 位 0 为 0 时各字段是绝对 VA 而非 RVA（旧式链接器），需减镜像基址。
+        // When Attributes bit zero is clear, an older linker supplied absolute VAs. Subtract the
+        // image base to obtain RVAs.
         let rva_based = (u32le(data, d).unwrap_or(1) & 1) != 0;
         if !rva_based && !legacy_va_warned {
             legacy_va_warned = true;
@@ -778,7 +790,7 @@ mod tests {
         assert!(build(&mz_only, 128).is_err());
     }
 
-    /// 手工构造一个最小 PE32+：MZ stub + PE 头 + 一个节区。
+    /// Build a minimal PE32+ with an MZ stub, PE header, and one section.
     #[test]
     fn parses_minimal_pe64() {
         let mut d = vec![0u8; 0x400];

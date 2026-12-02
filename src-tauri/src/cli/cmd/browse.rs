@@ -31,7 +31,8 @@ const MAX_PAGE: usize = 5000;
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumesArgs {
-    /// 检材别名；省略时列出全部检材的卷
+    /// Evidence alias. Omit it to list volumes from all evidence.
+    #[arg(help = "检材别名；省略时列出全部检材的卷")]
     #[arg(value_name = "别名")]
     pub alias: Option<String>,
 }
@@ -67,34 +68,44 @@ impl From<SortKey> for FlatSortKey {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsArgs {
-    /// 目录；/ 列出检材，/<别名> 列出分区与卷
+    /// Directory. `/` lists evidence and `/<alias>` lists partitions and volumes.
+    #[arg(help = "目录；/ 列出检材，/<别名> 列出分区与卷")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
-    /// 同时显示节点 ID、inode 与全部时间
+    /// Also show node IDs, inodes, and all timestamps.
+    #[arg(help = "同时显示节点 ID、inode 与全部时间")]
     #[arg(short = 'l', long)]
     pub long: bool,
-    /// 每页条数（1–5000）
+    /// Entries per page (1–5000).
+    #[arg(help = "每页条数（1–5000）")]
     #[arg(long, default_value_t = 200)]
     pub limit: usize,
-    /// 上一页给出的 nextCursor
+    /// The preceding page's nextCursor.
+    #[arg(help = "上一页给出的 nextCursor")]
     #[arg(long, value_name = "游标")]
     pub cursor: Option<String>,
-    /// 读取所有页
+    /// Read every page.
+    #[arg(help = "读取所有页")]
     #[arg(long, conflicts_with = "cursor")]
     pub all: bool,
-    /// 排序键（目录总在文件之前）
+    /// Sort key. Directories always appear before files.
+    #[arg(help = "排序键（目录总在文件之前）")]
     #[arg(long, value_enum)]
     pub sort: Option<SortKey>,
-    /// 降序
+    /// Sort in descending order.
+    #[arg(help = "降序")]
     #[arg(long)]
     pub desc: bool,
-    /// 只列已删除的条目
+    /// List only deleted entries.
+    #[arg(help = "只列已删除的条目")]
     #[arg(long, conflicts_with = "no_deleted")]
     pub deleted: bool,
-    /// 不列已删除的条目
+    /// Exclude deleted entries.
+    #[arg(help = "不列已删除的条目")]
     #[arg(long)]
     pub no_deleted: bool,
-    /// 只列这些扩展名的文件，逗号分隔
+    /// Show only files with these comma-separated extensions.
+    #[arg(help = "只列这些扩展名的文件，逗号分隔")]
     #[arg(long, value_delimiter = ',', value_name = "扩展名")]
     pub ext: Vec<String>,
 }
@@ -102,16 +113,20 @@ pub struct LsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeArgs {
-    /// 起点目录
+    /// Starting directory.
+    #[arg(help = "起点目录")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 递归深度（1–128）
+    /// Maximum recursion depth (1–128).
+    #[arg(help = "递归深度（1–128）")]
     #[arg(long, default_value_t = 2)]
     pub depth: u32,
-    /// 只列名称包含此文本的条目（忽略大小写）
+    /// List only entries whose names contain this text, ignoring case.
+    #[arg(help = "只列名称包含此文本的条目（忽略大小写）")]
     #[arg(long, value_name = "文本")]
     pub name: Option<String>,
-    /// 最多检查的条目数（1–100000）
+    /// Maximum entries to inspect (1–100000).
+    #[arg(help = "最多检查的条目数（1–100000）")]
     #[arg(long, default_value_t = 10_000)]
     pub limit: usize,
 }
@@ -119,10 +134,12 @@ pub struct TreeArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatArgs {
-    /// 文件或目录；末尾的符号链接描述链接本身
+    /// File or directory. A final symlink is described as a link.
+    #[arg(help = "文件或目录；末尾的符号链接描述链接本身")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 同时读取内容属性：MIME、魔数、熵与数据运行段
+    /// Also read content attributes: MIME type, magic bytes, entropy, and data runs.
+    #[arg(help = "同时读取内容属性：MIME、魔数、熵与数据运行段")]
     #[arg(long)]
     pub content: bool,
 }

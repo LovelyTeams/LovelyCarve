@@ -182,7 +182,8 @@ function submit() {
   emit('unlock', credentials);
 }
 
-// 凭据错误时把焦点交给密码框重输；初次显示不抢焦点，文件列表的键盘浏览不被打断。
+// Move focus to the password field after invalid credentials. Opening the form initially leaves
+// focus in place so keyboard browsing can continue.
 watch(() => props.error, error => {
   if (error?.credentials) void nextTick(() => passwordInput.value?.select());
 });

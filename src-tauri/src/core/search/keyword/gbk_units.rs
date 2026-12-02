@@ -1,18 +1,19 @@
-//! GBK 文本（WHATWG gb18030 解码器）里每个输出字符消耗的源字节数。
+//! Count source bytes consumed by each character emitted from the WHATWG gb18030 decoder for GBK
+//! text.
 //!
-//! 正则的 GBK 通道用 `encoding_rs::GBK.decode_without_bom_handling` 把缓冲区解成
-//! 文本、在文本上匹配，再把字符区间映射回原字节偏移。GBK 字符的字节数不能从字符
-//! 本身推出：单字节 0x80 解成「€」（与双字节 A2 E3 是同一个字符），四字节序列解成
-//! 一个字符，错误按 WHATWG 规则消耗 1–4 字节，还可能把随后的字节放回去重解。
-//! [`GbkUnits`] 用解码器同一套状态机逐个产出每个输出字符消耗的字节数，与
-//! encoding_rs 的输出逐字符对齐；双字节组合的结果直接取自 encoding_rs 自己的解码。
+//! The GBK regex route decodes through `encoding_rs::GBK.decode_without_bom_handling`, matches
+//! text, and maps character spans back to byte offsets. Characters do not reveal the input width:
+//! one byte 0x80 and bytes A2 E3 both decode to the euro sign, four-byte sequences can yield one
+//! character, and malformed input can consume one to four bytes and reprocess following bytes.
+//! [`GbkUnits`] follows the same state machine to emit one width per output character. Two-byte
+//! mappings use encoding_rs's actual decoding.
 
 use std::sync::OnceLock;
 
-/// 首字节 0x81..=0xFE 后跟任意次字节时，解码器第一个输出字符消耗的字节数：
-/// 1 = 首字节单独成一个错误、次字节放回重解；2 = 两字节一起消耗（有映射的字符，
-/// 或连同非 ASCII 次字节一起报一个错误）。次字节 0x30..=0x39 开启四字节序列，
-/// 由 [`four_byte_len`] 处理，表里不用。
+/// Input bytes consumed by the first output after lead 0x81..=0xFE and a following byte. One means
+/// the lead produces an error and the next byte is reprocessed. Two means both bytes are consumed
+/// as a valid character or one error involving a non-ASCII trail. A digit trail starts a four-byte
+/// sequence handled by [`four_byte_len`].
 fn pair_lengths() -> &'static [u8] {
     static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -30,23 +31,28 @@ fn pair_lengths() -> &'static [u8] {
     })
 }
 
-/// 首字节后跟 0x30..=0x39 时第一个输出字符消耗的字节数（`rest` 从首字节起）。
+/// Input bytes consumed by the first output when the first byte is followed by 0x30..=0x39. `rest`
+/// begins at the lead byte.
 fn four_byte_len(rest: &[u8]) -> usize {
     match (rest.get(2), rest.get(3)) {
-        // 流在第二字节后结束：挂起的两个字节合成一个错误。
+        // If the stream ends after two bytes, combine both pending bytes into one decoding error.
         (None, _) => 2,
-        // 第三字节不是 0x81..=0xFE：首字节单独报错，第二、三字节放回重解。
+        // If the third byte is outside 0x81..=0xFE, emit an error for the lead and reprocess bytes
+        // two and three.
         (Some(third), _) if !(0x81..=0xFE).contains(third) => 1,
-        // 流在第三字节后结束：挂起的三个字节合成一个错误。
+        // If the stream ends after the third byte, combine the three pending bytes into one error.
         (Some(_), None) => 3,
-        // 完整四字节：有映射是一个字符，无映射是一个错误，都消耗四字节。
+        // A complete four-byte sequence consumes all four bytes whether it maps to a character or
+        // produces one error.
         (Some(_), Some(fourth)) if (0x30..=0x39).contains(fourth) => 4,
-        // 第四字节不是数字：首字节单独报错，其余放回重解。
+        // If the fourth byte is not a digit, emit an error for the lead and reprocess the remaining
+        // bytes.
         (Some(_), Some(_)) => 1,
     }
 }
 
-/// 逐个产出 `GBK.decode_without_bom_handling(bytes)` 每个输出字符消耗的源字节数。
+/// Yield the source-byte width of each output character from
+/// `GBK.decode_without_bom_handling(bytes)` in order.
 pub(crate) struct GbkUnits<'a> {
     bytes: &'a [u8],
     position: usize,
@@ -65,10 +71,10 @@ impl Iterator for GbkUnits<'_> {
         let rest = self.bytes.get(self.position..)?;
         let first = *rest.first()?;
         let len = match first {
-            // ASCII、0x80（€）与 0xFF（错误）都是单字节。
+            // ASCII, the euro sign at 0x80, and the error byte 0xFF each consume one byte.
             0x00..=0x80 | 0xFF => 1,
             0x81..=0xFE => match rest.get(1) {
-                // 流在首字节后结束：挂起的首字节报一个错误。
+                // If the stream ends after the lead byte, emit one error for that pending byte.
                 None => 1,
                 Some(0x30..=0x39) => four_byte_len(rest),
                 Some(&trail) => usize::from(
@@ -85,8 +91,9 @@ impl Iterator for GbkUnits<'_> {
 mod tests {
     use super::*;
 
-    /// 逐字符核对：单元数与字符数一致、单元长度之和等于输入长度；能单独解码的
-    /// 单元（ASCII、0x80、有映射的双/四字节）单独解码结果与该位置的字符一致。
+    /// Verify that output character and unit counts match and that the unit widths sum to the input
+    /// length. Also decode standalone ASCII, 0x80, and mapped two- and four-byte units to confirm
+    /// the character at each position.
     fn assert_aligned(bytes: &[u8]) {
         let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
         let lengths: Vec<usize> = GbkUnits::new(bytes).collect();
@@ -113,7 +120,7 @@ mod tests {
 
     #[test]
     fn single_byte_euro_and_four_byte_sequences_are_counted_exactly() {
-        let mut bytes = vec![0x80, b'a', 0x81, 0x30, 0x81, 0x30]; // €、a、U+0080（四字节）
+        let mut bytes = vec![0x80, b'a', 0x81, 0x30, 0x81, 0x30]; // Euro sign, a, and four-byte U+0080.
         bytes.extend_from_slice(&encoding_rs::GBK.encode("密码").0);
         assert_eq!(
             GbkUnits::new(&bytes).collect::<Vec<_>>(),
@@ -124,8 +131,9 @@ mod tests {
 
     #[test]
     fn errors_consume_what_the_decoder_consumes() {
-        // 首字节 + ASCII 次字节（无映射时次字节放回）、首字节 + 0xFF、无映射的完整
-        // 四字节、断在第三/第四字节的四字节序列、结尾挂起的首字节。
+        // Test a lead followed by an unmapped ASCII trail (which is reprocessed), a lead followed
+        // by 0xFF, an unmapped complete four-byte sequence, four-byte sequences cut off before
+        // completion, and a trailing pending lead.
         for bytes in [
             &[0x81, 0x7F, b'x'][..],
             &[0x81, 0xFF, b'x'],

@@ -4,33 +4,33 @@ use byteorder::{BigEndian, ReadBytesExt};
 use std::io::{Cursor, Read};
 
 #[derive(Debug, Clone)]
-/// UBI 卷表记录结构
+/// UBI volume table record.
 pub struct UbiVtblRecord {
-    /// 保留的PEB数量
+    /// Number of reserved physical eraseblocks.
     pub reserved_pebs: u32,
-    /// 对齐大小
+    /// Volume alignment.
     pub alignment: u32,
-    /// 数据填充大小
+    /// Data padding size.
     pub data_pad: u32,
-    /// 卷类型
+    /// Volume type.
     pub vol_type: u8,
-    /// 更新标记
+    /// Update marker.
     pub upd_marker: u8,
-    /// 名称长度
+    /// Volume name length.
     pub name_len: u16,
-    /// 卷名称
+    /// Volume name.
     pub name: Vec<u8>,
-    /// 标志
+    /// Flags.
     pub flags: u8,
-    /// CRC校验值
+    /// Record CRC.
     pub _crc: u32,
 }
 
 impl UbiVtblRecord {
-    /// 卷表记录大小
+    /// Volume table record size.
     pub const RECORD_SIZE: usize = 172;
 
-    /// 解析二进制数据为卷表记录
+    /// Parse a binary volume table record.
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < Self::RECORD_SIZE {
             return Err(UbiDumpError::ParseError(format!(
@@ -42,21 +42,21 @@ impl UbiVtblRecord {
 
         let mut cursor = Cursor::new(data);
 
-        // 读取保留的PEB数量、对齐大小、数据填充大小
+        // Read the reserved PEB count, alignment, and data padding.
         let reserved_pebs = cursor.read_u32::<BigEndian>()?;
         let alignment = cursor.read_u32::<BigEndian>()?;
         let data_pad = cursor.read_u32::<BigEndian>()?;
 
-        // 读取卷类型、更新标记、名称长度
+        // Read the volume type, update marker, and name length.
         let vol_type = cursor.read_u8()?;
         let upd_marker = cursor.read_u8()?;
         let name_len = cursor.read_u16::<BigEndian>()?;
 
-        // 读取卷名称（128字节）
+        // Read the 128-byte volume name field.
         let mut name_buffer = vec![0u8; 128];
         cursor.read_exact(&mut name_buffer)?;
 
-        // 实际名称长度
+        // Actual name length.
         let actual_name_len = name_len as usize;
         if actual_name_len > 127 {
             return Err(UbiDumpError::ParseError(
@@ -65,16 +65,16 @@ impl UbiVtblRecord {
         }
         let name = name_buffer[..actual_name_len].to_vec();
 
-        // 读取标志
+        // Read the flags.
         let flags = cursor.read_u8()?;
 
-        // 跳过23字节保留字段
+        // Skip 23 reserved bytes.
         cursor.set_position(cursor.position() + 23);
 
-        // 读取CRC
+        // Read the CRC.
         let crc = cursor.read_u32::<BigEndian>()?;
 
-        // 验证CRC
+        // Validate the CRC.
         let computed_crc = crc32_jamcrc(&data[..Self::RECORD_SIZE - 4]);
         if computed_crc != crc {
             return Err(UbiDumpError::CrcError {
@@ -96,7 +96,7 @@ impl UbiVtblRecord {
         })
     }
 
-    /// 检查卷表记录是否为空
+    /// Check whether the volume table record is empty.
     pub fn is_empty(&self) -> bool {
         self.reserved_pebs == 0
             && self.alignment == 0

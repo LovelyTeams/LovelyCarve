@@ -30,8 +30,11 @@ export function fsChildrenPage(args: {
   return invokeCmd<Page<FsNode>>('fs_children_page', args);
 }
 
-/** 把一个节点解析为可导航的祖先帧链（全局搜索跳转定位）。文件走案件
- *  filedb 的 pid 链；分区/未分配/磁盘间隙虚拟节点按 id 前缀合成。 */
+/**
+ * Resolve a node to a navigable chain of ancestor frames for opening global search matches. Files
+ * follow the case filedb's parent-ID chain. Virtual partition, unallocated, and disk-gap nodes are
+ * synthesized from their ID prefixes.
+ */
 export function fsNodeLocate(args: {
   imageId: ImageId;
   nodeId: NodeId;
@@ -44,11 +47,14 @@ export function fsSourceLocate(args: { imageId: ImageId; rootId: string; path: s
   return invokeCmd<FsLocateResult>('fs_source_locate', args);
 }
 
-/** 文件全显的一页。与逐级浏览(`fsChildren`)的差别只有一个布尔:前端叫
- *  `deepsearch`,后端叫 `allowAllFiles`;起点 `parentId` 仍传当前节点,置位
- *  后语义从「列一层」变成「以该节点为根递归平铺文件」。`skip`/`limit` 分页,
- *  `keyword` 命中名称或路径,`sort`/`sortdesc` 服务端排序,`filter` 是列漏斗
- *  的表达式过滤;`refresh` 让后端丢掉该起点的实时遍历缓存重走。 */
+/**
+ * One page of the all-files view. A boolean switches between this and tree browsing
+ * (`fsChildren`): the frontend calls it `deepsearch` and the backend calls it `allowAllFiles`.
+ * `parentId` still names the current node. With the flag set, flatten files recursively from that
+ * node instead of listing one level. `skip` and `limit` paginate, `keyword` matches name or path,
+ * `sort` and `sortdesc` order results on the server, and `filter` is the column filter expression.
+ * `refresh` discards the live traversal cache for this starting point and walks it again.
+ */
 export function fsFlatPage(args: {
   imageId: ImageId;
   parentId: NodeId;

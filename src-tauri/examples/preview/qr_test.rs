@@ -1,6 +1,7 @@
-//! 临时手测：对一张图片跑 `core::preview::qrcode::scan`，打印识别结果。
-//! 用法：`just qr-test <图片路径> [期望数量]`（或在 VS dev shell 里 `cargo run --example qr_test
-//! -- <图片路径> [期望数量]`，二维码识别已是默认 feature `qrcode-wechat`）。
+//! Run `core::preview::qrcode::scan` on one image and print the result. Use
+//! `just qr-test <image-path> [expected-count]`, or run
+//! `cargo run --example qr_test --features qrcode-wechat -- <image-path> [expected-count]` in the
+//! Visual Studio developer shell.
 
 fn main() {
     let mut args = std::env::args().skip(1);

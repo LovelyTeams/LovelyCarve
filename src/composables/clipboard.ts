@@ -1,8 +1,10 @@
 import { tr } from './useLocale';
 import { notifyError, notifySuccess } from './useToast';
 
-/** Writes `text` to the clipboard and reports the outcome in a toast;
- *  `what` describes what was copied ("3 条完整路径"). */
+/**
+ * Copy `text` to the clipboard and report the result in a toast. `what` describes the copied
+ * content, such as "3 full paths".
+ */
 export async function copyText(text: string, what: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);

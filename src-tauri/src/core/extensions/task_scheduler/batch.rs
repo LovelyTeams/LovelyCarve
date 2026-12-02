@@ -1,7 +1,7 @@
-//! 任务批次:一次为一个插件在一个目标上的全部或部分分析器各建一条任务,
-//! 参数里带同一个批次号([`TaskParams::batch`])。批次只用于分组(任务中心
-//! 折叠显示、`analyze run --wait` 等待);调度、发布与重跑仍按单条任务,
-//! 一个分析器失败只影响它自己。
+//! A batch creates one task per selected analyzer from one plugin on one target. Every task uses
+//! the batch ID in [`TaskParams::batch`] for task-center grouping and `analyze run --wait`.
+//! Scheduling, publication, and reruns remain per task. An analyzer failure affects only its own
+//! task.
 
 use std::path::Path;
 
@@ -57,12 +57,11 @@ fn accepts_name(function: &SchedFunction, name: Option<&str>) -> bool {
 }
 
 impl TaskScheduler {
-    /// 建一批任务:`analyzers` 为空时取插件里适用于该目标、非内部的全部
-    /// 分析器,否则取列出的分析器(各自按 [`Self::create_task`] 的规则校验)。
-    /// 目标由 `params` 给出:`system_id` 是识别出的系统或探测器找到的目标,
-    /// `node_id` 是文件,都没有是整个检材。每个选项只交给声明了它的分析器;
-    /// 没有分析器声明的选项报错。全部校验通过才开始建任务。阻塞,在阻塞
-    /// 线程上调用。
+    /// If `analyzers` is empty, choose all applicable non-internal analyzers. Otherwise, validate
+    /// the requested analyzers through [`Self::create_task`]. In `params`, `system_id` names a
+    /// detected system or detector target and `node_id` names a file. Omit both for evidence scope.
+    /// Pass each option only to analyzers that declare it, and reject options none declare. Create
+    /// tasks only after all validation succeeds. This call blocks.
     pub fn create_batch(
         &self,
         plugin_id: &str,

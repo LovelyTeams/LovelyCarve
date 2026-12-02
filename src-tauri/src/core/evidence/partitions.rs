@@ -103,11 +103,11 @@ pub struct Partition {
     pub start_lba: u64,
     pub length_lba: u64,
     pub label: Option<String>,
-    /// GPT 分区的**唯一**分区 GUID（canonical `Uuid` 字节，非磁盘混合端序）。
-    /// 仅 GPT 表的分区为 `Some`；MBR / 容器（LUKS/LVM/MDADM）/ 整盘卷为
-    /// `None`。用于把卷关联到 Windows `MountedDevices` 的 `DMIO:ID:` 项以
-    /// 还原源系统盘符（见 `core::analysis::identify::win_drive_letters`）。`#[serde(default)]` 保持
-    /// `ImageInfo` 线格式向后兼容。
+    /// Unique GPT partition GUID as canonical `Uuid` bytes. Only GPT entries have `Some`. MBR
+    /// entries, LUKS/LVM/MDADM containers, and whole-disk volumes use `None`. Match Windows
+    /// `MountedDevices` entries with the `DMIO:ID:` prefix to recover source drive letters. See
+    /// `core::analysis::identify::win_drive_letters`. `#[serde(default)]` keeps the `ImageInfo`
+    /// wire format backward compatible.
     #[serde(default)]
     pub unique_guid: Option<[u8; 16]>,
     /// Filesystem geometry from an Amiga RDB DosEnvec. Kept with the leaf

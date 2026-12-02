@@ -210,8 +210,8 @@ struct SubvolEntry {
     bytenr: u64,
     level: u8,
     name: Option<String>,
-    /// 引用本子卷的父子卷（ROOT_REF 的 objectid 侧）。空 = 没有任何树挂载它
-    /// （真正的孤立快照根），应提升到分区根列出。
+    /// Parent subvolumes that reference this subvolume, on the objectid side of ROOT_REF. An empty
+    /// result means no tree mounts it, so list the orphan snapshot at the partition root.
     parent_subvols: Vec<u64>,
 }
 
@@ -273,9 +273,9 @@ fn should_list_subvol_at_partition_root(
     if subvol == default_subvol {
         return false;
     }
-    // 只要有一条 ROOT_REF 指向「仍然存在的」父子卷（含默认树 5），它就会以
-    // 挂载点目录的形式出现在那棵树里，不必再提升到分区根——否则同一个节点
-    // id 会在两处出现。悬空引用（父子卷的 ROOT_ITEM 已消失）不算可达。
+    // An existing ROOT_REF parent, including default tree 5, exposes the child as a mount-point
+    // directory in that tree. Avoid promoting it to the partition root because that would list one
+    // node ID twice. A parent whose ROOT_ITEM is gone does not make the child reachable.
     !entry
         .parent_subvols
         .iter()

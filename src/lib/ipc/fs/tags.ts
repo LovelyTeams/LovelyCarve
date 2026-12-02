@@ -3,14 +3,18 @@ import type { ImageId, NodeId } from '../ids';
 
 
 
-/** 读取案件目录中本镜像已持久化的文件标签（节点 id → 标签文案）。无案件 /
- *  尚未打标 / 存档损坏时返回空表。 */
+/**
+ * Read this image's persisted file tags from the case directory, mapping node IDs to tag text. An
+ * absent case, missing tags, or a corrupt store returns an empty map.
+ */
 export function fsTagsLoad(args: { imageId: ImageId }): Promise<Record<string, string>> {
   return invokeCmd<Record<string, string>>('fs_tags_load', args);
 }
 
-/** 只读取指定节点集合的标签。用于目录页/批次水合，避免整镜像标签表通过
- *  IPC 一次性返回；后端会限制单次节点数。 */
+/**
+ * Read tags for specific nodes. This hydrates directory pages and batches without sending the
+ * whole image's tag map over IPC at once. The backend caps the nodes per request.
+ */
 export function fsTagsLoadNodes(args: {
   imageId: ImageId;
   nodeIds: NodeId[];
@@ -18,8 +22,10 @@ export function fsTagsLoadNodes(args: {
   return invokeCmd<Record<string, string>>('fs_tags_load_nodes', args);
 }
 
-/** 增量写入标签变更：`upserts` 设置/覆盖节点标签，`deleteNodeIds` 清除节点
- *  标签。无案件时返回 false；写入失败才会 reject。 */
+/**
+ * Apply incremental tag changes. `upserts` sets or replaces node tags and `deleteNodeIds` clears
+ * them. Returns false without a case. Only a write failure rejects.
+ */
 export function fsTagsApplyChanges(args: {
   imageId: ImageId;
   upserts: Record<string, string>;
@@ -28,9 +34,11 @@ export function fsTagsApplyChanges(args: {
   return invokeCmd<boolean>('fs_tags_apply_changes', args);
 }
 
-/** 把本镜像的完整标签表写进案件目录（整表替换——清除标签靠"不在表里"生效，
- *  空表会删掉存档文件）。保留给完整迁移/兼容场景；普通 UI 打标应优先使用
- *  `fsTagsApplyChanges`，避免不完整本地表覆盖案件标签。 */
+/**
+ * Replace this image's full tag map in the case directory. Omitted tags are cleared and an empty
+ * map deletes the saved file. This is for full migrations and compatibility. Normal UI edits
+ * should use `fsTagsApplyChanges` so a partial local map cannot overwrite the case's tags.
+ */
 export function fsTagsSave(args: {
   imageId: ImageId;
   entries: Record<string, string>;

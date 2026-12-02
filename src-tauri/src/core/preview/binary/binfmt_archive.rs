@@ -1,13 +1,14 @@
-//! Unix `ar` 归档（`.a` 静态库 / MSVC 导入库 / `.deb` 控制档）→ 「原类型视图」
-//! 结构化报告，基于 [`goblin`]。列出成员（名称 / 大小 / 数据偏移 / 导出符号数 /
-//! 按魔数猜测的成员格式）与全局符号总数。
+//! Structured native preview of Unix ar archives such as .a static libraries, MSVC import
+//! libraries, and .deb control archives. Use goblin to list member names, sizes, offsets, export
+//! counts, inferred formats, and the total global symbol count.
 //!
-//! Magika 无 ar 标签，归类靠扩展名 + `!<arch>\n` 字节门（见前端 fileCategory）。
+//! Magika has no ar label. File classification uses extensions and the `!<arch>\n` signature. See
+//! frontend fileCategory.
 
 use goblin::archive::Archive;
 use serde::Serialize;
 
-/// 成员数上限（防御损坏归档）。
+/// Limit the member count when reading damaged archives.
 const MAX_MEMBERS: usize = 4096;
 
 #[derive(Debug, Serialize)]
@@ -25,15 +26,15 @@ pub struct ArchiveReport {
 pub struct ArchiveMember {
     pub name: String,
     pub size: u64,
-    /// 成员数据在归档内的文件偏移（十六进制字符串）。
+    /// Archive offset of the member's data, as a hex string.
     pub data_offset: String,
-    /// 该成员导出的符号数（来自归档符号索引）。
+    /// Number of exported symbols from the archive symbol index.
     pub symbol_count: usize,
-    /// 按成员首字节魔数猜测的格式（ELF / Mach-O / PE / 其它）。
+    /// Format inferred from the member's magic bytes: ELF, Mach-O, PE, or other.
     pub member_format: String,
 }
 
-/// 按成员首字节魔数粗略分类（ar 成员通常是目标文件）。
+/// Classify by leading magic bytes. Archive members are usually object files.
 fn classify_member(data: &[u8], offset: u64) -> String {
     let Some(head) = data.get(offset as usize..) else {
         return "—".into();
@@ -110,19 +111,19 @@ mod tests {
     use super::*;
     use goblin::Object;
 
-    /// 手工构造一个最小 ar 归档：magic + 一个空成员（名为 `foo.txt`）。
-    /// 成员头 60 字节：name(16) mtime(12) uid(6) gid(6) mode(8) size(10) 终止符(2)。
+    /// Build a minimal ar archive with magic and an empty `foo.txt` member. Its 60-byte header
+    /// contains name (16), mtime (12), uid (6), gid (6), mode (8), size (10), and terminator (2).
     fn minimal_ar() -> Vec<u8> {
         let mut d = Vec::new();
         d.extend_from_slice(b"!<arch>\n");
         let mut hdr = [b' '; 60];
-        hdr[..8].copy_from_slice(b"foo.txt/"); // SysV/GNU 短名以 `/` 结尾
+        hdr[..8].copy_from_slice(b"foo.txt/"); // SysV/GNU short names end in `/`.
         hdr[16] = b'0'; // mtime
         hdr[28] = b'0'; // uid
         hdr[34] = b'0'; // gid
         hdr[40] = b'0'; // mode
         hdr[48] = b'0'; // size = 0
-        hdr[58..60].copy_from_slice(b"`\n"); // 0x60 0x0a 终止符
+        hdr[58..60].copy_from_slice(b"`\n"); // Two-byte terminator 0x60 0x0a.
         d.extend_from_slice(&hdr);
         d
     }

@@ -4,7 +4,7 @@
 
 <script setup lang="ts">
 // Read-only, syntax-highlighted source viewer used by the file detail
-// panel's "原类型视图" (native view) for code / text files. Distinct from
+// panel's native view for code and text files. Distinct from
 // python-ide/CodeMirrorEditor.vue, which is python-only and wired to the
 // IDE (run keymap, autocompletion). This one picks a language by filename
 // via @codemirror/language-data (each grammar dynamically imported, so

@@ -106,7 +106,7 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   ]);
 });
 
-// 标签页放不下时，末尾的列表按钮列出全部打开的文件，不必横向滚动去找。
+// When tabs overflow, the trailing list button shows all open files without horizontal scrolling.
 const listMenu = useContextMenu<null>();
 const overflowing = ref(false);
 const listEntries = computed<UiContextMenuEntry[]>(() => props.tabs.map(tab => ({
@@ -180,8 +180,12 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
 </script>
 
 <style scoped>
-/* 打开的文件是标题条上的胶囊：当前文件抬到内容底色并带细描边，其余悬停时显中性底色；
-   预览位（单击替换的那一个）名称用斜体。放不下时先等比收窄，再横向滚动，末尾的列表按钮列出全部。 */
+/*
+ * Show open files as pills in the title strip. The current file uses the content fill and a fine
+ * outline. Other tabs use a neutral hover. Italicize the temporary preview, which the next single
+ * click replaces. Shrink tabs proportionally, then scroll horizontally if needed. The trailing
+ * list lists all tabs.
+ */
 .preview-tab-bar {
   display: flex;
   flex: 1;

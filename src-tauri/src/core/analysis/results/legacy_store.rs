@@ -1,9 +1,9 @@
-//! 旧版(LPP v1)插件结果 `analysis.db`:只读展示,不再写入。
+//! Legacy LPP v1 plugin results in `analysis.db` are available for read-only display.
 //!
-//! 旧案件里的运行、产物、时间线事件与结果节点保持原样;结果树和时间线
-//! 重建照常读取它们([`crate::core::analysis::results::legacy_query`]、
-//! [`visit_timeline_events`])。删除旧任务时仍删除它的运行([`remove_run`])。
-//! 新的运行写入 `records.db`([`crate::core::analysis::results::record_store`])。
+//! Keep existing legacy runs, artifacts, timeline events, and result nodes. The results tree and
+//! timeline rebuild read them through [`crate::core::analysis::results::legacy_query`] and
+//! [`visit_timeline_events`]. Removing a legacy task still removes its run through [`remove_run`].
+//! New runs go to `records.db` via [`crate::core::analysis::results::record_store`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::core::casework::{
     evidence_db::{self, StoreSchema},
 };
 
-/// `analysis.db` 结构(旧版,不迁移)。
+/// Legacy `analysis.db` schema. Leave it in place without migration.
 pub(crate) const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Analysis,
     // ASCII "LCAN".
@@ -81,7 +81,8 @@ pub(crate) const SCHEMA: StoreSchema = StoreSchema {
     busy_timeout: Duration::from_secs(60),
 };
 
-/// 删除一次旧版运行,级联清空其产物 / 节点 / 事件 / 线索。返回是否存在。
+/// Delete a legacy run and cascade to its artifacts, nodes, events, and leads. Return whether the
+/// run existed.
 pub fn remove_run(case_dir: &Path, image_id: &str, run_id: &str) -> anyhow::Result<bool> {
     let Some(connection) =
         evidence_db::open_existing(case_dir, image_id, &SCHEMA, SCHEMA.busy_timeout)?
@@ -95,9 +96,9 @@ pub fn remove_run(case_dir: &Path, image_id: &str, run_id: &str) -> anyhow::Resu
     Ok(removed > 0)
 }
 
-// ── 时间线投影源读取(core::timeline::timeline_project 消费)──────────────────────
+// ── Timeline projection sources for core::timeline::timeline_project ──
 
-/// 一条可投影的旧版插件时间线事件(含 run 归属信息)。
+/// One projectable legacy plugin event, with information identifying its run.
 #[derive(Clone, Debug)]
 pub struct StoredTimelineEventSource {
     pub run_id: String,
@@ -108,7 +109,7 @@ pub struct StoredTimelineEventSource {
     pub description: String,
 }
 
-/// 流式遍历检材的旧版插件时间线事件,逐行读取不整表驻留内存。
+/// Stream the evidence item's legacy plugin timeline events one row at a time to bound memory.
 pub fn visit_timeline_events(
     case_dir: &Path,
     image_id: &str,
@@ -138,7 +139,7 @@ pub fn visit_timeline_events(
     Ok(())
 }
 
-/// 旧版事件源水位:`max(completed_at)`(无行为空串)。
+/// Legacy event watermark: `max(completed_at)`, or an empty string when no events exist.
 pub fn max_completed_at(case_dir: &Path, image_id: &str) -> anyhow::Result<String> {
     let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
         return Ok(String::new());
@@ -152,7 +153,7 @@ pub fn max_completed_at(case_dir: &Path, image_id: &str) -> anyhow::Result<Strin
         .map_err(Into::into)
 }
 
-/// 旧版可投影事件总数(重建进度分母)。
+/// Count all projectable legacy events for rebuild progress.
 pub fn count_timeline_events(case_dir: &Path, image_id: &str) -> anyhow::Result<u64> {
     let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
         return Ok(0);

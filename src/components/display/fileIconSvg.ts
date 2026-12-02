@@ -1,5 +1,5 @@
-// 文件节点图标的 SVG：src/assets/file-icons 下的源文件随包内联（?raw），
-// 按名第一次用到时转换并缓存（换成 currentColor、补 viewBox、id 加前缀）。
+// Bundle the SVGs from src/assets/file-icons as raw text. On first use, adapt the selected icon to
+// currentColor, add a viewBox if needed, prefix IDs, and cache it by name.
 import type { FileIconName } from '../../utils/fileIcons';
 import { markSafeFromTrustedSource, type SafeHtmlString } from '../../utils/safeHtml';
 import { inlineSvgIcon } from '../../utils/svgIcon';
@@ -10,7 +10,10 @@ const SOURCES = import.meta.glob<string>('../../assets/file-icons/**/*.svg', {
   import: 'default',
 });
 
-/** 随包的图标源文件，按文件名（不含扩展名）索引；子目录只用来区分出处。 */
+/**
+ * Index bundled icons by base filename without extension. Use subdirectories only to record their
+ * origin.
+ */
 export const BUNDLED_FILE_ICONS: ReadonlyMap<FileIconName, string> = new Map(
   Object.entries(SOURCES).map(([path, source]) => [path.slice(path.lastIndexOf('/') + 1, -'.svg'.length), source]),
 );
@@ -32,7 +35,7 @@ export function fileIconSvg(name: FileIconName): FileIconSvg {
   const source = BUNDLED_FILE_ICONS.get(resolved);
   if (source === undefined) return EMPTY;
   const icon = inlineSvgIcon(source, `lc-file-icon-${resolved}-`);
-  // 源文件是随包的静态资源，不含证据数据。
+  // The SVG files are bundled static assets with no evidence input.
   const svg = { viewBox: icon.viewBox, fill: icon.fill, body: markSafeFromTrustedSource(icon.body) };
   converted.set(name, svg);
   return svg;

@@ -35,8 +35,8 @@ impl<V> Drop for RunRegistration<V> {
     }
 }
 
-/// 一个在跑的全局搜索任务的进程内登记（见 [`super::AppState::global_searches`]）。
-/// 计数由进度回调刷新；权威结果在检材的 `search.db`。
+/// Live registration for one global search. See [`super::AppState::global_searches`]. Progress
+/// callbacks update the counts. The evidence item's `search.db` holds authoritative results.
 #[derive(Debug, Clone)]
 pub struct GlobalSearchRunState {
     pub image_id: String,
@@ -47,8 +47,8 @@ pub struct GlobalSearchRunState {
     pub matched_files: u64,
 }
 
-/// 一个在跑的时间线重建的进程内登记（见 [`super::AppState::timeline_builds`]，
-/// key = 检材 image id）。计数由进度回调刷新；权威状态在检材 `timeline.db`。
+/// Live rebuild registration keyed by image ID. See [`super::AppState::timeline_builds`]. Progress
+/// callbacks update counts, and `timeline.db` holds the authoritative outcome.
 #[derive(Debug, Clone)]
 pub struct TimelineBuildRunState {
     pub started_ms: i64,

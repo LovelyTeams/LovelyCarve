@@ -21,26 +21,26 @@
         </header>
 
         <div class="ui-modal-body">
-          <!-- 加载中 -->
+          <!-- Loading state. -->
           <div v-if="loading" class="ui-empty disk-state">
             <span class="ui-empty-icon accent"><Loader2 :size="22" class="spin" /></span>
             <p class="ui-empty-desc">{{ tr("正在枚举物理磁盘…") }}</p>
           </div>
 
-          <!-- 失败 -->
+          <!-- Error state. -->
           <div v-else-if="error" class="ui-alert danger">
             <AlertTriangle :size="16" />
             <span>{{ error }}</span>
           </div>
 
-          <!-- 空列表：多半是没有管理员权限 -->
+          <!-- Empty result, often caused by missing administrator privileges. -->
           <div v-else-if="disks.length === 0" class="ui-empty disk-state">
             <span class="ui-empty-icon"><ShieldAlert :size="24" /></span>
             <p class="ui-empty-title">{{ tr("未发现可访问的物理磁盘") }}</p>
             <p class="ui-empty-desc">{{ tr("打开物理磁盘需") }}<strong>{{ tr("以管理员身份运行") }}</strong>{{ tr("本程序，请提权后重试。") }}</p>
           </div>
 
-          <!-- 磁盘列表 -->
+          <!-- Disk list. -->
           <div v-else class="disk-list">
             <button
               v-for="disk in disks"
@@ -117,8 +117,8 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') emit('close');
 }
 
-// 打开时拉取一次磁盘列表并挂上 Escape 关闭；关闭时清理监听。镜像
-// AddImageDialog.vue 的轻量「按需挂载」写法，避免全局监听泄漏。
+// Fetch disks once on open and attach Escape handling. Remove the listener on close. Mount on
+// demand like AddImageDialog.vue to avoid leaking global listeners.
 watch(
   () => props.visible,
   visible => {

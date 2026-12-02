@@ -1,19 +1,19 @@
-//! 案件审计链:台账 `journal` 表上的哈希链。
+//! Case audit chain stored in the ledger's `journal` table.
 //!
-//! 每条记录的 `hash` 覆盖上一条的 `hash` 与本条全部字段(逐字段带长度前缀,
-//! 字段边界无法挪动);首条的「上一条」是案件 uid,链与案件身份绑定。改写、
-//! 删除或插入任何一条历史记录,其后的校验都会失败,[`verify`] 报出第一处
-//! 断点。链只能证明内部一致:截掉末尾若干条不会留下断点,需要时应把最新
-//! `hash` 抄录到案件之外。
+//! Each `hash` covers the previous hash and every field in the current record. Length prefixes
+//! preserve field boundaries. The first record uses the case UID in place of a previous hash to
+//! bind the chain to the case. Editing, deleting, or inserting a historical record breaks
+//! subsequent verification. [`verify`] reports the first break. Removing a suffix leaves no break,
+//! so record the latest hash outside the case when external anchoring is needed.
 //!
-//! 记录与它描述的台账变更在同一个事务里写入,两者要么都在、要么都不在。
+//! Write the audit event and its ledger change in one transaction so both commit together.
 
 use anyhow::Context;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
-/// 一条要写入的审计事件。`evidence` 记检材 uid(不做外键,检材移除后记录
-/// 仍然保留)。
+/// Audit event to append. `evidence` stores the evidence UID without a foreign key so the event
+/// survives removal of the item.
 #[derive(Debug, Clone, Copy)]
 pub struct Event<'a> {
     pub action: &'a str,
@@ -21,7 +21,7 @@ pub struct Event<'a> {
     pub detail: &'a str,
 }
 
-/// 一条已落库的审计记录。
+/// Persisted audit record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     pub seq: i64,
@@ -33,15 +33,16 @@ pub struct JournalEntry {
     pub hash: String,
 }
 
-/// 链校验结果。
+/// Audit chain verification result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verification {
     pub entries: u64,
-    /// 第一条哈希对不上(或序号不连续)的记录;`None` 表示整条链一致。
+    /// First record with a mismatched hash or discontinuous sequence number. `None` means the chain
+    /// is internally consistent.
     pub first_broken_seq: Option<i64>,
 }
 
-/// 当前操作系统用户,作为审计记录的操作人。不读写进程环境以外的任何东西。
+/// Use the current OS user as the audit actor. Read only from the process environment.
 pub fn current_actor() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
@@ -70,7 +71,7 @@ fn chain_hash(previous: &str, entry: &JournalEntry) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 在调用方的写事务里追加一条记录。
+/// Append a record inside the caller's write transaction.
 pub fn append(tx: &Transaction<'_>, case_uid: &str, event: Event<'_>) -> anyhow::Result<()> {
     let last: Option<(i64, String)> = tx
         .query_row(
@@ -119,7 +120,7 @@ fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalEntry> {
     })
 }
 
-/// 最近的 `limit` 条记录,新的在前。
+/// Return the most recent `limit` entries, newest first.
 pub fn recent(conn: &Connection, limit: usize) -> anyhow::Result<Vec<JournalEntry>> {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut statement = conn.prepare(
@@ -130,7 +131,7 @@ pub fn recent(conn: &Connection, limit: usize) -> anyhow::Result<Vec<JournalEntr
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-/// 从头校验整条链。
+/// Verify the entire chain from the first record.
 pub fn verify(conn: &Connection, case_uid: &str) -> anyhow::Result<Verification> {
     let mut statement = conn.prepare(
         "SELECT seq, at, actor, action, evidence, detail, hash FROM journal ORDER BY seq",

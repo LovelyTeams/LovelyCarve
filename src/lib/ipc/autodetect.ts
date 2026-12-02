@@ -1,4 +1,4 @@
-// 自动识别平台 IPC。Wire
+// IPC for platform autodetection. Wire
 // contracts mirror the Rust serde structs in `core::autodetect` (snake_case
 // fields; enums serialise to the reference platform words). The backend runs
 // the same detection as a background first task when evidence first joins a
@@ -9,7 +9,7 @@ import { invokeCmd, type BackendAppError } from './client';
 import { onEvent, type UnlistenFn } from './events';
 import type { ImageId } from './ids';
 
-/** 检材平台词表,存储在 `evidence.platform`。 */
+/** Evidence platform vocabulary, stored in `evidence.platform`. */
 export type EvidencePlatform =
   | 'android'
   | 'ios'
@@ -21,7 +21,7 @@ export type EvidencePlatform =
   | 'othermobile'
   | 'drone';
 
-/** 检材走的识别路(§3.0 三路)。 */
+/** The detection route used for the evidence source. See section 3.0 for the three routes. */
 export type DetectRoute = 'disk_image' | 'archive' | 'phone_image';
 
 export interface MarkerCheck {
@@ -33,12 +33,14 @@ export interface PartitionPlatform {
   partition_id: number;
   label: string;
   kind: string;
-  /** 平台识别使用的文件系统类型码;不在门限表内为 null。 */
+  /**
+   * Filesystem type code used for platform detection. Null if absent from the eligibility table.
+   */
   ftype: number | null;
-  /** C++ 层全匹配结论(“系统分区”)。 */
+  /** Full-match result from the C++ layer (system partition). */
   native_platform: EvidencePlatform | null;
   native_markers: MarkerCheck[];
-  /** Go 层映射器结论。 */
+  /** Mapping result from the Go layer. */
   platform: EvidencePlatform | null;
   go_markers: MarkerCheck[];
   filesystem_opened: boolean;
@@ -47,7 +49,7 @@ export interface PartitionPlatform {
 }
 
 export interface BackupConclusion {
-  /** 备份类型枚举词,回写 `evidence.type`。 */
+  /** Backup type enum value written back to `evidence.type`. */
   backup_type: string;
   tool: string;
   platform: EvidencePlatform;
@@ -71,19 +73,19 @@ export interface AutoDetectReport {
   warnings: string[];
 }
 
-/** 识别完成事件名;载荷为 `AutoDetectReport`。 */
+/** Name of the detection-complete event. Payload: `AutoDetectReport`. */
 export const AUTODETECT_FINISHED_EVENT = 'autodetect-finished';
 
-/** 识别失败或取消事件名;载荷为 `AutoDetectFailure`。 */
+/** Name of the detection failure or cancellation event. Payload: `AutoDetectFailure`. */
 export const AUTODETECT_FAILED_EVENT = 'autodetect-failed';
 
 export interface AutoDetectFailure {
   image_id: ImageId;
-  /** 与命令错误同形;取消时 `code` 为 `cancelled`。 */
+  /** Same shape as a command error. On cancellation, `code` is `cancelled`. */
   error: BackendAppError;
 }
 
-/** 手动触发识别并(有案件时)回写检材行。 */
+/** Manually trigger detection and update the evidence row if a case is open. */
 export function autodetectEvidence(args: { imageId: ImageId }): Promise<AutoDetectReport> {
   return invokeCmd<AutoDetectReport>('autodetect_evidence', args);
 }

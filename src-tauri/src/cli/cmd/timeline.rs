@@ -23,22 +23,28 @@ pub struct TimelineArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TimelineCommand {
-    /// 构建状态、时间范围与事件类型（默认）
+    /// Show build status, time range, and event types. This is the default.
+    #[command(about = "构建状态、时间范围与事件类型（默认）")]
     Status(EvidenceOption),
-    /// 构建或重建时间线
+    /// Build or rebuild a timeline.
+    #[command(about = "构建或重建时间线")]
     Build(EvidenceOption),
-    /// 分页列出事件
+    /// Page through timeline events.
+    #[command(about = "分页列出事件")]
     Ls(EventQuery),
-    /// 按时间桶统计事件数
+    /// Count events by time bucket.
+    #[command(about = "按时间桶统计事件数")]
     Stats(StatsQuery),
-    /// 把事件导出为 CSV
+    /// Export events as CSV.
+    #[command(about = "把事件导出为 CSV")]
     Export(ExportQuery),
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceOption {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -46,25 +52,32 @@ pub struct EvidenceOption {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filters {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 起始时间：RFC 3339、YYYY-MM-DD（UTC）或 Unix 秒
+    /// Start as RFC 3339, YYYY-MM-DD in UTC, or Unix seconds.
+    #[arg(help = "起始时间：RFC 3339、YYYY-MM-DD（UTC）或 Unix 秒")]
     #[arg(long, value_name = "时间")]
     pub from: Option<String>,
-    /// 结束时间：RFC 3339、YYYY-MM-DD（含当天，UTC）或 Unix 秒
+    /// End as RFC 3339, YYYY-MM-DD in UTC inclusive of that date, or Unix seconds.
+    #[arg(help = "结束时间：RFC 3339、YYYY-MM-DD（含当天，UTC）或 Unix 秒")]
     #[arg(long, value_name = "时间")]
     pub to: Option<String>,
-    /// 来源应用（timeline status 列出的 fromApp，可重复）
+    /// Source application from the fromApp values in `timeline status`. Repeatable.
+    #[arg(help = "来源应用（timeline status 列出的 fromApp，可重复）")]
     #[arg(long = "app", value_name = "应用")]
     pub apps: Vec<String>,
-    /// 事件类型编号（可重复）
+    /// Event type number. Repeatable.
+    #[arg(help = "事件类型编号（可重复）")]
     #[arg(long = "type", value_name = "编号")]
     pub types: Vec<i32>,
-    /// 只看包含此文本的事件
+    /// Show only events containing this text.
+    #[arg(help = "只看包含此文本的事件")]
     #[arg(long, value_name = "文本")]
     pub text: Option<String>,
-    /// 包含已删除来源的事件
+    /// Include events from deleted sources.
+    #[arg(help = "包含已删除来源的事件")]
     #[arg(long)]
     pub deleted: bool,
 }
@@ -74,13 +87,16 @@ pub struct Filters {
 pub struct EventQuery {
     #[command(flatten)]
     pub filters: Filters,
-    /// 跳过的事件数
+    /// Events to skip.
+    #[arg(help = "跳过的事件数")]
     #[arg(long, default_value_t = 0)]
     pub offset: u64,
-    /// 每页事件数
+    /// Events per page.
+    #[arg(help = "每页事件数")]
     #[arg(long, default_value_t = 200)]
     pub limit: u64,
-    /// 从新到旧
+    /// Sort newest first.
+    #[arg(help = "从新到旧")]
     #[arg(long)]
     pub desc: bool,
 }
@@ -101,13 +117,16 @@ pub enum Unit {
 pub struct StatsQuery {
     #[command(flatten)]
     pub filters: Filters,
-    /// 时间桶
+    /// Time bucket.
+    #[arg(help = "时间桶")]
     #[arg(long, value_enum, default_value_t = Unit::Day)]
     pub by: Unit,
-    /// 时间桶所用的 UTC 偏移（小时）
+    /// UTC offset for the bucket boundaries, in hours.
+    #[arg(help = "时间桶所用的 UTC 偏移（小时）")]
     #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     pub utc_offset: i32,
-    /// 最多返回的桶数
+    /// Maximum number of buckets to return.
+    #[arg(help = "最多返回的桶数")]
     #[arg(long)]
     pub limit: Option<u64>,
 }
@@ -117,7 +136,8 @@ pub struct StatsQuery {
 pub struct ExportQuery {
     #[command(flatten)]
     pub filters: Filters,
-    /// 输出的 CSV 文件（必须不存在）
+    /// Output CSV file, which must not exist yet.
+    #[arg(help = "输出的 CSV 文件（必须不存在）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
 }

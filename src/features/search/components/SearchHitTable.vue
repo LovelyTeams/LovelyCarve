@@ -100,7 +100,8 @@ watch(() => props.contextKey, () => {
 });
 onScopeDispose(() => { generation++; });
 
-// 右键：选中该命中（右侧显示上下文），菜单作用于它。
+// Right-click selects the hit, displays its context in the right panel, and opens a menu for that
+// hit.
 const { menu: hitMenu, openFromEvent } = useContextMenu<GlobalSearchHit>();
 function onHitContextMenu(event: MouseEvent, hit: GlobalSearchHit) {
   emit('select', hit.hit_seq);

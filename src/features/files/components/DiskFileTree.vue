@@ -127,7 +127,8 @@ watch([activeId, visibleRows], ([id, rows]) => {
   if (index >= 0) { scrollToIndex(index); revealedId = id; }
 }, { flush: 'post' });
 
-// ── 右键菜单 ── 左键单击照旧（目录进入、文件打开预览），右键针对该行。
+// ── Context menu ── Right-click acts on the row. Clicking keeps the normal tree behavior for
+// directories and file previews.
 const { menu: rowMenu, openFromEvent } = useContextMenu<TreeNodeData>();
 function onRowContextMenu(event: MouseEvent, node: TreeNodeData) {
   openFromEvent(event, node);
@@ -175,7 +176,7 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   background: var(--surface-secondary);
 }
 
-/* 与中间的筛选条、右侧预览栏标题条同高（48px），三栏的分隔线连成一线。 */
+/* Match the filter bar and preview header at 48px so the three dividers align. */
 .tree-header {
   display: flex;
   align-items: center;
@@ -344,7 +345,7 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   text-overflow: ellipsis;
 }
 
-/* 子项数：右对齐的等宽数字，不再画成徽章，长树里读起来更安静。 */
+/* Show child counts as right-aligned monospaced numbers without a badge. */
 .tree-count {
   flex-shrink: 0;
   margin-left: auto;
@@ -359,7 +360,9 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   color: var(--primary-color);
 }
 
-/* 源 Windows 系统的原始盘符徽标（前置主色调小标），仅分区根节点显示。 */
+/*
+ * Show the source Windows drive letter as a small leading accent badge on partition roots only.
+ */
 .tree-drive-letter {
   flex-shrink: 0;
   font-size: 11px;

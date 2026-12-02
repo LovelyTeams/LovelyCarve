@@ -1,12 +1,13 @@
-// 插件任务调度 IPC。Typed wrappers over the `sched_*` backend commands.
+// Plugin task scheduling IPC. Typed wrappers over the `sched_*` backend commands.
 // Interfaces mirror the Rust serde structs in `core::extensions::task_scheduler`
-// (camelCase on the wire). 插件任务与内置任务一起由任务中心列出
-// (`taskList` / `task-entry`,见 `taskRuntime.ts`)。
+// (camelCase on the wire). The task center lists plugin and built-in tasks together through
+// `taskList` and `task-entry`. See `taskRuntime.ts`.
 //
-// 生命周期:created → queued → running → success | failed | cancel;offline 为
-// 可恢复的中间态。任务不能暂停:`pause` 只出现在旧案件的任务行里,这样的
-// 任务可以开始(从头再跑)或取消。任务行持久化在案件台账 `case.db` 的
-// `task` 表,重开案件后仍可见;进程内只保留运行句柄。时间戳是 RFC 3339 UTC。
+// Lifecycle: created → queued → running → success | failed | cancel. `offline` is a recoverable
+// intermediate state. `pause` is retained only for rows in older cases. Those tasks can be
+// restarted from the beginning or cancelled. Task rows persist in the `task` table of `case.db` and
+// remain visible when the case reopens. The process retains only active run handles. Timestamps use
+// RFC 3339 UTC.
 import { invokeCmd } from './client';
 import type { AnalyzerScope, AnalyzerTrigger } from './plugins';
 import type { ImageId, NodeId } from './ids';
@@ -25,18 +26,23 @@ export type SchedTaskStatus =
 /** Rust `TaskTrigger`(serde snake_case)。 */
 export type SchedTaskTrigger = AnalyzerTrigger;
 
-/** 任务的目标与选项。同一 (function, 检材, 目标) 是同一个作业。 */
+/**
+ * Task target and options. Tasks with the same function, evidence source, and target belong to the
+ * same job.
+ */
 export interface SchedTaskParams {
-  /** 文件作用域:分析的文件节点。 */
+  /** File scope: node ID of the file to analyze. */
   nodeId: NodeId | null;
   fileName: string | null;
-  /** 系统作用域:识别出的系统(`linux@part:2`)。 */
+  /** System scope: detected operating system (`linux@part:2`). */
   systemId: string | null;
-  /** 目标的展示名(系统名或文件名)。 */
+  /** Target display name, such as the system name or file name. */
   targetLabel: string | null;
-  /** 分析器选项,按选项 id。 */
+  /** Analyzer options keyed by option ID. */
   options: Record<string, unknown>;
-  /** 一次创建的一批任务共用的批次号;单独创建的任务没有。 */
+  /**
+   * Batch ID shared by tasks created together. Individually created tasks have no batch ID.
+   */
   batch?: string | null;
 }
 
@@ -52,22 +58,22 @@ export interface SchedTaskInfo {
 export interface SchedTaskResult {
   summary: string | null;
   recordCount: number;
-  /** 进入时间线的时间点数。 */
+  /** Number of timestamps added to the timeline. */
   timelineCount: number;
-  /** 运行留下的告警数(运行审计里可查看)。 */
+  /** Number of warnings reported by the run, available in the run audit. */
   warningCount: number;
-  /** 读不出、以零填充的源字节数。 */
+  /** Number of unreadable source bytes replaced with zeroes. */
   syntheticBytes: number;
   runId: string | null;
 }
 
 export interface SchedTaskRecord {
   id: number;
-  /** function 名 `<plugin id>/<analyzer>`。 */
+  /** Function name in the form `<plugin id>/<analyzer>`. */
   name: string;
   displayName: string;
   typeName: string;
-  /** 台账检材主键。 */
+  /** Evidence primary key in the case ledger. */
   evidenceId: number;
   /** 0–100。 */
   progress: number;
@@ -86,7 +92,7 @@ export interface SchedTaskRecord {
   updateAt: string;
 }
 
-/** Rust `OptionKind`:多选(空 = 全部)、单选、开关、文本。 */
+/** Rust `OptionKind`. Multi-select (empty means all), single choice, toggle, or text. */
 export type SchedOptionKind = 'multi' | 'choice' | 'flag' | 'text';
 
 export interface SchedFunctionChoice {
@@ -94,13 +100,16 @@ export interface SchedFunctionChoice {
   label: string;
 }
 
-/** 运行前可选的一个分析器选项。 */
+/** An analyzer option the user may set before running it. */
 export interface SchedFunctionOption {
   id: string;
   kind: SchedOptionKind;
   label: string;
   choices: SchedFunctionChoice[];
-  /** 默认值:multi 为 id 数组,choice / text 为字符串,flag 为布尔值。 */
+  /**
+   * Default value: an array of IDs for `multi`, a string for `choice` or `text`, and a boolean for
+   * `flag`.
+   */
   default: unknown;
 }
 
@@ -112,65 +121,77 @@ export interface SchedFunction {
   pluginVersion: string;
   analyzer: string;
   displayName: string;
-  /** 结果树分类(`baseinfo`、`vehicle`……)。 */
+  /** Results tree category (`baseinfo`, `vehicle`, and so on). */
   typeName: string;
-  /** 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。 */
+  /** Declared targets (`os.linux`, `os.*`, `app.chrome`, `evidence`, and `file`). */
   target: string;
   scope: AnalyzerScope;
   trigger: SchedTaskTrigger;
   internal: boolean;
   singleInstance: boolean;
-  /** 产出的记录类型(不含画像事实)。 */
+  /** Produced record types, excluding profile facts. */
   emits: string[];
-  /** 成功运行发布的画像事实。 */
+  /** Profile facts published by a successful run. */
   provides: string[];
-  /** 自动运行等待的画像事实。 */
+  /** Profile facts an automatic run waits for. */
   requires: string[];
-  /** 文件作用域接受的扩展名与 MIME。 */
+  /** Extensions and MIME types accepted in file scope. */
   extensions: string[];
   mimeTypes: string[];
-  /** 目标 / 检材作用域声明的输入路径模式。 */
+  /** Input path patterns declared for target or evidence scope. */
   inputs: string[];
   options: SchedFunctionOption[];
-  /** 读取的其他分析器的记录。 */
+  /** Records from other analyzers that this analyzer reads. */
   reads: SchedFunctionRead[];
-  /** 产出的记录类型实现的特征(`message`、`account`……)。 */
+  /** Traits implemented by the produced record types (`message`, `account`, and so on). */
   traits: string[];
-  /** 不可调度的原因:缺少产出方、字段不符或读取关系成环。 */
+  /**
+   * Reason scheduling is unavailable: missing producer, field mismatch, or a circular read
+   * dependency.
+   */
   unavailable: string | null;
 }
 
-/** Rust `ReadScope`:读本目标及其上级的结果,还是整个检材的。 */
+/**
+ * Rust `ReadScope`. Read results for this target and its ancestors, or for the entire evidence
+ * source.
+ */
 export type SchedReadScope = 'target' | 'evidence';
 
-/** 一个读取:记录类型或 `@特征`、用到的字段与注册表里相符的产出方。 */
+/**
+ * One read dependency: a record type or `@trait`, the fields it uses, and matching producers in
+ * the registry.
+ */
 export interface SchedFunctionRead {
   source: string;
   optional: boolean;
   scope: SchedReadScope;
   fields: { id: string; kind: string }[];
-  /** 限定的产出插件与版本要求。 */
+  /** Required producer plugin and version constraint. */
   providedBy: { id: string; version: string } | null;
-  /** 产出方 function 名。 */
+  /** Producer function name. */
   producers: string[];
 }
 
-/** 识别出的系统挂载的一个卷。 */
+/** A volume mounted by a detected operating system. */
 export interface SystemMount {
-  /** 视图里的位置:`""` 为根,`home`、`boot/efi`、`D:`。 */
+  /**
+   * Mount location in the view. `""` is the root. Other examples include `home`, `boot/efi`, and
+   * `D:`.
+   */
   path: string;
-  /** 卷键。 */
+  /** Volume key. */
   root: string;
   node: string;
   nodePath: string;
-  /** `root`、`fstab` 或 `drive_letter`。 */
+  /** `root`, `fstab`, or `drive_letter`. */
   source: string;
   listed: boolean;
 }
 
-/** 检材上识别出的操作系统。 */
+/** Operating system detected on the evidence source. */
 export interface DetectedSystem {
-  /** 检材内稳定:`linux@part:2`、`linux@part:3/@`。 */
+  /** Stable within the evidence source, such as `linux@part:2` or `linux@part:3/@`. */
   id: string;
   /** `linux`、`windows`、`macos`…… */
   family: string;
@@ -178,25 +199,31 @@ export interface DetectedSystem {
   version: string | null;
   /** `Kali GNU/Linux 2024.1 · part:2`。 */
   label: string;
-  /** 系统卷的卷键。 */
+  /** Volume key for the system volume. */
   root: string;
   mounts: SystemMount[];
 }
 
-/** Rust `TargetEntry`:目标作用域分析的一个目标——识别出的操作系统,或插件探测器找到的目标。 */
+/**
+ * Rust `TargetEntry`. One target for target-scoped analysis, either a detected system or a target
+ * found by a plugin detector.
+ */
 export interface AnalysisTarget {
   /** `os.linux`、`app.chrome`。 */
   kind: string;
-  /** 检材内稳定:`linux@part:2`、`app.chrome@part:3/Users/alice/…/Default`。 */
+  /**
+   * Stable within the evidence source, such as `linux@part:2` or
+   * `app.chrome@part:3/Users/alice/…/Default`.
+   */
   id: string;
   label: string;
-  /** 找到它的系统;在整个检材里找到时为 null。 */
+  /** System where the target was found. Null for targets found at evidence scope. */
   parent: string | null;
-  /** 它在所读视图里的目录;系统为空串。 */
+  /** Target directory within the read view. An operating system uses the empty string. */
   root: string;
-  /** 操作系统:识别结果与卷的挂载。 */
+  /** For an operating system, its detection result and volume mounts. */
   system?: DetectedSystem;
-  /** 探测器找到的目标:找到它的插件。 */
+  /** For a detected target, the plugin that found it. */
   detector?: string;
 }
 
@@ -212,16 +239,19 @@ export interface SchedNotice {
 
 export interface SchedTaskCreateResponse {
   task: SchedTaskRecord;
-  /** false:同一作业已有未结束的任务,返回的是它。 */
+  /**
+   * False when an unfinished task already exists for this job and is returned in place of a new
+   * task.
+   */
   created: boolean;
 }
 
-/** Rust `SchedBatch`:一个插件在一个目标上的一批任务。 */
+/** Rust `SchedBatch`. A batch of tasks for one plugin on one target. */
 export interface SchedBatch {
   batchId: string;
-  /** 每个分析器一条;同一作业已有未结束的任务时是那条任务。 */
+  /** One row per analyzer. If a job already has an unfinished task, its row is returned. */
   tasks: SchedTaskRecord[];
-  /** 其中新建的条数。 */
+  /** Number of newly created tasks in the batch. */
   created: number;
 }
 
@@ -229,14 +259,18 @@ export function schedTaskFunctions(): Promise<SchedFunction[]> {
   return invokeCmd<SchedFunction[]>('sched_task_functions');
 }
 
-/** 已加载检材上的目标:识别出的操作系统,再是已安装探测器找到的目标
- *  (首次调用读取检材识别、运行探测器)。 */
+/**
+ * Targets on loaded evidence, with detected systems first and targets found by installed detectors
+ * second. The first call reads platform detection results and runs the detectors.
+ */
 export function schedTargetsList(imageId: ImageId): Promise<AnalysisTarget[]> {
   return invokeCmd<AnalysisTarget[]>('sched_targets_list', { imageId });
 }
 
-/** 建任务:目标作用域给 `systemId`(目标 id),文件作用域给 `nodeId`(与 `fileName`),
- *  `options` 按分析器的选项 id;缺省的选项取默认值。 */
+/**
+ * Create a task. Pass `systemId` (the target ID) for target scope, or `nodeId` and `fileName` for
+ * file scope. Key `options` by analyzer option ID. Omitted options use defaults.
+ */
 export function schedTaskCreate(args: {
   function: string;
   imageId: ImageId;
@@ -255,9 +289,11 @@ export function schedTaskCreate(args: {
   });
 }
 
-/** 建一批任务:`pluginId` 在一个目标上的全部适用分析器(`analyzers` 省略或为空)
- *  或列出的分析器,各一条;目标同 {@link schedTaskCreate}。每个选项只交给声明了
- *  它的分析器。 */
+/**
+ * Create one task per selected analyzer for `pluginId` on a single target. Omit `analyzers` or
+ * leave it empty to use every applicable analyzer. The target works as in {@link schedTaskCreate}.
+ * Each option is passed only to analyzers that declare it.
+ */
 export function schedTaskBatchCreate(args: {
   pluginId: string;
   analyzers?: string[] | null;
@@ -282,7 +318,10 @@ export function schedTaskCancel(taskId: number): Promise<SchedTaskRecord> {
   return invokeCmd<SchedTaskRecord>('sched_task_cancel', { taskId });
 }
 
-/** 开始离线任务或旧案件里暂停的任务(从头再跑)。 */
+/**
+ * Restart an offline task or a paused task from an older case. The task runs again from the
+ * beginning.
+ */
 export function schedTaskStart(taskId: number): Promise<SchedTaskRecord> {
   return invokeCmd<SchedTaskRecord>('sched_task_start', { taskId });
 }

@@ -1,7 +1,8 @@
-//! 原类型视图「文字识别（OCR）」命令。读取所选图片文件节点的字节，跑 PP-OCRv6 OCR
-//! （见 `core::preview::ocr`），结果同步作为返回值回给前端。`predict` 是单次不可中断调用，故不发进度
-//! 事件；命令仍注册到 `TaskManager` 以参与后台 CPU/GPU 资源限流。登记任务前先加载推理组件：
-//! 组件的 OCR 执行方式决定任务占 GPU 还是 CPU 槽位，组件缺失或不带 OCR 时直接报错。
+//! Native-preview OCR command. Read the selected image and return PP-OCRv6 output synchronously,
+//! using `core::preview::ocr`. `predict` is a single non-interruptible call and emits no progress.
+//! Register with `TaskManager` to reserve the correct CPU or GPU slot. Load the inference component
+//! before registering so it can report the execution provider. Return an error if it is missing or
+//! lacks OCR.
 
 use crate::core::common::ids::{ImageId, NodeId};
 use crate::host::State;
@@ -12,7 +13,7 @@ use crate::state::AppState;
 use crate::task_manager::{TaskKind, TaskProgressUnit};
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
-/// 识别指定图片文件节点中的文字。
+/// Recognize text in the specified image node.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ocr_scan(
     state: State<'_, AppState>,

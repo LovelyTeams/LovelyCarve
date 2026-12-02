@@ -1,14 +1,14 @@
-//! 二进制「原类型视图」各格式解析器（ELF / Mach-O / PE / ar）共用的小工具：
-//! Shannon 熵、带边界检查的小端读取、UNIX 时间戳格式化，以及跨节区的熵计算
-//! 预算累加器。
+//! Shared helpers for native ELF, Mach-O, PE, and ar previews: Shannon entropy, bounded
+//! little-endian reads, Unix time formatting, and a byte budget for entropy across sections.
 //!
-//! 这些原本散落在手写 PE 解析器里；改用 goblin 后多格式共用，集中于此。
+//! These helpers moved from the earlier PE parser so the goblin-backed parsers can share them.
 
-/// 全部节区熵计算的累计字节预算 —— 恶意二进制可以让大量节区重叠指向同一段文件
-/// 数据，把熵扫描放大成 TB 级 CPU 消耗；预算用尽后熵记 None。
+/// Bound bytes scanned for section entropy. A malformed binary can make many sections overlap the
+/// same data and amplify the work. Report None for entropy after exhausting the shared budget.
 pub const ENTROPY_BUDGET: usize = 256 * 1024 * 1024;
 
-/// Shannon 熵（0..8）。空切片返回 None；>7.2 通常意味着压缩/加壳/加密。
+/// Shannon entropy from zero to eight. Return None for an empty slice. Entropy above 7.2 commonly
+/// indicates compression, packing, or encryption.
 pub fn shannon_entropy(data: &[u8]) -> Option<f64> {
     if data.is_empty() {
         return None;
@@ -28,8 +28,8 @@ pub fn shannon_entropy(data: &[u8]) -> Option<f64> {
     Some(h)
 }
 
-/// 跨节区共享的熵预算：每算一段就扣除其字节数，超出预算后一律返回 None 并把
-/// `exhausted` 置位，让调用方在循环结束后补一条警告（而非每节区刷屏）。
+/// Charge each section's bytes against one entropy budget. On exhaustion, return None and set
+/// `exhausted` so the caller can emit one warning after the loop.
 pub struct EntropyBudget {
     remaining: usize,
     exhausted: bool,
@@ -43,8 +43,9 @@ impl EntropyBudget {
         }
     }
 
-    /// 在预算内计算 `slice` 的熵；预算不足时返回 None 并标记耗尽。`slice` 须是
-    /// 已按文件长度裁剪过的真实节区数据。
+    /// Compute entropy for `slice` within the remaining budget. Return None and mark exhaustion
+    /// when the slice costs too much. The slice must already be clipped to real section bytes
+    /// within the file.
     pub fn entropy(&mut self, slice: &[u8]) -> Option<f64> {
         if slice.is_empty() {
             return None;
@@ -57,7 +58,7 @@ impl EntropyBudget {
         shannon_entropy(slice)
     }
 
-    /// 是否曾因预算耗尽而跳过某些节区的熵计算。
+    /// Whether any section's entropy was skipped because the budget was exhausted.
     pub fn exhausted(&self) -> bool {
         self.exhausted
     }
@@ -69,7 +70,7 @@ impl Default for EntropyBudget {
     }
 }
 
-// ---- 边界检查的小端读取（pe_rsrc 与延迟导入/资源定位复用）----------------
+// ---- Bounds-checked little-endian reads for resources and delay imports ----
 
 pub fn u16le(d: &[u8], off: usize) -> Option<u16> {
     let b = d.get(off..off + 2)?;
@@ -88,7 +89,7 @@ pub fn u64le(d: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_le_bytes(a))
 }
 
-/// NUL 结尾字符串（有长度上限），lossy UTF-8。
+/// Length-capped, NUL-terminated string decoded as lossy UTF-8.
 pub fn cstr(d: &[u8], off: usize, cap: usize) -> Option<String> {
     let tail = d.get(off..)?;
     let tail = &tail[..tail.len().min(cap)];
@@ -96,7 +97,7 @@ pub fn cstr(d: &[u8], off: usize, cap: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&tail[..end]).into_owned())
 }
 
-/// UNIX 秒 → RFC3339；0 视为「无」。
+/// Format Unix seconds as RFC 3339. Zero denotes no timestamp.
 pub fn ts_utc(ts: u32) -> Option<String> {
     if ts == 0 {
         return None;
@@ -120,11 +121,11 @@ mod tests {
     #[test]
     fn entropy_budget_exhausts() {
         let mut budget = EntropyBudget::new();
-        // 第一次小切片正常计算
+        // The first short slice computes normally.
         assert!(budget.entropy(&[1, 2, 3, 4]).is_some());
         assert!(!budget.exhausted());
-        // 伪造超预算切片：用一个声明很长但实际短的不行，故直接构造大 vec 不现实；
-        // 改为手动把 remaining 压到 0 不可行（私有），转而验证空切片与正常路径。
+        // Avoid constructing a huge vector to exhaust the budget. Exercise the empty and ordinary
+        // paths here instead.
         assert_eq!(budget.entropy(&[]), None);
     }
 
@@ -134,7 +135,7 @@ mod tests {
         assert_eq!(u16le(&d, 0), Some(0x0201));
         assert_eq!(u32le(&d, 0), Some(0x04030201));
         assert_eq!(u64le(&d, 0), Some(0x0807060504030201));
-        assert_eq!(u32le(&d, 5), None); // 越界
+        assert_eq!(u32le(&d, 5), None); // Out-of-bounds read.
         assert_eq!(cstr(b"abc\0def", 0, 16).as_deref(), Some("abc"));
     }
 }

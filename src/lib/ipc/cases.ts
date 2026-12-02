@@ -3,10 +3,11 @@
 // `core::case` / `commands::case` / `commands::case_snapshot` (snake_case
 // field names on the wire).
 //
-// 案件以台账 `case.db` 为中心(见 docs/ARCHITECTURE.md「案件数据库」):
-// `case_create` 建目录与台账,`case_open` 加进程锁并自愈,`case_close` 记审计
-// 后释放,`case_lock`/`case_unlock` 翻转逻辑锁,`case_remove` 只删除案件自己
-// 的文件,`case_list` 读本地登记簿。
+// Cases use the `case.db` ledger. See the case database section of `docs/ARCHITECTURE.md`.
+// `case_create` creates the directory and ledger, `case_open` acquires the process lock and repairs
+// the case as needed, and `case_close` records an audit entry before releasing it. `case_lock` and
+// `case_unlock` control the logical lock. `case_remove` deletes only the case's own files, and
+// `case_list` reads the local registry.
 import type { EvidencePlatform } from './autodetect';
 import { invokeCmd } from './client';
 import { onEvent } from './events';
@@ -43,13 +44,24 @@ export interface EvidenceRef {
   source_format: ImageFormat;
   size_bytes: number;
   added_at: string;
-  /** 生效的平台:手动指定的平台,没有时取自动识别结论(都没有为 null)。 */
+  /**
+   * Effective platform: the manual selection if present, otherwise the autodetection result. Null
+   * if neither exists.
+   */
   platform?: string | null;
-  /** 检验人手动指定的平台;为 null 时 `platform` 来自自动识别。 */
+  /**
+   * Platform manually assigned by the examiner. If null, `platform` comes from autodetection.
+   */
   manual_platform?: EvidencePlatform | null;
-  /** 自动识别回写的检材类型(`disk` / `compressfile` / 备份枚举词)。 */
+  /**
+   * Evidence type written back by autodetection (`disk`, `compressfile`, or a backup type enum
+   * value).
+   */
   evidence_type?: string | null;
-  /** 检材内直接打开的镜像所在的父检材;其他检材为 null 或缺省。 */
+  /**
+   * Parent evidence source containing an image opened directly from within it. Null or omitted for
+   * other sources.
+   */
   parent_image_id?: ImageId | null;
 }
 

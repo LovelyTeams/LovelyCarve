@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn case_insensitive_ascii_keyword_matches_any_case() {
     let matcher = MatcherSet::build(&["password".to_string()], false);
-    // UTF-16 变体最长：8 字符 × 2 字节
+    // The longest variant is UTF-16, eight characters at two bytes each.
     assert_eq!(matcher.max_pattern_len(), 16);
 
     let mut hits = Vec::new();
@@ -56,8 +56,8 @@ fn utf16le_keyword_hits_interleaved_bytes() {
 
 #[test]
 fn keyword_spanning_chunk_boundary_reported_once() {
-    // 「password」跨 chunk1/chunk2 边界；carry 内还有一段 x*9 验证完全落入
-    // carry 的重复命中（"xx"）被丢弃、不重复报告。
+    // The keyword password crosses chunk1 and chunk2. The carry also includes nine x bytes so the
+    // test can verify that wholly carried xx hits are discarded.
     let matcher = MatcherSet::build(&["password".to_string(), "xx".to_string()], true);
     let carry_len = matcher.max_pattern_len() - 1;
 
@@ -66,14 +66,14 @@ fn keyword_spanning_chunk_boundary_reported_once() {
     let mut chunk2 = vec![b'r', b'd'];
     chunk2.extend(std::iter::repeat(b'y').take(100));
 
-    // 第一块：carry 为空
+    // First block, with no carry.
     let mut hits = Vec::new();
     matcher.scan_chunk(&chunk1, 0, &mut hits);
-    // x*100 中 "xx" 重叠命中 99 条，无跨块信息
+    // One hundred x bytes produce 99 overlapping xx hits.
     assert_eq!(hits.len(), 99);
     assert!(hits.iter().all(|hit| hit.keyword_index == 1));
 
-    // 第二块：carry = 上一块末尾 carry_len 字节
+    // Second block carries the final carry_len bytes of the first block.
     let carry = &chunk1[chunk1.len() - carry_len..];
     let mut buffer = Vec::with_capacity(carry.len() + chunk2.len());
     buffer.extend_from_slice(carry);
@@ -81,7 +81,7 @@ fn keyword_spanning_chunk_boundary_reported_once() {
 
     hits.clear();
     matcher.scan_chunk(&buffer, carry.len(), &mut hits);
-    // 只剩跨边界的 "password"："xx" 命中全部完全落入 carry，被丢弃
+    // Only password crosses the boundary. All xx hits lie in carry and are discarded.
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].start, carry.len() - 6);
     assert_eq!(hits[0].len, 8);
@@ -102,7 +102,7 @@ fn overlapping_matches_all_reported() {
 
 #[test]
 fn ascii_utf8_duplicate_reported_once_as_ascii() {
-    // ASCII 与 UTF-8 自动机命中同一字节区间，只报 1 条、标记为 ASCII
+    // When ASCII and UTF-8 automata hit the same byte range, emit one hit labeled ASCII.
     let matcher = MatcherSet::build(&["password".to_string()], true);
     let mut hits = Vec::new();
     matcher.scan_chunk(b"password", 0, &mut hits);
@@ -145,7 +145,7 @@ fn gbk_round_trips() {
 
 #[test]
 fn decode_tolerates_partial_multibyte_tail() {
-    // 半个 UTF-8 字符的尾巴以替换字符解码，不 panic
+    // A partial trailing UTF-8 character decodes to a replacement character without a panic.
     let decoded = SearchEncoding::Utf8.decode_to_string(&[b'a', 0xE5]);
     assert!(decoded.starts_with('a'));
     assert!(decoded.contains('\u{FFFD}'));
@@ -163,7 +163,7 @@ fn labels_cover_all_encodings() {
 
 #[test]
 fn keyword_indices_refer_to_deduped_list() {
-    // "alpha" 重复出现只算一条；"beta" 是第 2 条
+    // Duplicate alpha entries produce one pattern. beta is the second.
     let matcher = MatcherSet::build(
         &["alpha".to_string(), "alpha".to_string(), "beta".to_string()],
         true,
@@ -197,7 +197,7 @@ fn from_label_parses_codepages() {
 
 #[test]
 fn selected_encodings_restrict_matchers() {
-    // 仅选 GBK：UTF-16LE 字节流不再命中
+    // With only GBK selected, the UTF-16LE input no longer matches.
     let matcher = MatcherSet::build_plan(&["密码".to_string()], &[], true, &[SearchEncoding::Gbk])
         .expect("build plan");
     assert_eq!(matcher.keyword_count(), 1);
@@ -222,7 +222,7 @@ fn plan_merges_keyword_and_regex_hits() {
     )
     .expect("build plan");
     assert_eq!(matcher.keyword_count(), 1);
-    // 正则通道启用后 carry 窗口取正则固定值
+    // Use the fixed regex carry window when a regex path is active.
     assert_eq!(
         matcher.carry_len(),
         crate::core::search::keyword::keyword_regex::REGEX_CARRY_BYTES
@@ -232,8 +232,8 @@ fn plan_merges_keyword_and_regex_hits() {
     matcher.scan_chunk(b"password sekret7 ok", 0, &mut hits);
     hits.sort_by_key(|hit| hit.start);
     assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].keyword_index, 0); // password（关键词）
-    assert_eq!(hits[1].keyword_index, 1); // sekret7（正则，基址=关键词数）
+    assert_eq!(hits[0].keyword_index, 0); // password is a keyword hit.
+    assert_eq!(hits[1].keyword_index, 1); // sekret7 is a regex hit. Regex indexes start after the keywords.
 }
 
 #[test]

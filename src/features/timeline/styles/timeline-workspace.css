@@ -14,8 +14,11 @@
 .tl-search { flex: 1; min-width: 220px; max-width: 480px; padding-right: 3px; }
 .tl-search-submit { height: 24px; }
 
-/* 工具条之下：左列放概览、事件表与状态栏，事件详情栏（DetailDock）从右侧展开，
-   自工具条下缘通到底部，与文件列表的右侧预览一致。 */
+/*
+ * Below the toolbar, the left column holds the overview, event table, and status bar. The event
+ * details dock (`DetailDock`) opens on the right and runs from the toolbar to the bottom, matching
+ * the file list's preview pane.
+ */
 .tl-workspace { position: relative; flex: 1; min-height: 0; display: flex; container: detail-host / inline-size; }
 .tl-column { flex: 1; min-width: 0; display: flex; flex-direction: column; container: timeline / inline-size; }
 
@@ -31,7 +34,7 @@
 .tl-overview, .tl-notice { flex-shrink: 0; }
 .tl-notice { align-items: center; flex-wrap: wrap; }
 
-/* ── 活动概览：热力图 / 趋势 ── */
+/* Activity overview: heatmap and trend */
 .tl-overview { padding: 10px 14px 12px; }
 .tl-overview-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .tl-year-controls, .tl-granularity { margin-left: auto; }
@@ -42,9 +45,12 @@
 .tl-chart-body { margin-top: 12px; min-width: 0; }
 .tl-chart-state { height: 171px; display: flex; justify-content: center; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 12px; }
 
-/* ── 事件记录：卡片自带标题行，表格在卡片内滚动 ── */
+/* Event records: the card has its own heading and the table scrolls inside it */
 .tl-table-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-/* 热力图 / 趋势图下钻得到的时间段：作为筛选芯片放在工具条里。 */
+/*
+ * Show the time range selected by drilling into the heatmap or trend chart as a filter chip in the
+ * toolbar.
+ */
 .tl-drill-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 360px; height: 30px; padding: 0 3px 0 10px; border: 1px solid color-mix(in srgb, var(--primary-color) 45%, var(--border-color)); border-radius: var(--radius-md); background: var(--sidebar-active-bg); color: var(--primary-color); font-size: 12px; }
 .tl-drill-chip > svg { flex-shrink: 0; }
 .tl-drill-chip > .mono { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -81,7 +87,10 @@
 .tl-footer-loading { display: inline-flex; align-items: center; gap: 4px; }
 .tl-footer-total { color: var(--text-primary); font-weight: 600; }
 
-/* ── 配置弹窗 ──（遮罩沿用 ui-modal-overlay 的弹窗层级，盖住标题栏与侧栏） */
+/*
+ * The configuration modal uses the `ui-modal-overlay` stacking level so its backdrop covers the
+ * title bar and sidebar.
+ */
 .tl-modal { width: min(560px, 90vw); max-height: 80vh; }
 :root[data-motion='full'] .tl-modal { animation: ui-zoom-in var(--motion-normal) var(--ease-spring) backwards; }
 .tl-modal-section { display: flex; flex-direction: column; gap: 6px; }

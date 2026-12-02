@@ -13,7 +13,7 @@ describe('bundled file icons', () => {
     for (const name of BUNDLED_FILE_ICONS.keys()) {
       const icon = fileIconSvg(name);
       const painted = icon.body.replace(GEOMETRY_BLOCK, '');
-      // 16px 网格，个别图标（diff、roc、v）宽 17。
+      // Use a 16px grid. Some icons (diff, roc, and v) are 17px wide.
       expect({ name, viewBox: /^0 0 1[67] 16$/.test(icon.viewBox), fill: icon.fill }).toEqual({ name, viewBox: true, fill: 'none' });
       expect(icon.body, name).not.toMatch(/<(script|style|foreignObject|image|use|a)\b|\son[a-z]+=|javascript:|href="(?!#)/i);
       expect(painted.match(/\s(fill|stroke)="(?!none"|currentColor"|url\(#)[^"]*"/g), name).toBeNull();

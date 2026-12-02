@@ -4,7 +4,10 @@
     <PreviewState v-else-if="error" tone="error" :icon="CircleAlert" :title="tr('无法解析压缩包')" :description="error" mono-description />
 
     <template v-else-if="report">
-      <!-- 概况放进状态栏；注释与解析警告留在内容顶部。 -->
+      <!--
+        Put the archive overview in the status bar. Leave archive comments and warnings at the top
+        of the content.
+      -->
       <PreviewChromeSlot area="statusStart">
         <span class="ui-footbar-stat"><strong>{{ report.file_count.toLocaleString() }}</strong> {{ tr("个文件") }}</span>
         <span class="ui-footbar-stat"><strong>{{ report.dir_count.toLocaleString() }}</strong> {{ tr("个目录") }}</span>
@@ -19,7 +22,10 @@
         <p v-for="(w, i) in report.warnings" :key="i" class="ui-alert warn" role="note"><AlertTriangle :size="14" /><span>{{ w }}</span></p>
       </div>
 
-      <!-- 成员树 + 成员预览：宽面板左右并排，窄面板上下排列。 -->
+      <!--
+        Arrange the member tree and preview side by side on wide panels and stack them on narrow
+        panels.
+      -->
       <div class="zip-body">
         <ZipMemberTree :report="report" :selected="selected" @select="selectMember" />
         <div class="zip-preview-pane">
@@ -37,10 +43,10 @@
               </div>
             </div>
 
-            <!-- 符号链接：只显示目标，不读取内容 -->
+            <!-- For symlinks, show the target without reading contents. -->
             <PreviewState v-if="selected.kind === 'symlink'" :icon="Link2" :title="tr('符号链接')"
               :description="selected.link_target || tr('（未知目标）')" mono-description />
-            <!-- 加密 / 不支持压缩方法：不可预览 -->
+            <!-- Encrypted members and unsupported compression methods cannot be previewed. -->
             <PreviewState v-else-if="selected.kind === 'other'" :icon="Lock" :title="selected.encrypted ? tr('成员已加密') : tr('不支持的压缩方法')" />
 
             <template v-else>
@@ -100,7 +106,9 @@ const ratioLabel = computed(() => {
   return `${(saved * 100).toFixed(0)}%`;
 });
 
-/** 大小、压缩方法、CRC 与修改时间，一行写在成员名下面。 */
+/**
+ * Show size, compression method, CRC, and modified time on one line beneath the member name.
+ */
 const memberMeta = computed(() => {
   const entry = selected.value;
   if (!entry) return '';

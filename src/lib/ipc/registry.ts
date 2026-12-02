@@ -1,10 +1,14 @@
-// 注册表配置单元原类型视图 IPC。类型镜像 src-tauri/src/core/preview/registry.rs 的
-// Serialize 输出（snake_case）。`parentId` 是配置单元所在目录，用来找同目录的 .LOG1 / .LOG2。
+// IPC for the registry hive's native-format view. Types mirror the snake_case serialized output of
+// `src-tauri/src/core/preview/registry.rs`. `parentId` identifies the hive's directory for locating
+// adjacent .LOG1 and .LOG2 files.
 import { invokeCmd } from './client';
 import type { ImageId, NodeId } from './ids';
 
-/** 一个键：树中的键按根下路径（根为 ""）；从空闲单元恢复的已删除键按单元偏移；
- *  `deletedValues` 是不再属于任何键的已删除值。 */
+/**
+ * A registry key. Live keys are identified by a path below the root (the root is `""`). Deleted
+ * keys recovered from free cells are identified by cell offset. `deletedValues` holds deleted
+ * values that no longer belong to a key.
+ */
 export type RegistryKeyAddress =
   | { kind: 'key'; path: string }
   | { kind: 'deleted'; parent: string; offset: number }
@@ -17,13 +21,13 @@ export interface RegistrySubkey {
   subkeys: number;
   values: number;
   deleted: boolean;
-  /** 已删除键原来所在键的路径。 */
+  /** Path of the deleted key's original parent. */
   location: string | null;
 }
 
 export interface RegistryValueRow {
   index: number;
-  /** 默认值为空串。 */
+  /** The default value has an empty name. */
   name: string;
   type_name: string;
   size: number;
@@ -88,7 +92,7 @@ export interface RegistrySearchHit {
 export interface RegistrySearchResult {
   hits: RegistrySearchHit[];
   truncated: boolean;
-  /** 被更新的搜索打断。 */
+  /** Interrupted by a newer search. */
   incomplete: boolean;
   keys: number;
 }
@@ -111,7 +115,10 @@ export function fsRegistryValue(args: HiveArgs & { address: RegistryKeyAddress; 
   return invokeCmd<RegistryValueDetail>('fs_registry_value', { ...args });
 }
 
-/** 键名、值名与值数据中含 `query` 的项（不区分大小写）。同一配置单元的新搜索会打断旧的。 */
+/**
+ * Items whose key name, value name, or value data contains `query`, ignoring case. A new search on
+ * the same hive interrupts the previous one.
+ */
 export function fsRegistrySearch(args: HiveArgs & { query: string }): Promise<RegistrySearchResult> {
   return invokeCmd<RegistrySearchResult>('fs_registry_search', { ...args });
 }

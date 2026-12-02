@@ -1,10 +1,10 @@
-//! AI 文件类型识别：Google Magika（standard_v3_3 模型，本地 ONNX 推理）。
+//! Identify file types with Google Magika's standard_v3_3 model and local ONNX inference.
 //!
-//! 推理在推理组件 `lovelycarve_inference` 里运行（见
-//! [`crate::core::platform::components::inference`]），主程序不链接 ONNX Runtime。
-//! 模型特征只取文件头、尾各一个 `block_size`（4 KiB）窗口，所以这里用
-//! `stream_file_chunks` 滚动保留首尾窗口——任意大小的文件都只占两个窗口
-//! 的内存，且尾部特征是真实文件尾，不是截断处。
+//! Run inference in `lovelycarve_inference` through
+//! [`crate::core::platform::components::inference`], so the main executable does not link ONNX
+//! Runtime. The model needs one `block_size` (4 KiB) window from each end of the file. Use
+//! `stream_file_chunks` to retain just those windows as the file streams through. Memory stays
+//! bounded at any file size, and the tail window reaches the real file end.
 
 use std::sync::Arc;
 
@@ -17,27 +17,28 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree;
 use crate::core::platform::components::inference::{self, SAMPLE_WINDOW};
 
-/// 单文件识别结果，整体序列化给前端。`Deserialize` 是为了能从检材的
-/// `facts.db`（`core::casework::facts_store`）读回——存档里的就是这份结果。
+/// Serialize a single file's identification result to the frontend. `Deserialize` reads the same
+/// result back from the evidence item's `facts.db` via `core::casework::facts_store`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeIdentReport {
-    /// magika 类型标签（如 `pdf`、`elf`、`python`）。
+    /// Magika type label, for example `pdf`, `elf`, or `python`.
     pub label: String,
     pub mime_type: String,
-    /// 大类分组（document / executable / code / archive …）。
+    /// Broad category such as document, executable, code, or archive.
     pub group: String,
     pub description: String,
     pub extensions: Vec<String>,
     pub is_text: bool,
-    /// 置信度 0~1；规则直判恒为 1。
+    /// Confidence between 0 and 1. Direct rules report 1.
     pub score: f32,
-    /// true = 模型推理；false = 规则直判（空文件、过短文件的 txt/unknown 兜底）。
+    /// True for model inference. False for a direct rule such as the empty-file or short-file
+    /// text/unknown fallback.
     pub inferred: bool,
     pub file_len: u64,
 }
 
-/// 识别镜像内单个文件的内容类型。读盘在调用方的 `spawn_blocking` 里进行；
-/// `cancel` 在每个数据块之间检查，取消后不再读下去。
+/// Identify the content type of one file in evidence. The caller runs disk reads in
+/// `spawn_blocking`. Poll `cancel` between chunks and stop reading when cancelled.
 pub fn identify_file(
     image: &Arc<EvidenceSession>,
     node_id: &str,

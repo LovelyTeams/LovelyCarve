@@ -1,8 +1,10 @@
 <template>
   <div class="media-wrap">
-    <!-- 视频 / 音频：经 asset 协议流式预览（不整文件入内存、可拖动进度）。
-         后端 fs_media_temp 先把节点物化到临时文件，再由 <video>/<audio>
-         通过 asset 协议按需取字节范围（支持跳转 / 大文件）。 -->
+    <!--
+      Stream audio and video through the asset protocol for seeking without loading the complete
+      file into memory. fs_media_temp materializes the node into a temporary file. The media
+      element requests byte ranges as needed.
+    -->
     <template v-if="isStreamMedia">
       <PreviewState v-if="streamLoading" tone="loading" :title="tr('准备预览…')" />
       <PreviewState v-else-if="streamError" tone="error" :icon="CircleAlert" :title="tr('无法播放')" :description="streamError" />
@@ -24,7 +26,7 @@
         @error="emit('mediaError')"
       />
     </template>
-    <!-- 图片：整文件读入内存以 Blob 预览（受 MEDIA_CAP 约束）。 -->
+    <!-- Read an image fully into memory as a Blob, bounded by MEDIA_CAP. -->
     <template v-else>
       <PreviewState v-if="mediaTooLarge" :icon="ImageOff" :title="tr('图片过大，无法预览')"
         :description="formatBytes(node.size)" />
@@ -69,8 +71,11 @@
               :points="svgPoints(r.points)"
             />
           </svg>
-          <!-- 可选中文字层：把识别出的文本以透明字叠在原图对应位置，鼠标左键划过即可
-               像「实况文本」一样直接选中 / 复制（::selection 高亮透出底图文字）。 -->
+          <!--
+            Overlay transparent OCR text at its original image positions so the user can drag to
+            select and copy it. A translucent ::selection color leaves the underlying text
+            visible.
+          -->
           <div
             v-if="recognition.ocrResult && recognition.ocrResult.regions.length && recognition.imageNatural"
             :ref="elements.textLayer"
@@ -197,7 +202,7 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
 
 <style scoped>
 .mono { font-family: var(--font-mono); font-size: 12px; }
-/* 媒体放在中性底色上，图片边界与透明区一眼可辨。 */
+/* Use a neutral media background to distinguish image edges and transparency. */
 .media-wrap {
   flex: 1;
   min-height: 0;
@@ -223,7 +228,7 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
   max-width: 480px;
 }
 
-/* ---- 二维码识别：图片舞台 + 检测框叠层 + 结果面板 ---- */
+/* ---- QR recognition: image stage, detection overlay, and results ---- */
 .qr-image-area {
   display: flex;
   flex-direction: column;
@@ -233,7 +238,10 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
   min-height: 0;
 }
 
-/* 舞台收缩包裹图片本体，叠层 SVG 以图片自然尺寸为 viewBox 精确对齐。 */
+/*
+ * Shrink the stage to the image and use its intrinsic dimensions for the SVG viewBox so the
+ * overlay aligns exactly.
+ */
 .qr-stage {
   position: relative;
   display: inline-flex;
@@ -253,7 +261,7 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
 .qr-box {
   fill: transparent;
   stroke: var(--primary-color);
-  /* viewBox 用原图像素，描边不随缩放变粗。 */
+  /* Use original-image pixels in the viewBox and keep strokes constant under scaling. */
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
   transition: stroke var(--transition-fast), fill var(--transition-fast);
@@ -264,7 +272,9 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
   fill: var(--sev-critical-bg);
 }
 
-/* 识别结果：每类一个卡片（唯一的描边），里面的条目只用浅底区分。 */
+/*
+ * Use one outlined card per result category. Use a subtle fill to distinguish entries within it.
+ */
 .qr-results,
 .ocr-results {
   flex-shrink: 0;
@@ -368,7 +378,10 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
   color: var(--text-secondary);
 }
 
-/* 文字识别（OCR）叠框与结果：复用二维码的卡片 / 列表配方，仅用 --primary-color 区分框色。 */
+/*
+ * Reuse the QR result card and overlay structure for OCR. Use --primary-color to distinguish the
+ * OCR boxes.
+ */
 .ocr-overlay {
   position: absolute;
   inset: 0;
@@ -380,14 +393,17 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
 .ocr-box {
   fill: transparent;
   stroke: var(--primary-color);
-  /* viewBox 用原图像素，描边不随缩放变粗。 */
+  /* Use original-image pixels in the viewBox and keep strokes constant under scaling. */
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
   transition: stroke var(--transition-fast), fill var(--transition-fast);
 }
 
-/* 可选中文字层（实况文本）：透明文本叠在原图对应位置，只让文字本身吃指针事件、可被拖选；
-   ::selection 用半透明高亮，透出底图真实文字。 */
+/*
+ * Overlay transparent OCR text at matching image positions. Allow pointer events and selection
+ * only on the recognized text. Use a translucent selection fill so the actual source text stays
+ * visible.
+ */
 .ocr-text-layer {
   position: absolute;
   inset: 0;
@@ -407,7 +423,10 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
 }
 
 .ocr-text-span::selection {
-  /* 半透明叠层（themes.css 外允许的例外），高亮透出底图文字。 */
+  /*
+   * Translucent text-selection overlay, permitted outside themes.css, keeps the image text visible
+   * through the highlight.
+   */
   background: color-mix(in srgb, var(--primary-color) 35%, transparent);
 }
 
@@ -434,7 +453,7 @@ const emit = defineEmits<{ mediaError: []; imageLoad: []; cancelQr: []; copyQr: 
   color: var(--text-secondary);
 }
 
-/* 识别结果：完整文本直接整块给出（可选中 / 滚动），不再分条列出。 */
+/* Show recognized text as one selectable, scrollable block. */
 .ocr-text-block {
   margin: 8px 0 0;
   padding: 8px 10px;

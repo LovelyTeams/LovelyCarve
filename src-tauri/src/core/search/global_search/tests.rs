@@ -56,11 +56,12 @@ fn persistent_write_failures_fail_instead_of_dropping() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut writer = HitWriter::open(dir.path(), "image-1", "search-1").expect("hit writer");
     writer.set_read_only(true);
-    // 积压到上限仍写不进去：报错由调用方中止扫描，缓冲原样保留。
+    // A failed write at the backlog limit returns an error so the caller can stop scanning. Retain
+    // the buffered hits.
     let mut pending = hits(0..HIT_RETRY_BACKLOG as u64);
     assert!(flush_hits(&mut writer, &mut pending).is_err());
     assert_eq!(pending.len(), HIT_RETRY_BACKLOG);
-    // 收尾没有下一批：写不进去就报错。
+    // At final flush, return an error because there is no later batch to retry with.
     let mut last = hits(0..1);
     assert!(write_batch(&mut last, |batch| writer.append(batch)).is_err());
     assert_eq!(last, hits(0..1));
@@ -101,8 +102,8 @@ fn failed_hash_batches_are_retried_not_dropped() {
     assert_eq!(page.items, hashed);
 }
 
-/// 1 MiB 未分区原始镜像（不小于 `MIN_DISK_GAP`，整盘是一个磁盘间隙源），
-/// 在 `offsets` 处埋入关键词。
+/// Make a 1 MiB unpartitioned raw image, at least `MIN_DISK_GAP` bytes, so the disk is one gap
+/// source. Plant keywords at `offsets`.
 fn planted_image(dir: &Path, offsets: &[u64]) -> Arc<EvidenceSession> {
     let mut data = vec![b'.'; 1024 * 1024];
     for &offset in offsets {
@@ -121,8 +122,9 @@ fn search_while_the_ledger_is_written_neither_waits_nor_loses_hits() {
     let offsets = [0, 4096, 300_000, 1024 * 1024 - 8];
     let image = planted_image(dir.path(), &offsets);
     let _case = case_with_evidence(&case_dir, "image-1");
-    // 另一个台账写者(任务调度、卷发布)正持有写锁:搜索只读台账、只写
-    // 检材自己的 search.db,两边都不排队。
+    // A task scheduler or volume publication writer already holds the ledger write lock. Search
+    // only reads the ledger and writes to the evidence item's separate search.db, so neither writer
+    // queues behind the other.
     let ledger_writer = case_ledger::open(&case_paths::ledger_path(&case_dir)).expect("ledger");
     ledger_writer
         .execute_batch("BEGIN IMMEDIATE; UPDATE case_profile SET name = 'busy';")
@@ -145,7 +147,8 @@ fn search_while_the_ledger_is_written_neither_waits_nor_loses_hits() {
         tuning: ScanTuning::default(),
     };
 
-    // 命令层的完整写路径：落 running 行 → 扫描（命中落库 + 哈希回填）→ 收尾。
+    // Exercise the complete command write path: insert the running row, scan and store hits,
+    // backfill hashes, and finalize the search.
     let started = Instant::now();
     let running = GlobalSearchMeta {
         calc_hash: true,
@@ -391,7 +394,7 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
 fn resolve_encodings_normalizes_and_validates() {
     let encodings =
         resolve_encodings(&["gbk".to_string(), "UTF-16LE".to_string()]).expect("resolve");
-    // 按 ALL 优先级排序：UTF-16LE 在 GBK 前
+    // Sort using ALL priority, which puts UTF-16LE before GBK.
     assert_eq!(
         encodings,
         vec![SearchEncoding::Utf16Le, SearchEncoding::Gbk]
@@ -405,7 +408,7 @@ fn resolve_encodings_normalizes_and_validates() {
 
 #[test]
 fn subtree_bounds_form_half_open_prefix() {
-    // 目录 /a/b：子树上界 /a/b/\u{10FFFF} 排除兄弟 /a/bc
+    // For /a/b, the subtree upper bound /a/b/\u{10FFFF} excludes the sibling /a/bc.
     let dir_low = "/a/b".to_string();
     let high = format!("{dir_low}/\u{10FFFF}");
     assert!("/a/b" >= dir_low.as_str() && "/a/b" < high.as_str());

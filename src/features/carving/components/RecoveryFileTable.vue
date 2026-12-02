@@ -86,7 +86,10 @@ function recoverable(item: RecoveryEntry) {
   return item.kind === 'file' ? isRecoverable(item) : item.fileCount > 0;
 }
 
-/** 单击选中；Ctrl+单击勾选或取消，与文件列表一致；双击或 Enter 打开文件夹。 */
+/**
+ * Click to select and Ctrl+click to toggle the checked state, like the file list. Double-click or
+ * press Enter to open a folder.
+ */
 function onRowClick(event: MouseEvent, item: RecoveryEntry) {
   if ((event.ctrlKey || event.metaKey) && !props.busy && recoverable(item)) emit('toggle', item);
   else emit('select', item);
@@ -151,7 +154,10 @@ function statusBadges(item: RecoveryEntry): { label: string; tone: string }[] {
 <style scoped src="../styles/carve-workspace.css"></style>
 <style scoped>
 .table-wrap { flex: 1; min-height: 0; overflow: auto; background: var(--surface-secondary); }
-/* 固定布局：名称列占据其余宽度，窄窗时整表横向滚动，名称至少保留 220px。 */
+/*
+ * Use a fixed table layout. The name column takes the remaining width and keeps at least 220px,
+ * with horizontal scrolling in narrow windows.
+ */
 .grid { table-layout: fixed; min-width: 760px; }
 .col-check { width: 36px; }
 .col-size { width: 96px; }
@@ -165,9 +171,15 @@ function statusBadges(item: RecoveryEntry): { label: string; tone: string }[] {
 .kind-icon { flex-shrink: 0; margin-right: 8px; }
 .signature-icon { color: var(--primary-color); }
 .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 名称与整行一样单击选中、双击打开（与文件列表一致）；文件夹名加字重。 */
+/*
+ * Click the name or row to select it and double-click to open it, as in the file list. Use heavier
+ * text for folders.
+ */
 .name-text.is-dir { font-weight: 500; }
-/* 已删除条目：红字、划线名称与「已删除」标签；行底与选中反馈沿用普通表格规则。 */
+/*
+ * Use red text, a struck-through name, and a Deleted badge while keeping the table's usual
+ * backgrounds and selection feedback.
+ */
 .body-row.deleted td { color: var(--sev-critical-fg); }
 .body-row.deleted .name-text { color: var(--sev-critical-fg); text-decoration: line-through; opacity: 0.75; }
 .dir-count { flex-shrink: 0; min-width: 20px; height: 18px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--chip-count-bg); color: var(--text-secondary); font-size: 11px; line-height: 18px; text-align: center; }

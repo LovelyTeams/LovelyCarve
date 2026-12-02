@@ -1,9 +1,9 @@
-//! 人工文件标签(重点 / 可疑 / 已排除),存在案件台账的 `tag` 表。
+//! Manual file tags, such as important, suspicious, and excluded, in the ledger's `tag` table.
 //!
-//! 标签是检验人的工作成果,随台账备份;外键级联到检材,移除检材即带走它的
-//! 标签。界面按节点增量写入(当前页的增删),整体替换只作为兼容入口保留。
-//! 没有案件时标签只留在前端本机存储里。标签值是自由文本,前端按自己的
-//! 标签集校验,增加新的标签种类不需要改结构。
+//! Tags are examiner work product and belong in the ledger backup. Removing evidence cascades to
+//! its tags. The UI writes additions and removals per node on the current page, with whole-set
+//! replacement kept for compatibility. Without a case, tags stay in frontend local storage. Tags
+//! are free text validated against frontend tag choices, which can grow without a schema change.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,7 +40,7 @@ fn total(conn: &Connection, evidence: i64) -> anyhow::Result<usize> {
     usize::try_from(count).context("tag count")
 }
 
-/// 检材的全部标签,按节点 id。
+/// All tags for an evidence item, keyed by node ID.
 pub fn load(case_dir: &Path, image_id: &str) -> anyhow::Result<HashMap<String, String>> {
     let conn = open_ledger(case_dir)?;
     collect(
@@ -51,7 +51,7 @@ pub fn load(case_dir: &Path, image_id: &str) -> anyhow::Result<HashMap<String, S
     )
 }
 
-/// 一组节点(调用方限制规模)的标签。
+/// Tags for the requested nodes. The caller bounds the batch.
 pub fn load_nodes(
     case_dir: &Path,
     image_id: &str,
@@ -74,8 +74,8 @@ pub fn load_nodes(
     )
 }
 
-/// 在一个事务里删除 `delete_node_ids` 并写入 `upserts`。返回检材的标签总数;
-/// 检材不在案件中时返回 `None`。
+/// Delete `delete_node_ids` and insert `upserts` in one transaction. Return the evidence item's
+/// total tag count, or `None` if it is absent from the case.
 pub fn apply_changes(
     case_dir: &Path,
     image_id: &str,
@@ -107,7 +107,8 @@ pub fn apply_changes(
     Ok(Some(count))
 }
 
-/// 用 `entries` 整体替换检材的标签(空表即清空)。检材不在案件中时返回
+/// Replace the evidence item's complete tag set with `entries`. Pass an empty set to clear it. If
+/// the evidence is absent from the case, return
 /// `None`。
 pub fn save(
     case_dir: &Path,

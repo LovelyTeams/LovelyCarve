@@ -16,7 +16,7 @@ export function useTimelineFilters(options: { imageId: () => ImageId; tzHours: n
   interface DrillFrame {
     start: number;
     end: number;
-    /** 进入该层后的粒度（撤销时恢复）。 */
+    /** Granularity after entering this level. Restore it when undoing the drill-down. */
     unitAfter: TimelineUnitValue;
   }
 
@@ -43,17 +43,18 @@ export function useTimelineFilters(options: { imageId: () => ImageId; tzHours: n
       : 'year';
   }
 
-  // ── 过滤（当前检材的应用树两级 / 文本 / 显示已删除）────────────────────
+  // Filters for the current evidence source: two-level application tree, text, and whether to show
+  // deleted events
   const showDelete = ref(false);
   const filterTextDraft = ref('');
   const filterText = ref('');
-  /** 勾选的 (from_app, type) 对；空 = 全部。 */
+  /** Selected `(from_app, type)` pairs. An empty selection includes all pairs. */
   const selectedPairs = ref<TimelineTypePair[]>([]);
   const typeGroups = shallowRef<TimelineTypeGroup[]>([]);
   const typeFilterActive = computed(() => selectedPairs.value.length > 0);
   const hasFilters = computed(() => Boolean(filterText.value || showDelete.value || typeFilterActive.value || activeDrill.value));
 
-  // ── 查询构造（count/datas/export 共用参数族）────────────────────────
+  // Shared query parameters for count, datas, and export
   function buildQuery(): TimelineQuery {
     return {
       start: activeDrill.value?.start,

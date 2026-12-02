@@ -1,15 +1,15 @@
-//! 按需先跑:读取其他分析器记录(`reads`)或等待画像事实(`requires`)的
-//! 分析器建任务时,读取范围内的每个产出方——
+//! Start producers on demand when creating tasks that read another analyzer's records (`reads`) or
+//! wait for profile facts (`requires`). For each producer within the read scope:
 //!
-//! - 已有发布的运行:不重跑;
-//! - 有未终结的任务:等它;
-//! - 都没有:先为它建任务(它自己的产出方同样处理),再等它。
+//! - Reuse a published run.
+//! - Wait for an existing unfinished task.
+//! - Otherwise create a producer task, recursively handling its own producers, and wait for it.
 //!
-//! 新任务把等待的任务 id 记在台账的 `depends_on` 列(`12,15?`,`?` 标出
-//! 可选读取的产出方);派发循环在它们全部结束前不派发它。必需读取的产出方
-//! 失败或被取消时,它以“依赖未满足”结束;可选读取与画像事实的产出方失败
-//! 不影响它。读取范围是目标本身、它所在的上级目标与整个检材;范围为整个
-//! 检材的读取还包括检材上的全部目标。
+//! Record pending task IDs in `depends_on`, for example `12,15?`, where `?` marks an optional
+//! producer. Dispatch waits for all of them to finish. A failed or cancelled required reader
+//! dependency makes the task fail with an unsatisfied dependency. Optional reads and profile facts
+//! can proceed after producer failure. The scope includes the target, its parent targets, and the
+//! evidence item. Evidence-wide reads also include every target on that evidence.
 
 use std::collections::{HashMap, HashSet};
 

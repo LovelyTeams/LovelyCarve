@@ -121,19 +121,20 @@ function isDiskImagePath(fileName: string): boolean {
 // any re-render can't re-pop. Keyed on the stable backend image id.
 const alertedLockedImageIds = new Set<string>();
 
-// 「前往解锁」跳转回调：把用户带到镜像信息面板（加密卷解锁入口所在）。由
-// AppShell 注入——组合式函数不持有面板状态，沿用 useRaidStack 的
-// registerRaidImageOpener 解耦套路。
+// The Unlock action opens the image information panel. AppShell injects the callback so the
+// composable can stay independent of panel state, as with useRaidStack's registerRaidImageOpener.
 let unlockNavigator: (() => void) | null = null;
 
-/** Register the handler that navigates to the 镜像信息 panel where encrypted
- *  volumes unlock. Called once by AppShell. */
+/**
+ * AppShell registers the handler once to navigate to image information, where encrypted volumes
+ * can be unlocked.
+ */
 export function registerEncryptedUnlockNavigator(navigate: () => void) {
   unlockNavigator = navigate;
   return () => { if (unlockNavigator === navigate) unlockNavigator = null; };
 }
 
-// The open 「检测到加密分区」 reminder of each image, keyed like the claim set.
+// Open encrypted-partition reminder for each image, indexed by the same key as the claim set.
 const unlockReminders = new Map<string, PersistentToastHandle>();
 
 /** Dismiss the reminder when this image's unlock dialog opens. */
@@ -142,10 +143,11 @@ export function dismissUnlockReminder(imageId: ImageId) {
   unlockReminders.delete(imageId);
 }
 
-/** After a disk image loads, if it carries locked BitLocker, LUKS or FileVault
- *  partitions, raise a persistent bottom-right toast with a 前往解锁 action.
- *  An unlocked partition reads as its plaintext filesystem, so the partition
- *  kinds alone tell what is still locked. Fires at most once per image id. */
+/**
+ * When an image opens with locked BitLocker, LUKS, or FileVault partitions, show a persistent
+ * toast with an Unlock action. Unlocked volumes report their plaintext filesystem kinds, so
+ * partition kinds identify which ones are locked. Show at most one notice per image ID.
+ */
 function maybeAlertLockedVolumes(info: ImageInfo): void {
   if (!info.id || alertedLockedImageIds.has(info.id)) return;
   const locked = info.partitions.filter(partition => isLockedEncrypted(info, partition));
@@ -240,7 +242,8 @@ export function useFileSession() {
       isEvidenceMode.value = false;
 
       if (isAssembled || options.forceImage || isDiskImagePath(currentFileName.value)) {
-        // Surface backend open phases (decompress / 检测分区 / 检测文件系统) in
+        // Surface backend open phases such as decompression, partition detection, and filesystem
+        // detection in
         // the loading overlay instead of a featureless spinner. Filter by path
         // so a concurrent load in another tab can't bleed in.
         loadProgress.value = null;

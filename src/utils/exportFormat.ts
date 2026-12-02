@@ -66,10 +66,12 @@ export function recordsToCsv(rows: Array<Record<string, unknown>>, columns?: str
   return lines.join('\n');
 }
 
-// 检材取值（文件名、路径、注册表/插件值）不可信：以 = + - @、制表符或回车开头的单元格会被
-// Excel / WPS / LibreOffice 当作公式执行（=HYPERLINK(...)、DDE），按 OWASP CSV 注入建议前置 '
-// 使其按文本打开。-12、-3.5 这类纯负数只会被读成数值、不会执行，保持原样以免数值列变成文本。
-// 规则与后端 commands::quote_csv_field 一致。
+// Treat evidence values such as file names, paths, registry values, and plugin values as untrusted.
+// Excel, WPS, and LibreOffice can interpret cells starting with `=`, `+`, `-`, `@`, tab, or
+// carriage return as formulas, including `=HYPERLINK(...)` and DDE. Prefix an apostrophe to force
+// text interpretation, following OWASP's CSV injection guidance. Preserve plain negatives such as
+// `-12` and `-3.5` because they are interpreted as numbers and should keep their numeric type. This
+// matches the backend's `commands::quote_csv_field`.
 const FORMULA_LEAD = /^[-=+@\t\r]/;
 const PLAIN_NEGATIVE_NUMBER = /^-\d+(\.\d+)?$/;
 
@@ -85,11 +87,13 @@ function csvEscape(value: string): string {
   return cell;
 }
 
-// 剪贴板上的制表符分隔文本（粘进 Excel / WPS 或笔录）沿用同一公式规则，但内嵌的制表符、回车、换行
-// 不像 CSV 那样加引号，而是连同其余控制字符换成可见的控制符图形 ␉ ␍ ␊ 等：引号只对按 " 识别文本的
-// 表格软件有效，Word、记事本等笔录载体不认，换行照样拆出新行，拆出的行首还绕过了公式规则。替换后
-// 粘到哪里都是一行一条记录、列数固定，文件名里藏的控制字符也一眼可见。开头的 " 同样前置 '，否则
-// Excel 会把 "=1+1" 当作引号字段，去掉引号后仍按公式执行。
+// Tab-separated clipboard text uses the same formula rule. Replace embedded tabs, carriage returns,
+// newlines, and other controls with visible control pictures such as ␉, ␍, and ␊. CSV-style quoting
+// works in spreadsheets that parse quoted fields, while tools such as Word and Notepad still split
+// on embedded newlines. That can leave a new row whose first character bypassed the formula rule.
+// Substitution keeps one row per record and a fixed column count wherever the text is pasted, and
+// exposes hidden control characters in file names. Also prefix an apostrophe before a leading
+// double quote because Excel can strip quotes from `"=1+1"` and then evaluate the formula.
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/g;
 
 export function tsvEscape(value: string): string {

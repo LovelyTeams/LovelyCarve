@@ -1,11 +1,13 @@
-/** 扩展名 → 文件类别。
- *
- *  两个消费方共用同一套扩展名表：
- *  - DiskFileDetail 的预览分类（markdown/image/pdf/audio/video/code）决定
- *    「原类型视图」怎么渲染；
- *  - DiskFileList 的图标分类（iconCategoryOf）决定列表里名称前的图标与配色，
- *    额外覆盖取证关心但不可预览的类别（压缩包/可执行/数据库/邮件等）。
- *  分类只看扩展名，不嗅探内容——列表里几十万行不可能逐个读文件头。 */
+/**
+ * Map file extensions to categories.
+ * - DiskFileDetail uses preview categories (Markdown, image, PDF, audio, video, and code) to
+ *   choose a native-format renderer.
+ * - DiskFileList calls `iconCategoryOf` to pick the icon and color shown before the name,
+ *   including forensic categories without previewers such as archives, executables, databases, and
+ *   email.
+ * Both use the same extension tables. Classification uses extensions alone so listing hundreds of
+ * thousands of files does not require reading each header.
+ */
 
 export const MD_EXT = new Set(['md', 'markdown', 'mdown', 'mkd']);
 export const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg']);
@@ -25,42 +27,64 @@ export const CODE_EXT = new Set([
   'dockerfile', 'makefile', 'cmake', 'gradle', 'gitignore', 'gitattributes', 'editorconfig',
 ]);
 
-/** JSON / YAML / XML——预览侧走 jsoncrack 式节点图可视化（图/树）。CODE_EXT 的
- *  子集，但分类时先于 CODE_EXT 判定，从「按文本渲染」升级为「按结构渲染」。
- *  toml/plist 不在此列，仍按代码文本渲染；csv/tsv 见 CSV_EXT 的表格视图。 */
+/**
+ * JSON, YAML, and XML use a JSON Crack-style graph or tree. These extensions also appear in
+ * `CODE_EXT`, but structured rendering takes precedence. TOML and plist stay in the code text view
+ * here. For CSV and TSV, see the table view in `CSV_EXT`.
+ */
 export const STRUCTURED_EXT = new Set(['json', 'json5', 'jsonc', 'yaml', 'yml', 'xml']);
 
-/** CSV / TSV——预览侧走表格视图（CsvViewer）。CODE_EXT 的子集，但分类时先于
- *  CODE_EXT 判定，从「按文本渲染」升级为「按表格渲染」。 */
+/**
+ * CSV and TSV use `CsvViewer`. These extensions also appear in `CODE_EXT`, but the table view
+ * takes precedence over text rendering.
+ */
 export const CSV_EXT = new Set(['csv', 'tsv']);
 
 export const ARCHIVE_EXT = new Set([
   'zip', 'rar', '7z', 'gz', 'bz2', 'xz', 'zst', 'lz4', 'tar', 'tgz', 'tbz2', 'txz',
   'cab', 'iso', 'wim', 'arj', 'jar', 'war', 'apk', 'ipa',
 ]);
-/** Windows PE（MZ/PE 头）——预览侧走二进制结构解析视图。EXECUTABLE_EXT 的
- *  子集：elf/so/dylib 等非 PE 可执行格式不在此列（但同样进二进制视图）。 */
+/**
+ * Windows PE files (MZ/PE headers) use the binary structure view. This is a subset of
+ * `EXECUTABLE_EXT`. ELF, .so, and .dylib also use the binary view through their own format
+ * detection.
+ */
 export const PE_EXT = new Set(['exe', 'dll', 'sys', 'scr', 'ocx', 'cpl', 'drv', 'efi', 'mui']);
-/** Unix ar 归档（.a 静态库 / MSVC 导入库 / .deb 控制档）——预览侧走二进制结构
- *  视图（成员列表）。Magika 无 ar 标签，归类靠扩展名 + `!<arch>\n` 字节嗅探。 */
+/**
+ * Unix ar archives (.a static libraries, MSVC import libraries, and .deb control archives) use the
+ * binary structure view to list members. Magika has no ar label, so detection uses the extension
+ * and the `!<arch>\n` byte signature.
+ */
 export const AR_EXT = new Set(['a', 'ar', 'lib']);
-/** GGUF（llama.cpp / ggml 大模型权重容器）——预览侧走 GGUF 结构解析视图
- *  （头部 / 元数据 / 张量布局 / 量化 / 参数量）。 */
+/**
+ * GGUF files, the llama.cpp/ggml model weights containers, use a structured preview for headers,
+ * metadata, tensor layout, quantization, and parameter count.
+ */
 export const GGUF_EXT = new Set(['gguf']);
-/** KeePass KDBX 密码库——预览侧走 KDBX 视图（无需密钥的外部头部；解密后浏览群组、
- *  条目、历史版本与附件）。改后缀的库靠文件头签名识别。 */
+/**
+ * KeePass KDBX files use the KDBX view. The outer header is visible without a key. After
+ * decryption the view browses groups, entries, history, and attachments. The header signature
+ * identifies databases with changed extensions.
+ */
 export const KDBX_EXT = new Set(['kdbx']);
-/** Windows 事件日志——预览侧走事件列表视图（级别 / 事件 ID / 来源 / 关键字筛选）。
- *  注册表配置单元没有固定扩展名（SYSTEM、NTUSER.DAT、Amcache.hve…），只按文件头识别。 */
+/**
+ * Windows event logs use a list view with filters for level, event ID, source, and keyword.
+ * Registry hives such as SYSTEM, NTUSER.DAT, and Amcache.hve have no fixed extension and are
+ * recognized by their header.
+ */
 export const EVTX_EXT = new Set(['evtx']);
-/** Apple 属性列表（二进制与 XML）——预览侧走键 / 类型 / 值树视图。CODE_EXT 的子集，
- *  但分类时先于 CODE_EXT 判定。 */
+/**
+ * Apple property lists in binary or XML use a key, type, and value tree. Their extensions are also
+ * in `CODE_EXT`, but plist classification takes precedence.
+ */
 export const PLIST_EXT = new Set(['plist']);
-/** ZIP 压缩包——预览侧走内部结构目录树 + 成员内容预览（ZipViewer，经
- *  fs_zip_preview 解析中央目录、fs_zip_member_read 解压单成员）。仅纯 `.zip`：
- *  jar/apk/war/ipa 等 ZIP 容器仍由 Magika 识别 / PK 魔数路径进入该视图，但不放进
- *  这里——它们可能使用未编译支持的压缩方法。docx/xlsx/pptx 虽也是 ZIP，但分类时
- *  先命中 RICH_EXT（Flyfish 渲染视图）。 */
+/**
+ * ZIP files use `ZipViewer` for the directory tree and member previews. `fs_zip_preview` parses
+ * the central directory and `fs_zip_member_read` decompresses one member. This extension set
+ * includes only `.zip`. Other ZIP containers such as jar, apk, war, and ipa reach the view through
+ * Magika or PK magic detection and may use unsupported compression. Office ZIP formats such as
+ * docx, xlsx, and pptx match `RICH_EXT` first and use the Flyfish viewer.
+ */
 export const ZIP_EXT = new Set(['zip']);
 export const EXECUTABLE_EXT = new Set([
   'exe', 'dll', 'sys', 'com', 'scr', 'msi', 'drv', 'ocx', 'cpl', 'efi', 'mui',
@@ -73,52 +97,62 @@ export const SPREADSHEET_EXT = new Set(['xls', 'xlsx', 'xlsm', 'xlsb', 'ods', 'e
 export const DATABASE_EXT = new Set([
   'db', 'db3', 'sqlite', 'sqlite3', 'mdb', 'accdb', 'edb', 'frm', 'ibd', 'realm', 'kdbx', 'kdb',
 ]);
-/** SQLite 库——预览侧走 SQLite 表浏览视图。DATABASE_EXT 的子集：
- *  mdb/edb/frm 等非 SQLite 库不在此列。`.db` 有歧义（也可能是其他格式），
- *  预览组件会按文件头魔数兜底报错而不是渲染乱码。 */
+/**
+ * SQLite databases use the SQLite table browser. The set is a subset of `DATABASE_EXT` and
+ * excludes non-SQLite formats such as mdb, edb, and frm. An extension of `.db` can indicate
+ * another format. The preview checks the header magic and reports an error for non-SQLite files.
+ */
 export const SQLITE_EXT = new Set(['db', 'db3', 'sqlite', 'sqlite3']);
-/** Realm 移动端对象库——预览侧走 Realm 表浏览视图（vendored realm-db-reader，
- *  内存读取，不落临时文件）。 */
+/**
+ * Realm mobile object databases use the Realm table browser. The vendored realm-db-reader reads in
+ * memory without writing temporary files.
+ */
 export const REALM_EXT = new Set(['realm']);
 export const EMAIL_EXT = new Set(['eml', 'msg', 'pst', 'ost', 'mbox']);
 
-/** Flyfish File Viewer（@file-viewer/vue3-full）「rich」预览——预览侧交给浏览器
- *  原生渲染库（RichPreviewViewer），覆盖文档/办公/邮件/非 zip 压缩包/CAD/3D/图表
- *  等本仓库无原生解析器的格式。集合按库 registry（DEFAULT_RENDERER_DEFINITIONS）
- *  逐项核对，并剔除：本仓库保留原生视图的格式（zip 系→ZipViewer、csv/tsv→表格、
- *  md/代码/文本/结构化→文本类、图片/音视频→媒体视图、PE/ELF/ar→二进制视图、
- *  sqlite/realm/gguf→各自结构视图）与库不支持的格式（pst/ost、wim、
- *  arj、ipa、lz4、vsdx、wps/wpt/et/dps、mmd/puml/plantuml 等文本图表源码）。 */
+/**
+ * Rich preview uses Flyfish File Viewer (`@file-viewer/vue3-full`) through `RichPreviewViewer` for
+ * documents, office files, email, non-ZIP archives, CAD, 3D, diagrams, and other formats this
+ * repository lacks native parsers for. The set is checked against `DEFAULT_RENDERER_DEFINITIONS`
+ * and excludes formats handled by native views (ZIP, CSV and TSV, Markdown, code, text, structured
+ * text, media, PE, ELF, ar, SQLite, Realm, and GGUF) and formats the library does not support
+ * (pst, ost, wim, arj, ipa, lz4, vsdx, wps, wpt, et, dps, and plain text diagram sources such as
+ * mmd, puml, and plantuml).
+ */
 export const RICH_EXT = new Set([
-  // Word / 办公文档（含旧版二进制与 ODF）
+  // Word and office documents, including legacy binary formats and ODF
   'doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'rtf', 'odt', 'odp', 'pages',
-  // Excel（csv/tsv 仍走 CsvViewer；.et WPS 私有格式库不支持）
+  // Excel. CSV and TSV still use `CsvViewer`. The library lacks support for the proprietary WPS
+  // `.et` format.
   'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'fods', 'numbers',
   // PowerPoint
   'ppt', 'pptx', 'pptm', 'pot', 'potx', 'potm', 'pps', 'ppsx', 'ppsm',
-  // 韩文 / WordPerfect / dBASE（.key 多为 PEM 私钥，留在文本视图，不当作 Keynote）
+  // Hangul, WordPerfect, and dBASE. Keep `.key` in the text view because it usually contains a PEM
+  // private key.
   'hwp', 'hwpx', 'wpd', 'dbf',
-  // 版式文档与电子书
+  // Fixed-layout documents and ebooks
   'pdf', 'ofd', 'epub', 'fb2', 'umd', 'chm',
-  // WebView 自身不能解码的图片
+  // Images the WebView cannot decode directly
   'heic', 'heif', 'tif', 'tiff', 'jxl',
-  // 邮件（pst/ost 库不支持，排除）
+  // Email, excluding unsupported PST and OST files
   'eml', 'msg', 'mbox',
-  // 非 zip 压缩包（zip/jar/war/apk/ear 仍走 ZipViewer；wim/arj/ipa/lz4/ar 排除）
+  // Non-ZIP archives. ZIP, JAR, WAR, APK, and EAR still use `ZipViewer`. Excludes WIM, ARJ, IPA,
+  // LZ4, and ar.
   '7z', 'rar', 'tar', 'gz', 'gzip', 'tgz', 'bz2', 'bzip2', 'tbz', 'tbz2',
   'xz', 'txz', 'lzma', 'zst', 'tzst', 'cab', 'cpio', 'iso', 'xar', 'lha',
   'lzh', 'cbz', 'cbr', 'zipx',
-  // CAD（vsd/vsdx 库不支持，排除）
+  // CAD, excluding unsupported VSD and VSDX files
   'dwg', 'dxf', 'dwf', 'dwfx', 'xps',
-  // 3D / 模型
+  // 3D and models
   'stl', 'obj', 'gltf', 'glb', 'fbx', 'dae', '3ds', '3mf', 'amf', 'ply',
   'pcd', 'vrml', 'wrl', 'vtk', 'vtp', 'xyz', 'usd', 'usda', 'usdc', 'usdz',
   'kmz', 'step', 'stp', 'iges', 'igs', 'ifc', '3dm', 'brep',
-  // 图表 / 脑图（文本型图表源码 mmd/mermaid/puml 仍走文本视图）
+  // Diagrams and mind maps. Plain text diagram sources such as mmd, mermaid, and puml still use the
+  // text view.
   'drawio', 'dio', 'excalidraw', 'xmind',
   // Typst
   'typ', 'typst',
-  // 数据 / 地理 / EDA 等（geojson/kml/gpx 是文本，保留走结构化/代码视图）
+  // Data, geography, and EDA formats. GeoJSON, KML, and GPX remain in structured or code views.
   'shp', 'psd', 'ai', 'eps', 'webarchive', 'parquet', 'avro', 'gds', 'oas',
   'oasis', 'olb', 'dra', 'dsn',
 ]);
@@ -137,9 +171,12 @@ export type IconCategory =
   | 'email'
   | 'other';
 
-/** 文件分类条用的类别元数据：顺序即条上展示顺序，label 为中文短名。
- *  'other' 排在最后兜底。与 iconCategoryOf 同一套 IconCategory，列表图标 /
- *  配色（FileNodeIcon 的 cat-* 类）与分类筛选共用，不再各列一份。 */
+/**
+ * Metadata for the file category bar. Array order sets display order and `label` contains the
+ * short Chinese name. `'other'` is last as the fallback. Both category filtering and list icon
+ * colors (`FileNodeIcon`'s `cat-*` classes) use the same `IconCategory` values as
+ * `iconCategoryOf`.
+ */
 export const CATEGORY_META: { key: IconCategory; label: string }[] = [
   { key: 'image', label: '图片' },
   { key: 'video', label: '视频' },
@@ -155,17 +192,21 @@ export const CATEGORY_META: { key: IconCategory; label: string }[] = [
   { key: 'other', label: '其他' },
 ];
 
-/** 文件名 → 类别。扩展名取最后一段、转小写后交给 iconCategoryOf；无扩展名
- *  归 'other'。与 FileNodeIcon 的 category 计算同口径（目录不在此函数职责内，
- *  调用方自行排除）。 */
+/**
+ * Categorize a filename by lowercasing its final extension and passing it to `iconCategoryOf`.
+ * Files without an extension fall under `'other'`. This follows `FileNodeIcon`'s category
+ * calculation. Callers handle directories separately.
+ */
 export function categoryOfName(name: string): IconCategory {
   const idx = name.lastIndexOf('.');
   const ext = idx <= 0 || idx === name.length - 1 ? '' : name.slice(idx + 1);
   return iconCategoryOf(ext.toLowerCase());
 }
 
-/** 列表图标分类。csv/tsv 在预览侧走表格视图，图标按表格更直观，
- *  所以电子表格判定先于 CODE_EXT。入参须已转小写。 */
+/**
+ * File list icon category. Treat CSV and TSV as spreadsheets before checking `CODE_EXT`, matching
+ * their table preview. Pass an extension already lowercased.
+ */
 export function iconCategoryOf(extLower: string): IconCategory {
   if (!extLower) return 'other';
   if (IMAGE_EXT.has(extLower)) return 'image';

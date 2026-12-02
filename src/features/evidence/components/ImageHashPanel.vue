@@ -187,7 +187,9 @@ watch(
   gap: 12px;
 }
 
-/* 算法开关与计算按钮同一行，窄时按钮换到下一行。 */
+/*
+ * Keep algorithm controls and Calculate on one line. Wrap the button to a new line when narrow.
+ */
 .hash-controls {
   display: flex;
   flex-wrap: wrap;
@@ -271,7 +273,7 @@ watch(
   font-size: 11px;
 }
 
-/* 结果直接列出：算法、完整摘要（可换行）、复制。 */
+/* Show algorithm, full wrapping digest, and copy action. */
 .hash-results {
   margin: 0;
 }

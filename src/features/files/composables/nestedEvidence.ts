@@ -1,6 +1,6 @@
-// 检材内的镜像文件（E01、VMDK、VHD 等）不导出直接作为检材打开：后端给出
-// `nested://` 路径，像其他检材一样在新标签页加载并登记进案件。打开标签页的
-// 入口由主窗口登记，文件列表只认这一个函数。
+// Open an image file inside evidence, such as E01, VMDK, or VHD, as evidence without exporting it.
+// The backend supplies a `nested://` path and the main window opens it in a new tab and registers
+// it with the case. The file list uses that one registered action.
 import { tr } from '../../../composables/useLocale';
 import { notifyError } from '../../../composables/useToast';
 import type { ImageId } from '../../../lib/ipc/ids';

@@ -1,7 +1,8 @@
 //! query implementation.
 use super::*;
 
-/// 关键词过滤的 LIKE 绑定值：小写 + 转义 `%`/`_`/`\`，双侧包 `%`。
+/// Build a lowercase LIKE parameter by escaping percent, underscore, and backslash and wrapping it
+/// in percent signs.
 pub(super) fn like_needle(keyword: &str) -> String {
     let escaped = keyword
         .to_lowercase()
@@ -11,8 +12,9 @@ pub(super) fn like_needle(keyword: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// 公共 WHERE 构造（搜索 ID + 增量游标 + 关键词过滤）。返回 SQL 片段与
-/// 按序绑定值；`?N` 编号占位符可重复出现（关键词的 4 列 LIKE 复用同一个）。
+/// Build the shared WHERE clause from search ID, incremental cursor, and keyword filter. Return the
+/// SQL and bind arguments in order. Reuse a numbered `?N` placeholder across the four keyword
+/// columns.
 pub(super) fn build_where(
     query: &GlobalSearchPageQuery,
 ) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
@@ -41,7 +43,7 @@ pub(super) fn build_where(
     (clause, binds)
 }
 
-/// 去重分组的 PARTITION BY 表达式。
+/// PARTITION BY expression for the deduplication group.
 pub(super) fn distinct_partition(distinct: GlobalSearchDistinct) -> &'static str {
     match distinct {
         GlobalSearchDistinct::None => "node_id",
@@ -52,7 +54,7 @@ pub(super) fn distinct_partition(distinct: GlobalSearchDistinct) -> &'static str
     }
 }
 
-/// 分页读取命中（含同条件总数）。
+/// Read one hit page and the count under the same criteria.
 pub fn page(
     case_dir: &Path,
     image_id: &str,
@@ -105,7 +107,8 @@ pub fn page(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
-    // 总数：同条件（含去重/增量），不带分页。
+    // Count all matches under the same criteria, including deduplication and cursor, without
+    // paging.
     let total_sql = match query.distinct {
         GlobalSearchDistinct::None => {
             format!("SELECT COUNT(*) FROM global_search_hits WHERE {where_clause}")
@@ -128,8 +131,8 @@ pub fn page(
     })
 }
 
-/// 导出用全量读取（不分页；沿用过滤与去重，与表格所见一致）。
-/// `sink` 逐行回调避免整表驻留内存。
+/// Stream all export rows with the same filters and deduplication as the table. Call `sink` per row
+/// to bound memory.
 pub fn export_rows(
     case_dir: &Path,
     image_id: &str,

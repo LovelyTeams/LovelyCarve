@@ -251,7 +251,7 @@ async function openNewTab(filePath: string, opts?: LoadFileOptions): Promise<Ope
   // listeners are app-singletons so we can't fan them out to a second
   // concurrent load. Instead of refusing the new tab (which leaves the
   // user with no way to queue a second image), insert it as a deferred
-  // entry — the chip appears in the bar with a "未分析" hint, and the
+  // entry. The tab shows a "Not analyzed" hint, and the
   // load fires the moment the user clicks it after the current run
   // finishes. The active tab stays put.
   if (hooks.isBusy()) {
@@ -386,7 +386,7 @@ async function activateTab(tabId: string): Promise<void> {
       activeTabId.value = next.id;
       next.lastActiveSeq = nextActivationSeq();
       // First successful load clears the deferred flag so the chip
-      // stops rendering its "未分析" hint.
+      // stops showing its "Not analyzed" hint.
       if (next.pendingLoad) next.pendingLoad = false;
       if (next.lastActivePanel) {
         hooks.setActivePanel(next.lastActivePanel);

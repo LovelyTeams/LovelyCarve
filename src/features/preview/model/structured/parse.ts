@@ -1,18 +1,23 @@
 import { sourceText, type Translator } from '../../../../i18n/translate';
-// 结构化文本（JSON / YAML / XML）→ 统一的有序树 PValue。
+// Normalize JSON, YAML, and XML into the same ordered PValue tree.
 //
-// 设计目标：一套 PValue 表示喂给 graph.ts / layout.ts，三种格式各自解析后归一。
-// - JSON：原生 JSON.parse；.jsonc/.json5 先剥注释与尾逗号，失败再退回 YAML 宽松解析。
-// - YAML：js-yaml（JSON 的近超集，能兜住不少 json5 写法）。
-// - XML：浏览器原生 DOMParser（零依赖，正确处理命名空间 / 属性 / CDATA），
-//        元素→object（属性记为 @name，子元素按标签分组，重复标签→array，文本→#text）。
+// Use one tree shape for graph.ts and layout.ts.
+// - For JSON, use JSON.parse. Strip comments and trailing commas for JSONC and JSON5, and try YAML
+//   if native parsing fails.
+// - Parse YAML and many JSON5 forms with js-yaml.
+// - Parse XML with browser DOMParser for namespace, attribute, and CDATA support. Convert elements
+//   to objects, prefix attributes with @, group by child tag into arrays where repeated, and store
+//   text under #text.
 //
-// PValue 用「有序 entries」而非普通对象，是为了在节点图里稳定保留键的出现顺序。
+// Store ordered entries so graph display preserves key appearance order.
 import { load as yamlLoad } from 'js-yaml';
 
 export type PFormat = 'json' | 'yaml' | 'xml';
 
-/** 归一后的有序值树。primitive 直接带值，容器保留子项顺序。 */
+/**
+ * Normalized ordered tree. Primitives hold their values directly and containers retain their entry
+ * order.
+ */
 export type PValue =
   | { t: 'object'; entries: [string, PValue][] }
   | { t: 'array'; items: PValue[] }
@@ -24,11 +29,14 @@ export type PValue =
 export interface ParseResult {
   value: PValue | null;
   format: PFormat;
-  /** 解析失败时的可读原因；成功时为 undefined。 */
+  /** Readable parse error, or undefined on success. */
   error?: string;
 }
 
-/** 内容嗅探：无格式提示时按首个非空字符猜。'<'→xml，'{'/'['→json，否则 yaml。 */
+/**
+ * Guess the format from the first non-whitespace character when no hint is supplied. A leading '<'
+ * indicates XML, '{' or '[' indicates JSON, and other input uses YAML.
+ */
 export function detectFormat(text: string): PFormat {
   const s = text.trimStart();
   if (s.startsWith('<')) return 'xml';
@@ -62,12 +70,16 @@ function parseJsonLike(text: string): PValue {
   try {
     return jsToPValue(JSON.parse(stripped));
   } catch {
-    // json5 的单引号 / 裸键等 JSON.parse 啃不动——退回 YAML（JSON 的近超集）兜底。
+    // If JSON.parse rejects single quotes, bare keys, or other JSON5 syntax, try YAML's more
+    // permissive parser.
     return jsToPValue(yamlLoad(stripped));
   }
 }
 
-/** 剥掉 // 行注释、块注释和尾逗号；字符串内的相同序列不动。 */
+/**
+ * Remove line comments, block comments, and trailing commas while preserving those sequences
+ * inside strings.
+ */
 function stripJsonComments(src: string): string {
   let out = '';
   let inStr = false;
@@ -138,12 +150,12 @@ function elementToPValue(el: Element): PValue {
   }
 
   const childEls = Array.from(el.children);
-  // 纯叶子（无属性、无子元素）：值即文本。
+  // For an element without attributes or children, return its text directly.
   if (childEls.length === 0 && entries.length === 0) {
     return { t: 'string', v: textParts.join(' ') };
   }
 
-  // 子元素按标签分组，保留首次出现顺序；同名多个 → array。
+  // Group child elements by tag in first-seen order and use an array for repeated tags.
   const groups = new Map<string, Element[]>();
   for (const child of childEls) {
     const k = child.nodeName;
@@ -163,7 +175,7 @@ function elementToPValue(el: Element): PValue {
   return { t: 'object', entries };
 }
 
-// ---- 原生 JS 值 → PValue --------------------------------------------------
+// ---- Native JavaScript values to PValue ----
 
 function jsToPValue(v: unknown, ancestors: Set<object> = new Set()): PValue {
   if (v === null || v === undefined) return { t: 'null' };
@@ -173,8 +185,8 @@ function jsToPValue(v: unknown, ancestors: Set<object> = new Set()): PValue {
   if (ty === 'bigint') return { t: 'string', v: `${v as bigint}` };
   if (ty === 'boolean') return { t: 'boolean', v: v as boolean };
   if (Array.isArray(v)) {
-    // YAML 锚点/别名可能造出循环引用——按「祖先路径」检测，命中即截断，
-    // 既挡住无限递归又不误伤多处复用的同一子树（兄弟共享仍各自展开）。
+    // YAML anchors and aliases can form cycles. Stop only for a repeated ancestor on this path.
+    // Shared sibling references still expand independently.
     if (ancestors.has(v)) return { t: 'string', v: '[circular]' };
     ancestors.add(v);
     const items = v.map((x) => jsToPValue(x, ancestors));
@@ -182,7 +194,7 @@ function jsToPValue(v: unknown, ancestors: Set<object> = new Set()): PValue {
     return { t: 'array', items };
   }
   if (ty === 'object') {
-    // YAML 时间戳标签会产出 Date——转 ISO 字符串展示。
+    // Convert YAML timestamp Date values to ISO strings for display.
     if (v instanceof Date) return { t: 'string', v: v.toISOString() };
     const obj = v as object;
     if (ancestors.has(obj)) return { t: 'string', v: '[circular]' };

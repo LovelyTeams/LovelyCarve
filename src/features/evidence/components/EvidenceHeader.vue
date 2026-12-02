@@ -45,7 +45,7 @@ import { notifyError } from '../../../composables/useToast';
 const props = defineProps<{ info: ImageInfo }>();
 const emit = defineEmits<{ copy: [label: string, value: string] }>();
 
-// ── 检材头部 ─────────────────────────────────────────────────────────────
+// ── Evidence header ──
 const fileName = computed(() => evidenceDisplayName(props.info, tr));
 
 /** Display name of the evidence an image read inside other evidence sits in;
@@ -85,7 +85,10 @@ async function exportRawImage() {
   }
 }
 
-/** 格式徽章：镜像格式写代号（VMDK、EWF），其余写中文名。 */
+/**
+ * Use the abbreviation for image formats such as VMDK and EWF, and a localized name for other
+ * evidence formats.
+ */
 const FORMAT_LABELS: Record<string, string> = {
   sevenz: '7z',
   docker: 'Docker',
@@ -129,7 +132,10 @@ const evidenceIcon = computed(() => {
   }
 });
 
-/** 实际占用只在与逻辑大小不同时显示（压缩、稀疏格式）。 */
+/**
+ * Show actual occupied bytes only when they differ from logical size, as with compressed or sparse
+ * images.
+ */
 const onDiskSummary = computed(() => {
   const info = props.info;
   if (!info?.on_disk_bytes || !info.size_bytes || info.on_disk_bytes === info.size_bytes) return null;
@@ -143,7 +149,7 @@ const onDiskSummary = computed(() => {
 </script>
 
 <style scoped>
-/* ── 检材头部 ── */
+/* ── Evidence header ── */
 .evidence-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

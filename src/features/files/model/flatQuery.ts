@@ -1,25 +1,32 @@
-// 文件全显(deepsearch)请求的纯函数部分:把列漏斗 / 大小 / 时间的
-// 结构化状态映射成后端 `FlatFileFilter`,以及分页常量与可服务端排序/过滤的
-// 列集合。不碰响应式状态,便于
-// 单测;DiskFileList 只负责把它拼进 `fsFlatPage` 的参数。
+// Pure flat-view request helpers for mapping column, size, and time filter state to
+// `FlatFileFilter`, selecting server-supported columns, and defining pagination. DiskFileList
+// combines this with `fsFlatPage` and owns the reactive state.
 import type { FlatFileFilter, FlatSortColumn } from '../../../lib/ipc/fs/types';
 import type { SizeFilterState, TimeColumnKey, TimeFilterState } from './filters';
 import type { NodeId } from '../../../lib/ipc/ids';
 
-/** 滚动分页的页大小。 */
+/** Page size for scroll pagination. */
 export const FLAT_PAGE_SIZE = 100;
-/** 跨越大段未加载区间(拖滚动条 / End 键)时的补页大小,减少往返次数;
- *  后端仍以 5000 封顶。 */
+/**
+ * Page size for jumps across large unloaded ranges, such as scrollbar drag or End. The backend
+ * still caps the request at 5000.
+ */
 export const FLAT_CATCHUP_PAGE_SIZE = 2000;
-/** 可视区间末尾距已加载末尾不足这么多行时提前拉下一页。 */
+/**
+ * Prefetch the next page when the viewport end is within this many rows of the loaded end.
+ */
 export const FLAT_PREFETCH_ROWS = 60;
-/** 搜索框输入 → 自动进入 / 退出全显的去抖(与列漏斗大列表去抖同量级)。 */
+/**
+ * Debounce before a search input starts or stops flat view, on the same scale as column filters on
+ * large lists.
+ */
 export const FLAT_KEYWORD_DEBOUNCE_MS = 300;
 
-/** 全显下由服务端应用的漏斗列。其余列(MD5 / SHA1 / SHA256 / SM3 /
- *  标签 / 识别类型)的数据住在独立存档里,索引 / 快照 / 实时遍历三条数据源
- *  无法统一过滤,全显下漏斗禁用而不是只过滤已加载页——过滤结果必须对整棵
- *  子树成立。 */
+/**
+ * Columns that support server filtering in flat view. Hashes, tags, and identified types come from
+ * separate stores and cannot be filtered consistently across index, snapshot, and live-walk
+ * sources. Disable their funnels so filters always apply to the entire subtree.
+ */
 export const FLAT_SERVER_FILTER_COLUMNS: ReadonlySet<string> = new Set([
   'name',
   'ext',
@@ -48,15 +55,19 @@ const FLAT_SORT_COLUMNS: ReadonlySet<string> = new Set<FlatSortColumn>([
   'deleted',
 ]);
 
-/** 表格排序键 → 服务端排序列;派生列(哈希/标签等)不可服务端排序,返回 null
- *  时全显退回默认序(类型, 名称)。 */
+/**
+ * Map table sort keys to server columns. Derived columns lack server sorting. A null mapping falls
+ * back to flat view's default type and name order.
+ */
 export function flatSortColumn(key: string | null): FlatSortColumn | null {
   if (key && FLAT_SORT_COLUMNS.has(key)) return key as FlatSortColumn;
   return null;
 }
 
-/** 「已删除」布尔漏斗的取值解析,与逐级浏览的客户端过滤同口径:空 = 不过滤;
- *  `是` / `true` / `1` = 只看已删除;其它非空值 = 只看未删除。 */
+/**
+ * Parse the Deleted filter as the directory view does. Empty disables filtering. The localized Yes
+ * value, true, or 1 selects deleted rows. Other nonempty values select undeleted rows.
+ */
 export function parseDeletedFilter(raw: string): boolean | null {
   const value = raw.trim();
   if (!value) return null;
@@ -64,9 +75,9 @@ export function parseDeletedFilter(raw: string): boolean | null {
 }
 
 export interface FlatFilterSources {
-  /** 搜索框关键词,命中名称或路径。 */
+  /** Search keyword matches the file name or path. */
   keyword: string;
-  /** 各列文本 / 布尔漏斗的生效值(`effectiveFilters`)。 */
+  /** Applied text and Boolean column filter values from `effectiveFilters`. */
   columnFilters: Readonly<Record<string, string>>;
   sizeFilter: Pick<SizeFilterState, 'active' | 'appliedLe' | 'appliedGe' | 'appliedMod'>;
   timeFilters: Readonly<
@@ -76,8 +87,8 @@ export interface FlatFilterSources {
 
 function textQuery(filters: Readonly<Record<string, string>>, key: string): string | null {
   const raw = filters[key] ?? '';
-  // 名称漏斗带通配符时保留原样(空格可能是模式的一部分),其余去首尾空白;
-  // 后端归一化时统一小写。
+  // Preserve a wildcard name pattern as typed because whitespace can be significant. Trim other
+  // values and let the backend lowercase them.
   const value = key === 'name' && /[*?]/.test(raw) ? raw : raw.trim();
   return value ? value : null;
 }
@@ -90,8 +101,10 @@ function timeRange(
   return { from: state.appliedFrom, to: state.appliedTo };
 }
 
-/** 把当前过滤状态编成后端表达式过滤。未生效的条件一律省略,让一个空对象
- *  与「无过滤」等价。 */
+/**
+ * Compile the applied filters into backend expressions. Omit inactive conditions so an empty
+ * object represents an unrestricted query.
+ */
 export function buildFlatFilter(sources: FlatFilterSources): FlatFileFilter {
   const filter: FlatFileFilter = {};
   const keyword = sources.keyword.trim();
@@ -129,7 +142,10 @@ export function buildFlatFilter(sources: FlatFilterSources): FlatFileFilter {
   return filter;
 }
 
-/** 全显行的稳定行键:同一节点 id(硬链接)可出现多行,用全局行号区分。 */
+/**
+ * Stable flat-view row key. Use the global row index to distinguish hard-link rows with the same
+ * node ID.
+ */
 export function flatRowKey(index: number, nodeId: NodeId): string {
   return `flat:${index}:${nodeId}`;
 }

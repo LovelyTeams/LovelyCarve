@@ -14,12 +14,13 @@ type ResolveFilename = (
   options?: { paths?: string[] },
 ) => string;
 
-// @file-viewer/vite-plugin 3.1.2 的 config() 生成 alias / include 时,每查一个包都把
-// preset-all 的几十个锚点包重新 require.resolve 一遍且不缓存:实测 27.9 万次解析里
-// 只有 1.8 千次不同,每次启动 vite(dev / build / vitest)都要多花时间:旧运行时上约 25s,
-// Bun 1.4.5 上约 0.5s。该钩子是同步的,
-// 执行期间 node_modules 不会变,所以只在钩子内缓存 Node 的解析结果(含失败),
-// 插件产出的配置不变。上游修复后可删除。
+// When `@file-viewer/vite-plugin` 3.1.2 builds alias and include settings in `config()`, every
+// package lookup calls `require.resolve` for dozens of `preset-all` anchor packages without
+// caching. Measurements found only 1,800 distinct resolutions among 279,000 calls. This adds
+// startup time to Vite dev, build, and Vitest, about 25 seconds on older runtimes and about 0.5
+// seconds on Bun 1.4.5. The hook is synchronous and `node_modules` cannot change during the call,
+// so cache Node resolution results, including failures, for the hook's lifetime. The generated
+// config stays the same. Remove this once upstream fixes the issue.
 function withMemoizedConfigResolution(plugin: Plugin): Plugin {
   const { config } = plugin;
   const loader = Module as unknown as { _resolveFilename?: ResolveFilename };
@@ -52,9 +53,10 @@ function withMemoizedConfigResolution(plugin: Plugin): Plugin {
   };
 }
 
-// 前端只用到 src/、public/ 和仓库根下的单个文件(index.html、各配置);其余顶层目录
-// (src-tauri/target、plugins/target、opencv 源码、fixtures、.claude/worktrees …)
-// 合计约 44 万个文件。根外路径(配置依赖等)照常监听。
+// The frontend uses `src/`, `public/`, and individual root files such as `index.html` and config
+// files. The other top-level directories, including `src-tauri/target`, `plugins/target`, OpenCV
+// sources, fixtures, and `.claude/worktrees`, contain about 440,000 files. Paths outside the root,
+// such as config dependencies, are still watched.
 const projectRoot = fileURLToPath(new URL('.', import.meta.url));
 const frontendDirs = new Set(['src', 'public']);
 function isOutsideFrontend(path: string): boolean {
@@ -75,11 +77,11 @@ export default defineConfig({
     // is already baked into `@file-viewer/vue3-full` and its renderers lazy-
     // load per extension; injecting would pull them all into the eager bundle.
     withMemoizedConfigResolution(fileViewerRenderers({
-      // 只在生产构建时拷贝资产(closeBundle → dist)。dev 不再拷贝:插件默认
-      // 每次启动都在 configureServer 里全量重写 ~2881 个文件,watcher 对每次
-      // 写入发事件,实测把 vite 启动从 ~5s 拖到 ~170s(见 git blame 同提交)。
-      // dev 下的 public/file-viewer 由 scripts/copy-file-viewer-assets.ts
-      // 按版本一次性填充,`just dev` / `just dev-fe` 已内置。
+      // Copy assets to `dist` only during a production build, in `closeBundle`. By default, the
+      // plugin rewrites about 2,881 files on every dev startup in `configureServer`. The resulting
+      // watch events increased measured Vite startup from about 5 seconds to about 170 seconds (see
+      // git blame for this change). In development, `scripts/copy-file-viewer-assets.ts` populates
+      // `public/file-viewer` once per version. `just dev` and `just dev-fe` already run it.
       copyAssets: { mode: 'build' },
       inject: false,
       preset: 'all',
@@ -101,33 +103,35 @@ export default defineConfig({
     strictPort: true,
     host: '127.0.0.1',
     watch: {
-      // vite 8 内置 chokidar 3,在 Windows 上给每个文件、目录各开一个 fs.watch 句柄。
-      // 监听整个仓库根实测爬了 7 分钟以上、44 万句柄、4 GB 内存,期间 dev server
-      // 几乎无响应,tauri 窗口一直白屏。
+      // Vite 8 bundles chokidar 3, which opens an `fs.watch` handle for every watched file and
+      // directory on Windows. Watching the repository root took over seven minutes, opened about
+      // 440,000 handles, and used 4 GB of memory. During that scan, the dev server was nearly
+      // unresponsive and the Tauri window stayed blank.
       ignored: isOutsideFrontend,
     },
   },
   optimizeDeps: {
-    // 不设 entries 时扫描器把仓库里所有 **/*.html 都当入口(只排除 node_modules 与
-    // dist):要先遍历约 44 万个文件,再爬 opencv 文档、cargo target 产物、其他
-    // worktree 等 ~150 个无关页面。应用只有这一个入口(预览窗口同页 ?view=)。
+    // With no entries configured, the scanner treats every HTML file in the repository as an entry
+    // point, excluding only `node_modules` and `dist`. It walks about 440,000 files and then scans
+    // about 150 unrelated pages in OpenCV docs, Cargo build output, other worktrees, and elsewhere.
+    // This app has one entry point, and the preview window uses the same page with `?view=`.
     entries: ['index.html'],
-    // vite 8 的依赖扫描(rolldown 原生,无 JS 日志)跟随动态 import 爬全图,
-    // @file-viewer/vue3-full → preset-all → 40 个渲染器(pdfjs/three/mermaid/
-    // maplibre/docx…)是 36MB 的巨型子树,且每次启动都无缓存重爬。exclude
-    // 让扫描把该入口 external 化、整棵子树不再爬;代价是 dev 下这些库不预
-    // 打包、按原始 ESM 提供(仅影响富预览首次打开速度;生产构建不走
-    // optimizeDeps,不受影响)。
+    // Vite 8's dependency scan runs in native Rolldown without JS logging and follows dynamic
+    // imports through the whole graph. `@file-viewer/vue3-full` pulls in `preset-all` and about 40
+    // renderers (pdfjs, three, mermaid, maplibre, docx, and others), a 36 MB subtree rescanned
+    // without a cache at each startup. Excluding the entry externalizes it for the scan and skips
+    // the subtree. Dev serves those modules as original ESM without prebundling, which affects the
+    // first rich preview. Production builds do not use `optimizeDeps`.
     exclude: ['@file-viewer/vue3-full'],
-    // 服务器在扫描结束即监听端口,依赖重打包转后台——缓存未命中时也不阻塞
-    // tauri 等待 devUrl。
+    // The server starts listening as soon as scanning ends and continues dependency prebundling in
+    // the background. Tauri's wait for `devUrl` can finish even on a cache miss.
     holdUntilCrawlEnd: false,
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
-    // Vite 8 自带 Oxc；esbuild 已是可选依赖，干净安装不保证存在。
-    // Oxc 保留 maplibre 的 BigInt 字面量，map/shp 预览仍需 Safari 14+。
+    // Vite 8 bundles Oxc. Esbuild is optional and may be absent on a clean install. Oxc preserves
+    // MapLibre's BigInt literals, so map and SHP previews still require Safari 14 or later.
     minify: !process.env.TAURI_ENV_DEBUG ? 'oxc' : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     // The rich-preview viewer (`@file-viewer/vue3-full`) is a lazy chunk that

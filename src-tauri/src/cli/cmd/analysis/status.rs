@@ -36,20 +36,27 @@ use crate::{
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusArgs {
-    /// 只看这份检材；默认列出案件的全部检材
+    /// Limit results to this evidence item. The default includes all evidence in the case.
+    #[arg(help = "只看这份检材；默认列出案件的全部检材")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 只看这个目标（target.id，如 linux@part:2；整个检材为空串）
+    /// Limit results to this target ID, such as `linux@part:2`. An empty string selects the whole evidence item.
+    #[arg(help = "只看这个目标（target.id，如 linux@part:2；整个检材为空串）")]
     #[arg(long, value_name = "目标ID")]
     pub target: Option<String>,
-    /// 只看这个插件的分析器
+    /// Show only this plugin's analyzers.
+    #[arg(help = "只看这个插件的分析器")]
     #[arg(long, value_name = "插件ID")]
     pub plugin: Option<String>,
-    /// 只看这些状态（可重复，或用逗号分隔）
+    /// Filter by these states. Repeat the option or pass comma-separated states.
+    #[arg(help = "只看这些状态（可重复，或用逗号分隔）")]
     #[arg(long = "state", value_enum, value_delimiter = ',', value_name = "状态")]
     #[serde(default)]
     pub states: Vec<StateFilter>,
-    /// 先识别检材上的系统与探测器找到的目标（要打开检材），在全部目标上列出未运行的分析器
+    /// Detect systems and detector targets on open evidence first, then list analyzers that have not run on any of those targets.
+    #[arg(
+        help = "先识别检材上的系统与探测器找到的目标（要打开检材），在全部目标上列出未运行的分析器"
+    )]
     #[arg(long)]
     #[serde(default)]
     pub detect: bool,
@@ -59,20 +66,27 @@ pub struct StatusArgs {
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StateFilter {
-    /// 有已发布的结果
+    /// Published results exist.
+    #[value(help = "有已发布的结果")]
     Published,
-    /// 最近的任务在运行
+    /// The latest task is running.
+    #[value(help = "最近的任务在运行")]
     Running,
-    /// 最近的任务在等待运行
+    /// The latest task is queued.
+    #[value(help = "最近的任务在等待运行")]
     Queued,
-    /// 最近的任务失败，没有结果
+    /// The latest task failed and there are no results.
+    #[value(help = "最近的任务失败，没有结果")]
     Failed,
-    /// 最近的任务已取消，没有结果
+    /// The latest task was cancelled and there are no results.
+    #[value(help = "最近的任务已取消，没有结果")]
     Cancelled,
-    /// 没有任务，也没有结果
+    /// No task or results exist.
+    #[value(help = "没有任务，也没有结果")]
     #[value(name = "notRun")]
     NotRun,
-    /// 没有结果，分析器不能调度
+    /// No results exist and the analyzer cannot be scheduled.
+    #[value(help = "没有结果，分析器不能调度")]
     Unavailable,
 }
 

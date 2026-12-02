@@ -384,9 +384,9 @@ impl Ext4Volume {
             deleted: inode.dtime != 0,
             inode: Some(inode.number),
             timestamps: inode.timestamps(),
-            // 按展示的 kind（目录项 file_type）门控，而不是只看 inode mode：
-            // 恢复出的已删除目录项的 inode 可能已被复用成符号链接，把复用后
-            // inode 的内容标到旧名字的「文件」行上是无依据的断言。
+            // Check the displayed kind from the directory entry's file_type. A deleted entry's
+            // inode can have been reused as a symlink, and its current content cannot be attributed
+            // to the older file name.
             link_target: if kind == NodeKind::Symlink {
                 self.symlink_target(inode)
             } else {
@@ -396,31 +396,32 @@ impl Ext4Volume {
         }
     }
 
-    /// 读符号链接指向的目标路径，按链接内容原样返回（不解析、不跟随）。
-    /// 快速符号链接的目标内联在 inode 的 i_block 60 字节里——判定沿用内核
-    /// `ext4_inode_is_fast_symlink`：扣除扩展属性块后 `i_blocks` 为 0；
-    /// 慢速符号链接的目标在数据块里，走既有的 extent/直接块映射读取。
-    /// 任何取不到或不可信（加密、疑似损坏）的情况都返回 `None`，
-    /// 列表里只是不显示指向——宁缺勿错，绝不把噪声当目标展示。
+    /// Read the symlink target as stored, without resolving or following it. Fast symlinks keep up
+    /// to 60 target bytes in the inode's i_block. As in `ext4_inode_is_fast_symlink`, identify them
+    /// by checking for zero `i_blocks` after subtracting extended attribute blocks. Slow symlinks
+    /// use data blocks accessed through the existing extent or direct-block mapping. Return `None`
+    /// if the target cannot be read reliably, such as when encrypted or apparently corrupt. In that
+    /// case the file list omits the target.
     pub fn symlink_target(&self, inode: &Ext4Inode) -> Option<String> {
         const EXT4_ENCRYPT_FL: u32 = 0x0000_0800;
 
         if inode.kind() != NodeKind::Symlink {
             return None;
         }
-        // fscrypt 符号链接的 i_block/数据块里是密文（带 2 字节长度头），
-        // 不是路径——展示出来就是把乱码当证据。
+        // An fscrypt symlink stores ciphertext with a two-byte length header in i_block or a data
+        // block. Omit it rather than displaying ciphertext as a path.
         if inode.flags & EXT4_ENCRYPT_FL != 0 {
             return None;
         }
         let len = inode.size as usize;
-        // 内核 ext4_symlink 拒绝超过一个块的目标，超出即坏数据
+        // The kernel's ext4_symlink rejects targets larger than one block. Larger data is corrupt.
         if len == 0 || len as u64 > self.block_size || len > 4096 {
             return None;
         }
         let ea_blocks = if inode.file_acl != 0 {
-            // 内核用簇大小（bigalloc），这里用块大小近似；误判走慢速路径
-            // 时下方的非 extent 守卫会兜住，不会读出垃圾。
+            // The kernel checks cluster size under bigalloc. Approximate it with block size here.
+            // The non-extent guard below rejects invalid fallback reads if this misclassifies a
+            // fast symlink as slow.
             (self.block_size >> 9) as u32
         } else {
             0
@@ -437,16 +438,16 @@ impl Ext4Volume {
         } else if len <= 60 && is_fast {
             inode.block[..len].to_vec()
         } else {
-            // 慢速符号链接。无 extent 标志且长度本可内联（≤60）的 inode
-            // 不走直接块回退：那会把 i_block 里的路径字节/簇账目当块指针
-            // 读出垃圾（bigalloc 误判快速为慢速就是这种形态）。
+            // Slow symlinks. Avoid falling back to direct blocks for a non-extent inode with a
+            // target small enough to be inline (≤60 bytes). For a misclassified fast symlink,
+            // i_block holds path bytes or cluster bookkeeping, not block pointers.
             if len <= 60 && !inode.uses_extents() {
                 return None;
             }
             let runs = self.data_runs(inode).ok()?;
             let run = runs.first()?;
             if run.logical_offset != 0 || (run.length as usize) < len {
-                return None; // 首块缺失或不完整，目标必然残缺
+                return None; // A missing or partial first block cannot contain the complete target.
             }
             read_backing_range(&self.image, self.layout.as_ref(), run.physical_offset, len).ok()?
         };
@@ -522,17 +523,16 @@ impl Ext4Volume {
         Ok(runs)
     }
 
-    /// 按数据段（`data_runs`）流式读 inode 内容，每段一次底层大读；空洞段补
-    /// 零（与 ext4-view 对 hole 的读零语义一致，字节流不变）。
+    /// Stream by `data_runs` with a bulk read for each data run. Fill holes with zeroes to match
+    /// ext4-view's read semantics.
     ///
-    /// 为什么不用 `open_inode_by_index` + `File::read_bytes`：vendored
-    /// ext4-view 的 `read_bytes` 每次只读一个块（剩余块内字节），1 MiB 请求被
-    /// 切成 256 次块读，每次都是一次包装源（VMDK/E01）随机读。包装源的固定
-    /// 开销按次计费，这正是搜索全盘时每文件几百 KB 的小文件密集流成为瓶颈的
-    /// 根因。按 extent 段读把次数降到「每段一次」。
+    /// ext4-view's `File::read_bytes` via `open_inode_by_index` reads at most the remainder of one
+    /// block per call. A 1 MiB request becomes 256 random reads through wrapped sources such as
+    /// VMDK and E01. Per-read overhead dominates full-disk searches with many small files. Reading
+    /// by extent reduces this to one source read per run.
     ///
-    /// 每次调用只分配一块 `min(chunk_size, 文件大小)` 的缓冲，数据片与空洞片共用：
-    /// 全盘扫描几十万个小文件时，逐文件的 4 MiB 零缓冲分配/释放本身就是可观开销。
+    /// Allocate one `min(chunk_size, file_size)` buffer for both data and holes. Allocating and
+    /// clearing a 4 MiB buffer for each of hundreds of thousands of small files is expensive.
     pub fn stream_inode_data<F>(
         &self,
         inode: &Ext4Inode,
@@ -554,7 +554,7 @@ impl Ext4Volume {
             return Ok(bytes.len() as u64);
         }
         if inode.is_inline_data() {
-            // 内联内容由 checked reader 拼接 i_block 与 system.data。
+            // The checked reader assembles inline content from i_block and system.data.
             let idx = inode_number_to_u32(inode.number)?;
             let mut file = self
                 .fs
@@ -580,7 +580,7 @@ impl Ext4Volume {
         let runs = self.data_runs(inode)?;
         let slab = u64::try_from(chunk_size.max(4096))?.min(inode.size);
         let mut buf = vec![0u8; usize::try_from(slab)?];
-        // 缓冲当前是否全零：连续空洞片不必重复清零。
+        // Track whether the buffer is already zeroed to reuse it for consecutive hole chunks.
         let mut buf_zeroed = true;
         let mut total = 0u64;
         for piece in plan_data_pieces(&runs, inode.size, self.image.len()) {
@@ -599,7 +599,7 @@ impl Ext4Volume {
                             *offset,
                             &mut buf[..part],
                         )?;
-                        // 已分配片短读不能冒充完整内容。
+                        // Treat a short read from an allocated range as incomplete.
                         if read != part {
                             anyhow::bail!("short ext4 inode {} stream read", inode.number);
                         }

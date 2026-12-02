@@ -1,10 +1,10 @@
-//! 原始盘符还原结果的持久化(案件台账 `drive_letter` 表)。
+//! Persist recovered drive-letter mappings in the ledger's `drive_letter` table.
 //!
-//! 还原盘符要读镜像上的 SYSTEM 配置单元并解析 `MountedDevices`(见
-//! [`crate::core::analysis::identify::win_drive_letters`]),每次浏览都做一遍代价不小;证据不可变,
-//! 结论是确定值,所以有案件时缓存进台账,下次直接返回。只缓存**非空**报告:
-//! 空结果(不是 Windows、BitLocker 仍上锁、没有 `MountedDevices`)要保持可
-//! 重算,解锁后才能得到真正的盘符。没有案件时只做会话内实时解析。
+//! Recovering drive letters requires reading the SYSTEM hive and parsing `MountedDevices` through
+//! [`crate::core::analysis::identify::win_drive_letters`]. Evidence is immutable, so cache nonempty
+//! reports in the case ledger to avoid repeating the work. Empty results remain eligible for
+//! detection, including locked BitLocker volumes that may be unlocked later. Without a case, parse
+//! on demand within the session.
 
 use std::path::Path;
 
@@ -13,13 +13,14 @@ use crate::core::casework::case_ledger;
 use crate::core::casework::case_ledger_evidence;
 use crate::core::casework::case_paths;
 
-/// 已缓存的报告;没有缓存或检材不在案件中时为 `None`。
+/// Cached report, or `None` when there is no cache or the evidence item is absent.
 pub fn load(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<DriveLetterReport>> {
     let conn = case_ledger::open(&case_paths::ledger_path(case_dir))?;
     case_ledger_evidence::drive_letters(&conn, image_id)
 }
 
-/// 缓存一份报告(整体替换);空报告清除缓存。检材不在案件中时返回 `false`。
+/// Replace the cached report. An empty report clears the cache. Return `false` when the evidence
+/// item is absent.
 pub fn save(case_dir: &Path, image_id: &str, report: &DriveLetterReport) -> anyhow::Result<bool> {
     let conn = case_ledger::open(&case_paths::ledger_path(case_dir))?;
     let tx = case_ledger::write_transaction(&conn)?;

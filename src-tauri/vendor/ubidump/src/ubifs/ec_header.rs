@@ -4,30 +4,30 @@ use crate::utils::crc::crc32_jamcrc;
 use byteorder::{BigEndian, ReadBytesExt};
 use std::io::{Cursor, Read};
 
-/// UBI 擦除计数头结构
+/// UBI erase counter header.
 #[derive(Debug, Clone)]
 pub struct UbiEcHeader {
-    /// 魔术数字
+    /// Magic number.
     pub magic: [u8; 4],
-    /// 版本
+    /// Header version.
     pub version: u8,
-    /// 擦除计数
+    /// Erase counter.
     pub erase_count: u64,
-    /// VID头偏移量
+    /// Volume identifier header offset.
     pub vid_hdr_ofs: u32,
-    /// 数据偏移量
+    /// Data offset.
     pub data_ofs: u32,
-    /// 镜像序列
+    /// Image sequence number.
     pub image_seq: u32,
-    /// CRC校验值
+    /// Header CRC.
     pub _hdr_crc: u32,
 }
 
 impl UbiEcHeader {
-    /// EC头大小
+    /// Erase counter header size.
     pub const HDR_SIZE: usize = 64;
 
-    /// 解析二进制数据为EC头
+    /// Parse the binary erase counter header.
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < Self::HDR_SIZE {
             return Err(UbiDumpError::ParseError(format!(
@@ -39,11 +39,11 @@ impl UbiEcHeader {
 
         let mut cursor = Cursor::new(data);
 
-        // 读取魔术数字
+        // Read the magic number.
         let mut magic = [0u8; 4];
         cursor.read_exact(&mut magic)?;
 
-        // 验证魔术数字
+        // Validate the magic number.
         if magic != *UBI_EC_MAGIC {
             return Err(UbiDumpError::ParseError(format!(
                 "EC头魔术数字错误: 预期 {:?}, 实际 {:?}",
@@ -51,31 +51,31 @@ impl UbiEcHeader {
             )));
         }
 
-        // 读取版本
+        // Read the version.
         let version = cursor.read_u8()?;
 
-        // 跳过3字节保留字段
+        // Skip three reserved bytes.
         cursor.set_position(cursor.position() + 3);
 
-        // 读取擦除计数
+        // Read the erase counter.
         let erase_count = cursor.read_u64::<BigEndian>()?;
 
-        // 读取VID头偏移量
+        // Read the VID header offset.
         let vid_hdr_ofs = cursor.read_u32::<BigEndian>()?;
 
-        // 读取数据偏移量
+        // Read the data offset.
         let data_ofs = cursor.read_u32::<BigEndian>()?;
 
-        // 读取镜像序列
+        // Read the image sequence number.
         let image_seq = cursor.read_u32::<BigEndian>()?;
 
-        // 跳过32字节保留字段
+        // Skip 32 reserved bytes.
         cursor.set_position(cursor.position() + 32);
 
-        // 读取CRC
+        // Read the CRC.
         let hdr_crc = cursor.read_u32::<BigEndian>()?;
 
-        // 验证CRC
+        // Validate the CRC.
         let computed_crc = crc32_jamcrc(&data[..60]);
         if computed_crc != hdr_crc {
             return Err(UbiDumpError::CrcError {

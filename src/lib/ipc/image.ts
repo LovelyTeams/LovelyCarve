@@ -18,9 +18,12 @@ export interface DiskPartition {
     reserved: number;
     dos_type: number;
   };
-  /** 多设备文件系统（Btrfs、bcachefs、ZFS 池、APFS Fusion、跨盘 VMFS）中除第一个
-   *  成员以外的成员设备：打开整个文件系统的那个分区的 id。成员设备不单独浏览、
-   *  索引、搜索或挂载。 */
+  /**
+   * On members other than the first in a multi-device filesystem (Btrfs, bcachefs, a ZFS pool,
+   * APFS Fusion, or multi-disk VMFS), this identifies the partition that opens the entire
+   * filesystem. These members are excluded from independent browsing, indexing, searching, and
+   * mounting.
+   */
   member_of?: number;
 }
 
@@ -31,7 +34,7 @@ export interface EwfHeaderDate {
   time_basis: 'local' | 'unix';
 }
 
-/** EWF (E01/Ex01) 采集元数据，字段缺失时为 null。 */
+/** EWF acquisition metadata (E01 or Ex01). Missing fields are null. */
 export interface EwfAcquiryInfo {
   case_number: string | null;
   evidence_number: string | null;
@@ -54,18 +57,21 @@ export interface EwfAcquiryInfo {
   segment_count: number | null;
 }
 
-/** 卷影副本会话镜像的来源（`ImageInfo.shadow_copy`）。 */
+/** Source of a Volume Shadow Copy session image (`ImageInfo.shadow_copy`). */
 export interface ShadowCopyOrigin {
   parent_image_id: ImageId;
   partition_id: number;
-  /** 按创建时间排序的序号，最早为 0。 */
+  /** Index in creation order, with the oldest copy at 0. */
   index: number;
   store_id: string;
   shadow_copy_id: string | null;
   created_unix_ms: number | null;
 }
 
-/** 检材内直接打开的镜像的来源（`ImageInfo.nested`）：父检材、文件节点与所在目录。 */
+/**
+ * Source of an image opened directly from within evidence (`ImageInfo.nested`), including the
+ * parent evidence source, file node, and containing directory.
+ */
 export interface NestedOrigin {
   parent_image_id: ImageId;
   node_id: NodeId;
@@ -90,21 +96,28 @@ export interface ImageInfo {
   size_bytes: number;
   sector_size: number;
   partitions: DiskPartition[];
-  /** 分区表类型(gpt/mbr/apm/bsd/luks/mdadm/lvm2/volume),未识别为 null。 */
+  /**
+   * Partition table type (`gpt`, `mbr`, `apm`, `bsd`, `luks`, `mdadm`, `lvm2`, or `volume`). Null
+   * if unrecognized.
+   */
   table_scheme: string | null;
-  /** GPT 磁盘 GUID 或 MBR 磁盘签名(0xXXXXXXXX)。 */
+  /** GPT disk GUID or MBR disk signature (`0xXXXXXXXX`). */
   disk_id: string | null;
-  /** 源文件占用大小(E01 为各分段之和),无法获取为 null。 */
+  /**
+   * On-disk size of the source file, summed across all segments for E01. Null if unavailable.
+   */
   on_disk_bytes: number | null;
   modified_unix_ms: number | null;
   created_unix_ms: number | null;
-  /** EWF 采集元数据；非 EWF 镜像为 null。 */
+  /** EWF acquisition metadata. Null for non-EWF images. */
   ewf: EwfAcquiryInfo | null;
-  /** 卷影副本会话镜像的来源；其他镜像为 null 或缺省。 */
+  /** Source of a Volume Shadow Copy session image. Null or omitted for other images. */
   shadow_copy?: ShadowCopyOrigin | null;
   ios_backup?: IosBackupInfo | null;
   optical_disc?: CueInfo | null;
-  /** 检材内直接打开的镜像的来源；其他镜像为 null 或缺省。 */
+  /**
+   * Source of an image opened directly from within evidence. Null or omitted for other images.
+   */
   nested?: NestedOrigin | null;
 }
 
@@ -243,7 +256,7 @@ export interface ImageLoadPartition {
   id: number;
   kind: string;
   label: string | null;
-  /** 见 `DiskPartition.member_of`。 */
+  /** See `DiskPartition.member_of`. */
   member_of?: number;
 }
 

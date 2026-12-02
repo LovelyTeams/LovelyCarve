@@ -26,24 +26,31 @@ pub struct PluginArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginCommand {
-    /// 列出插件包（默认）
+    /// List plugin packages. This is the default.
+    #[command(about = "列出插件包（默认）")]
     Ls,
-    /// 检视插件包（.lcpkg）：标识、版本、权限、摘要与已安装版本的关系，不安装
+    /// Inspect a .lcpkg package's ID, version, permissions, digest, and relationship to the installed version.
+    #[command(about = "检视插件包（.lcpkg）：标识、版本、权限、摘要与已安装版本的关系，不安装")]
     Inspect(PackageArgs),
-    /// 安装插件包（.lcpkg）：检视后安装同一份字节，替换已安装的同 ID 版本
+    /// Inspect and install the same bytes of a .lcpkg package, replacing any installed version with the same ID.
+    #[command(about = "安装插件包（.lcpkg）：检视后安装同一份字节，替换已安装的同 ID 版本")]
     Install(PackageArgs),
-    /// 卸载插件包
+    /// Uninstall a plugin package.
+    #[command(about = "卸载插件包")]
     Rm(PluginId),
-    /// 插件包的说明（README.md）
+    /// Show the plugin package description from README.md.
+    #[command(about = "插件包的说明（README.md）")]
     Readme(PluginId),
-    /// 插件市场：官方索引的清单与安装
+    /// List and install plugins from the official marketplace index.
+    #[command(about = "插件市场：官方索引的清单与安装")]
     Market(MarketArgs),
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageArgs {
-    /// 插件包文件
+    /// Plugin package file.
+    #[arg(help = "插件包文件")]
     #[arg(value_parser = parse_host_path, value_name = "插件包")]
     pub package: HostPath,
 }
@@ -51,7 +58,8 @@ pub struct PackageArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginId {
-    /// 插件 ID（plugin ls 返回）
+    /// Plugin ID returned by `plugin ls`.
+    #[arg(help = "插件 ID（plugin ls 返回）")]
     #[arg(value_name = "插件ID")]
     pub plugin_id: String,
 }
@@ -66,18 +74,22 @@ pub struct MarketArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MarketCommand {
-    /// 列出官方索引的插件及其安装状态（默认）
+    /// List plugins from the official index and their installation status. This is the default.
+    #[command(about = "列出官方索引的插件及其安装状态（默认）")]
     Ls(MarketListArgs),
-    /// 从官方索引下载插件包，按索引校验大小与 SHA-256，检视后安装
+    /// Download a package from the official index and verify its size and SHA-256 before inspecting and installing it.
+    #[command(about = "从官方索引下载插件包，按索引校验大小与 SHA-256，检视后安装")]
     Install(MarketInstallArgs),
-    /// 为目录中的 .lcpkg 生成插件市场的 index-v2.json
+    /// Generate a marketplace `index-v2.json` for the .lcpkg files in a directory.
+    #[command(about = "为目录中的 .lcpkg 生成插件市场的 index-v2.json")]
     Index(MarketIndexArgs),
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketListArgs {
-    /// 重新读取索引，不用十分钟内读到的
+    /// Refresh the index even if it was fetched less than ten minutes ago.
+    #[arg(help = "重新读取索引，不用十分钟内读到的")]
     #[arg(long)]
     pub refresh: bool,
 }
@@ -85,10 +97,12 @@ pub struct MarketListArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketInstallArgs {
-    /// 插件 ID（plugin market ls 返回）
+    /// Plugin ID returned by `plugin market ls`.
+    #[arg(help = "插件 ID（plugin market ls 返回）")]
     #[arg(value_name = "插件ID")]
     pub plugin_id: String,
-    /// 版本；省略时取当前平台可安装的最新版本
+    /// Version. Defaults to the latest version installable on this platform.
+    #[arg(help = "版本；省略时取当前平台可安装的最新版本")]
     #[arg(long, value_name = "版本")]
     pub version: Option<String>,
 }
@@ -96,13 +110,16 @@ pub struct MarketInstallArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketIndexArgs {
-    /// 放着 .lcpkg 的市场目录；index-v2.json 写在这里
+    /// Directory containing .lcpkg files where `index-v2.json` will be written.
+    #[arg(help = "放着 .lcpkg 的市场目录；index-v2.json 写在这里")]
     #[arg(value_parser = parse_host_path, value_name = "目录")]
     pub directory: HostPath,
-    /// 市场标题
+    /// Marketplace title.
+    #[arg(help = "市场标题")]
     #[arg(long, value_name = "标题")]
     pub title: String,
-    /// 市场说明
+    /// Marketplace description.
+    #[arg(help = "市场说明")]
     #[arg(long, value_name = "说明")]
     pub description: Option<String>,
 }

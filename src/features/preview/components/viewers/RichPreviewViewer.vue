@@ -5,8 +5,11 @@
       :description="formatBytes(node.size)" />
     <PreviewState v-else-if="empty" :icon="FileX" :title="tr('空文件')" />
     <PreviewState v-else-if="error" tone="error" :icon="CircleAlert" :title="tr('无法渲染此文件')" :description="error" mono-description />
-    <!-- Flyfish File Viewer 自带工具栏 / 渲染面与 Shadow DOM 隔离，整个容器交由其管理；
-         theme 经 options 注入，切换主题时以 :key 重挂（库对 options 的响应性未验证）。 -->
+    <!--
+      Let Flyfish File Viewer own the container. Its toolbar and surface are isolated in Shadow
+      DOM. Pass the app theme through options and change the component key to remount on a theme
+      switch because its options reactivity has not been verified.
+    -->
     <FileViewer
       v-else
       :key="`${node.id}:${currentTheme}:${locale}`"
@@ -22,13 +25,13 @@
 <script setup lang="ts">
 import { tr, useLocale } from '../../../../composables/useLocale';
 
-// 「rich」原类型视图：文档 / 办公 / 邮件 / 非 zip 压缩包 / CAD / 3D / 图表等格式交给
-// Flyfish File Viewer（@file-viewer/vue3-full）在浏览器内渲染。渲染器按扩展名懒加载，
-// 扩展名路由以 `name` prop 为准（它覆盖从 url / File 推导的文件名——大文件走临时文件
-// 路径时，fs_media_temp 会把 `a.tar.gz` 压扁成 `<md5>.bin`，靠 `name` 修正路由）。
+// Render documents, Office files, mail, non-ZIP archives, CAD, 3D, and diagrams through
+// @file-viewer/vue3-full. Load renderers lazily by extension using the `name` prop so a temporary
+// path such as `<md5>.bin` from fs_media_temp still routes the original `a.tar.gz` to its viewer.
 //
-// 小文件走可取消的 16 MiB 内存读取；PDF 可用 asset Range 流式读取。
-// 非流式渲染器限制为 64 MiB，避免 URL 路径被库整读为数 GiB。
+// Use cancellable memory reads up to 16 MiB for small files. PDF can stream byte ranges through the
+// asset protocol. Cap viewers without streaming support at 64 MiB to prevent a full multi-GiB URL
+// fetch into memory.
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { CircleAlert, FileWarning, FileX } from 'lucide-vue-next';
 import PreviewState from '../PreviewState.vue';
@@ -47,7 +50,7 @@ const props = defineProps<{
   node: FsNode;
 }>();
 
-// 原始字节预算；后端独立验证内存读取和磁盘缓存上限。
+// Original-byte budget. The backend separately enforces memory-read and disk-cache limits.
 const READ_CAP = 16 * 1024 * 1024;
 const NON_STREAM_CAP = 64 * 1024 * 1024;
 const TEMP_CAP = 4 * 1024 * 1024 * 1024;
@@ -61,14 +64,15 @@ const tooLarge = ref(false);
 const empty = ref(false);
 const sourceFile = ref<File | null>(null);
 const sourceUrl = ref<string | null>(null);
-// 加载阶段（驱动进度条文案）：读取字节 → 物化临时文件。渲染由库内部负责（懒加载 + 解析）。
+// Show progress for byte reads and temporary-file preparation. The library handles renderer loading
+// and parsing.
 const phase = ref<'read' | 'materialize'>('read');
 const phaseLabel = computed(() =>
   phase.value === 'read' ? tr("正在读取文件字节…") : tr("正在准备预览文件…"),
 );
 
-// 卸载守卫 + 单调请求序号：父级以 :key=node.id 重挂本组件（每个文件一个新实例），故 nodeId
-// 通常不在实例内变化；这两个守卫兜底处理「卸载后异步落地」与「未重挂时切文件」两种竞态。
+// Use unmount guards and increasing request IDs to prevent late loads from updating a disposed
+// component or overwriting another file. The parent normally remounts with node.id as the key.
 let disposed = false;
 let loadSeq = 0;
 let request: ReturnType<typeof createPreviewRequest> | null = null;
@@ -104,7 +108,7 @@ async function load() {
       phase.value = 'read';
       const buf = await activeRequest.read({ imageId: props.imageId, nodeId });
       if (!buf || disposed || my !== loadSeq) return;
-      // 扩展名路由依赖文件名，故必须包成带名的 File（裸 ArrayBuffer 拿不到扩展名）。
+      // Wrap memory bytes in a named File so renderer routing can read the extension.
       sourceFile.value = new File([buf], props.node.name);
     } else {
       phase.value = 'materialize';
@@ -132,10 +136,12 @@ const viewerOptions = computed<FileViewerOptions>(() => ({
   i18n: { locale: locale.value === 'en' ? 'en-US' : 'zh-CN' },
   theme: currentTheme.value,
   locale: locale.value === 'en' ? 'en-US' : 'zh-CN',
-  // 默认（auto）即 Shadow DOM：库的样式不渗入 app，app 的 reset 也伤不到库内 UI。
+  // The auto default uses Shadow DOM, isolating styles in both directions between the app and the
+  // viewer.
   styleIsolation: 'auto',
   pdf: {
-    // 大文件走 asset 协议 URL 时启用 Range 流式，避免整文件 fetch 进内存。
+    // Enable range streaming for large files served through asset URLs so the library avoids
+    // fetching the whole file into memory.
     streaming: true,
   },
   archive: {
@@ -143,7 +149,7 @@ const viewerOptions = computed<FileViewerOptions>(() => ({
   },
   ui: { density: 'compact' },
   toolbar: {
-    // 主题由宿主（useTheme）统一管理，隐藏库内置的明暗切换按钮。
+    // The app's useTheme owns the theme. Hide the library's own light and dark toggle.
     theme: false,
   },
 }));

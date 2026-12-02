@@ -1,15 +1,15 @@
-//! 外置资源（模型等）定位。模型不再 `include_bytes!` 内嵌进二进制，而是作为文件随包发布：
-//! 安装版经 `bundle.resources` 落到可执行文件旁的 `resources/`；便携版（7z）同样把 `resources/`
-//! 放在 exe 旁；开发时从仓库 `src-tauri/resources/` 取。这里按「可执行文件目录」与「当前工作
-//! 目录」各自向上若干级搜索每级下的 `resources/` 与 `src-tauri/resources/`，镜像 `core::platform::ffi`
-//! 的 DLL 查找（`dll_search_path`），覆盖以上三种运行场景。
+//! Locate external resources such as models. Installed packages use `bundle.resources` to place
+//! them in `resources/` next to the executable. Portable 7z packages use the same layout and
+//! development builds use `src-tauri/resources/`. Search both directory names while walking up from
+//! the executable directory and current working directory, as `core::platform::ffi` does for DLLs
+//! through `dll_search_path`. Models ship as files in those locations.
 
 use std::path::{Path, PathBuf};
 
 use crate::core::common::error::Failure;
 
-/// 解析一个相对 `resources/` 的资源文件（如 `"ocr/pp-ocrv6_tiny_det.onnx"`）的磁盘路径。
-/// 命中第一个存在的候选；都找不到则返回带查找说明的错误。
+/// Resolve a path relative to `resources/`, such as `ocr/pp-ocrv6_tiny_det.onnx`, to the first
+/// existing candidate. If none exists, return an error that explains the search.
 pub fn resource_path(rel: &str) -> anyhow::Result<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -33,7 +33,8 @@ pub fn resource_path(rel: &str) -> anyhow::Result<PathBuf> {
     )))
 }
 
-/// 从 `start` 起向上 7 级，每级收集 `resources/` 与 `src-tauri/resources/` 作为候选根。
+/// Walk up seven levels from `start`, collecting `resources/` and `src-tauri/resources/` at each
+/// level.
 fn push_roots(start: &Path, roots: &mut Vec<PathBuf>) {
     let mut here: Option<&Path> = Some(start);
     for _ in 0..7 {

@@ -36,7 +36,8 @@ export function useFileTableViewport(options: {
     overscan: 6,
     virtualCount: flatVirtualCount,
   });
-  // 可视区间接近或越过已加载末尾 → 预取下一页（或跨越留白一次拉齐）。
+  // Prefetch a page when visibility nears the loaded tail, or fetch enough to catch up after a jump
+  // into an unloaded range.
   watch([range, () => entries.value.length, loading], ([{ end }]) => {
     if (!deepsearch.value) {
       if (end + FLAT_PREFETCH_ROWS >= entries.value.length) void loadDirectoryNextPage();
@@ -47,8 +48,8 @@ export function useFileTableViewport(options: {
     const wanted = Math.min(flatTotal.value - 1, end + FLAT_PREFETCH_ROWS);
     if (wanted >= entries.value.length) void ensureFlatLoadedThrough(wanted);
   });
-  // 关键词 / 列漏斗 / 排序变化 → 从第一页重载。去抖吸收连续击键；签名相同
-  // （开关切换时 showAllFiles 已经装载过）则不重复装载。
+  // Reload from page one when the keyword, filters, or sort changes. Debounce rapid input and skip
+  // an identical signature when showAllFiles already loaded it.
   let flatReloadTimer: number | null = null;
   watch(flatRequestSignature, () => {
     if (!deepsearch.value) return;
@@ -101,7 +102,8 @@ export function useFileTableViewport(options: {
       if (childNode) {
         selectedKey.value = rowKeyOf(childNode);
         if (restore.openDetail) {
-          // 树里点选文件：选中后打开其详情面板，并把该行滚动进视口。
+          // For a file selected in the tree, open details after selection and scroll the row into
+          // view.
           detailNode.value = childNode;
           const idx = filteredEntries.value.findIndex(n => rowKeyOf(n) === rowKeyOf(childNode));
           if (idx >= 0) options.scrollToRow(idx);
@@ -110,8 +112,8 @@ export function useFileTableViewport(options: {
     });
   });
 
-  // 排序忙碌指示：大列表上点列头先渲染一帧 spinner / progress 光标，下一帧
-  // 才真正改排序键触发全量重算——否则窗口直接冻结数秒且无任何反馈。
+  // On a large list, paint the sorting spinner and wait cursor one frame before triggering
+  // recomputation so the UI shows feedback before the expensive work.
   const sortBusyKey = ref<string | null>(null);
   function cancelPendingSort() {
     if (sortFrame !== null) cancelAnimationFrame(sortFrame);
@@ -121,18 +123,19 @@ export function useFileTableViewport(options: {
   onDeactivated(cancelPendingSort);
   onScopeDispose(() => { disposed = true; cancelPendingSort(); });
 
-  /** 列头点击依次切换：升序 → 降序 → 恢复原始顺序。 */
+  /** Repeated header clicks cycle ascending, descending, then original order. */
   function cycleSort(key: string) {
     if (sortKey.value !== key) setSort(key, 'asc');
     else setSort(key, sortDir.value === 'asc' ? 'desc' : null);
   }
 
-  /** 按 `key` 列以 `direction` 排序；`direction` 为 null 时撤销该列的排序。 */
+  /** Sort column `key` in `direction`. A null direction clears its sort. */
   function setSort(key: string, direction: 'asc' | 'desc' | null) {
-    // 上一次大列表排序还在两帧窗口里：忽略追加点击，免得两次全量排序背靠背
-    // 跑、第二次还没有任何忙碌指示。
+    // Ignore extra clicks during the preceding sort's two-frame window to avoid running full sorts
+    // back-to-back without feedback.
     if (disposed || sortBusyKey.value !== null) return;
-    // 不改变排序的请求不触发重载，全显下的列头 spinner 也就无人收尾。
+    // A request that leaves sorting unchanged does not reload and would leave a flat-view header
+    // spinner with nothing to clear it.
     if (direction === null ? sortKey.value !== key : sortKey.value === key && sortDir.value === direction) return;
     const apply = () => {
       if (direction === null) {
@@ -143,8 +146,8 @@ export function useFileTableViewport(options: {
       sortDir.value = direction;
     };
     if (deepsearch.value) {
-      // 全显的排序在服务端：派生列（哈希/标签等）排不了，点了不动；其余列
-      // 改键即触发请求签名重载，列头 spinner 由重载收尾时清掉。
+      // The backend sorts flat view. Ignore derived columns such as hashes and tags. Other changes
+      // update the signature and reload, and the reload clears the header spinner on completion.
       if (!flatSortColumn(key)) return;
       apply();
       sortBusyKey.value = key;
@@ -156,7 +159,7 @@ export function useFileTableViewport(options: {
     }
     sortBusyKey.value = key;
     const generation = options.generation();
-    // 两层 rAF：第一帧把 busy 指示画出来，第二帧再触发重算。
+    // Use two animation frames: paint busy feedback first, then recompute.
     sortFrame = requestAnimationFrame(() => {
       sortFrame = requestAnimationFrame(() => {
         sortFrame = null;

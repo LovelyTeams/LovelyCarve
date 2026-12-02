@@ -1,6 +1,6 @@
 <template>
   <div class="kdbx-database">
-    <!-- 视图栏：条目搜索、窄面板下代替群组清单的下拉框、锁定。 -->
+    <!-- View-bar tools include entry search, a compact group selector, and Lock. -->
     <PreviewChromeSlot area="tools">
       <label class="ui-search kdbx-search">
         <Search :size="13" aria-hidden="true" />
@@ -109,7 +109,8 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 解密后的数据库：左侧群组树（含回收站）与「数据库信息」「已删除对象」，右侧条目表与条目详情。
+// Decrypted database view. Show groups, the recycle bin, database information, and deleted objects
+// on the left, with entries and details on the right.
 import { computed, nextTick, ref, watch } from 'vue';
 import {
   AlertTriangle, ArchiveX, Copy, Folder, FolderOpen, History, Info, KeyRound, Lock, LockOpen, Paperclip, Search, Trash2,
@@ -165,7 +166,7 @@ function entryTitle(row: KdbxEntryRow): string {
   return fieldValue(row.entry, 'Title') || tr('（无标题）');
 }
 
-// 窄面板里代替群组清单的下拉框。群组键不含 NUL。
+// Use a group dropdown in narrow panels. Group keys cannot contain NUL.
 const INFO_SOURCE = '\u0000info';
 const DELETED_SOURCE = '\u0000deleted';
 const sourceValue = computed(() => (view.value === 'info' ? INFO_SOURCE : view.value === 'deleted' ? DELETED_SOURCE : groupKey.value));
@@ -213,7 +214,7 @@ function onRowKeydown(event: KeyboardEvent, row: KdbxEntryRow) {
   focusRow(next.key);
 }
 
-// 右键菜单：复制指针下条目的字段。
+// The context menu copies fields from the entry under the pointer.
 const { menu, openFromEvent, openBelow } = useContextMenu<KdbxEntryRow>();
 function openMenuAt(event: MouseEvent, row: KdbxEntryRow) {
   selectEntry(row);
@@ -247,7 +248,8 @@ const menuEntries = computed<UiContextMenuEntry[]>(() => {
   ];
 });
 
-// 换群组或搜索后，选中项不在列表里就清空；切换数据库时回到首个群组。
+// Clear selection when changing groups or searches hides the selected entry. Select the first group
+// after switching databases.
 watch(visibleEntries, rows => {
   if (selectedKey.value && !rows.some(row => row.key === selectedKey.value)) selectedKey.value = null;
 });
@@ -287,7 +289,9 @@ watch(() => props.database, () => {
   min-height: 0;
 }
 
-/* 条目表与详情：窄时上下排列，宽时左右并排。 */
+/*
+ * Stack the entry table and details vertically when narrow and place them side by side when wide.
+ */
 .entries-split {
   display: grid;
   flex: 1;

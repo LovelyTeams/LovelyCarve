@@ -22,9 +22,11 @@ export function useEvidenceOpen(options: {
    *  picker's `select` (device path) / `close` (null) callbacks. */
   let physicalDiskResolve: ((path: string | null) => void) | null = null;
 
-  /** Open the physical-disk picker and resolve with the chosen device path
-   *  (or null on cancel). Mirrors `useFileSession`'s `pickFile` contract so the
-   *  `onAddImageSelect` branch reads the same as the 镜像文件 / 文件夹 branches. */
+  /**
+   * Open the physical disk picker and return the selected device path, or null on cancellation.
+   * Match the useFileSession pickFile contract so `onAddImageSelect` handles this choice
+   * consistently with image files and folders.
+   */
   function pickPhysicalDisk(): Promise<string | null> {
     showPhysicalDiskPicker.value = true;
     return new Promise(resolve => {
@@ -44,9 +46,11 @@ export function useEvidenceOpen(options: {
     physicalDiskResolve = null;
   }
 
-  /** Route the "添加检材" chooser pick to the matching load flow. Closing first
-   *  keeps the dialog from sitting over the native file picker. The case gate
-   *  already ran in `handleOpenFile` before the dialog opened. */
+  /**
+   * Route the selected Add Evidence option to its loading flow. Close the chooser before opening
+   * the native picker. `handleOpenFile` already checked for an active case before opening the
+   * chooser.
+   */
   async function onAddImageSelect(kind: AddImageKind) {
     showAddImageDialog.value = false;
     if (kind === 'image') {
@@ -62,9 +66,9 @@ export function useEvidenceOpen(options: {
     } else if (kind === 'bcp') {
       await openBcpFilePaths(await pickBcpFiles());
     } else if (kind === 'physical_disk') {
-      // 物理磁盘路径（\\.\PhysicalDriveN）无可识别扩展名，必须 forceImage 走
-      // image_load 分支，否则会被 loadFile 的扩展名嗅探误判。打开失败多为未提权，
-      // 静默加载后在后端原因后补上提权提示。
+      // Physical paths such as \\.\PhysicalDriveN have no recognizable extension. Set forceImage so
+      // loadFile calls image_load directly. Failures frequently come from lack of elevation. Load
+      // silently, then add the elevation hint to the backend error if needed.
       const path = await pickPhysicalDisk();
       if (path) {
         const result = await openImagePath(path, { forceImage: true, quiet: true });
@@ -85,9 +89,11 @@ export function useEvidenceOpen(options: {
     }
   }
 
-  /** Open an image path requested from the image-info page (the RAID panel's
-   *  打开重组镜像, or an unlocked volume's decrypted image). Synthetic images only
-   *  live for this session, so pair the backend reason with the recovery step. */
+  /**
+   * Open an image requested by the image information panel, such as a reconstructed RAID image or
+   * a decrypted volume. Synthetic images live for the session, so include a recovery action
+   * alongside the backend error.
+   */
   async function onOpenImageFromInfo(path: string) {
     const result = await openImagePath(path, { quiet: true });
     if (result.ok) return true;

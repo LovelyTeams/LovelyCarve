@@ -28,30 +28,40 @@ pub struct EvidenceArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EvidenceCommand {
-    /// 列出检材与别名（默认）
+    /// List evidence and aliases. This is the default.
+    #[command(about = "列出检材与别名（默认）")]
     Ls,
-    /// 打开检材；有案件时登记进案件并在后台建立卷索引
+    /// Open evidence. With a case, register the item and build volume indexes in the background.
+    #[command(about = "打开检材；有案件时登记进案件并在后台建立卷索引")]
     Add(AddArgs),
-    /// 检材的格式、大小、分区与采集元数据
+    /// Show evidence format, size, partitions, and acquisition metadata.
+    #[command(about = "检材的格式、大小、分区与采集元数据")]
     Show(AliasArg),
-    /// 在当前进程中关闭检材（不改动案件）；关闭源检材也关闭由它派生的检材
+    /// Close runtime evidence without modifying the case. Closing source evidence also closes its derived items.
+    #[command(about = "在当前进程中关闭检材（不改动案件）；关闭源检材也关闭由它派生的检材")]
     Close(AliasRequired),
-    /// 从案件中移除检材
+    /// Remove evidence from the case.
+    #[command(about = "从案件中移除检材")]
     Rm(AliasRequired),
-    /// 计算整份检材的哈希
+    /// Hash an entire evidence item.
+    #[command(about = "计算整份检材的哈希")]
     Hash(HashEvidence),
-    /// 导出整份检材为 RAW；加 --unlocked 时已解锁的分区写成明文
+    /// Export the entire evidence item as RAW. `--unlocked` writes unlocked partitions as plaintext.
+    #[command(about = "导出整份检材为 RAW；加 --unlocked 时已解锁的分区写成明文")]
     Export(ExportEvidence),
-    /// 读取时以零填充的坏区域
+    /// Show bad regions filled with zeroes during reads.
+    #[command(about = "读取时以零填充的坏区域")]
     BadRegions(AliasArg),
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReadMode {
-    /// 检查 RAW 分段完整性（默认）
+    /// Verify the integrity of RAW segments. This is the default.
+    #[value(help = "检查 RAW 分段完整性（默认）")]
     Strict,
-    /// 只拼接连续前缀并容忍短读
+    /// Join only the contiguous prefix and tolerate short reads.
+    #[value(help = "只拼接连续前缀并容忍短读")]
     Force,
 }
 
@@ -78,7 +88,8 @@ impl From<Algo> for HashAlgo {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddArgs {
-    /// 检材路径：磁盘镜像、目录、归档、iOS 备份、AD1、物理盘（可列出多个）
+    /// Paths to evidence, including disk images, directories, archives, iOS backups, AD1, or physical disks. Multiple paths are accepted.
+    #[arg(help = "检材路径：磁盘镜像、目录、归档、iOS 备份、AD1、物理盘（可列出多个）")]
     #[arg(
         value_parser = parse_host_path,
         value_name = "检材路径",
@@ -86,23 +97,29 @@ pub struct AddArgs {
     )]
     #[serde(default)]
     pub paths: Vec<HostPath>,
-    /// 检材内的镜像文件（/<别名>/<卷>/<路径>），不导出直接打开为检材（可重复）
+    /// Open an image file from within evidence (`/<alias>/<volume>/<path>`) without exporting it first. Repeatable.
+    #[arg(help = "检材内的镜像文件（/<别名>/<卷>/<路径>），不导出直接打开为检材（可重复）")]
     #[arg(long, value_parser = parse_address, value_name = "地址")]
     #[serde(default)]
     pub nested: Vec<Address>,
-    /// 别名（只打开一份检材时可用）；默认取文件名
+    /// Alias for a single evidence item. Defaults to its file name.
+    #[arg(help = "别名（只打开一份检材时可用）；默认取文件名")]
     #[arg(long = "as", value_name = "别名")]
     pub alias: Option<String>,
-    /// RAW 读取模式
+    /// RAW read mode.
+    #[arg(help = "RAW 读取模式")]
     #[arg(long, value_enum)]
     pub raw_read_mode: Option<ReadMode>,
-    /// QCOW legacy AES 密码（@文件、- 或在终端中输入）
+    /// Legacy QCOW AES password from `@file`, stdin (`-`), or a terminal prompt.
+    #[arg(help = "QCOW legacy AES 密码（@文件、- 或在终端中输入）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub qcow_password: Option<Secret>,
-    /// QCOW legacy AES 密钥（16 字节十六进制）
+    /// Legacy QCOW AES key, 16 bytes in hex.
+    #[arg(help = "QCOW legacy AES 密钥（16 字节十六进制）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub qcow_key: Option<Secret>,
-    /// 等待后台的卷索引与识别任务完成，并报告每个卷的索引状态
+    /// Wait for background indexing and identification, then report index status for each volume.
+    #[arg(help = "等待后台的卷索引与识别任务完成，并报告每个卷的索引状态")]
     #[arg(long)]
     pub wait: bool,
 }
@@ -110,7 +127,8 @@ pub struct AddArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AliasArg {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(value_name = "别名")]
     pub alias: Option<String>,
 }
@@ -118,7 +136,8 @@ pub struct AliasArg {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AliasRequired {
-    /// 检材别名
+    /// Evidence alias.
+    #[arg(help = "检材别名")]
     #[arg(value_name = "别名")]
     pub alias: String,
 }
@@ -126,13 +145,16 @@ pub struct AliasRequired {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HashEvidence {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(value_name = "别名")]
     pub alias: Option<String>,
-    /// 算法，逗号分隔
+    /// Comma-separated algorithms.
+    #[arg(help = "算法，逗号分隔")]
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Algo::Md5, Algo::Sha1, Algo::Sha256])]
     pub algo: Vec<Algo>,
-    /// 遇到读不出的扇区立即失败（默认补零并报告）
+    /// Fail immediately on an unreadable sector. By default, record the fault and fill with zeroes.
+    #[arg(help = "遇到读不出的扇区立即失败（默认补零并报告）")]
     #[arg(long)]
     pub strict: bool,
 }
@@ -140,16 +162,22 @@ pub struct HashEvidence {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportEvidence {
-    /// 检材别名
+    /// Evidence alias.
+    #[arg(help = "检材别名")]
     #[arg(value_name = "检材")]
     pub target: String,
-    /// 输出文件（必须不存在）
+    /// Output file, which must not exist yet.
+    #[arg(help = "输出文件（必须不存在）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
-    /// 把已解锁的分区（BitLocker、LUKS、VeraCrypt、FileVault）写成明文，其余字节保持源数据
+    /// Write plaintext for unlocked BitLocker, LUKS, VeraCrypt, and FileVault partitions. Copy all other bytes from the source.
+    #[arg(
+        help = "把已解锁的分区（BitLocker、LUKS、VeraCrypt、FileVault）写成明文，其余字节保持源数据"
+    )]
     #[arg(long)]
     pub unlocked: bool,
-    /// 遇到读不出的扇区立即失败（默认补零并报告）
+    /// Fail immediately on an unreadable sector. By default, record the fault and fill with zeroes.
+    #[arg(help = "遇到读不出的扇区立即失败（默认补零并报告）")]
     #[arg(long)]
     pub strict: bool,
 }

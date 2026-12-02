@@ -1,33 +1,33 @@
-/** 文件节点图标的形状：文件名 → 图标名。
- *
- *  图标名即 `src/assets/file-icons/` 下 SVG 的文件名（不含扩展名）。图标只管形状，
- *  配色仍由 iconCategoryOf 的类别决定（FileNodeIcon 的 cat-* 类）。
- *
- *  判定顺序：
- *  1. 可执行、压缩包、表格、邮件、数据库这五个取证类别直接取类别图标；
- *  2. 按名称表查：先看整个文件名，再依次去掉最左一段看剩下的多段后缀
- *     （`docker-compose.yml` → `yml`），最后看第一个点之前的主名（`Dockerfile.prod`）；
- *  3. 名称表没有认出的按类别兜底，其他文件用通用文件图标。
- *  查找不区分大小写：检材里 `SETUP.EXE`、`IMG_0001.JPG` 很常见。
- *
- *  名称表与图标键表取自 Zed 默认图标主题（GPL-3.0-or-later），出处与许可见
- *  THIRD_PARTY_NOTICES.md；EXTRA_SUFFIXES_BY_ICON_KEY 是本仓库补充的后缀。 */
+/**
+ * Choose a file node's icon shape from its filename. Icon names are SVG basenames under
+ * `src/assets/file-icons/`. `iconCategoryOf` still determines colors through `FileNodeIcon`'s
+ * `cat-*` classes.
+ * 1. Use the category icon first for executables, archives, spreadsheets, email, and databases.
+ * 2. Look up the whole filename, then strip leading dot-separated components one by one to try
+ *    suffixes (for example `docker-compose.yml` to `yml`). Finally try the stem before the first
+ *    dot, such as `Dockerfile` in `Dockerfile.prod`.
+ * 3. Fall back to the category or generic file icon when the name map has no match.
+ * Lookups ignore case, as names such as `SETUP.EXE` and `IMG_0001.JPG` are common in evidence.
+ * The filename and icon-key tables come from Zed's default icon theme (GPL-3.0-or-later). See
+ * `THIRD_PARTY_NOTICES.md` for attribution and licensing. `EXTRA_SUFFIXES_BY_ICON_KEY` adds local
+ * suffixes.
+ */
 
 import { categoryOfName, type IconCategory } from './fileCategory';
 
-/** `src/assets/file-icons/` 下的 SVG 文件名（不含扩展名）。 */
+/** SVG basename under `src/assets/file-icons/`, without the extension. */
 export type FileIconName = string;
 
 export type Associations = ReadonlyArray<readonly [iconKey: string, names: readonly string[]]>;
 
-/** 整个文件名或第一个点之前的主名。 */
+/** Whole filename or the stem before the first dot. */
 export const STEMS_BY_ICON_KEY: Associations = [
   ['docker', ['Containerfile', 'Dockerfile', '.dockerignore']],
   ['ruby', ['Podfile']],
   ['heroku', ['Procfile']],
 ];
 
-/** 后缀（可含点的多段后缀，也可以是整个文件名）。 */
+/** Suffix, possibly with multiple dot-separated parts or the whole filename. */
 export const SUFFIXES_BY_ICON_KEY: Associations = [
   ['astro', ['astro']],
   ['audio', ['aac', 'flac', 'm4a', 'mka', 'mp3', 'ogg', 'opus', 'wav', 'wma', 'wv']],
@@ -149,7 +149,10 @@ export const SUFFIXES_BY_ICON_KEY: Associations = [
   ['zig', ['zig']],
 ];
 
-/** 检材里常见、上表没有的后缀，接到已有的图标键上（不覆盖上表）。 */
+/**
+ * Additional suffixes common in evidence. They reuse existing icon keys without overriding the
+ * preceding table.
+ */
 export const EXTRA_SUFFIXES_BY_ICON_KEY: Associations = [
   ['document', ['text']],
   ['json', ['json5']],
@@ -161,7 +164,9 @@ export const EXTRA_SUFFIXES_BY_ICON_KEY: Associations = [
   ['terminal', ['bat', 'cmd', 'psm1']],
 ];
 
-/** 图标键 → 图标。没有条目的键（backup）不出图标，查找继续往下走。 */
+/**
+ * Map icon keys to icons. An unmapped key such as `backup` yields no icon and lookup continues.
+ */
 export const ICON_BY_KEY: Readonly<Record<string, FileIconName>> = {
   astro: 'astro',
   audio: 'audio',
@@ -255,7 +260,10 @@ export const ICON_BY_KEY: Readonly<Record<string, FileIconName>> = {
   zig: 'zig',
 };
 
-/** 类别图标：前五个取证类别先于名称表，其余在名称表没有认出时兜底。 */
+/**
+ * Category icons. The first five forensic categories take precedence over name lookup. Other
+ * categories are fallbacks.
+ */
 const CATEGORY_ICON: Readonly<Record<IconCategory, FileIconName>> = {
   executable: 'binary',
   archive: 'archive',
@@ -273,7 +281,10 @@ const CATEGORY_ICON: Readonly<Record<IconCategory, FileIconName>> = {
 
 const CATEGORY_FIRST: ReadonlySet<IconCategory> = new Set(['executable', 'archive', 'spreadsheet', 'email', 'database']);
 
-/** 不按文件名判定的节点：目录、符号链接与取证视图里的特殊节点。 */
+/**
+ * Nodes that bypass filename matching: directories, symbolic links, and special nodes in forensic
+ * views.
+ */
 export const NODE_ICON = {
   folder: 'folder',
   folderOpen: 'folder_open',
@@ -306,7 +317,7 @@ function iconOfPart(part: string): FileIconName | null {
   return key === undefined ? null : ICON_BY_KEY[key] ?? null;
 }
 
-/** 名称表查找；入参须已转小写。没有认出时返回 null。 */
+/** Look up a lowercased name in the name map. Return null if unrecognized. */
 function iconOfLowerName(lowerName: string): FileIconName | null {
   const whole = iconOfPart(lowerName);
   if (whole) return whole;
@@ -321,13 +332,19 @@ function iconOfLowerName(lowerName: string): FileIconName | null {
   return firstStem ? iconOfPart(firstStem) : null;
 }
 
-/** 文件（非目录）的图标。category 缺省时按文件名现算，与 categoryOfName 同口径。 */
+/**
+ * Icon for a regular file node. If `category` is omitted, derive it from the filename using the
+ * same rules as `categoryOfName`.
+ */
 export function fileIconOf(name: string, category: IconCategory = categoryOfName(name)): FileIconName {
   if (CATEGORY_FIRST.has(category)) return CATEGORY_ICON[category];
   return iconOfLowerName(name.toLowerCase()) ?? CATEGORY_ICON[category];
 }
 
-/** 上面各表可能给出的全部图标名；随包的 SVG 与它一一对应（测试保证）。 */
+/**
+ * Every icon name the preceding tables can return. Tests enforce a one-to-one match with bundled
+ * SVG files.
+ */
 export const FILE_ICON_NAMES: ReadonlySet<FileIconName> = new Set([
   ...Object.values(ICON_BY_KEY),
   ...Object.values(CATEGORY_ICON),

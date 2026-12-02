@@ -5,32 +5,33 @@ use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// 进度回报 `(current, total)`。调度器实现只改内存登记,不触碰台账,
-/// 插件线程等待回报确认时不会被数据库锁住。
+/// Progress callback carrying `(current, total)`. It updates only the scheduler's in-memory
+/// registration, so a plugin waiting for acknowledgment cannot block on the database lock.
 pub type TaskProgress = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
-/// 一次执行的提交结果。
+/// Result of committing one execution.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExecutionOutcome {
     Success(TaskResult),
     Failed(String),
 }
 
-/// 调度器交给执行器的一次执行。
+/// One attempt dispatched from the scheduler to the executor.
 pub struct TaskExecution {
-    /// 区分同一任务的多次执行(判离线后重排队会以新 `seq` 再执行一次)。
+    /// Distinguish attempts for the same task. Requeueing after an offline detection uses a new
+    /// `seq`.
     pub seq: u64,
-    /// 取消、暂停、超时或案件关闭时撤销。
+    /// Revoked on cancellation, pause, timeout, or case closure.
     pub token: CancellationToken,
     pub progress: TaskProgress,
 }
 
-/// 任务执行后端。实现者接收一条已置 `running` 的
-/// 任务并返回提交结果,可同时执行多条任务(含同一插件的任务);必须响应
-/// `execution.token` 的取消并尽快返回;进度经 `execution.progress` 回报。
-/// `terminate_worker` 对应 runtask 终止该次执行的插件实例(取消/暂停/超时),
-/// `worker_alive` 供看门狗做离线检测;两者都按 `(task_id, seq)` 定位执行,
-/// 不会碰到同一任务更新的一次执行。
+/// Task execution backend. The implementation receives a `running` task and returns its commit
+/// result. It can execute multiple tasks concurrently, including tasks from the same plugin. Honor
+/// `execution.token` promptly and report progress through `execution.progress`. `terminate_worker`
+/// stops the plugin instance for cancellation, pause, or timeout. `worker_alive` supports watchdog
+/// offline checks. Both identify an attempt by `(task_id, seq)` so they cannot affect a newer
+/// attempt.
 pub trait TaskRunner: Send + Sync {
     fn run(
         &self,

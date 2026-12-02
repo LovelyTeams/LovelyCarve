@@ -158,7 +158,7 @@ fn ntfs_children(
 /// Pick the right deleted-records strategy for a synchronous directory
 /// listing. The previous behaviour built the entire MFT snapshot inline on
 /// every first listing — on a 1.86 TiB NTFS partition that costs several
-/// minutes, freezing the UI behind "正在读取目录…". Today we:
+/// minutes, leaving the UI stuck on "Reading directory…". The current path:
 ///
 ///   * reuse a cached snapshot when available;
 ///   * for image-file sources (E01 / VMDK / raw / …) still build inline so

@@ -1,4 +1,4 @@
-//! The query model of the flat file listing ("全显": `deepsearch` in the
+//! Query model for the flat file listing (`deepsearch` in the
 //! frontend, `allowAllFiles` in the backend).
 //!
 //! A flat query is a list request with one more flag: with it set, the
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::common::natsort::natural_cmp;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry, NodeKind};
 
-/// 全显分页默认页大小,供滚动预取。
+/// Default flat-view page size for scroll prefetch.
 pub const FLAT_PAGE_DEFAULT_SIZE: usize = 100;
 
 /// The largest page of a flat listing, the page cap of the index queries.
@@ -40,13 +40,13 @@ pub const FLAT_PAGE_MAX_SIZE: usize = 5_000;
 /// be listed live in full).
 pub const FLAT_WALK_SAFETY_CAP: usize = 5_000_000;
 
-/// 全显视图只铺文件(datatype=file):目录导航交给左侧树,平铺结果不含
-/// 目录行;符号链接按文件对待(带指向目标的文件记录)。
+/// Flat view emits files only (`datatype=file`). Directory navigation belongs to the tree. Treat
+/// symlinks as file records pointing to their targets.
 fn is_flat_kind(node: &FsNode) -> bool {
     matches!(node.kind, NodeKind::File | NodeKind::Symlink)
 }
 
-/// 列排序键。与前端表格列一一对应;默认(无排序键)按「类型,名称」。
+/// Sort keys map one-to-one to frontend columns. With no key, sort by type and name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FlatSortKey {
@@ -64,8 +64,8 @@ pub enum FlatSortKey {
 }
 
 impl FlatSortKey {
-    /// 前端列 key → 排序键。派生列(MD5/标签/识别类型等)的数据住在独立
-    /// 存档里,三条数据源无法统一排序,不接受。
+    /// Map a frontend column key to a sort key. MD5, tags, and content identifications are derived
+    /// from separate stores and do not have a shared sort order.
     pub fn from_column(column: &str) -> Option<Self> {
         match column {
             "kind" => Some(Self::Kind),
@@ -84,8 +84,8 @@ impl FlatSortKey {
     }
 }
 
-/// 一次全显查询的排序说明。`desc` 只作用于主键;nid 恒升序兜底,保证分页
-/// 翻页时同一行的位置确定。
+/// Sort specification for a flat query. `desc` affects the primary key only, and nid stays
+/// ascending to keep row order deterministic while paging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FlatSort {
     pub key: Option<FlatSortKey>,
@@ -93,10 +93,10 @@ pub struct FlatSort {
 }
 
 impl FlatSort {
-    /// 比较两条全显行。要求双方路径同源(同为「相对当前节点」的路径)。
+    /// Compare two flat rows. Both paths must be relative to the current query node.
     pub fn compare(&self, left: &FsWalkEntry, right: &FsWalkEntry) -> Ordering {
         let key = match self.key {
-            // 无排序键:默认「类型, 名称」(Type, Name),不反转。
+            // With no sort key, use the default ascending Type and Name order.
             None => kind_str(&left.node)
                 .cmp(kind_str(&right.node))
                 .then_with(|| natural_cmp(&left.node.name, &right.node.name)),
@@ -165,8 +165,8 @@ fn raw_timestamp(value: Option<&str>) -> Option<&str> {
     value.filter(|v| !v.is_empty())
 }
 
-/// 大小过滤的结构化形态:字节数 `mod divisor = remainder`(找扇区对齐文件
-/// 的取证用法)。`divisor = 0` 视为未设置。
+/// Structured size filter in bytes, `size mod divisor = remainder`, for uses such as finding
+/// sector-aligned files. A divisor of zero disables the filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlatSizeMod {
@@ -174,9 +174,9 @@ pub struct FlatSizeMod {
     pub remainder: u64,
 }
 
-/// 单个时间列的区间过滤。边界是前端显示口径的 `YYYY-MM-DD HH:MM:SS`
-/// (UTC——后端时间戳字符串本就是 UTC,显示层不做时区换算);两端均含,
-/// 单端可缺。
+/// Inclusive range for one timestamp column. Boundaries use the displayed UTC `YYYY-MM-DD HH:MM:SS`
+/// format and either end may be absent. The backend timestamps are already UTC, so the display does
+/// not convert zones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlatTimeRange {
@@ -191,20 +191,19 @@ impl FlatTimeRange {
     }
 }
 
-/// 全显的服务端表达式过滤。字段与前端漏斗一一对应;由前端把各列
-/// 漏斗的结构化状态(而非 UI 字符串)序列化进来,后端不解析展示格式。
+/// Server-side flat-view filters. Each frontend column sends its structured filter state, so the
+/// backend does not parse display strings.
 ///
-/// 名称/路径语义与逐级浏览的客户端过滤一致:名称支持 `*`/`?` 通配(无
-/// 通配符即子串);路径以 `/` 开头为锚定前缀,否则子串——但锚定的基准是
-/// **当前节点的相对路径**(全显行本就携带相对路径)。`extensions` 与
-/// `other_category_exts` 表达文件类别条:前者是所选类别扩展名的并集,
-/// 后者在「其他」类别被选中时给出全部已映射扩展名(补集 + 无扩展名归
-/// 「其他」)。
+/// Match names and paths like the directory browser. Name patterns accept `*` and `?` and otherwise
+/// match substrings. Paths beginning with `/` match an anchored prefix, while others match a
+/// substring. Anchor to the current node's relative paths. `extensions` is the union selected in
+/// the category bar. When Other is selected, `other_category_exts` lists all mapped extensions, and
+/// the complement plus extensionless files belongs to Other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FlatFileFilter {
-    /// 关键词命中名称或路径(小写副本 `name_low` /
-    /// `full_path_low` 的 contains 语义)。
+    /// Match the keyword against the name or path by substring on the lowercase `name_low` and
+    /// `full_path_low` copies.
     pub keyword: Option<String>,
     pub name_query: Option<String>,
     pub path_query: Option<String>,
@@ -224,8 +223,8 @@ pub struct FlatFileFilter {
 }
 
 impl FlatFileFilter {
-    /// 归一化:小写化匹配串、去空值、剔除非法整除参数,让谓词与 SQL 两
-    /// 侧都只面对干净输入。
+    /// Lowercase matching strings, discard empty values, and remove invalid modulo parameters
+    /// before building predicates or SQL.
     pub fn normalized(self) -> Self {
         let lowercase_needle = |value: Option<String>| {
             value
@@ -276,9 +275,8 @@ impl FlatFileFilter {
     }
 }
 
-/// 全显一页的返回:`items` 是该页行(路径相对查询起点),`total` 是过滤后
-/// 的总命中数,`truncated`
-/// 仅在实时遍历撞上安全阀时置位。
+/// `items` contains one page with paths relative to the query root. `total` is the matched count
+/// after filtering. `truncated` is set only when a live walk hits its safety limit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFlatPage {
     pub items: Vec<FsWalkEntry>,
@@ -318,7 +316,8 @@ impl FlatPageAssembler {
         }
     }
 
-    /// 追加一个来源的有序窗口。`total` 是该来源过滤后的总数(不是窗口行数)。
+    /// Append one source's sorted window. `total` counts all matching rows from that source,
+    /// including those outside the window.
     pub fn add_sorted_source(
         &mut self,
         rows: impl IntoIterator<Item = FsWalkEntry>,
@@ -332,7 +331,8 @@ impl FlatPageAssembler {
 
     pub fn finish(mut self) -> FsFlatPage {
         let sort = self.sort;
-        // 稳定排序:完全同键(跨卷 nid 撞名)时保持来源追加序,翻页确定。
+        // Use a stable sort. If all keys tie, such as when different volumes reuse a node ID, keep
+        // source append order so paging stays deterministic.
         self.rows.sort_by(|left, right| sort.compare(left, right));
         let start = self.skip.min(self.rows.len());
         let end = start.saturating_add(self.limit).min(self.rows.len());

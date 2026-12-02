@@ -1,20 +1,21 @@
-//! 时间线存储:检材 `timeline.db` 里的投影表与查询。
+//! Store timeline projections and queries in the evidence item's `timeline.db`.
 //!
-//! 时间线是一张**只存引用 + 冗余展示列**的投影表:源数据落库时各 datatype
-//! 按声明投影一行(`oid`=源记录主键、`tid`=来源任务、`tl_time`=unix 秒、
-//! `type`=datatype 编号、`from_app`=来源应用、`content`=FullDesc 摘要、
-//! `tl_flag`=时间语义标记)。一条源记录 = 一条时间线记录;时间线永远可从源
-//! 数据整体重建([`crate::core::timeline::timeline_project`])。
+//! Timeline rows hold references plus display fields. For each source datatype, project `oid`
+//! (source record key), `tid` (source task), `tl_time` (Unix seconds), `type` (datatype number),
+//! `from_app` (source application), `content` (FullDesc summary), and `tl_flag` (time role). The
+//! entire table can be rebuilt from source data through
+//! [`crate::core::timeline::timeline_project`].
 //!
-//! 每个检材一个库,只有两类写者:重建任务(分批短事务)与插件收尾钩子(每个
-//! run 一个 IMMEDIATE 事务)。不同检材的重建与投影互不排队;检材移除即删除
-//! 整个库文件。读路径(状态轮询、聚合、明细)从不建库、不跑 DDL。查询面:
+//! One database per evidence item, with short rebuild batches and one IMMEDIATE transaction per
+//! plugin completion. Projections for different evidence items use independent databases, removed
+//! with the evidence. State polling, aggregation, and detail queries never create the database or
+//! schema.
 //!
-//! - **count(聚合)**:`strftime('<fmt>', tl_time, 'unixepoch', '<tz> hours')`
-//!   动态时间桶(年/月/日/时/分/秒粒度 + 时区参数化);
-//! - **datas(明细)**:时间范围 + from_app/type 过滤 + `tl_time desc`
-//!   默认排序 + skip/limit 分页,`total` 同条件 COUNT 另查;
-//! - **types(维度)**:`group by from_app, type` 的两级(应用 → 数据类型)清单。
+//! - **Count.** Use `strftime('<fmt>', tl_time, 'unixepoch', '<tz> hours')` for time-zone-aware
+//!   buckets from year down to second.
+//! - **Details.** Filter by time range, from_app, and type, order by `tl_time desc` by default, and
+//!   page with skip and limit. Use a matching COUNT for the total.
+//! - **Types.** Group by `from_app, type` for two levels, application and data type.
 
 mod write;
 pub use write::{
@@ -34,7 +35,7 @@ use crate::core::casework::case_paths::EvidenceDb;
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 
-/// `timeline.db` 结构。
+/// `timeline.db` schema.
 const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Timeline,
     // ASCII "LCTL".
@@ -73,19 +74,19 @@ const SCHEMA: StoreSchema = StoreSchema {
     busy_timeout: Duration::from_secs(30),
 };
 
-// ── datatype 编号注册表 ──
+// ── Datatype number registry ──
 
 /// `file`: a row of a volume index (file system metadata), projected by its
 /// modification time. Change and access times stay out of the timeline: each
 /// data type binds one time field.
 pub const DATA_TYPE_FILE: i32 = 1;
-/// `plugin_event`:插件记录的时间线时间点(`records.db` 里带时间线角色的时间戳字段),
-/// 以及旧案件 `analysis.db` 的插件时间线事件。
+/// `plugin_event` covers timestamps with timeline roles in `records.db` and legacy plugin timeline
+/// events in `analysis.db`.
 pub const DATA_TYPE_PLUGIN_EVENT: i32 = 2;
 /// Retained native NTFS change journal events (historical names and references).
 pub const DATA_TYPE_NTFS_USN: i32 = 3;
 
-/// datatype 编号 → 展示名。
+/// Map datatype number to display name.
 pub fn data_type_name(data_type: i32) -> String {
     match data_type {
         DATA_TYPE_FILE => "文件".to_string(),
@@ -95,33 +96,34 @@ pub fn data_type_name(data_type: i32) -> String {
     }
 }
 
-// ── Wire 类型（与前端 `src/lib/ipc/timeline.ts` 镜像，snake_case 透传）──
+// ── Snake-case wire types shared with src/lib/ipc/timeline.ts ──
 
-/// 一条时间线投影行(明细表行)。
+/// One timeline projection row for the detail table.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimelineRow {
     pub id: i64,
     /// The key of the source record: file → its node id in the volume index;
     /// plugin_event → event_id.
     pub oid: String,
-    /// 来源任务:plugin_event → run_id;file → 空(索引构建无任务 tid)。
+    /// Source task. For plugin_event use run_id. File indexes have no task tid, so use an empty
+    /// value.
     pub tid: String,
-    /// 所属检材(库所在的检材,查询时填写)。
+    /// Evidence item owning the database, filled in when reading.
     pub eid: String,
-    /// 源记录已删除（软删镜像，`delete` 列）。
+    /// Source record was deleted. Mirrors soft deletion in the `delete` column.
     pub deleted: bool,
-    /// unix 秒。
+    /// Unix seconds.
     pub tl_time: i64,
     pub from_app: String,
     pub data_type: i32,
-    /// 时间语义标记（创建/修改/访问…；file 固定「修改」）。
+    /// Time role such as creation, modification, or access. File rows always use modification.
     pub tl_flag: String,
-    /// FullDesc 摘要（desc 字段拼接）。
+    /// FullDesc summary composed from the description fields.
     pub content: String,
     pub extra: String,
 }
 
-/// 投影写入行(重建 / 增量钩子)。
+/// Projection row to insert during a rebuild or incremental update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineInsertRow {
     pub oid: String,
@@ -135,7 +137,7 @@ pub struct TimelineInsertRow {
     pub extra: String,
 }
 
-/// 时间桶粒度：年/月/日/时/分/秒，默认 Year。
+/// Time bucket granularity from year to second. Defaults to Year.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TimelineUnit {
@@ -149,7 +151,7 @@ pub enum TimelineUnit {
 }
 
 impl TimelineUnit {
-    /// strftime 时间桶格式（聚合 SQL 动态拼入）。
+    /// strftime format inserted into aggregation SQL.
     pub fn strftime_format(self) -> &'static str {
         match self {
             Self::Year => "%Y",
@@ -172,7 +174,7 @@ impl TimelineUnit {
         }
     }
 
-    /// 钻取降档（Year → Month → … → Second；Second 已到底，返回自身）。
+    /// Step down from Year through Month to Second. Second stays at the smallest granularity.
     pub fn drill_down(self) -> Self {
         match self {
             Self::Year => Self::Month,
@@ -196,43 +198,44 @@ impl TimelineUnit {
     }
 }
 
-/// 两级维度树的一个勾选对（配置弹窗「应用 → 数据类型」精确过滤，
-/// 避免两个独立列表的叉积误匹配）。
+/// One checked application and data type pair. Match the pair together to avoid an unintended
+/// Cartesian product between separate lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineTypePair {
     pub from_app: String,
     pub data_type: i32,
 }
 
-/// 时间桶、明细与导出查询共享的参数族(作用于一个检材的时间线)。
+/// Common filters for buckets, details, and export on one evidence timeline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelineQuery {
-    /// unix 秒,闭区间。
+    /// Inclusive range in Unix seconds.
     pub start: Option<i64>,
     pub end: Option<i64>,
-    /// 聚合时区偏移小时数（strftime `'%+d hours'` 修饰符）。
+    /// Hour offset to pass to strftime as the `'%+d hours'` modifier for bucket aggregation.
     pub time_zone_hours: i32,
     pub time_unit: TimelineUnit,
-    /// from_app 过滤（空 = 全部）。
+    /// from_app filter. Empty selects all applications.
     pub from_apps: Vec<String>,
-    /// datatype 编号过滤（空 = 全部）。
+    /// Datatype number filter. Empty selects all types.
     pub data_types: Vec<i32>,
-    /// (from_app, type) 对过滤（配置弹窗两级勾选；非空时优先于上面两列）。
+    /// Filter exact (from_app, type) pairs from the two-level selector. A nonempty list takes
+    /// precedence over both independent filters.
     pub pairs: Vec<TimelineTypePair>,
-    /// content LIKE 过滤。
+    /// content LIKE filter.
     pub text: Option<String>,
-    /// 是否包含源已删除的行（`delete=1`）。
+    /// Whether to include rows with deleted sources (`delete=1`).
     pub show_delete: bool,
 }
 
-/// 一个聚合桶。
+/// One aggregated time bucket.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TimelineBucket {
     pub date_str: String,
     pub count: u64,
 }
 
-/// 明细分页查询：`skip/limit` + 排序方向,默认 `tl_time desc`。
+/// Detail page with `skip`, `limit`, and sort direction. Defaults to `tl_time desc`.
 #[derive(Debug, Clone)]
 pub struct TimelinePageQuery {
     pub query: TimelineQuery,
@@ -247,7 +250,7 @@ pub struct TimelineDataPage {
     pub total: u64,
 }
 
-/// 两级维度（应用 → 数据类型）。
+/// Two-level grouping by application and data type.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TimelineTypeInfo {
     pub data_type: i32,
@@ -261,7 +264,7 @@ pub struct TimelineTypeGroup {
     pub types: Vec<TimelineTypeInfo>,
 }
 
-/// 检材时间线的构建元数据(`timeline_build` 唯一一行),记录重建任务状态。
+/// The single `timeline_build` metadata row for this evidence, tracking the rebuild task's state.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TimelineMetaRow {
     /// `running` | `success` | `cancelled` | `failed`。
@@ -271,26 +274,27 @@ pub struct TimelineMetaRow {
     pub finished_ms: Option<i64>,
     pub file_rows: u64,
     pub event_rows: u64,
-    /// 文件源水位(已索引卷的快照构建时间),staleness 判定。
+    /// File source watermark from indexed volume snapshot times, used to detect staleness.
     pub source_file_watermark: String,
-    /// 插件事件源水位:`records.db` 已发布运行的发布时间与旧版
-    /// `analysis.db` 运行完成时间的最大值。
+    /// Event watermark is the latest publication time among published `records.db` runs and
+    /// completion time among legacy `analysis.db` runs.
     pub source_event_watermark: String,
 }
 
-// ── 连接与建表 ─────────────────────────────────────────────────────────
+// ── Connections and schema ──
 
-/// 写者连接(重建任务、插件收尾钩子);库不存在时创建。
+/// Writer connection for rebuild tasks and plugin completion hooks. Create the database if needed.
 pub fn open_writer(case_dir: &Path, image_id: &str) -> anyhow::Result<Connection> {
     evidence_db::open_writer(case_dir, image_id, &SCHEMA)
 }
 
-/// 读者连接;检材还没有时间线时为 `None`。
+/// Reader connection. Return `None` if the evidence has no timeline yet.
 pub fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connection>> {
     evidence_db::open_reader(case_dir, image_id, &SCHEMA)
 }
 
-/// 只改已有数据的写者(孤儿状态修复、任务删除级联);不建库。
+/// Writer for existing data only, such as orphan repair and cascaded task deletion. Does not create
+/// a database.
 pub fn open_existing(
     case_dir: &Path,
     image_id: &str,

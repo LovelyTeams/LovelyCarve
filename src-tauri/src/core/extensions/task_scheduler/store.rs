@@ -1,16 +1,16 @@
-//! 任务持久化:案件台账的 `task` 表(结构见 `core::casework::case_ledger`)。
+//! Persist tasks in the case ledger's `task` table. See `core::casework::case_ledger` for the
+//! schema.
 //!
-//! 台账是唯一事实源,调度器进程内只保留运行句柄。连接独立于 `CaseState`
-//! 的连接(WAL 多连接),调度循环与 UI 命令互不阻塞;调度器只在阻塞线程池
-//! 上调用本模块。
+//! The ledger is authoritative. The scheduler retains only live execution handles in process. Use a
+//! WAL connection separate from `CaseState` and run this module on the blocking pool so scheduling
+//! and UI commands can access the ledger independently.
 //!
-//! 多条任务并行时,执行提交、控制面与看门狗会同时改写任务行:状态迁移
-//! ([`TaskStore::transition`] / [`TaskStore::complete`])在一个 `BEGIN IMMEDIATE`
-//! 事务里先校验当前状态再写,已离开预期状态的行不会被旧的一方覆盖。单实例
-//! function 每个作业(function, 检材, 目标)最多一条未终结任务:建任务时在
-//! 同一写事务里检查;整个检材的作业另由台账的部分唯一索引
-//! `task_single_active` 兜底。台账的 `can_pause` / `depends_on` 列只在旧案件
-//! 的任务行里有值。
+//! Commit, controls, and the watchdog can write the same task concurrently.
+//! [`TaskStore::transition`] and [`TaskStore::complete`] check the current status and write within
+//! one `BEGIN IMMEDIATE` transaction so stale writers cannot overwrite a newer state. A singleton
+//! function may have one unfinished task per function, evidence, and target. Check this inside the
+//! creation transaction. Case-wide jobs also have the `task_single_active` partial unique index.
+//! `can_pause` and `depends_on` may contain legacy data.
 
 use std::{
     path::Path,
@@ -31,10 +31,11 @@ t.created_at, t.started_at, t.finished_at, t.updated_at";
 
 const TASK_SOURCE: &str = "task t JOIN evidence e ON e.id = t.evidence_id";
 
-/// 未终结的状态(单实例约束的作用范围,与台账索引 `task_single_active` 一致)。
+/// Nonterminal states used by singleton checks and the `task_single_active` ledger index.
 const UNFINISHED: &str = "'created', 'queued', 'running', 'pause', 'offline'";
 
-/// 建任务结果:新建,或命中单实例约束返回已存在的未终结任务。
+/// Task creation either inserts a row or returns an existing unfinished task that meets the
+/// singleton constraint.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InsertOutcome {
     Created(SchedTaskRecord),
@@ -55,7 +56,7 @@ impl InsertOutcome {
     }
 }
 
-/// 任务列表过滤:检材与内部任务标志。
+/// Filters for evidence and internal-task visibility.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TaskFilter {
     pub evidence_id: Option<i64>,
@@ -278,8 +279,9 @@ impl TaskStore {
             .collect())
     }
 
-    /// 状态迁移:`running` 首次写开始时间;终态写结束时间(耗时由两者结算);
-    /// `error` 记失败/离线原因。返回更新后的行。
+    /// On the first transition to `running`, record the start time. Record the end on a terminal
+    /// transition so elapsed time can be computed. Store failure or offline reasons in `error` and
+    /// return the updated row.
     pub fn update_status(
         &self,
         task_id: i64,
@@ -289,9 +291,9 @@ impl TaskStore {
         self.write_if(task_id, |_| true, status, error, None)
     }
 
-    /// [`Self::update_status`],但只在任务仍处于 `expected` 之一时生效
-    /// (读取与写入在同一个写事务里)。任务已被别处改到其他状态时返回
-    /// `None`,不覆盖较新的状态。
+    /// Like [`Self::update_status`], but apply it only while the task is in an expected state.
+    /// Check and write in the same transaction. Return `None` if another writer has already changed
+    /// it.
     pub fn transition(
         &self,
         task_id: i64,
@@ -308,8 +310,8 @@ impl TaskStore {
         )
     }
 
-    /// 执行提交:仍为 `running` 的任务以一条 UPDATE 同时写入终态与
-    /// `result`。已被取消/暂停/判离线的任务返回 `None`,结果丢弃。
+    /// Commit a still-running attempt by writing its terminal state and `result` in one UPDATE.
+    /// Return `None` and discard results if it has been cancelled, paused, or marked offline.
     pub fn complete(
         &self,
         task_id: i64,
@@ -347,8 +349,8 @@ impl TaskStore {
         Ok(written)
     }
 
-    /// 运行中任务的进度。只改仍为 `running` 的行:迟到的进度落库不会把
-    /// 已结束的任务改回旧百分比。未改动时返回 `None`。
+    /// Update progress only for `running` rows. A late flush cannot overwrite a finished task's
+    /// percentage. Return `None` if no row changed.
     pub fn update_progress(
         &self,
         task_id: i64,
@@ -390,7 +392,7 @@ impl TaskStore {
         query_task(&conn, task_id)
     }
 
-    /// 删除终态任务;非终态拒绝。
+    /// Delete a terminal task and reject other states.
     pub fn remove(&self, task_id: i64) -> anyhow::Result<Option<SchedTaskRecord>> {
         let conn = self.conn();
         let tx = case_ledger::write_transaction(&conn)?;
@@ -409,8 +411,8 @@ impl TaskStore {
         Ok(Some(current))
     }
 
-    /// 启动恢复:上一进程遗留的 `queued`/`running` 任务全部置 `offline`,
-    /// 交由离线处理器分流。
+    /// Recover after startup by marking leftover queued and running tasks offline, then handing
+    /// them to offline handling.
     pub fn reset_active_to_offline(&self, reason: &str) -> anyhow::Result<Vec<SchedTaskRecord>> {
         let stale = {
             let mut stale = self.list_by_status(SchedTaskStatus::Queued)?;

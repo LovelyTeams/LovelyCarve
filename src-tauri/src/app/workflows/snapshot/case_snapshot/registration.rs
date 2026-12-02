@@ -203,7 +203,7 @@ pub(crate) async fn register_and_snapshot(
         Admission::Locked(locked) => Err(AppError::from(locked)),
         Admission::Caseless => {
             // No case open: build directory snapshots into the session store
-            // so caseless browsing / 全显 / child-counts are served from an
+            // so browsing without a case, flat view, and child counts can use an
             // index. Physical disks stay lazy — a whole-tree walk holds the
             // shared block mutex for minutes and would starve interactive
             // reads.

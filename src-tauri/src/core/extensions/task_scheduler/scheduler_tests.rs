@@ -1,6 +1,6 @@
-//! 调度器全生命周期集成测试:用脚本化执行器(`ScriptedRunner`)替身插件
-//! 子进程,驱动 created → queued → running → success/failed 的完整链路,
-//! 覆盖取消/重启、事实驱动的后续任务、系统目标、看门狗与崩溃恢复。
+//! End-to-end scheduler lifecycle tests with `ScriptedRunner` standing in for the plugin process.
+//! Exercise created, queued, running, and success or failure, plus cancellation, restart,
+//! fact-driven follow-ups, system targets, watchdog checks, and crash recovery.
 
 use std::{
     collections::HashMap,
@@ -251,7 +251,8 @@ impl Harness {
             .into_record()
     }
 
-    /// 反复派发直到条件成立(替代真实的 500ms 派发循环)。
+    /// Dispatch repeatedly until the condition holds in place of waiting for the real 500 ms
+    /// dispatch loop.
     async fn pump_until(&self, mut probe: impl FnMut(&Self) -> bool) -> bool {
         for _ in 0..200 {
             self.scheduler.dispatch_tick().await;
@@ -600,7 +601,8 @@ async fn cancel_running_task_terminates_worker_and_stays_cancelled() {
     assert_eq!(cancelled.status, SchedTaskStatus::Cancel);
     assert_eq!(harness.runner.terminated.lock().as_slice(), &[task.id]);
 
-    // 旧执行随 token 撤销而结束,其迟到的 commit 不得改写 cancel 终态。
+    // The old attempt ends when its token is revoked. Its late commit must leave the terminal
+    // cancel state in place.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(harness.status(task.id), SchedTaskStatus::Cancel);
     assert!(harness.scheduler.cancel(task.id).await.is_err());

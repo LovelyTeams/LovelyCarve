@@ -22,25 +22,35 @@ pub struct CaseArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaseCommand {
-    /// 当前案件：后台进程、检材、卷索引、各检材的分析概况与运行中的任务（默认）
+    /// Show the current case's backend, evidence, volume indexes, analysis summaries by evidence, and running tasks. This is the default.
+    #[command(about = "当前案件：后台进程、检材、卷索引、各检材的分析概况与运行中的任务（默认）")]
     Status,
-    /// 创建案件；--open 同时启动它的后台进程
+    /// Create a case. `--open` also starts its backend.
+    #[command(about = "创建案件；--open 同时启动它的后台进程")]
     New(NewCase),
-    /// 启动案件后台进程：之后指向该案件的命令复用已打开的检材、解锁与组装结果
+    /// Start the case backend so later commands can reuse open evidence, unlocked volumes, and assembled arrays.
+    #[command(about = "启动案件后台进程：之后指向该案件的命令复用已打开的检材、解锁与组装结果")]
     Open(CaseDir),
-    /// 停止案件后台进程：取消任务、释放检材后退出
+    /// Stop the case backend after cancelling tasks and releasing evidence.
+    #[command(about = "停止案件后台进程：取消任务、释放检材后退出")]
     Close(CaseDir),
-    /// 列出本机登记的案件
+    /// List cases registered on this machine.
+    #[command(about = "列出本机登记的案件")]
     Ls,
-    /// 锁定当前案件：拒绝添加或移除检材、构建或删除卷索引等修改
+    /// Lock the current case against edits such as adding or removing evidence and building or deleting volume indexes.
+    #[command(about = "锁定当前案件：拒绝添加或移除检材、构建或删除卷索引等修改")]
     Lock,
-    /// 解除案件锁定
+    /// Unlock the current case.
+    #[command(about = "解除案件锁定")]
     Unlock,
-    /// 当前案件或其中文件的 lovelycarve:// 链接：桌面端打开后定位并高亮
+    /// Create a `lovelycarve://` link to the current case or an item within it. The desktop app opens and highlights the target.
+    #[command(about = "当前案件或其中文件的 lovelycarve:// 链接：桌面端打开后定位并高亮")]
     Link(LinkArgs),
-    /// 删除案件：移除案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区
+    /// Remove the ledger, evidence data, and staging directories that LovelyCarve created in the case directory.
+    #[command(about = "删除案件：移除案件目录中由 LovelyCarve 创建的台账、检材数据与暂存区")]
     Rm(RequiredDir),
-    /// 运行案件后台进程（由 case open 启动）
+    /// Run the case backend started by `case open`.
+    #[command(about = "运行案件后台进程（由 case open 启动）")]
     #[command(hide = true)]
     Serve(RequiredDir),
 }
@@ -48,22 +58,28 @@ pub enum CaseCommand {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewCase {
-    /// 新案件目录
+    /// Directory for the new case.
+    #[arg(help = "新案件目录")]
     #[arg(value_parser = parse_host_path, value_name = "目录")]
     pub dir: HostPath,
-    /// 案件名称；默认取目录名
+    /// Case name. Defaults to the directory name.
+    #[arg(help = "案件名称；默认取目录名")]
     #[arg(long)]
     pub name: Option<String>,
-    /// 案件编号
+    /// Case number.
+    #[arg(help = "案件编号")]
     #[arg(long)]
     pub number: Option<String>,
-    /// 案件说明
+    /// Case description.
+    #[arg(help = "案件说明")]
     #[arg(long)]
     pub description: Option<String>,
-    /// 检验人
+    /// Examiner.
+    #[arg(help = "检验人")]
     #[arg(long)]
     pub examiner: Option<String>,
-    /// 创建后启动案件后台进程
+    /// Start the case backend after creation.
+    #[arg(help = "创建后启动案件后台进程")]
     #[arg(long)]
     pub open: bool,
 }
@@ -71,7 +87,8 @@ pub struct NewCase {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaseDir {
-    /// 案件目录；默认取 -C、LOVELYCARVE_CASE 或当前目录所在的案件
+    /// Case directory. Defaults to `-C`, `LOVELYCARVE_CASE`, or the case containing the current directory.
+    #[arg(help = "案件目录；默认取 -C、LOVELYCARVE_CASE 或当前目录所在的案件")]
     #[arg(value_parser = parse_host_path, value_name = "目录")]
     pub dir: Option<HostPath>,
 }
@@ -79,13 +96,16 @@ pub struct CaseDir {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkArgs {
-    /// 检材内的文件或目录；省略时链接到案件本身
+    /// File or directory within the evidence. Omit it to link to the case.
+    #[arg(help = "检材内的文件或目录；省略时链接到案件本身")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
-    /// 要高亮的内容起点（字节）
+    /// Starting byte offset to highlight.
+    #[arg(help = "要高亮的内容起点（字节）")]
     #[arg(long, value_name = "字节")]
     pub offset: Option<u64>,
-    /// 要高亮的字节数，默认 1
+    /// Number of bytes to highlight. Defaults to one.
+    #[arg(help = "要高亮的字节数，默认 1")]
     #[arg(long, value_name = "字节", requires = "offset")]
     pub length: Option<u64>,
 }
@@ -93,7 +113,8 @@ pub struct LinkArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequiredDir {
-    /// 案件目录
+    /// Case directory.
+    #[arg(help = "案件目录")]
     #[arg(value_parser = parse_host_path, value_name = "目录")]
     pub dir: HostPath,
 }

@@ -80,8 +80,9 @@ export function useFileActions(options: {
     void copyPending(caseLink({ imageId: options.imageId(), nodeId: node.id }), tr("链接"));
   }
 
-  // 证据级信息行：制表符分隔，多行带表头，可直接粘进 Excel / 笔录。检材文件名不可信，每个单元格
-  // 经 tsvEscape 中和公式，名字里的制表符与换行显示为 ␉ ␊，拆不出新的单元格或行。
+  // Format evidence-level information as tab-separated data, with a header for multiple rows, for
+  // spreadsheets or notes. File names are untrusted. Neutralize formula prefixes with tsvEscape and
+  // show tabs and newlines as ␉ and ␊ to keep them inside their cells.
   function onCopyForensic() {
     const nodes = targets.value;
     options.closeMenu();
@@ -106,8 +107,10 @@ export function useFileActions(options: {
   const canExportDir = computed(() => targetDirs.value.length > 0);
   const canHash = computed(() => targetFiles.value.length > 0);
   const canIdentify = computed(() => targetFiles.value.length > 0);
-  /** 插件分析任务一次提交一个文件(任务表按 (function, 检材) 单实例去重)：
-   *  右键的文件，且它就是唯一的目标。 */
+  /**
+   * Submit one file per plugin analysis task. The task store applies the singleton rule by
+   * function and evidence here. The clicked file is the only target.
+   */
   const canPluginTask = computed(() => options.node()?.kind === 'file' && targets.value.length === 1);
 
   const pluginTaskDialog = reactive<{ visible: boolean; node: FsNode | null }>({ visible: false, node: null });
@@ -120,7 +123,7 @@ export function useFileActions(options: {
     pluginTaskDialog.visible = true;
   }
 
-  // 一个目标走单项导出，多个走批量导出。
+  // Use single-item export for one target and batch export for multiple targets.
   async function onExportFile() {
     const files = targetFiles.value;
     options.closeMenu();
@@ -133,15 +136,17 @@ export function useFileActions(options: {
     await options.exportDirectory(null, directories);
   }
 
-  // 单文件与批量同一条后台通道：进度 toast 可取消，算完右下角通知并回填
-  // 哈希列 / 详情面板；已算过的算法直接复用缓存，只补算缺的，不重复读盘。
+  // Single and batch hashing use the same background path. The progress toast supports
+  // cancellation. On completion, show a notice and refresh hash columns and the detail panel. Reuse
+  // cached algorithms and read only to fill in missing digests.
   async function onComputeHash(algos: HashAlgo[]) {
     const files = targetFiles.value;
     options.closeMenu();
     if (files.length > 0) await options.digest(files, algos);
   }
 
-  // 类型识别同理：结果回填「识别类型」列，已识别过的节点直接复用缓存。
+  // Identification uses the same flow. Write results to the Identified Type column and reuse cached
+  // findings for known nodes.
   async function onIdentifyType() {
     const files = targetFiles.value;
     options.closeMenu();

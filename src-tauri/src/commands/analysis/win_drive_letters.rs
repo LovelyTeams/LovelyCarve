@@ -1,13 +1,14 @@
-//! 原始盘符还原 IPC。读 Windows 卷的 SYSTEM 配置单元、解 `MountedDevices`、
-//! 按磁盘签名/偏移（MBR）或唯一 GUID（GPT）关联到分区，返回 `分区 id → 盘符`。
-//! 解析较重（NTFS 读 + 多 MiB 注册表配置单元），放 `spawn_blocking`，不占用
-//! tokio 运行时。前端在目录树根列表渲染后异步调用，把盘符叠加到分区根节点。
+//! Recover Windows drive letters from `MountedDevices` in the SYSTEM registry hive. Match
+//! partitions by MBR disk signature and offset or by unique GPT partition GUID, then map partition
+//! IDs to drive letters. Use `spawn_blocking` for NTFS reads and multi-MiB hive parsing so Tokio
+//! can continue running. The frontend requests the mapping asynchronously after rendering directory
+//! roots and adds the drive letters to partition nodes.
 //!
-//! 有打开的案件时结果持久化到案件 SQLite（`core::casework::drive_letter_store`）：证据不可
-//! 变，盘符是确定值，命中缓存即直接返回、连镜像配置单元都不必再读；旧 JSON sidecar
-//! 仍作为兼容回退。仅缓存**非空**报告——空结果（非 Windows / BitLocker 仍上锁 /
-//! 无 MountedDevices）保持可重算，否则解锁 BitLocker 后会被钉死在「什么都没找到」
-//! 上。无案件时退回会话级实时解析。
+//! With an active case, cache results in SQLite through `core::casework::drive_letter_store`.
+//! Evidence is immutable, so a cache hit avoids reading the hive again. Keep the legacy JSON
+//! sidecar as a compatibility fallback. Cache only nonempty reports so detection can retry later,
+//! for example after BitLocker is unlocked. Other empty results include non-Windows evidence and
+//! hives without MountedDevices. Without a case, parse on demand for the session.
 
 use crate::core::common::ids::ImageId;
 use crate::host::State;
@@ -24,9 +25,9 @@ pub async fn win_drive_letters(
     state: State<'_, AppState>,
     image_id: ImageId,
 ) -> Result<DriveLetterReport, AppError> {
-    // 快路径：案件里已缓存即直接返回（不读镜像、不解析配置单元）。锁只在取
-    // 案件目录时短暂持有，绝不跨 spawn_blocking——否则重解析期间会卡住整个
-    // 案件状态。
+    // Return a cached case result without reading the image or parsing the hive. Hold the case lock
+    // only long enough to get its directory. Keeping it through `spawn_blocking` would block the
+    // entire case during parsing.
     let case_dir = {
         let guard = state.active_case.lock().await;
         guard.as_ref().map(|case| case.dir.clone())
@@ -36,19 +37,21 @@ pub async fn win_drive_letters(
             Ok(Some(report)) => return Ok(report),
             Ok(None) => {}
             Err(err) => {
-                // 缓存损坏/版本过新：记一笔并退回实时解析，不打断浏览。
+                // Log corrupt caches and unsupported newer versions, then parse on demand so
+                // browsing can continue.
                 tracing::warn!("drive-letter store: load image={image_id} failed: {err}");
             }
         }
     }
 
-    // 缓存未命中：实时解析。
+    // Parse on demand on a cache miss.
     let image = loaded_image_app_error(&state, &image_id).await?;
     let report = tokio::task::spawn_blocking(move || read_image_drive_letters(&image))
         .await
         .map_err(|err| AppError::task_panicked("win_drive_letters", err))?;
 
-    // 仅在仍有案件且报告非空时落盘（重新取锁：重解析期间案件可能刚被打开）。
+    // Persist only a nonempty report and only if a case is open. Reacquire the lock because a case
+    // may have opened during parsing.
     if !report.assignments.is_empty() {
         let dir = {
             let guard = state.active_case.lock().await;

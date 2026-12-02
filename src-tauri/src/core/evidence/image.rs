@@ -265,7 +265,7 @@ pub enum ImageFormat {
     XiaomiFirmware,
     /// Buffalo ENC/TRX, SafeLoader, legacy uImage or Netgear CHK, retaining source bytes.
     Firmware,
-    /// LDPlayer (雷电模拟器) `.ldbk` emulator backup — a 7z (LZMA2) container of
+    /// LDPlayer `.ldbk` emulator backup, a 7z (LZMA2) container of
     /// `*.vmdk` virtual disks. Each VMDK is de-sparsed through the native sparse reader and the
     /// disks are concatenated into one synthetic block stream; partitions are
     /// detected per-VMDK and re-based, so navigation flows through the normal

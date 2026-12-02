@@ -1,10 +1,11 @@
-//! 分析结果查询:结果树、分页记录、单条详情与运行审计。
+//! Query the analysis results tree, record pages, record details, and run audits.
 //!
-//! 树层级:检材 → 目标(识别出的系统、分析的文件或整个检材)→ 分类 → 记录
-//! 类型;记录类型节点带着发布它的运行(每个作业一份已发布运行;旧版结果每个
-//! (插件, 功能, 输入文件) 的最新运行)。新版运行来自 `records.db`
-//! ([`result_read`]、[`record_query`]),旧版结果来自 `analysis.db`
-//! ([`legacy_query`],只读)。节点名与列定义都来自插件声明。
+//! The tree groups evidence, target (detected system, analyzed file, or whole evidence), category,
+//! and record type. A record-type node holds its publishing run. There is one published run per
+//! job, or the latest run for each legacy plugin, function, and input file. Current results come
+//! from `records.db` through [`result_read`] and [`record_query`]. Legacy results are available
+//! read-only through `analysis.db` and [`legacy_query`]. The plugin declares node names and
+//! columns.
 
 use std::path::Path;
 
@@ -277,7 +278,7 @@ pub struct AnalysisRecordsQuery<'a> {
     pub record_type: &'a str,
     pub legacy: bool,
     pub keyword: Option<&'a str>,
-    /// Per-column checked values (旧版结果不支持，忽略)。
+    /// Checked values per column. Legacy results ignore these filters.
     pub filters: Vec<ColumnFilter>,
     pub bcp_scope: Option<&'a BcpRecordScope>,
     /// The selected sub-item of the record type's group field.
@@ -345,8 +346,8 @@ pub fn records_page(
     })
 }
 
-/// One column's distinct values (the filter checklist). 旧版结果没有结构化
-/// 列，返回空。
+/// Distinct column values for the filter checklist. Legacy results have no structured columns, so
+/// return an empty list.
 pub struct AnalysisColumnValuesQuery<'a> {
     pub image_id: &'a str,
     pub run_id: &'a str,

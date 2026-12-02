@@ -14,7 +14,7 @@
 //! first because it's the variant that shows up in real-world Linux RAID,
 //! including the case that motivated this module — mdadm built on LVM LVs
 //! where the v1.2 SB lives at LV offset `0x1000` (see
-//! `D:\Code\raid\检材3_RAID0_检测报告.md`). Match emits a single whole-device
+//! the manually generated RAID0 detection report). A match emits a single whole-device
 //! partition with kind `Mdadm` so the consumer knows to stop and assemble
 //! the array before further analysis.
 

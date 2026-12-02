@@ -1,8 +1,8 @@
 
 import { tr } from '../../../composables/useLocale';
-// 插件任务:可调度的分析器清单、建任务与插件任务的控制。任务行来自任务中心的
-// 统一列表(useTaskEntries),这里取其中的插件任务;命令的回复先行合并,
-// 随后的 `task-entry` 事件覆盖它。
+// Plugin tasks: list available analyzers, create tasks, and control them. Read plugin tasks from
+// the task center's unified list (`useTaskEntries`). Merge command responses immediately, then let
+// the subsequent `task-entry` event replace them.
 import { computed, shallowRef } from 'vue';
 import {
   schedTaskBatchCreate,

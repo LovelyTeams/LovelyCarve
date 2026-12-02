@@ -1,6 +1,7 @@
-// BitLocker、LUKS、VeraCrypt、FileVault 的解锁都走 `encrypted_volume_unlock`：
-// 立即提交、后台运行，任务中心按 taskId 列出并可取消；结果更新检材信息或打开
-// 新的明文会话。登记表按检材与区域去重，分区行据此显示“解锁中”。
+// Unlock BitLocker, LUKS, VeraCrypt, and FileVault through `encrypted_volume_unlock`. Submit
+// immediately and let the task center show and cancel it by taskId. Results update evidence
+// information or open a plaintext session. Deduplicate by evidence and region, and use that
+// registration for each partition's unlocking state.
 import { reactive } from 'vue';
 import { tr } from '../../../composables/useLocale';
 import { notifyError, notifyInfo, notifySuccess } from '../../../composables/useToast';

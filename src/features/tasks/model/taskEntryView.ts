@@ -1,5 +1,6 @@
-// 任务中心条目的展示:内置任务的标题、对象与状态说明按任务种类从后端报告的
-// 计数、阶段与标签生成;插件任务的名称与结果由任务面板按插件译文与运行结果展示。
+// Titles, subjects, and status descriptions for built-in tasks come from the backend's counts,
+// stages, and labels for each task kind. The plugin task panel displays names and outcomes using
+// plugin translations and run results.
 import { joinList, sourceText, type Translator } from '../../../i18n/translate';
 import type { EvidencePlatform } from '../../../lib/ipc/autodetect';
 import type {
@@ -69,7 +70,10 @@ export function builtinSubject(entry: BuiltinTaskEntry, tr: Translator = sourceT
   }
 }
 
-/** 平台(含厂商与备份工具)与检材类型。备份的平台显示名已写明备份工具,不再重复“备份”。 */
+/**
+ * Platform (including the vendor and backup tool) and evidence type. The backup's platform name
+ * already identifies the backup tool.
+ */
 function detectionConclusion(view: TaskView, tr: Translator): string {
   const backup = view.flags.includes('backup');
   const evidenceType = backup ? tr("备份") : evidenceTypeLabel(view.labels.evidenceType ?? '', tr);

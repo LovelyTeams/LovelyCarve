@@ -382,7 +382,7 @@ mod tests {
     #[cfg(feature = "full-encoding")]
     #[test]
     fn decode_shift_jis_with_full_encoding_feature() {
-        // Shift_JIS bytes 0x82 0xA0 = あ (U+3042). Multibyte — only the
+        // Shift_JIS bytes 0x82 0xA0 encode HIRAGANA LETTER A (U+3042). Only the
         // `full-encoding` (encoding_rs) path can decode it; the default build
         // degrades to lossy. Guarded so it only runs when the feature is enabled.
         let bytes = b"createType=\"monolithicFlat\"\nddb.encoding = \"shift_jis\"\nname=\x82\xA0\n";

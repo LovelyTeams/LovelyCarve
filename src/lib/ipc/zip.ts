@@ -1,66 +1,86 @@
-// ZIP 压缩包预览 IPC：镜像内 .zip 文件「原类型视图」的内部结构（中央目录）与
-// 单个成员内容。类型镜像 src-tauri/src/core/zip_preview.rs 的 Serialize 输出
-// （snake_case）。结构解析与成员解压都在 Rust 后端，前端只负责构树与渲染。
+// IPC for previewing the internal structure (central directory) and individual member contents of
+// .zip files in an image. Types mirror the snake_case serialized output of
+// `src-tauri/src/core/zip_preview.rs`. The Rust backend parses the structure and decompresses
+// members. The frontend builds and renders the tree.
 import { invokeCmd } from './client';
 import type { ImageId, NodeId } from './ids';
 
-/** 压缩包内一个成员（文件 / 目录 / 符号链接 / 不可读）。 */
+/** A member of the archive: file, directory, symbolic link, or unreadable entry. */
 export interface ZipPreviewEntry {
-  /** 规范化的包内路径，`/` 分隔，无首尾斜杠。 */
+  /**
+   * Normalized path within the archive, separated by `/` with no leading or trailing slash.
+   */
   path: string;
-  /** 末段路径（展示名）。 */
+  /** Final path component, used as the display name. */
   name: string;
-  /** `"file"` / `"dir"` / `"symlink"` / `"other"`（other = 加密或未支持的压缩方法）。 */
+  /**
+   * `"file"`, `"dir"`, `"symlink"`, or `"other"`. The last category includes encrypted members and
+   * unsupported compression methods.
+   */
   kind: 'file' | 'dir' | 'symlink' | 'other';
-  /** 解压后（逻辑）大小；目录为 0。 */
+  /** Uncompressed logical size. Zero for directories. */
   size: number;
-  /** 压缩后（存储）大小；目录为 0。 */
+  /** Compressed stored size. Zero for directories. */
   compressed_size: number;
-  /** 压缩方法标签，如 "Stored" / "Deflate" / "Bzip2"。 */
+  /** Compression method label, such as `"Stored"`, `"Deflate"`, or `"Bzip2"`. */
   method: string;
-  /** 成员是否加密（不可解压预览）。 */
+  /** Whether the member is encrypted and cannot be decompressed for preview. */
   encrypted: boolean;
-  /** 内容 CRC-32（8 位小写十六进制）；目录为 null。 */
+  /** Content CRC-32 as eight lowercase hexadecimal digits. Null for directories. */
   crc32: string | null;
-  /** 修改时间（ISO-8601 UTC）；缺失 / MS-DOS 时间越界时为 null。 */
+  /**
+   * Modification time in ISO 8601 UTC. Null if missing or outside the MS-DOS timestamp range.
+   */
   modified: string | null;
-  /** 符号链接成员的目标路径；其余为 null。 */
+  /** Target path for a symbolic link. Null for other member types. */
   link_target: string | null;
 }
 
-/** 整包预览：全部成员 + 汇总统计。 */
+/** Whole-archive preview with member entries and summary statistics. */
 export interface ZipPreview {
   entries: ZipPreviewEntry[];
-  /** 扫描到的真实成员总数（可能 > entries.length，见 entries_truncated）。 */
+  /**
+   * Actual number of members scanned. It can exceed `entries.length`. See `entries_truncated`.
+   */
   entry_count: number;
-  /** 可读的普通文件成员数。 */
+  /** Number of readable regular file members. */
   file_count: number;
-  /** 显式目录成员数（树会自行合成缺失的祖先目录）。 */
+  /**
+   * Number of explicit directory members. The tree synthesizes any missing parent directories.
+   */
   dir_count: number;
-  /** 全部非目录成员的解压大小之和。 */
+  /** Sum of the uncompressed sizes of all non-directory members. */
   total_uncompressed: number;
-  /** 全部非目录成员的压缩大小之和。 */
+  /** Sum of the compressed sizes of all non-directory members. */
   total_compressed: number;
-  /** 标记为加密的成员数。 */
+  /** Number of members marked as encrypted. */
   encrypted_count: number;
-  /** 压缩包级注释（已 lossy 解码）；空则为 null。 */
+  /** Archive comment, decoded lossily. Null if empty. */
   comment: string | null;
-  /** 明细列表是否因上限被截断（统计仍按全部成员）。 */
+  /** Whether the member list hit its cap. Summary statistics still cover every member. */
   entries_truncated: boolean;
-  /** 仅读到文件前缀（文件超出读取上限）；中央目录在尾部，能解析说明其恰好落在已读范围内。 */
+  /**
+   * Only the file prefix was read because it exceeded the read limit. Successful parsing means the
+   * central directory near the end fell within the bytes read.
+   */
   truncated_bytes: boolean;
   warnings: string[];
 }
 
-/** 解析镜像内 ZIP 文件的内部结构。非 ZIP / 损坏 / 过大尾部不可达时 reject，
- *  错误信息可直接展示。 */
+/**
+ * Parse the structure of a ZIP file within the image. Non-ZIP input, corrupt archives, and files
+ * whose central directory is beyond the read limit reject with an error message suitable for
+ * display.
+ */
 export function fsZipPreview(args: { imageId: ImageId; nodeId: NodeId }): Promise<ZipPreview> {
   return invokeCmd<ZipPreview>('fs_zip_preview', args);
 }
 
-/** 解压并读取压缩包内某一个成员的内容（后端硬上限 1 MiB），返回 `ArrayBuffer`
- *  （Tauri 原始 IPC 响应，用 `new Uint8Array(buf)` 包装）。目录 / 符号链接 / 加密 /
- *  未支持压缩方法的成员 reject。 */
+/**
+ * Decompress and read a single archive member, up to the backend's 1 MiB cap. Returns a raw Tauri
+ * IPC response as an `ArrayBuffer`. Wrap it with `new Uint8Array(buf)`. Directories, symbolic
+ * links, encrypted members, and unsupported compression methods reject.
+ */
 export function fsZipMemberRead(args: {
   imageId: ImageId;
   nodeId: NodeId;

@@ -1,6 +1,7 @@
-// 二进制结构解析 IPC：原类型视图里 ELF / Mach-O / PE / Unix ar 文件的结构化报告。
-// 后端按文件魔数自动分派（fs_binary_preview → core::binfmt），返回带 `kind` 标签的
-// 联合。类型镜像 src-tauri/src/core/binfmt*.rs 的 Serialize 输出。
+// IPC for structured reports on ELF, Mach-O, PE, and Unix ar files in the native-format view. The
+// backend dispatches on file magic (`fs_binary_preview` to `core::binfmt`) and returns a union
+// tagged by `kind`. These types mirror the serialized Rust reports in
+// `src-tauri/src/core/binfmt*.rs`.
 import { invokeCmd } from './client';
 import type { ImageId, NodeId } from './ids';
 
@@ -19,19 +20,19 @@ export interface PeSection {
   raw_offset: number;
   raw_size: number;
   characteristics: number;
-  /** 形如 "r-x" */
+  /** For example, `"r-x"`. */
   perms: string;
   is_code: boolean;
-  /** Shannon 熵（0..8），null 表示节区无文件数据 */
+  /** Shannon entropy from 0 to 8. Null means the section has no file data. */
   entropy: number | null;
 }
 
 export interface PeImport {
   dll: string;
-  /** 延迟导入（Delay-load） */
+  /** Delay-loaded import. */
   delayed: boolean;
   functions: string[];
-  /** 实际函数总数；大于 functions.length 表示已截断 */
+  /** Actual function count. A value greater than `functions.length` indicates truncation. */
   total: number;
 }
 
@@ -87,7 +88,7 @@ export interface PeReport {
   dll_characteristic_flags: string[];
   entry_point: number;
   entry_section: string | null;
-  /** 十六进制字符串，如 "0x140000000" */
+  /** Hexadecimal string, such as `"0x140000000"`. */
   image_base: string;
   size_of_image: number;
   size_of_headers: number;
@@ -97,7 +98,10 @@ export interface PeReport {
   subsystem_version: string;
   is_dll: boolean;
   is_dotnet: boolean;
-  /** Security 目录非空（存在 Authenticode 签名块，未做验签） */
+  /**
+   * The Security directory is nonempty and an Authenticode signature block is present. Signature
+   * verification is not performed.
+   */
   is_signed: boolean;
   data_directories: PeDataDirEntry[];
   sections: PeSection[];
@@ -115,10 +119,10 @@ export interface PeReport {
 
 export interface ElfSegment {
   ptype: string;
-  /** 形如 "r-x" */
+  /** For example, `"r-x"`. */
   perms: string;
   offset: number;
-  /** 虚拟地址（十六进制字符串） */
+  /** Virtual address as a hexadecimal string. */
   vaddr: string;
   filesz: number;
   memsz: number;
@@ -127,13 +131,13 @@ export interface ElfSegment {
 export interface ElfSection {
   name: string;
   sh_type: string;
-  /** 形如 "a-x"（alloc / write / exec） */
+  /** For example, `"a-x"` (alloc, write, execute). */
   flags: string;
-  /** 节地址（十六进制字符串） */
+  /** Section address as a hexadecimal string. */
   addr: string;
   offset: number;
   size: number;
-  /** Shannon 熵（0..8），null 表示 NOBITS 或无文件数据 */
+  /** Shannon entropy from 0 to 8. Null for NOBITS sections or sections without file data. */
   entropy: number | null;
 }
 
@@ -156,14 +160,14 @@ export interface ElfReport {
   os_abi_label: string;
   elf_type: string;
   is_pie: boolean;
-  /** 入口地址（十六进制字符串） */
+  /** Entry address as a hexadecimal string. */
   entry: string;
   interpreter: string | null;
   soname: string | null;
   needed: string[];
   rpaths: string[];
   runpaths: string[];
-  /** GNU build-id（十六进制） */
+  /** GNU build ID in hexadecimal. */
   build_id: string | null;
   security_flags: string[];
   program_headers: ElfSegment[];
@@ -190,7 +194,7 @@ export interface MachoLoadCmd {
 export interface MachoSection {
   name: string;
   segname: string;
-  /** 节地址（十六进制字符串） */
+  /** Section address as a hexadecimal string. */
   addr: string;
   size: number;
   offset: number;
@@ -199,14 +203,14 @@ export interface MachoSection {
 
 export interface MachoSegment {
   name: string;
-  /** 虚拟地址（十六进制字符串） */
+  /** Virtual address as a hexadecimal string. */
   vmaddr: string;
   vmsize: number;
   fileoff: number;
   filesize: number;
-  /** 初始保护权限，形如 "r-x" */
+  /** Initial protection permissions, such as `"r-x"`. */
   initprot: string;
-  /** 最大保护权限，形如 "rwx" */
+  /** Maximum protection permissions, such as `"rwx"`. */
   maxprot: string;
   nsects: number;
   sections: MachoSection[];
@@ -229,7 +233,7 @@ export interface MachoReport {
   filetype: number;
   filetype_label: string;
   flags: string[];
-  /** 入口地址（十六进制字符串） */
+  /** Entry address as a hexadecimal string. */
   entry: string;
   uuid: string | null;
   min_os: string | null;
@@ -237,9 +241,9 @@ export interface MachoReport {
   load_commands: MachoLoadCmd[];
   segments: MachoSegment[];
   symbol_summary: MachoSymbolSummary;
-  /** 存在 LC_CODE_SIGNATURE */
+  /** `LC_CODE_SIGNATURE` is present. */
   code_signature: boolean;
-  /** 存在 LC_ENCRYPTION_INFO 且 cryptid≠0 */
+  /** `LC_ENCRYPTION_INFO` is present and `cryptid` is nonzero. */
   encrypted: boolean;
   file_size: number;
   truncated: boolean;
@@ -251,7 +255,7 @@ export interface MachoReport {
 export interface ArchiveMember {
   name: string;
   size: number;
-  /** 成员数据在归档内的文件偏移（十六进制字符串） */
+  /** File offset of member data within the archive, as a hexadecimal string. */
   data_offset: string;
   symbol_count: number;
   member_format: string;
@@ -267,16 +271,22 @@ export interface ArchiveReport {
   parse_warnings: string[];
 }
 
-// ─────────────────── 标签联合 + 命令 ───────────────────
+// Tagged union and command
 
-/** 后端 `#[serde(tag = "kind")]` 内部标签联合：`kind` 与对应报告字段同层。 */
+/**
+ * The backend uses `#[serde(tag = "kind")]`. The `kind` tag is at the same level as the selected
+ * report's fields.
+ */
 export type NativeReport =
   | ({ kind: 'elf' } & ElfReport)
   | ({ kind: 'macho' } & MachoReport)
   | ({ kind: 'pe' } & PeReport)
   | ({ kind: 'archive' } & ArchiveReport);
 
-/** 解析镜像内文件的二进制结构（自动按魔数分派）。非受支持格式 reject，错误信息可直接展示。 */
+/**
+ * Parse the binary structure of a file in the image, dispatching by magic. Unsupported formats
+ * reject with an error message suitable for display.
+ */
 export function fsBinaryPreview(args: { imageId: ImageId; nodeId: NodeId }): Promise<NativeReport> {
   return invokeCmd<NativeReport>('fs_binary_preview', args);
 }

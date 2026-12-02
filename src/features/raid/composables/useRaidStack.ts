@@ -90,10 +90,11 @@ export function disposeRaidStack() {
   promptedAssembled.clear();
 }
 
-/** Announce what a detect() run found: an incomplete array raises (or keeps)
- *  a persistent "成员不全" toast; a completed one dismisses that toast and
- *  raises the open-it confirm dialog (unless suppressed — case restore
- *  auto-opens its assembled evidence tabs anyway). */
+/**
+ * An incomplete array keeps a persistent Missing Members notice. When detection finds a complete
+ * array, dismiss that notice and ask whether to open the assembled image. Skip confirmation during
+ * case restore, which opens assembled evidence tabs directly.
+ */
 function announceArrays(result: RaidStack, prompt: boolean) {
   for (const arr of result.arrays) {
     if (arr.assembled_image_id) {

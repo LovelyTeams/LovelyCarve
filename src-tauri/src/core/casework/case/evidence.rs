@@ -22,7 +22,7 @@ impl CaseState {
             .and_then(evidence_ref_from_record)
     }
 
-    /// 某个来源路径登记成的检材 id。
+    /// ID of the evidence item registered for the source path.
     pub fn evidence_image_id_for_path(&self, path: &str) -> Option<String> {
         let path_key = evidence_path_key(path);
         self.evidence
@@ -31,8 +31,9 @@ impl CaseState {
             .map(|record| record.uid.clone())
     }
 
-    /// 登记(或刷新)一个检材,以 `image_id` 幂等;同一来源已是另一个检材时
-    /// 不登记。锁定的案件只刷新已登记的检材,新检材以 [`CaseLocked`] 拒绝。
+    /// Register or refresh evidence idempotently by `image_id`. Skip registration if the source
+    /// already belongs to another item. A locked case can refresh registered evidence and rejects
+    /// new items with [`CaseLocked`].
     pub fn register_evidence(
         &mut self,
         evidence: &EvidenceRef,
@@ -126,14 +127,15 @@ impl CaseState {
         }
     }
 
-    /// 从案件移除检材并立即删除它的整个检材目录(阻塞)。
+    /// Remove the evidence from the case and immediately delete its evidence directory. This call
+    /// blocks.
     pub fn remove_evidence(&mut self, image_id: &str) -> anyhow::Result<()> {
         self.detach_evidence(image_id)?.run();
         Ok(())
     }
 
-    /// 删除检材的台账行(级联带走卷记录、标签、盘符、读故障与任务)并刷新
-    /// 缓存;返回需要在案件锁外执行的目录清理。
+    /// Delete the evidence row and refresh the cache. The cascade removes volume rows, tags, drive
+    /// letters, read faults, and tasks. Return the directory cleanup to run outside the case lock.
     pub fn detach_evidence(&mut self, image_id: &str) -> anyhow::Result<EvidenceRemovalCleanup> {
         self.ensure_unlocked(LockedEdit::RemoveEvidence)?;
         let detail = self
@@ -171,7 +173,8 @@ impl CaseState {
         })
     }
 
-    /// 自动识别结论回写检材行。检材不在案件中时返回 `Ok(false)`。
+    /// Persist autodetection results on the evidence row. Return `Ok(false)` if the item is absent
+    /// from the case.
     pub fn record_evidence_detection(
         &mut self,
         image_id: &str,
@@ -192,8 +195,9 @@ impl CaseState {
         }
     }
 
-    /// 检验人手动指定检材平台(`None` 清除手动选择,恢复自动识别结论),与审计
-    /// 记录同一事务提交。检材不在案件中时返回 `Ok(None)`。
+    /// Store the examiner's manual platform selection and its audit event in one transaction.
+    /// `None` clears the override and restores autodetection. Return `Ok(None)` if the evidence is
+    /// absent.
     pub fn set_evidence_platform(
         &mut self,
         image_id: &str,

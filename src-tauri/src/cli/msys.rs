@@ -1,6 +1,6 @@
 //! Git Bash and MSYS2 rewrite an argument that starts with `/` into a path
 //! below their installation before a native Windows program sees it:
-//! `/分区1/etc` arrives as `C:/Program Files/Git/分区1/etc`, and one holding
+//! `/partition1/etc` arrives as `C:/Program Files/Git/partition1/etc`, and one holding
 //! `:/` as a path list, `/ev/folder:/a` as `C:\Git\ev\folder;C:\Git\a`. An
 //! evidence path never starts with a drive letter, so such a path is turned
 //! back into the one that was typed; one that cannot be is explained instead.

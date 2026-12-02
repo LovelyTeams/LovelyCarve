@@ -1,28 +1,28 @@
-//! 本机最近案件登记。
+//! Local registry of recent cases.
 //!
-//! 登记已创建/打开过的案件供案件列表枚举。登记簿是应用数据目录下的
-//! `case_index.json`,不属于任何案件;每个条目记录案件目录、编号、名称与
-//! 最近打开时间。写入走临时文件 + 原子改名。
+//! Register cases on creation or open so the case list can enumerate them. The registry is
+//! `case_index.json` in the application data directory, outside all cases. It records the
+//! directory, number, name, and last opened time. Write to a temporary file and rename atomically.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 登记簿文件名(位于应用数据目录)。
+/// Registry file name in the application data directory.
 pub const REGISTRY_FILE: &str = "case_index.json";
 
-/// 一条案件登记。
+/// One registered case.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistryCase {
-    /// 案件目录。
+    /// Case directory.
     pub dir: String,
-    /// 案件编号(台账档案)。
+    /// Case number from the ledger profile.
     pub case_number: String,
-    /// 案件名称(台账档案)。
+    /// Case name from the ledger profile.
     pub name: String,
-    /// 首次登记时间。
+    /// First registration time.
     pub created_at: String,
-    /// 最近打开时间(列表按此倒序)。
+    /// Most recent open time. Sort the list newest first by this value.
     pub opened_at: String,
 }
 
@@ -69,14 +69,15 @@ fn store(app_data: &Path, registry: &RegistryFile) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 列出登记的案件,最近打开在前。
+/// List registered cases with the most recently opened first.
 pub fn list(app_data: &Path) -> Vec<RegistryCase> {
     let mut cases = load(app_data).cases;
     cases.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
     cases
 }
 
-/// 登记(或刷新)一个案件目录。编号/名称取台账当前值;打开时间刷新。
+/// Register or refresh a case directory. Read the current number and name from the ledger and
+/// update the open time.
 pub fn record(app_data: &Path, dir: &str, case_number: &str, name: &str) {
     let mut registry = load(app_data);
     let now = now_rfc3339();
@@ -99,7 +100,7 @@ pub fn record(app_data: &Path, dir: &str, case_number: &str, name: &str) {
     }
 }
 
-/// 从登记簿移除一个案件目录(案件删除级联的一部分)。
+/// Remove a case directory from the registry as part of deleting the case.
 pub fn remove(app_data: &Path, dir: &str) {
     let mut registry = load(app_data);
     let before = registry.cases.len();
@@ -112,7 +113,7 @@ pub fn remove(app_data: &Path, dir: &str) {
     }
 }
 
-/// 案件改名后同步登记簿。
+/// Update the registry when a case is renamed.
 pub fn rename(app_data: &Path, dir: &str, name: &str) {
     let mut registry = load(app_data);
     if let Some(entry) = registry.cases.iter_mut().find(|entry| entry.dir == dir) {

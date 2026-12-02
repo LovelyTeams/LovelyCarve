@@ -152,9 +152,9 @@ describe('useVirtualList', () => {
     dispose();
   });
 
-  // 服务端分页(全显 infinite 模型):滚动高度按服务端总数撑开,已加载行之外
-  // 的区间留白但仍计入下垫,总高度恒等于 total × 行高;range 越过已加载行
-  // 时宿主据此补页。
+  // With server-paged flat view, the scroll height uses the total from the server. Unloaded rows
+  // remain blank but count toward the bottom spacer. The height stays total times row height, and
+  // the host loads more when `range` reaches a missing page.
   it('virtualCount sizes the scroller by the server total and leaves unloaded rows blank', async () => {
     const items = ref(Array.from({ length: 100 }, (_, i) => i));
     const total = ref(10_000);
@@ -166,11 +166,12 @@ describe('useVirtualList', () => {
     );
     await nextTick();
     expect(vl.totalHeight.value).toBe(10_000 * 22);
-    // 顶部窗口全部已加载:正常产出行。
+    // All rows in the initial viewport are loaded, so emit them normally.
     expect(vl.visibleItems.value[0]?.index).toBe(0);
     expect(vl.paddingTop.value + vl.visibleItems.value.length * 22 + vl.paddingBottom.value).toBe(10_000 * 22);
 
-    // 跳到第 5000 行:区间落在未加载段,不产出行,但上下垫仍撑满总高度。
+    // Jump to row 5000, which is unloaded. Emit no rows there and preserve the total height with
+    // the spacers.
     el.scrollTop = 5_000 * 22;
     el.dispatchEvent(new Event('scroll'));
     if (rafCb) rafCb(0);
@@ -179,7 +180,8 @@ describe('useVirtualList', () => {
     expect(vl.range.value.end).toBeGreaterThan(5_000);
     expect(vl.paddingTop.value + vl.paddingBottom.value).toBe(10_000 * 22);
 
-    // 补页到位后该区间即产出行;总数小于已加载行数时退化为按已加载行数虚拟化。
+    // Once loaded, the range emits rows. A reported total smaller than the loaded count falls back
+    // to virtualizing the loaded count.
     items.value = Array.from({ length: 6_000 }, (_, i) => i);
     await nextTick();
     expect(vl.visibleItems.value.length).toBeGreaterThan(0);

@@ -62,8 +62,8 @@ export function useFileDerivedData(options: {
             digestCache.set(nodeId, digest);
             continue;
           }
-          // 缓存里已有的节点按算法补缺：本会话刚算的更新鲜不覆盖，存档里
-          // 多出来的算法（如上次会话算过 SHA256、本次只算了 MD5）照样回填。
+          // Fill missing algorithms from saved digests without replacing values freshly calculated
+          // this session. Previously saved SHA-256 can still be restored after calculating MD5.
           const merged: StoredDigest = { ...cached };
           let filled = false;
           for (const a of ALL_HASH_ALGOS) {
@@ -76,7 +76,8 @@ export function useFileDerivedData(options: {
         }
       }
     } catch (err) {
-      // 存档读不到不打断浏览——列保持空，可重新计算。
+      // If the saved digest store cannot be read, browsing continues with empty cells and the user
+      // can hash again.
       console.warn('hydrate digests failed', err);
     }
   }
@@ -107,7 +108,8 @@ export function useFileDerivedData(options: {
         if (any) options.revealTypeColumn();
       }
     } catch (err) {
-      // 存档读不到不打断浏览——列保持空，可重新识别。
+      // If saved identifications cannot be read, browsing continues with empty cells and the user
+      // can rerun detection.
       console.warn('hydrate ftypes failed', err);
     }
   }

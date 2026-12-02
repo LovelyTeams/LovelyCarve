@@ -1,6 +1,6 @@
 //! Reproduces the exact sequence the UI runs against a freshly-loaded
 //! physical disk and prints how long each step took. Helps localise where
-//! the "正在读取目录…" hang lives — `open_block_device`, partition
+//! the "Reading directory…" hang occurs: `open_block_device`, partition
 //! detection, the first `fs_children("")`, or the per-partition
 //! `fs_children("part:N")` (which opens the NTFS / FAT / Ext volume).
 //!
@@ -93,7 +93,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     // 3. fs_children("part:N") for each top-level node — this is where the
-    //    "正在读取目录…" hang typically lives. We open every partition
+    // "Reading directory…" hang usually occurs. We open every partition
     //    sequentially so the wall-clock cost of each one is obvious.
     for n in &roots {
         if !n.id.starts_with("part:") {

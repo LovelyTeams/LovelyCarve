@@ -1,31 +1,29 @@
-//! 正则搜索通道:多编码匹配与字节偏移映射。
+//! Multi-encoding regex search and mapping of matches to source byte offsets.
 //!
-//! 关键词通道(`keyword_search::MatcherSet`)是字面值的 Aho-Corasick；本模块补上
-//! 正则模式，两条通道在 [`crate::core::search::keyword::keyword_search::MatcherSet`] 内合并扫描。
+//! The keyword path uses literal Aho-Corasick matching.
+//! [`crate::core::search::keyword::keyword_search::MatcherSet`] combines the regex and keyword
+//! paths within one scan.
 //!
-//! - **ASCII / UTF-8**：模式文本的字节就是这两种编码下的目标字节，直接在
-//!   原始缓冲区上跑 `regex::bytes::Regex`，命中即字节偏移，正则语法完整
-//!   保留。纯 ASCII 模式在两个通道上是同一台正则，只建 ASCII 那台。
-//! - **GBK / UTF-16LE / UTF-16BE**：多字节编码下正则元字符与编码字节穿插
-//!   （UTF-16 高字节 0x00；GBK 字符类 `[码马]` 按字节拆开会变成单字节
-//!   集合），字节级正则不可表达。改为把缓冲区按该编码有损解码成文本、
-//!   在文本上跑 `regex::Regex`，再把字符区间映射回原字节偏移：
-//!   UTF-16 按码元计数（增补平面 2 码元，其余 1，字节 = 码元 × 2），
-//!   GBK 按解码器实际消耗的字节数（[`crate::core::search::keyword::gbk_units`]：单字节 0x80 的
-//!   「€」、四字节序列与各类错误的字节数都不能从字符本身推出）。同一编码的
-//!   全部正则共用一次解码。
-//! - **必含字面量预筛**：解码整块是文本通道的主要开销。从正则的语法树推出
-//!   「任何命中都至少包含其中之一」的字面量集合（[`required_literals`]），按
-//!   目标编码编码后先在原始字节上找；一个都不出现的块不可能命中，跳过解码与
-//!   匹配。只用可逐字节对应回原文的字面量：UTF-16 任意字符（替换字符除外），
-//!   GBK 只取 ASCII 片段——非 ASCII 字符在 GB18030 解码器下不止一种字节形式。
-//! - **跨块语义**：与关键词通道同一条 carry 规则——完全落在 carry 区内
-//!   (`start + len <= carry_len`) 的命中上一块已报告，丢弃；跨越边界的命中
-//!   本块首次可见，保留。变长正则没有「最长模式」上界，carry 取固定窗口
-//!   [`REGEX_CARRY_BYTES`]；超过该窗口长度的跨块匹配可能漏报（流式正则的
-//!   固有限制）。
-//! - **零长命中丢弃**（`a*` 空匹配对偏移定位无意义）；重叠语义为 regex 默认
-//!   的最左优先非重叠（与关键词通道的重叠全报不同，正则业界通行）。
+//! - **ASCII and UTF-8.** Run `regex::bytes::Regex` on the raw buffer. Pattern text already uses
+//!   the target bytes, matches give byte offsets, and the regex syntax remains intact. A pure ASCII
+//!   pattern needs only the ASCII engine when both paths apply.
+//! - **GBK and UTF-16.** Decode lossily and run `regex::Regex` on text. Matching encoded bytes
+//!   would split character classes and mix regex syntax with encoding bytes, such as UTF-16 high
+//!   zero bytes. Map matches back using UTF-16 code units (two for supplementary characters) or
+//!   actual GBK decoder consumption from [`crate::core::search::keyword::gbk_units`]. 0x80,
+//!   four-byte sequences, and malformed input do not have widths that can be inferred from the
+//!   decoded character. Decode once for all regexes using an encoding.
+//! - **Required-literal prefilter.** [`required_literals`] derives alternatives such that every
+//!   match contains at least one. Search their encodings in raw bytes first and skip decoding and
+//!   regex matching on blocks that contain none. Use only literals that correspond to source bytes:
+//!   UTF-16 characters except the replacement character, and ASCII fragments for GBK because
+//!   GB18030 can represent non-ASCII characters in multiple byte forms.
+//! - **Chunk boundaries.** Drop matches wholly inside carry (`start + len <= carry_len`) because
+//!   the previous block reported them. Keep matches that cross the boundary. Variable-length
+//!   regexes have no maximum pattern length, so use [`REGEX_CARRY_BYTES`] and accept that matches
+//!   spanning more than this window may be missed.
+//! - **Match semantics.** Skip empty matches such as empty `a*` matches. Regex uses its standard
+//!   leftmost-first non-overlapping matching. The keyword matcher reports overlaps.
 
 use std::collections::HashSet;
 
@@ -37,43 +35,45 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 use crate::core::search::keyword::gbk_units::GbkUnits;
 use crate::core::search::keyword::keyword_search::{ByteHit, SearchEncoding};
 
-/// 正则通道的固定 carry 窗口（字节）。64 KiB 覆盖绝大多数跨块正则命中，
-/// 相对 4 MiB 扫描块的重复扫描开销约 1.5%。
+/// Fixed carry window for regexes. A 64 KiB window covers typical cross-block matches and adds
+/// roughly 1.5% repeat scanning to a 4 MiB block.
 pub const REGEX_CARRY_BYTES: usize = 64 * 1024;
 
-/// 必含字面量集合的元素上限（大小写变体按字符类展开后的组合数也受它约束）。
+/// Maximum number of required literals, which also caps case-insensitive combinations obtained by
+/// expanding character classes.
 const MAX_REQUIRED_LITERALS: usize = 64;
-/// 单个必含字面量的字符数上限。
+/// Maximum characters in a required literal.
 const MAX_REQUIRED_LITERAL_CHARS: usize = 32;
-/// 按字面量展开的字符类大小上限（覆盖 `(?i)` 的大小写变体）。
+/// Maximum size of a character class expanded into literals, including `(?i)` case variants.
 const MAX_CLASS_LITERALS: usize = 8;
 
-/// ASCII / UTF-8 通道的一台正则：直接在原始字节上匹配。
+/// One regex that searches raw ASCII or UTF-8 bytes directly.
 struct ByteMatcher {
     encoding: SearchEncoding,
     regex_index: usize,
     re: ByteRegex,
 }
 
-/// 一种文本通道编码下的全部正则，每块共用一次解码。
+/// All text regexes for one encoding. They share one decode per block.
 struct TextGroup {
     encoding: SearchEncoding,
     matchers: Vec<TextMatcher>,
 }
 
-/// 文本通道的一台正则。
+/// One regex on the decoded-text path.
 struct TextMatcher {
     regex_index: usize,
     re: TextRegex,
-    /// 必含字面量的本编码字节序列；原始缓冲区一个都不含时本块不可能命中。
-    /// `None` = 推不出可用字面量，每块都解码匹配。
+    /// Required literal bytes in this encoding. If the raw buffer contains none, it cannot match.
+    /// `None` means prefiltering was unavailable, and each block is decoded and matched.
     prefilter: Option<AhoCorasick>,
 }
 
-/// 一组正则的多编码匹配器。
+/// Regex matcher for a group of patterns across encodings.
 pub struct RegexMatcherSet {
     byte_matchers: Vec<ByteMatcher>,
-    /// 按 [`SearchEncoding::ALL`] 优先级排列（跨编码去重保留先到者）。
+    /// Order by [`SearchEncoding::ALL`] so the first match wins during cross-encoding
+    /// deduplication.
     text_groups: Vec<TextGroup>,
     pattern_base: usize,
     /// A regex has positional assertions (`^`, `$`, `\b`, ...): its hits
@@ -82,9 +82,9 @@ pub struct RegexMatcherSet {
 }
 
 impl RegexMatcherSet {
-    /// 编译一组正则（调用方已去重）× 选定编码。编译失败的正则逐条返回错误
-    /// 信息（按 `正则: 错误` 去重——同一正则在多个编码下的失败只报一次）；
-    /// 其余正则仍可扫描，调用方决定是否把失败当作用户输入错误拒绝整次搜索。
+    /// Compile the caller's deduplicated regexes for selected encodings. Report compilation errors
+    /// by pattern and error, removing duplicates across encodings. Continue to build usable
+    /// matchers and let the caller decide whether to reject the search as invalid input.
     pub fn build(
         patterns: &[String],
         case_sensitive: bool,
@@ -105,11 +105,11 @@ impl RegexMatcherSet {
             for (regex_index, pattern) in patterns.iter().enumerate() {
                 let source = format!("{flags}{pattern}");
                 let built: Result<(), String> = match encoding {
-                    // ASCII 通道只接受 ASCII 模式；非 ASCII 模式在该编码下无字节
-                    // 表达，由 UTF-8 / GBK / UTF-16 侧覆盖。
+                    // The ASCII path accepts only ASCII patterns. Other patterns are covered by
+                    // UTF-8, GBK, or UTF-16.
                     SearchEncoding::Ascii if !pattern.is_ascii() => Ok(()),
-                    // 纯 ASCII 模式在 UTF-8 通道上与 ASCII 通道是同一台正则、同一批
-                    // 命中（跨编码去重会全部丢弃），不再重复扫描。
+                    // A pure ASCII pattern shares the same regex and hits across ASCII and UTF-8.
+                    // Skip a second scan that would only produce cross-encoding duplicates.
                     SearchEncoding::Utf8 if ascii_selected && pattern.is_ascii() => Ok(()),
                     SearchEncoding::Ascii | SearchEncoding::Utf8 => ByteRegex::new(&source)
                         .map(|re| {
@@ -170,7 +170,7 @@ impl RegexMatcherSet {
         )
     }
 
-    /// 是否一台匹配器都没有构建（编码集与正则集无可交叠表达）。
+    /// Whether no matcher was built because no selected encoding can express any regex.
     pub fn is_empty(&self) -> bool {
         self.byte_matchers.is_empty() && self.text_groups.is_empty()
     }
@@ -183,9 +183,8 @@ impl RegexMatcherSet {
         self.position_dependent
     }
 
-    /// 扫描一个缓冲区（carry ∪ 新块），追加正则命中。同一 `(start, len,
-    /// 正则)` 只报一次（跨编码去重）；不同正则命中同一区间各自成条。
-    /// 空匹配丢弃。
+    /// Append regex matches from carry and the new block. Deduplicate the same start, length, and
+    /// regex across encodings. Distinct regexes can report the same span. Drop zero-length matches.
     pub fn scan_chunk(&self, buffer: &[u8], carry_len: usize, out: &mut Vec<ByteHit>) {
         let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
         for matcher in &self.byte_matchers {
@@ -216,7 +215,7 @@ impl RegexMatcherSet {
                 }
                 let text = decoded.get_or_insert_with(|| group.encoding.decode_to_string(buffer));
                 let keyword_index = self.pattern_base + matcher.regex_index;
-                // find_iter 输出非重叠、按起点排序的区间。
+                // find_iter returns non-overlapping ranges sorted by start.
                 let spans: Vec<(usize, usize)> = matcher
                     .re
                     .find_iter(text)
@@ -227,8 +226,9 @@ impl RegexMatcherSet {
                     continue;
                 }
                 let mut emit = |start: usize, len: usize| {
-                    // 映射逐字符精确；越界只可能来自解码与字节账不一致，丢弃而不是
-                    // 报出错位的偏移。
+                    // Offsets are mapped character by character. An out-of-bounds range implies a
+                    // mismatch between the decoder and byte accounting. Drop it rather than
+                    // reporting the wrong offset.
                     if start + len <= carry_len || start + len > buffer.len() {
                         return;
                     }
@@ -252,10 +252,11 @@ impl RegexMatcherSet {
     }
 }
 
-/// 把必含字面量编码成 `encoding` 下的原始字节预筛。每个字面量取能逐字节对应
-/// 回原文的最长片段（片段是字面量的子串，含字面量的文本必含片段，预筛因此
-/// 仍是命中的必要条件）：UTF-16 去掉替换字符，GBK 只取 ASCII。任何一个字面量
-/// 取不出片段时整个集合作废（不能丢掉集合里的成员）。
+/// Encode required literals as a byte prefilter for `encoding`. Keep each literal's longest
+/// contiguous fragment with an exact source-byte representation. A match containing the literal
+/// also contains that fragment. Exclude replacement characters for UTF-16 and keep only ASCII for
+/// GBK. If any literal has no usable fragment, discard the whole prefilter to avoid missing matches
+/// from that alternative.
 fn encoded_prefilter(literals: &[String], encoding: SearchEncoding) -> Option<AhoCorasick> {
     let mut needles: Vec<Vec<u8>> = Vec::new();
     for literal in literals {
@@ -282,7 +283,7 @@ fn encoded_prefilter(literals: &[String], encoding: SearchEncoding) -> Option<Ah
     }
 }
 
-/// `text` 中全部字符满足 `keep` 的最长连续片段。
+/// Longest contiguous fragment of `text` whose characters all satisfy `keep`.
 fn longest_run(text: &str, keep: fn(char) -> bool) -> &str {
     let mut best = "";
     let mut run_start: Option<usize> = None;
@@ -305,19 +306,19 @@ fn longest_run(text: &str, keep: fn(char) -> bool) -> &str {
     best
 }
 
-/// 一段正则可匹配文本的字面量刻画。
+/// Literal characterization of the strings a regex fragment can match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TextReq {
-    /// 匹配文本恰是其中之一（可与相邻节点拼接成更长的字面量）。
+    /// A match equals one of these literals, which may concatenate with adjacent nodes.
     Exact(Vec<String>),
-    /// 匹配文本至少包含其中之一。
+    /// A match contains at least one of these literals.
     Contains(Vec<String>),
-    /// 推不出。
+    /// No usable characterization.
     Unknown,
 }
 
-/// 正则的必含字面量：任何命中文本都至少包含其中之一。推不出（或集合里有
-/// 空串）时返回 `None`，此时文本通道不做预筛。
+/// Return required literals such that every match contains at least one. Return `None` when no
+/// literals can be inferred or an alternative is empty, and skip the text prefilter.
 fn required_literals(pattern: &str) -> Option<Vec<String>> {
     let hir = regex_syntax::parse(pattern).ok()?;
     let literals = match text_req(&hir) {
@@ -369,10 +370,11 @@ fn text_req(hir: &Hir) -> TextReq {
     }
 }
 
-/// 串接：相邻的「恰是」节点按笛卡尔积拼成更长的字面量；其余节点把连续段切开。
-/// 至少一次的重复（`x+`、`x{2,}`）文本以子节点文本开头、也以其结尾，因此能
-/// 收尾前一段、再开启后一段。整串都是「恰是」时结果仍是「恰是」，否则在各段
-/// 候选中取最有选择性的一个作为「包含」。
+/// In concatenations, combine neighboring exact alternatives by Cartesian product to form longer
+/// literals. Other nodes split these runs. A repetition that requires at least one match, such as
+/// `x+` or `x{2,}`, begins and ends with the inner match, so it can complete one run and start
+/// another. A fully exact concatenation remains exact. Otherwise select the most selective
+/// candidate run as a contains requirement.
 fn concat_req(children: &[Hir]) -> TextReq {
     let mut candidates: Vec<Vec<String>> = Vec::new();
     let mut run = vec![String::new()];
@@ -425,8 +427,9 @@ fn concat_req(children: &[Hir]) -> TextReq {
         .map_or(TextReq::Unknown, TextReq::Contains)
 }
 
-/// 连续段乘上一个「恰是」节点。组合数或字面量长度超限时把当前段收为候选、
-/// 从该节点重新开始并返回 `false`（连续段断开，整串不再是「恰是」）。
+/// Extend a run by one exact node. If combinations or literal length exceed the limit, save the
+/// current run as a candidate, start a new run from this node, and return false because exact
+/// concatenation was broken.
 fn extend_run(
     run: &mut Vec<String>,
     literals: &[String],
@@ -461,7 +464,8 @@ fn extend_run(
     true
 }
 
-/// 选择：每个分支都能刻画时取并集（全是「恰是」时仍是「恰是」）。
+/// Take the union when every branch of an alternation is characterized. The union is exact if every
+/// branch is exact.
 fn alternation_req(children: &[Hir]) -> TextReq {
     let mut union: Vec<String> = Vec::new();
     let mut exact = true;
@@ -490,9 +494,9 @@ fn alternation_req(children: &[Hir]) -> TextReq {
     }
 }
 
-/// 把解码文本里的命中区间（非重叠、按起点排序；`regex::Match` 语义下的
-/// **解码文本（UTF-8）字节偏移**）映射回原编码字节偏移：单次遍历，按
-/// `char_bytes` 逐字符累计原编码字节长度（按文本顺序对每个字符调用一次）。
+/// Map sorted, non-overlapping `regex::Match` ranges from decoded UTF-8 byte offsets back to source
+/// byte offsets. Make one pass through the decoded characters and call `char_bytes` once per
+/// character in order to accumulate source byte widths.
 fn map_char_spans(
     decoded: &str,
     spans: &[(usize, usize)],
@@ -500,7 +504,8 @@ fn map_char_spans(
     mut emit: impl FnMut(usize, usize),
 ) {
     let mut next_span = 0usize;
-    // 当前打开区间（起始原编码字节偏移, 区间下标）；非重叠保证同时至多一个。
+    // Current open range's source start and match index. Non-overlapping ranges ensure that at most
+    // one is open.
     let mut open: Option<(usize, usize)> = None;
     let mut byte_index = 0usize;
     for (decoded_pos, ch) in decoded.char_indices() {

@@ -62,8 +62,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 属性列表（二进制 / XML）的「原类型视图」：键 / 类型 / 值树，筛选时只留匹配项及其上级。
-// NSKeyedArchiver 归档可切到「解档」：按 $top 解出的对象图，对象显示其类名。
+// Native binary or XML plist preview with a key, type, and value tree. Filtering retains matches
+// and their ancestors. NSKeyedArchiver files also support a decoded object graph starting at $top
+// with object class names.
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Search } from 'lucide-vue-next';
 import { useVirtualList } from '../../../../composables/useVirtualList';

@@ -62,9 +62,10 @@ import UiTransition from '../../../components/ui/UiTransition.vue';
 import type { AnalysisRecordValueCount, RecordColumn } from '../../../lib/ipc/analysisResults';
 import { recordValueText } from '../model/analysisValue';
 
-// 解析结果表格的列筛选气泡:列出该列的去重值与计数,勾选即服务端过滤。
-// 值按记录单元格的同一口径显示(枚举取声明名、布尔取是/否);null/空串都
-// 是「(空)」,发回后端的筛选值是它的字符串形式(null → 空串)。
+// Analysis column filter popover. It shows distinct values and counts, and checking one applies a
+// server filter. Use the same labels as record cells, such as enum labels and Yes/No. Both null and
+// the empty string display as Empty. Send the string form to the backend, mapping null to the empty
+// string.
 const props = defineProps<{
   open: boolean;
   x: number;
@@ -72,10 +73,10 @@ const props = defineProps<{
   width: number;
   column: RecordColumn | null;
   label: string;
-  /** 已勾选的原始筛选值(null/空 = 空单元格)。 */
+  /** Raw checked filter values. Null and the empty string represent an empty cell. */
   selected: string[];
   values: AnalysisRecordValueCount[] | null;
-  /** 命中当前关键词与其它列筛选的记录数。 */
+  /** Number of records matching the keyword and the other columns' filters. */
   total: number;
   loading: boolean;
   error: string | null;
@@ -85,7 +86,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; toggle: [value: string, checked: boolean]; clear: []; retry: [] }>();
 
-/** JSON 值 → 发回后端的筛选字符串(null → 空串)。 */
+/** Convert the JSON value to the backend filter string, using an empty string for null. */
 function rawOf(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
@@ -132,7 +133,7 @@ const visibleValues = computed(() => {
 </script>
 
 <style scoped>
-/* ── 列筛选气泡(Teleport 到 body;外观来自 ui-menu)── */
+/* ── Column filters teleported to body with ui-menu styling ── */
 .record-filter-popover {
   position: fixed;
   z-index: 9000;

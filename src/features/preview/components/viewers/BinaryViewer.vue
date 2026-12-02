@@ -13,9 +13,8 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 二进制「原类型视图」分发器：调用 fs_binary_preview 拿带 `kind` 标签的报告，
-// 按格式渲染 ELF / Mach-O / PE / ar 子视图。loading / error 在此统一处理，子视图
-// 只接收已解析的报告（prop 驱动）。
+// Call fs_binary_preview and select the ELF, Mach-O, PE, or ar native view using the report's
+// `kind`. Handle loading and errors here. Child views receive the parsed report as a prop.
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { CircleAlert, FileQuestionMark } from 'lucide-vue-next';
 import { fsBinaryPreview, type NativeReport } from '../../../../lib/ipc/binary';
@@ -36,7 +35,7 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 const report = ref<NativeReport | null>(null);
 
-// 按 kind 收窄，子视图各拿到精确类型（联合成员含全部对应字段，可直接传入）。
+// Narrow by kind to pass the precise union member and its fields directly to each viewer.
 const peReport = computed(() => (report.value?.kind === 'pe' ? report.value : null));
 const elfReport = computed(() => (report.value?.kind === 'elf' ? report.value : null));
 const machoReport = computed(() => (report.value?.kind === 'macho' ? report.value : null));
@@ -66,7 +65,7 @@ watch(() => [props.imageId, props.nodeId], load, { immediate: true });
   min-height: 0;
 }
 
-/* 子视图自身滚动。 */
+/* Let child viewers own their scrolling. */
 .binary-viewer > * {
   flex: 1;
   min-height: 0;

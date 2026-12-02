@@ -1,7 +1,10 @@
 <template>
   <div class="run-overview">
     <div class="overview ui-stagger">
-      <!-- 运行头部：分析器、目标与插件版本；与镜像信息页的检材头部同一结构，不做卡片。 -->
+      <!--
+        Use the same plain header layout as image information for the analyzer, target, and plugin
+        version.
+      -->
       <header class="run-head">
         <span class="run-icon" :class="{ plugin: !!pluginIcon(node.pluginId) }" aria-hidden="true"><PluginIcon :svg="pluginIcon(node.pluginId)" :size="pluginIcon(node.pluginId) ? 40 : 20" :fallback="ClipboardList" /></span>
         <div class="run-heading">
@@ -236,7 +239,7 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 
 .run-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 14px; padding: 4px 4px 0; }
 .run-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--primary-color); }
-/* 插件自带图标时直接显示图标本身，不再垫底色块。 */
+/* Display a plugin's own icon directly without an extra tile behind it. */
 .run-icon.plugin { background: transparent; }
 .run-heading { min-width: 0; }
 .run-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -248,7 +251,7 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 .audit-error { align-items: center; }
 .audit-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
-/* 关键数字：一条卡片里并列，格之间用细分隔线。 */
+/* Show key counts side by side in one card with fine separators. */
 .run-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); margin: 0; overflow: hidden; }
 .stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 16px; box-shadow: -1px 0 0 var(--border-color), 0 -1px 0 var(--border-color); }
 .stat dt { color: var(--text-secondary); font-size: 11px; }
@@ -264,7 +267,10 @@ function warningTarget(warning: AnalysisRunWarning): FileLocationTarget | null {
 .group-title { margin: 0 0 2px; color: var(--text-secondary); font-size: 11px; font-weight: 600; }
 .loading-card { display: flex; align-items: center; gap: 8px; padding: 14px 16px; color: var(--text-secondary); font-size: 12px; }
 
-/* 产出：每种记录类型一行，条形按最多的一种折算，点击打开该记录类型。 */
+/*
+ * List one row per emitted record type and scale the bars to the largest count. Click a row to
+ * open its records.
+ */
 .output-list, .detail-list { margin: 0; padding: 0 0 8px; list-style: none; }
 .output-row { display: grid; grid-template-columns: 16px minmax(96px, 2fr) minmax(48px, 3fr) auto 14px; align-items: center; gap: 12px; width: 100%; height: 32px; padding: 0 16px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; transition: background var(--transition-fast); }
 .output-row:hover { background: var(--hover-bg); }

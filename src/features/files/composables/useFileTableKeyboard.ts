@@ -22,8 +22,8 @@ export function useFileTableKeyboard(options: {
   const { selectedKey, checkedIds, container: tableWrapRef, rowHeight: ROW_HEIGHT, toggleAll } = options;
   let typeaheadBuf = '';
   let typeaheadTimer: number | null = null;
-  // 选中行下标缓存：百万行上每次按键 findIndex 全表扫太慢，自动重复的方向键
-  // 会肉眼可见地顿。先用缓存校验，失配才回退全扫。
+  // Cache the current row index. Repeated arrow-key navigation through millions of rows would stall
+  // if every key invoked findIndex. Use a full scan only when the cache no longer matches.
   let selectedIdxCache = -1;
 
   function selectedIndexIn(list: FsNode[]): number {
@@ -48,7 +48,8 @@ export function useFileTableKeyboard(options: {
     const headerH = wrap.querySelector('thead')?.offsetHeight ?? 0;
     const top = headerH + i * ROW_HEIGHT;
     const bottom = top + ROW_HEIGHT;
-    // sticky 表头悬浮在内容上方，行顶必须越过表头下缘才算可见。
+    // The sticky header overlays content. A row is visible only when its top clears the bottom of
+    // the header.
     if (top < wrap.scrollTop + headerH) {
       wrap.scrollTop = top - headerH;
     } else if (bottom > wrap.scrollTop + wrap.clientHeight) {
@@ -63,8 +64,8 @@ export function useFileTableKeyboard(options: {
       typeaheadTimer = null;
     }, 800);
     typeaheadBuf += ch.toLowerCase();
-    // 缓冲只有一个字符时从下一行开始找（连按同字母在同前缀项间轮转），
-    // 多字符时含当前行（继续输入是在收窄，不该跳走）。
+    // For a one-character prefix, start from the next row to cycle among matches. For a longer
+    // prefix, include the current row because the user is narrowing the search.
     const cur = selectedIndexIn(list);
     const from = typeaheadBuf.length === 1 ? cur + 1 : Math.max(cur, 0);
     for (let k = 0; k < list.length; k++) {
@@ -78,11 +79,11 @@ export function useFileTableKeyboard(options: {
 
   function onTableKeydown(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
-    // 右键菜单打开时键盘归文档级的菜单处理器（↑/↓ 移焦点、Esc 关闭）独占，
-    // 否则第一下方向键会同时移动表格光标，Enter 会在菜单底下导航走。
+    // An open context menu owns ArrowUp, ArrowDown, and Escape through the document handler. Skip
+    // table navigation so keys cannot move the row cursor or open an entry under the menu.
     if (options.menuOpen()) return;
-    // 来自容器内可聚焦控件（全选框/漏斗按钮/行复选框）的按键放行——
-    // preventDefault 会吞掉它们的原生 Space/Enter 激活。
+    // Let focusable controls in the container handle keys normally. Their native Space and Enter
+    // actions need the default behavior.
     const target = e.target as HTMLElement | null;
     if (target && target !== tableWrapRef.value && target.closest('input, button, select, textarea, a[href]')) {
       return;
@@ -149,8 +150,8 @@ export function useFileTableKeyboard(options: {
       }
       case ' ': {
         e.preventDefault();
-        // 正在 type-ahead 输入时空格是名字的一部分（'New Folder'），
-        // 不能既翻复选框又把缓冲串搞脏。
+        // Treat spaces as name characters during type-ahead, so a name such as 'New Folder' remains
+        // searchable without toggling a checkbox.
         if (typeaheadBuf !== '') {
           typeaheadJump(list, ' ');
           return;

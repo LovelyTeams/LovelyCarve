@@ -2,7 +2,7 @@
   <div class="sqlite-viewer">
     <PreviewState v-if="loading" tone="loading" :title="tr('正在解析 SQLite 数据库…')" />
 
-    <!-- 加密库：密钥输入表单 -->
+    <!-- Credential form for an encrypted database. -->
     <div v-else-if="locked" class="lock-wrap">
       <form class="lock-card" @submit.prevent="submitKey">
         <div class="lock-head">
@@ -68,12 +68,15 @@
     </div>
 
     <template v-else-if="digest || error">
-      <!-- 面板较窄时表清单收起，改由视图栏里的下拉框选表、SQL 查询或已删除记录。 -->
+      <!--
+        In narrow panels, use the view-bar dropdown to switch among tables, SQL Query, and Deleted
+        Records.
+      -->
       <PreviewChromeSlot area="tools">
         <UiSelect :model-value="sourceValue" class="sm mono source-picker" :options="sourceOptions" :aria-label="tr('数据表')"
           @update:model-value="selectSource" />
       </PreviewChromeSlot>
-      <!-- 库的状态（已解密、已回放 WAL）放进状态栏。 -->
+      <!-- Show database status such as decrypted and WAL replayed in the status bar. -->
       <PreviewChromeSlot area="statusStart">
         <span v-if="digest?.encrypted" class="ui-badge sm success"><LockOpen :size="11" />{{ tr("已解密（SQLCipher）") }}</span>
         <span v-if="digest?.sidecars.length" class="ui-badge sm info" :title="tr('预览是 SQLite 回放 WAL 中已提交事务后的状态，比主库文件更新')">
@@ -81,7 +84,7 @@
         </span>
       </PreviewChromeSlot>
 
-      <!-- 左：表清单，末尾是「已删除记录」 -->
+      <!-- Table list on the left with Deleted Records at the end. -->
       <aside class="table-list">
         <button class="table-item" :class="{ active: showSql }" :aria-pressed="showSql" @click="openSql">
           <CodeXml :size="13" class="table-icon" />
@@ -116,7 +119,7 @@
         </button>
       </aside>
 
-      <!-- 右：所选表的数据，或已删除记录 -->
+      <!-- Selected table or recovery list on the right. -->
       <div class="grid-pane">
         <SqliteDeletedRecords
           v-if="digest && deletedOpened"
@@ -218,10 +221,10 @@ import { tr } from '../../../../composables/useLocale';
 import { joinList } from '../../../../i18n/translate';
 
 import { vDisclosureMotion } from '../../../../composables/uiMotionDirectives';
-// SQLite 库的「原类型视图」：左侧表清单（名称 + 行数），右侧按需分页取
-// 所选表的行（点列头排序，底部翻页）。加密库（SQLCipher）先弹密钥表单，
-// 解密后同样浏览；后端复用预览 VFS 会话，翻页/排序不重新读取整库。表清单
-// 末尾的「已删除记录」第一次打开时才扫描，之后在切换表时保留结果。
+// Native SQLite browser. Show table names and counts in the navigation and page the selected table
+// on demand. Sort by clicking a header. SQLCipher opens with a credential form. Reuse the preview
+// VFS session when paging or sorting. Start recovery scanning on the first Deleted Records
+// activation and retain results across table switches.
 import { computed, nextTick, ref, watch } from 'vue';
 import {
   ArchiveRestore, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, CodeXml,
@@ -240,7 +243,7 @@ import type { ImageId, NodeId } from '../../../../lib/ipc/ids';
 const props = defineProps<{
   imageId: ImageId;
   nodeId: NodeId;
-  /** 库所在目录的节点，用来查找同目录的 -wal / -journal。 */
+  /** Parent directory node for finding sibling WAL and rollback journal files. */
   parentId?: NodeId | null;
   query: string;
 }>();
@@ -257,7 +260,7 @@ const sqlOpened = ref(false);
 const sqlTable = ref<string | null>(null);
 let digestSequence = 0;
 
-// 解密表单状态。
+// Decryption form state.
 const locked = ref(false);
 const unlocking = ref(false);
 const keyError = ref<string | null>(null);
@@ -273,7 +276,8 @@ const pageSize = ref<number | ''>('');
 const kdfIter = ref<number | ''>('');
 const showAdvanced = ref(false);
 const firstInput = ref<HTMLInputElement | null>(null);
-// 解密成功的密钥：分页取数沿用同一把，避免每页重新弹窗。
+// Retain successful key material to reuse when paging so earlier authentication need not be
+// repeated.
 const activeKey = ref<SqliteKey | null>(null);
 
 const rowsLoading = ref(false);
@@ -285,15 +289,16 @@ const offset = ref(0);
 const orderBy = ref<string | null>(null);
 const descending = ref(false);
 const gridEl = ref<HTMLDivElement | null>(null);
-// 单调请求序号：快速切表/翻页时丢弃过期响应，避免乱序覆盖。
+// Increasing request ID to discard stale replies after fast table switches or paging.
 let reqSeq = 0;
 
-// 「已删除记录」：打开过一次后保持挂载，切回表格只是隐藏。
+// After opening Deleted Records once, keep it mounted and hide it while a normal table is active.
 const showDeleted = ref(false);
 const deletedOpened = ref(false);
 const deletedCount = ref<number | null>(null);
 
-// 查找范围为当前页的单元格预览值。按表格渲染顺序编号，翻页后重新计数。
+// Find scans previewed cell values on the current page in table render order. Recount on page
+// changes.
 const highlightedRows = computed(() => {
   const query = props.query;
   if (!query || showDeleted.value) return null;
@@ -321,7 +326,8 @@ defineExpose({ matchCount, focusMatch });
 
 const activeMeta = computed(() => digest.value?.tables.find((t) => t.name === activeName.value) ?? null);
 
-// 窄面板里代替表清单的下拉框：SQL 查询、各表（附行数）与已删除记录。表名不会含 NUL。
+// On narrow panels, replace the nav with a dropdown for SQL Query, tables with counts, and Deleted
+// Records. Table names cannot contain NUL.
 const SQL_SOURCE = '\u0000sql';
 const DELETED_SOURCE = '\u0000deleted';
 const sourceValue = computed(() => (showSql.value ? SQL_SOURCE : showDeleted.value ? DELETED_SOURCE : activeName.value ?? ''));
@@ -363,9 +369,9 @@ function buildKey(): SqliteKey {
   return k;
 }
 
-// 微信 Android EnMicroMsg.db 的典型参数：SQLCipher v1（HMAC 关、1024 页、
-// kdf_iter=4000，cipher_compatibility=1）。密钥是 MD5(IMEI+UIN) 取前 7 位的
-// 文本口令——派生需自行算出后填到「口令」栏，这里只设兼容参数。
+// Android WeChat EnMicroMsg.db commonly uses SQLCipher v1 with HMAC disabled, 1024-byte pages, 4000
+// KDF iterations, and cipher_compatibility=1. This preset sets only the compatibility parameters.
+// The text passphrase is derived separately as the first seven characters of MD5(IMEI+UIN).
 function applyWechatPreset() {
   keyMode.value = 'passphrase';
   compatibility.value = 1;
@@ -426,7 +432,8 @@ async function loadRows(nextOffset: number) {
   if (!name) return;
   const my = ++reqSeq;
   const meta = activeMeta.value;
-  // digest 已标记该表解析失败（坏页/虚表）——直接展示错误，不再取数。
+  // If the digest records a table parse error such as a corrupt page or virtual table, show the
+  // error without requesting rows.
   if (meta?.error) {
     rowsLoading.value = false;
     rowsError.value = meta.error;
@@ -503,7 +510,8 @@ async function loadDigest(key?: SqliteKey) {
     if (sequence !== digestSequence) return;
     const msg = String(err);
     if (msg.includes(SQLITE_LOCKED)) {
-      // 加密库：弹密钥表单。带 key 仍失败 = 密钥/参数不对。
+      // Prompt for a key for encrypted databases. A failure after supplying a key indicates an
+      // incorrect key or parameter set.
       locked.value = true;
       keyError.value = key ? tr("密钥或兼容参数不正确，请检查后重试。") : null;
       nextTick(() => firstInput.value?.focus());
@@ -521,7 +529,7 @@ async function loadDigest(key?: SqliteKey) {
   }
 }
 
-// 切换文件：重置表单与密钥，重新尝试（不带 key，触发加密检测）。
+// On a file change, clear the form and key and retry without a key to detect encryption.
 watch(
   () => [props.imageId, props.nodeId, props.parentId],
   () => {
@@ -554,7 +562,7 @@ watch(
   box-sizing: border-box;
 }
 
-/* ── 解密表单 ── */
+/* ── Decryption form ── */
 .lock-wrap {
   flex: 1;
   display: flex;
@@ -610,7 +618,7 @@ watch(
 
 .lock-submit { align-self: stretch; }
 
-/* ── 左侧清单 ── */
+/* ── Left navigation ── */
 .list-empty {
   padding: 6px 8px;
   font-size: 11px;
@@ -623,7 +631,7 @@ watch(
   background: var(--border-color);
 }
 
-/* ── 右侧数据网格 ── */
+/* ── Right data grid ── */
 .db-table th.sortable { cursor: pointer; user-select: none; }
 .db-table th.sortable:hover { background: var(--hover-bg); }
 .db-table th.sorted { color: var(--primary-color); }

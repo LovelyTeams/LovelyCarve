@@ -953,9 +953,9 @@ async fn detectors_find_app_targets_that_analyzers_run_under() {
     fixture.manager.shutdown().await;
 }
 
-/// 端到端:真实的 lc-plugin-host 与 linuxinfo 插件库分析一个 Linux 镜像
-/// (需要 `just build-plugins` 的构建产物与 `LOVELYCARVE_TEST_LINUX_IMAGE`
-/// 指向的磁盘镜像)。
+/// End-to-end analysis of a Linux image using the real lc-plugin-host and linuxinfo library.
+/// Requires artifacts from `just build-plugins` and a disk image identified by
+/// `LOVELYCARVE_TEST_LINUX_IMAGE`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "set LOVELYCARVE_TEST_LINUX_IMAGE to a Linux disk image to run"]
 async fn linuxinfo_analyzes_every_linux_system_of_a_real_image() {

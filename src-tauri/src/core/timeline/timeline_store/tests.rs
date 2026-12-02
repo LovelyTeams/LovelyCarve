@@ -1,6 +1,6 @@
 use super::*;
 
-/// tempdir 与连接一起持有，目录生命周期覆盖连接。
+/// Hold the tempdir beside the connection so it cannot be removed while SQLite is open.
 struct Store {
     _dir: tempfile::TempDir,
     conn: Connection,
@@ -84,8 +84,8 @@ fn run_deletion_and_clear_remove_projections() {
 #[test]
 fn count_buckets_groups_by_strftime_with_timezone() {
     let store = store();
-    // 2023-12-31 23:30 UTC 与 2024-01-01 00:30 UTC：UTC+8 下同属 2024 年桶，
-    // UTC 下分属 2023/2024——验证时区参数化聚合。
+    // 2023-12-31 23:30 UTC and 2024-01-01 00:30 UTC share the 2024 bucket in UTC+8 but fall into
+    // separate years in UTC.
     insert_rows(
         &store.conn,
         &[
@@ -168,7 +168,7 @@ fn page_filters_sorts_and_pages() {
         show_delete: true,
         ..Default::default()
     };
-    // 默认 tl_time desc。
+    // Default sort is tl_time descending.
     let page_all = page(
         &store.conn,
         "img-1",
@@ -184,7 +184,7 @@ fn page_filters_sorts_and_pages() {
     assert_eq!(page_all.items[0].oid, "event-9");
     assert_eq!(page_all.items[0].eid, "img-1");
 
-    // show_delete=false 剔除软删行；asc 排序。
+    // Exclude soft-deleted rows with show_delete=false and sort ascending.
     let mut live_only = base.clone();
     live_only.show_delete = false;
     let live = page(
@@ -201,7 +201,7 @@ fn page_filters_sorts_and_pages() {
     assert_eq!(live.total, 2);
     assert_eq!(live.items[0].oid, "a");
 
-    // from_app + text + 时间范围过滤。
+    // Combine application, text, and time filters.
     let mut filtered = base;
     filtered.from_apps = vec!["org.demo".into()];
     filtered.text = Some("example".into());
@@ -221,7 +221,7 @@ fn page_filters_sorts_and_pages() {
     assert_eq!(hit.items[0].oid, "event-9");
     assert_eq!(hit.items[0].tid, "run-9");
 
-    // skip/limit 分页。
+    // Page with skip and limit.
     let paged = page(
         &store.conn,
         "img-1",
@@ -306,7 +306,8 @@ fn meta_round_trip_and_watermark_only_moves_forward() {
     assert_eq!(stored.finished_ms, Some(2000));
     assert_eq!(stored.file_rows, 10);
 
-    // 两条任务的钩子乱序提交：较早完成的 run 不会把水位拉回去。
+    // Completion hooks can commit out of run order. An earlier completion cannot move the watermark
+    // backward.
     for completed_at in ["2026-02-01T00:00:00Z", "2026-01-15T00:00:00Z"] {
         project_run_rows(&store.conn, "run-x", &[], &[], completed_at)
             .expect("project")
@@ -325,13 +326,13 @@ fn meta_round_trip_and_watermark_only_moves_forward() {
 fn run_projection_replaces_rows_by_tid_and_skips_unbuilt_or_rebuilding_timelines() {
     let store = store();
     let run_rows = |n: i32| vec![event_row(&format!("event-{n}"), 100, "run-1")];
-    // 时间线未建：钩子跳过，交给全量重建。
+    // Skip the hook before a timeline is built. The rebuild will project the run.
     assert_eq!(
         project_run_rows(&store.conn, "run-1", &[], &run_rows(1), "t1").expect("skip"),
         None
     );
     meta_begin(&store.conn, 1).expect("begin");
-    // 重建进行中：同样跳过，重建会投影这个 run。
+    // Skip during a rebuild, which will project this run.
     assert_eq!(
         project_run_rows(&store.conn, "run-1", &[], &run_rows(1), "t1").expect("skip"),
         None
@@ -343,7 +344,7 @@ fn run_projection_replaces_rows_by_tid_and_skips_unbuilt_or_rebuilding_timelines
     project_run_rows(&store.conn, "run-1", &[], &run_rows(2), "t1")
         .expect("project")
         .expect("projected");
-    // 重投影同一 run：先按 tid 删旧，再插新，行数不膨胀。
+    // Delete prior rows by tid before reprojecting the same run, so row counts do not grow.
     assert_eq!(
         project_run_rows(&store.conn, "run-1", &[], &run_rows(1), "t2").expect("again"),
         Some(1)
@@ -392,7 +393,7 @@ fn pairs_filter_matches_from_app_type_exactly() {
     )
     .expect("insert");
 
-    // 勾选 (part:0, 文件)：只命中文件行，不含 org.demo 的事件行。
+    // Selecting (part:0, file) matches the file and excludes org.demo events.
     let mut with_pair = TimelineQuery {
         show_delete: true,
         ..Default::default()
@@ -415,7 +416,7 @@ fn pairs_filter_matches_from_app_type_exactly() {
     assert_eq!(only_file.total, 1);
     assert_eq!(only_file.items[0].oid, "a");
 
-    // pairs 非空时优先于 from_apps/data_types 独立列表。
+    // Nonempty pairs take precedence over from_apps and data_types filters.
     with_pair.from_apps = vec!["org.demo".into()];
     with_pair.data_types = vec![DATA_TYPE_PLUGIN_EVENT];
     let still_pair = page(

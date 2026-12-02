@@ -1,7 +1,6 @@
 import { joinList, sourceText, type Translator } from '../../../i18n/translate';
-// 全局搜索面板的纯展示逻辑。wire 层
-// 命中为 `lib/ipc/search.ts` 的 `GlobalSearchHit`（snake_case 原样）；本模块
-// 只做格式化与高亮，不做状态。
+// Presentation helpers for global search hits. IPC provides snake_case `GlobalSearchHit` records
+// from lib/ipc/search.ts. These helpers format and highlight them without holding state.
 import type { GlobalSearchHit } from '../../../lib/ipc/search';
 
 export interface HighlightSegment {
@@ -9,8 +8,10 @@ export interface HighlightSegment {
   matched: boolean;
 }
 
-/** 关键词/正则多行输入 → 去重模式列表（换行、逗号分隔；保留原样，trim 后
- *  为空的行丢弃——后端同样会再做一次）。 */
+/**
+ * Split keyword or regex input on newlines and commas, preserve pattern text, drop blank entries
+ * after trimming, and deduplicate. The backend performs the same normalization.
+ */
 export function parseSearchPatterns(input: string): string[] {
   return [...new Set(
     input
@@ -20,8 +21,10 @@ export function parseSearchPatterns(input: string): string[] {
   )];
 }
 
-/** 偏移列：十六进制 + "h"。未分配/磁盘间隙命中同样是源内
- *  偏移，格式一致。 */
+/**
+ * Show byte offsets in hex with an h suffix. Unallocated-space and disk-gap matches use the same
+ * format for source-relative offsets.
+ */
 export function formatHitOffset(hit: GlobalSearchHit): string {
   return `${Math.max(0, hit.file_offset).toString(16).toUpperCase()}h`;
 }
@@ -33,14 +36,16 @@ export function formatSearchFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-/** 来源列：文件 / 未分配（$未分配簇）/ 分区间隙。 */
+/** Source column distinguishes files, unallocated clusters, and partition gaps. */
 export function sourceKindLabel(sourceKind: string, tr: Translator = sourceText): string {
   if (sourceKind === 'unallocated') return tr("未分配");
   if (sourceKind === 'diskgap') return tr("分区间隙");
   return tr("文件");
 }
 
-/** 任务树节点标题：关键词在前、正则在后；空侧省略。 */
+/**
+ * Task tree title shows keywords followed by regular expressions. Omit either empty group.
+ */
 export function taskDisplayTitle(keywords: string[], regexes: string[], tr: Translator = sourceText): string {
   const parts: string[] = [];
   if (keywords.length > 0) parts.push(joinList(keywords, tr));
@@ -48,7 +53,9 @@ export function taskDisplayTitle(keywords: string[], regexes: string[], tr: Tran
   return parts.join(' + ') || tr("（空）");
 }
 
-/** 以首个模式为中心截取上下文预览（长内容收进悬浮完整上下文）。 */
+/**
+ * Trim the context preview around the first pattern. Leave the full context in the tooltip.
+ */
 export function buildSearchContextPreview(
   text: string,
   pattern: string,
@@ -71,7 +78,7 @@ export function buildSearchContextPreview(
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
-/** 把上下文按模式切分为高亮片段，渲染层用 <mark>。大小写不敏感。 */
+/** Split context into case-insensitive highlighted spans for rendering with `<mark>`. */
 export function highlightSearchPattern(text: string, pattern: string): HighlightSegment[] {
   if (!pattern) return [{ text, matched: false }];
 

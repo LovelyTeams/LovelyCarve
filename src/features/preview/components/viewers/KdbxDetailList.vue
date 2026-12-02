@@ -1,5 +1,8 @@
 <template>
-  <!-- 标签列按最长标签取宽，长标签不折行；可复制的值带复制按钮。 -->
+  <!--
+    Size the label column to its longest label without wrapping. Add a copy button for copyable
+    values.
+  -->
   <dl class="kdbx-details">
     <div v-for="row in rows" :key="row.key" class="detail-row">
       <dt :title="row.label">{{ row.label }}</dt>

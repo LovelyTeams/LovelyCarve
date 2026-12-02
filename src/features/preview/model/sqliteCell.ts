@@ -1,5 +1,5 @@
-// SQLite 单元格（后端 SqliteCell）的显示文本与样式类：SQLite 浏览器的表格
-// 和「已删除记录」共用。BLOB 不下发内容，只显示字节数。
+// Display text and classes for the backend SqliteCell type, shared by the table and Deleted
+// Records. Blob previews include the byte count without the contents.
 import type { SqliteCell, SqliteQueryCell } from '../../../lib/ipc/sqlite';
 import { formatBytes } from '../../../utils/format';
 

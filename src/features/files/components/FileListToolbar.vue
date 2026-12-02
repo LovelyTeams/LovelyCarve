@@ -77,8 +77,9 @@ const emit = defineEmits<{
   refresh: []; togglePreview: [];
 }>();
 
-// 路径放不下时整体横向滚动到末端：当前目录与最近的上级保持完整可读，较早的
-// 各级移出左缘并淡出，可横向滚动查看。
+// When the path overflows, scroll the whole breadcrumb area to the end. Keep the current folder and
+// recent ancestors readable, fading earlier ancestors off the left edge where they remain reachable
+// by scrolling.
 const trail = ref<HTMLElement | null>(null);
 const clipped = ref(false);
 let resizeObserver: ResizeObserver | null = null;
@@ -101,9 +102,12 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
 </script>
 
 <style scoped>
-/* ── 地址栏 ──
-   第一行只回答「在哪里、找什么」：目录树开关、上一级、面包屑、刷新、搜索与预览开关。
-   范围、类型与列条件放在表格上方的筛选条。窄窗时右侧组整体折到第二行。 */
+/*
+ * ── Address bar ──
+ * Put the tree toggle, up button, breadcrumbs, refresh, search, and preview toggle in the first
+ * toolbar. Scope and content filters are above the table. Move the whole right group to a second
+ * row in narrow windows.
+ */
 .location-bar {
   gap: 4px;
 }
@@ -129,7 +133,10 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
   display: none;
 }
 
-/* 左缘淡出提示前面还有上级；遮罩只取透明度，渐变终点用任意不透明色。 */
+/*
+ * Fade the left edge to indicate earlier ancestors. The mask uses alpha only, so any opaque end
+ * color works.
+ */
 .breadcrumb.clipped {
   mask-image: linear-gradient(to right, transparent 0, var(--text-primary) 40px);
 }
@@ -182,7 +189,10 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
   color: var(--primary-color);
 }
 
-/* 当前目录：超长名称才在地址栏宽度内省略，点击复制完整路径。 */
+/*
+ * Ellipsize the current directory only when its name exceeds the address bar. Click it to copy the
+ * full path.
+ */
 .crumb.current {
   max-width: 100%;
   color: var(--text-primary);
@@ -209,7 +219,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
   opacity: 0.6;
 }
 
-/* 搜索框：输入关键词即在当前目录及所有子目录中查找。 */
+/* Keyword search covers the current directory and all descendants. */
 .location-search {
   flex: 0 1 280px;
   min-width: 168px;

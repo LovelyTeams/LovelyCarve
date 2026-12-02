@@ -1,11 +1,12 @@
-//! 分析器之间的读取关系(`reads`),注册表建立时计算一次:
+//! Compute analyzer `reads` dependencies once when constructing the registry.
 //!
-//! - 每个读取的产出方:产出该记录类型(或实现该特征的类型)、目标不是文件、
-//!   且读取的每个字段在它的记录结构里存在且类型相符的分析器;不相符的产出方
-//!   被排除,原因写明插件、版本与字段;
-//! - 必需读取没有产出方的分析器不可调度,原因说明缺什么;
-//! - 读取关系成环的分析器不可调度,原因列出环;
-//! - 必需读取的产出方全部不可调度时,读取方同样不可调度。
+//! - A producer emits the requested record type or a type with the requested feature, has a
+//!   non-file target, and supplies every read field with the expected type. Record the producer
+//!   plugin, version, and field when excluding an incompatible match.
+//! - Mark an analyzer unavailable if a required read has no producer. Include the missing
+//!   dependency in the reason.
+//! - Mark cycles unavailable and list the cycle in the reason.
+//! - A consumer is also unavailable if every producer of a required read is unavailable.
 
 use std::collections::{BTreeSet, HashMap};
 

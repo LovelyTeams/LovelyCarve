@@ -6,9 +6,9 @@ use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 
-// ── 范围解析 ───────────────────────────────────────────────────────────
+// ── Scope resolution ──
 
-/// 解析编码页标签；空列表 = 全部编码。
+/// Parse encoding labels. An empty list selects all encodings.
 pub fn resolve_encodings(labels: &[String]) -> anyhow::Result<Vec<SearchEncoding>> {
     if labels.is_empty() {
         return Ok(SearchEncoding::ALL.to_vec());
@@ -21,7 +21,7 @@ pub fn resolve_encodings(labels: &[String]) -> anyhow::Result<Vec<SearchEncoding
             encodings.push(encoding);
         }
     }
-    // 按 ALL 优先级归一（跨编码区间去重依赖该顺序）。
+    // Normalize to ALL priority order, which determines deduplication across encodings.
     Ok(SearchEncoding::ALL
         .iter()
         .copied()
@@ -29,8 +29,9 @@ pub fn resolve_encodings(labels: &[String]) -> anyhow::Result<Vec<SearchEncoding
         .collect())
 }
 
-/// 宿主 Docker 容器文件映射到底层卷上的文件节点（其余节点返回 `None`）。
-/// 映射失败时保留容器节点：读取照常走会话的 Docker 解析，失败计为读错误。
+/// Resolve host Docker container files to underlying volume nodes. Return `None` for other nodes.
+/// If mapping a container file fails, keep its original node so the session's Docker resolver can
+/// still read it. A read failure is counted as such.
 pub(super) fn host_docker_read_id(image: &Arc<EvidenceSession>, node_id: &str) -> Option<String> {
     let id = host_docker::parse_host_docker_id(node_id)?;
     match host_docker::source_file_id(image, &id) {
@@ -146,7 +147,8 @@ pub(super) fn for_each_source(
         }
     }
 
-    // 未分配空间（物理搜索）：整镜像或分区范围下生效；标签/树节点范围跳过。
+    // Include unallocated physical space for whole-image or partition scopes. Skip it for tag and
+    // tree-node scopes.
     let empty_space_enabled =
         options.search_empty_space && options.scope.tags.is_empty() && !tree_scoped;
     if empty_space_enabled {

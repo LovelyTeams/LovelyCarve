@@ -95,8 +95,11 @@
       <div v-content-motion.rise="activePanel + ':' + imageId" class="content-area">
         <EvidenceLoadPanel v-if="activeTab?.loadTaskId" :task-id="activeTab.loadTaskId" :path="activeTab.filePath" @tasks="toggleTaskHub" />
         <template v-else>
-        <!-- 文件列表与搜索结果面板使用 KeepAlive：切换界面时保留目录状态，以及在途搜索的
-             事件订阅、进度、增量结果和滚动位置。其余面板与欢迎页照常按需挂载。 -->
+        <!--
+          Use KeepAlive for the file list and search results. Switching views retains directory
+          state, active search subscriptions, progress, incremental hits, and scroll position.
+          Other panels and the welcome page still mount on demand.
+        -->
         <KeepAlive>
           <DiskFileList
             v-if="activePanel === 'files' && imageId"
@@ -133,7 +136,10 @@
           />
         </KeepAlive>
 
-        <!-- 缓存面板激活时，其余面板链整体不渲染（否则末尾欢迎页会同时出现）。 -->
+        <!--
+          Hide the rest of the panel chain while a cached panel is active so the welcome page does
+          not render underneath it.
+        -->
         <template v-if="!cachedPanelActive">
         <DiskImageInfo
           v-if="activePanel === 'dashboard' && imageId"
@@ -238,7 +244,7 @@ const {
   activeCase, removeEvidence, pickFiles,
   openImagePath: (path, options) => openImagePath(path, options),
 });
-// The "检测到完整 RAID 阵列，是否打开重组镜像？" confirm dialog lives in the
+// The confirmation to open a detected, complete RAID array lives in the
 // shared composable; opening the tab needs this shell's tab manager.
 const showCaseManager = ref(false);
 const {
@@ -359,8 +365,9 @@ function handleCaseManagerClose() {
   clearPendingOpenRequest();
 }
 
-// 「检测到加密分区」提示的「前往解锁」按钮把用户带到镜像信息面板（加密卷解锁
-// 入口所在）。useFileSession 不持有面板状态，跳转由 bindWorkspaceServices 注入。
+// The Unlock action on the encrypted-partition notice opens image information, which provides
+// access to volume unlocking. useFileSession does not own panel state, so bindWorkspaceServices
+// supplies the navigation callback.
 
 // ── Multi-tab orchestrator wiring ─────────────────────────────────────
 //

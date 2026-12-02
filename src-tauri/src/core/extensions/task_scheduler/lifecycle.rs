@@ -1,10 +1,10 @@
-//! 单条任务的状态推进:`queued → running` → 执行 → commit → 完成处理,以及
-//! 进度回流与离线分流。
+//! Advance one task through queued, running, execution, commit, and completion. Also handle
+//! progress updates and offline tasks.
 //!
-//! 多条任务并行执行;每条任务的台账读写都在阻塞线程池上进行(见
-//! `TaskScheduler::on_blocking`),插件的进度回报只改内存登记,由派发循环
-//! 批量落库。插件实例只在进程内登记(执行器按 `(task_id, seq)` 定位),
-//! 不落库:进程结束,实例也就不在了。
+//! Tasks can execute in parallel. Ledger reads and writes run in the blocking pool through
+//! `TaskScheduler::on_blocking`. Plugin callbacks update in-memory progress only, and dispatch
+//! flushes it in batches. The executor tracks each worker by `(task_id, seq)` in memory only.
+//! Worker instances end with the process.
 
 use std::{
     sync::Arc,
@@ -22,12 +22,13 @@ use super::{
 };
 use crate::core::extensions::plugin::TaskTrigger;
 
-/// 百分比未变时,进度最多每秒落库一次(刷新 `update_at` 与剩余时间)。
+/// When the percentage is unchanged, write progress no more than once a second to refresh
+/// `update_at` and the remaining time.
 const PROGRESS_REFRESH: Duration = Duration::from_secs(1);
 
 impl TaskScheduler {
-    /// worker 侧的一次任务循环。`seq` 标识本次执行,commit 时只清理属于本次
-    /// 执行的登记。
+    /// One task cycle on the worker side. `seq` identifies the attempt so commit cleans up only its
+    /// own registration.
     pub(super) async fn run_task(
         &self,
         bound: Arc<BoundCase>,
@@ -70,9 +71,9 @@ impl TaskScheduler {
         }
     }
 
-    /// `queued → running`。派发之后被取消/暂停/案件关闭的任务已离开
-    /// `queued`,不再启动。状态迁移与"运行中"广播是一个有序步骤:取消要么
-    /// 落在它之前(任务不再启动),要么落在广播之后。
+    /// Move `queued` to `running`. A task cancelled, paused, or closed with its case after dispatch
+    /// has already left `queued` and will not start. Order the transition and running event
+    /// together so cancellation either prevents startup or follows its announcement.
     fn start_execution(
         &self,
         bound: &BoundCase,
@@ -104,10 +105,10 @@ impl TaskScheduler {
         })
     }
 
-    /// 提交结果并处理任务完成。若期间已被取消/
-    /// 暂停/判离线(登记被控制面/看门狗接管,或状态已不是 running),不改写
-    /// 状态,只做进程内清理。登记保留到终态写入之后,看门狗的孤儿巡检不会
-    /// 把正在提交的任务误判为离线。
+    /// Commit the result and handle completion. If the controls or watchdog have taken over the
+    /// registration, or the task is no longer running, just clean up in memory. Retain the
+    /// registration until the terminal state is persisted so the watchdog does not mistake an
+    /// active commit for an offline task.
     pub(super) fn commit(
         &self,
         bound: &BoundCase,
@@ -187,7 +188,7 @@ impl TaskScheduler {
         self.remove_running(task_id, seq);
     }
 
-    /// OnTaskFinish:PostActionWatcher 计数、按发布的事实建后续任务。
+    /// OnTaskFinish updates the PostActionWatcher and creates follow-ups for published facts.
     pub(super) fn after_finish(&self, bound: &BoundCase, finished: &SchedTaskRecord) {
         if finished.status.is_finished() {
             if let Err(error) = self
@@ -223,7 +224,7 @@ impl TaskScheduler {
         }
     }
 
-    /// 离线处理器:自动任务重排队,手动任务判失败。
+    /// Requeue offline automatic tasks and fail offline manual tasks.
     pub(super) fn handle_offline(&self, bound: &BoundCase, task: &SchedTaskRecord) {
         let offline = [SchedTaskStatus::Offline];
         let outcome = self.write_task(|| match task.info.trigger {
@@ -253,7 +254,8 @@ impl TaskScheduler {
         }
     }
 
-    /// 推进防抖到期的检材:再次确认全部完成后广播并执行收尾动作。
+    /// For evidence whose debounce has expired, verify that all its tasks are still complete before
+    /// broadcasting and running post-actions.
     pub(super) fn run_due_post_actions(&self, bound: &BoundCase) {
         for evidence_id in self.inner.post_actions.take_due(Instant::now()) {
             let aggregate = match bound.store.evidence_task_status(evidence_id) {
@@ -286,8 +288,8 @@ impl TaskScheduler {
         }
     }
 
-    /// 一次执行的进度回报通道。只持有调度器的弱
-    /// 引用:插件实例比任务活得久时不延长调度器的生命周期。
+    /// Progress channel for one execution. Hold only a weak scheduler reference so an outliving
+    /// plugin instance cannot keep the scheduler alive.
     fn progress_reporter(&self, task_id: i64, seq: u64) -> TaskProgress {
         let inner = Arc::downgrade(&self.inner);
         Arc::new(move |current, total| {
@@ -297,9 +299,9 @@ impl TaskScheduler {
         })
     }
 
-    /// 插件 `host.progress` 回流到所属执行:立即刷新看门狗的 `last_update`
-    /// 并记下最新百分比;落库由 [`Self::flush_progress`] 完成,回报的插件线程
-    /// 不会等待台账。
+    /// Route `host.progress` to the owning attempt, immediately updating the watchdog's
+    /// `last_update` and the saved percentage. [`Self::flush_progress`] persists the updates
+    /// without making the plugin wait on the ledger.
     pub(super) fn on_task_progress(
         &self,
         task_id: i64,
@@ -318,9 +320,9 @@ impl TaskScheduler {
         entry.progress_reported = true;
     }
 
-    /// 把各执行最新的进度写入台账(派发循环在阻塞线程池上调用)。百分比
-    /// 变化即写,未变化时按 1 s 节流;`update_progress` 只改仍为 running 的
-    /// 行,迟到的落库不会改写已结束的任务。
+    /// Persist the latest progress for each attempt on the dispatch loop's blocking thread. Write
+    /// changed percentages immediately and throttle unchanged values to once per second.
+    /// `update_progress` updates only running rows, so late writes cannot alter completed tasks.
     pub(super) fn flush_progress(&self, bound: &BoundCase) {
         let now = Instant::now();
         let due: Vec<(i64, i64, Option<i64>)> = self
@@ -358,13 +360,14 @@ impl TaskScheduler {
     }
 }
 
-/// `current / total` 的整数百分比(u128 计算,超大字节数不会溢出)。
+/// Compute the integer percentage of `current / total` with u128 arithmetic to avoid overflow on
+/// very large byte counts.
 fn percent(current: u64, total: u64) -> i64 {
     let percent = u128::from(current.min(total)) * 100 / u128::from(total);
     i64::try_from(percent).unwrap_or(100)
 }
 
-/// 按进度线性外推的剩余秒数。
+/// Estimate remaining seconds by linear extrapolation from progress.
 fn remaining_seconds(elapsed: i64, progress: i64) -> Option<i64> {
     if progress >= 100 {
         Some(0)

@@ -352,9 +352,10 @@ mod tests {
 
     #[test]
     fn parse_entries_captures_unique_partition_guid() {
-        // 单条 128 字节 GPT 条目：类型 GUID 在偏移 0，唯一 GUID 在偏移 16。
+        // One 128-byte GPT entry, with the type GUID at offset zero and the unique GUID at offset
+        // 16.
         let mut entry = vec![0u8; 128];
-        entry[0..16].copy_from_slice(&[1u8; 16]); // 非零类型 GUID，否则条目被跳过
+        entry[0..16].copy_from_slice(&[1u8; 16]); // A zero type GUID would cause the parser to skip this entry.
         let on_disk_unique = [
             0xDD, 0xCC, 0xBB, 0xAA, 0x22, 0x11, 0x44, 0x33, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00,
             0x12, 0x34,

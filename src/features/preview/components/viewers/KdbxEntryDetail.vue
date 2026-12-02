@@ -254,7 +254,7 @@ const otherFields = computed<KdbxDetail[]>(() => {
   return rows.filter(row => row.value !== null && row.value !== '');
 });
 
-// ── 附件预览 ───────────────────────────────────────────────────────────────
+// ── Attachment preview ──
 const preview = reactive({
   index: null as number | null,
   bytes: null as Uint8Array | null,
@@ -312,7 +312,7 @@ function showVersion(index: number | null) {
   versionIndex.value = index;
 }
 
-// 换版本时收起显示的密码与附件预览。
+// Hide revealed passwords and attachment previews when switching versions.
 watch(versionIndex, () => {
   revealed.value = new Set();
   resetCopy();

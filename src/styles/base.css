@@ -107,16 +107,15 @@ button:focus-visible {
     outline-offset: 2px;
 }
 
-/* ── Reduced Motion ──
- * `data-motion` is the one switch: useUiMotion.ts sets it before mount from
- * the 界面动画 preference (跟随系统 / 开启 / 关闭) and the OS reduced-motion
- * setting, so components never query `prefers-reduced-motion` themselves
- * (that would defeat an explicit 开启). `reduced` settles every transition
- * and animation instantly but keeps functional feedback loops (loading
- * spinners) running; without the exception `.spin` freezes on one frame
- * and users think the app has hung. A small, steady, single-axis rotation
- * is not the "large motion" WCAG 2.3.3 asks to suppress. Decorative motion
- * in motion.css is scoped to `full` and does not run at all.
+/*
+ * Reduced motion
+ * Before mount, useUiMotion.ts sets `data-motion` from the Interface Animation preference (Follow
+ * System, On, or Off) and the operating system's reduced-motion setting. Components rely on that
+ * attribute so an explicit On choice takes precedence over `prefers-reduced-motion`. In `reduced`
+ * mode, transitions and animations settle immediately. Functional loading spinners keep turning to
+ * show that the app is still working. Their small, steady rotation on a single axis falls outside
+ * the large motion WCAG 2.3.3 calls for suppressing. Decorative animations in motion.css run only
+ * in `full` mode.
  */
 :root[data-motion='reduced'] *:not(.spin),
 :root[data-motion='reduced'] *::before,

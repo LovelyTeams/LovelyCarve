@@ -169,11 +169,11 @@ export function useEvidenceMounts(options: EvidenceMountOptions) {
       }
       return;
     }
-    // Mount path branches on the chosen target (设置 → 界面 → 分区挂载方式).
+    // Choose the mount path from Settings, Appearance, Partition Mount Mode.
     if (options.mountTarget() === 'folder') {
-      // 解析「默认挂载根目录」：优先设置里配置的，其次当前案件目录。有根目录就
-      // 直接在其下新建（或复用同名空）文件夹并挂载，不再弹目录选择框；都没有
-      // 配置时退回手动选择目录。
+      // Use the configured mount root first, then the case directory. Create or reuse an empty
+      // folder under the root and mount there directly. Ask the user to choose a directory only if
+      // neither root is available.
       const root = options.mountFolderRoot().trim() || options.caseDirectory()?.trim() || '';
       if (root) {
         setBusy(key, true);
@@ -202,11 +202,11 @@ export function useEvidenceMounts(options: EvidenceMountOptions) {
         notifyError(tr("挂载失败"), String(e));
         return;
       }
-      if (!folder || !current(context.generation)) return; // 用户取消或已切换检材
+      if (!folder || !current(context.generation)) return; // The user cancelled or switched evidence.
       await performMount(context, nodeId, key, title, folder);
       return;
     }
-    // 盘符模式：刷新空闲盘符，在按钮下方展开选择器。
+    // For drive mode, refresh free letters and open the picker below the button.
     pickerLoading.value = true;
     pickerOpenFor.value = key;
     try {

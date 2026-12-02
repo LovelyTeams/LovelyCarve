@@ -53,7 +53,7 @@ describe('parseStructured', () => {
     expect(r.value).toEqual({ t: 'string', v: 'hello' });
   });
 
-  // XML 走原生 DOMParser，node 测试环境没有 DOM——仅在有 DOM 时运行。
+  // DOMParser needs a browser DOM, so run the XML case only when the test environment provides one.
   const hasDom = typeof DOMParser !== 'undefined';
   (hasDom ? it : it.skip)('parses XML elements, attributes and repeated tags', () => {
     const r = parseStructured('<root id="1"><item>a</item><item>b</item></root>', 'xml');
@@ -76,7 +76,7 @@ describe('buildGraph', () => {
     expect(root.rows.map((r) => r.key)).toEqual(['a', 'b', 'd']);
     expect(root.rows[0].childId).toBeNull(); // primitive row, inline
     expect(root.rows[1].childId).not.toBeNull(); // container row, linked
-    // 边从「那一行」引出
+    // The edge starts at the corresponding parent row.
     const childEdge = g.edges.find((e) => e.from === root.id && e.to === root.rows[1].childId);
     expect(childEdge?.fromRowIndex).toBe(1);
   });

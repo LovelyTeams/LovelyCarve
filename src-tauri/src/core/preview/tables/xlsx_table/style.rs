@@ -1,7 +1,7 @@
 //! Spreadsheet styles mapped to bounded CSS metadata.
 use super::*;
 
-/// 边框样式 → CSS（宽度 + 线型），移植 `xlsx.ts::borderCss`。入参为 OOXML 边框样式串。
+/// Map OOXML border styles to CSS width and line type as in `xlsx.ts::borderCss`.
 pub(super) fn border_css(style: &str) -> &'static str {
     match style {
         "thick" => "3px solid",
@@ -9,11 +9,11 @@ pub(super) fn border_css(style: &str) -> &'static str {
         "double" => "3px double",
         "dotted" => "1px dotted",
         "dashed" | "dashDot" | "dashDotDot" | "slantDashDot" => "1px dashed",
-        _ => "1px solid", // thin / hair / 其它 → 1px solid
+        _ => "1px solid", // Use 1px solid for thin, hair, and other border styles.
     }
 }
 
-/// 水平对齐 OOXML 值 → CSS text-align（移植 `xlsx.ts::ALIGN_H`）。
+/// Map OOXML horizontal alignment to CSS text-align as in `xlsx.ts::ALIGN_H`.
 pub(super) fn align_h_css(v: &str) -> Option<&'static str> {
     match v {
         "left" => Some("left"),
@@ -23,11 +23,12 @@ pub(super) fn align_h_css(v: &str) -> Option<&'static str> {
         "centerContinuous" => Some("center"),
         "distributed" => Some("justify"),
         "fill" => Some("left"),
-        _ => None, // general / 未知 → 不设（继承默认）
+        _ => None, // Inherit the default for general or unknown alignment.
     }
 }
 
-/// 垂直对齐 OOXML 值 → CSS vertical-align（移植 `xlsx.ts::ALIGN_V`；OOXML "center" → "middle"）。
+/// Map OOXML vertical alignment to CSS vertical-align as in `xlsx.ts::ALIGN_V`. In particular, use
+/// middle for center.
 pub(super) fn align_v_css(v: &str) -> Option<&'static str> {
     match v {
         "top" => Some("top"),
@@ -39,9 +40,9 @@ pub(super) fn align_v_css(v: &str) -> Option<&'static str> {
     }
 }
 
-/// ARGB（8 位 AARRGGBB，alpha 在前）/ RGB（6 位）→ `#RRGGBB`（丢弃 alpha）。
-/// 非法 / 空输入返回 None（交由调用方跳过该样式，绝不注入未校验字符串到 :style）。
-/// 移植 `xlsx.ts::argbToHex`。
+/// Convert eight-digit AARRGGBB or six-digit RGB to `#RRGGBB`, discarding alpha. Return None on
+/// empty or invalid input so the caller omits the style instead of injecting unvalidated text.
+/// Ported from `xlsx.ts::argbToHex`.
 pub(super) fn argb_to_hex(argb: &str) -> Option<String> {
     let s = argb.trim();
     let h = s.trim_prefix('#');
@@ -54,15 +55,15 @@ pub(super) fn argb_to_hex(argb: &str) -> Option<String> {
     None
 }
 
-/// 把 umya Color 解析为 `#RRGGBB`；解析不出返回 None。
+/// Resolve an umya Color to `#RRGGBB`, or None if it cannot be resolved.
 ///
-/// 取色策略（兼顾忠实与主题安全）：
-/// 1) 显式直接 ARGB（`get_argb_str()` 非空）→ 直接用。
-/// 2) 显式主题色（theme_index ≥ 2，即 dk2/lt2/accent*/hlink 等）→ 用 umya 内置
-///    `get_argb_with_theme` 解析（含 tint）。**故意跳过 0/1（dk1/lt1 = 默认正文/背景色）**：
-///    未着色单元格常默认引用 text1，若也上色会把所有单元格刷成固定黑/白，破坏暗色主题
-///    可读性——这些应继承主题感知的 `--text-primary`。
-/// 3) 旧式 indexed 调色板未解析（罕见）→ 降级返回 None。
+/// Keep source colors where possible while protecting theme readability.
+/// 1. Use explicit ARGB when `get_argb_str()` is nonempty.
+/// 2. Resolve theme indexes of 2 or greater, such as dk2, lt2, accent colors, and hyperlinks, with
+///    `get_argb_with_theme` including tint. Skip 0 and 1, the default text and background slots.
+///    Uncolored cells often reference text1 and taking it literally can make all text black or
+///    white in dark mode. Let those cells inherit `--text-primary`.
+/// 3. Return None for unresolved legacy indexed colors.
 #[allow(deprecated)]
 pub(super) fn resolve_color(
     color: &umya_spreadsheet::Color,
@@ -78,7 +79,7 @@ pub(super) fn resolve_color(
     None
 }
 
-/// 把 umya Style 拼成内联 CSS（逐项移植 `xlsx.ts::cellStyle`）。
+/// Build inline CSS from an umya Style using the same rules as `xlsx.ts::cellStyle`.
 #[allow(deprecated)]
 pub(super) fn cell_style(
     st: &umya_spreadsheet::Style,
@@ -86,7 +87,8 @@ pub(super) fn cell_style(
 ) -> String {
     let mut css: Vec<String> = Vec::new();
 
-    // 底色：仅取 solid pattern 填充的前景色（对齐 vue-office/JS，忽略渐变/无填充）。
+    // For a solid pattern fill, use the foreground color. Ignore gradients and absent fills,
+    // matching the earlier Vue viewer.
     if let Some(fill) = st.get_fill() {
         if let Some(pf) = fill.get_pattern_fill() {
             if matches!(
@@ -116,7 +118,7 @@ pub(super) fn cell_style(
         if !underline.is_empty() && underline != "none" {
             css.push("text-decoration:underline".to_string());
         }
-        // Excel 字号单位是磅（pt），浏览器原生支持——直接用，最忠实。
+        // Excel font sizes are in points, which browsers support directly.
         let size = font.get_size();
         if size > 0.0 {
             css.push(format!("font-size:{}pt", trim_float(size)));

@@ -13,7 +13,7 @@ import { onEvent, type UnlistenFn } from '../../../lib/ipc/events';
 import { notifyError } from '../../../composables/useToast';
 import type { ImageId } from '../../../lib/ipc/ids';
 
-// 自动识别平台的前端状态。
+// Frontend state for platform autodetection.
 // Module-scoped like useImageHash: the backend runs the detection as a
 // background first task whenever evidence first joins a case and broadcasts
 // the report or the failure; manual re-runs go through `runAutoDetect`.
@@ -91,7 +91,7 @@ export function useAutoDetectError(
   });
 }
 
-/** 手动触发识别。 */
+/** Trigger platform detection manually. */
 export async function runAutoDetect(imageId: ImageId): Promise<AutoDetectReport | null> {
   if (pending.has(imageId)) return reports.get(imageId) ?? null;
   pending.add(imageId);

@@ -222,8 +222,8 @@ pub struct RaidArrayMember {
     #[serde(default)]
     pub events: Option<u64>,
     /// Origin describing where the member's payload comes from. Either an
-    /// LV-on-LVM identifier (`检材3` shape) or a whole-disk byte range
-    /// (`服务器部分/server*.001` shape).
+    /// LV-on-LVM identifier (for example an evidence alias) or a whole-disk byte range (for example
+    /// a split server image).
     pub origin: RaidMemberOrigin,
 }
 

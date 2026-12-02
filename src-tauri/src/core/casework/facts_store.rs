@@ -1,12 +1,13 @@
-//! 文件级派生事实:内容哈希(MD5/SHA1/SHA256/SM3)与内容类型识别(Magika),
-//! 存在检材目录的 `facts.db`。
+//! File-level derived facts in the evidence directory's `facts.db`: content hashes (MD5, SHA-1,
+//! SHA-256, and SM3) and Magika content type.
 //!
-//! 两者都由用户在文件列表里触发(单个、批量),写入是成批的
-//! 短 upsert;重新计算代价高,而且结论可能已被引用,所以随案件持久化。没有
-//! 案件时结果只留在会话里。
+//! The user starts individual or batch operations from the file list. Write results in brief batch
+//! upserts. Case persistence avoids expensive recomputation and preserves findings that may already
+//! be referenced. Without a case, keep results in the session.
 //!
-//! - 哈希按算法逐字段合并:后算的 SM3 不会冲掉先前的 MD5;
-//! - 类型识别是一个节点的完整结论,重识别整体替换该节点,其它节点保留。
+//! - Merge hashes per algorithm. Computing SM3 later leaves the existing MD5 in place.
+//! - Content identification is one finding per node. A rerun replaces that node's finding and keeps
+//!   those for other nodes.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,7 +50,7 @@ const SCHEMA: StoreSchema = StoreSchema {
     busy_timeout: Duration::from_secs(10),
 };
 
-/// 一个文件已持久化的哈希。各算法独立可选——界面按需计算。
+/// Persisted hashes for one file. Each algorithm is optional and calculated on demand.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredDigest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,9 +104,9 @@ fn count(conn: &Connection, table: &str) -> anyhow::Result<usize> {
     usize::try_from(count).context("facts row count")
 }
 
-// ── 哈希 ────────────────────────────────────────────────────────────────
+// ── Hashes ──
 
-/// 检材的全部已持久化哈希。没有 `facts.db` 时为空。
+/// All persisted hashes for the evidence. Return an empty result when `facts.db` is absent.
 pub fn digests_load(
     case_dir: &Path,
     image_id: &str,
@@ -118,7 +119,7 @@ pub fn digests_load(
     collect(rows)
 }
 
-/// 一组节点(调用方限制规模)的已持久化哈希。
+/// Persisted hashes for the given nodes. The caller limits the batch size.
 pub fn digests_load_nodes(
     case_dir: &Path,
     image_id: &str,
@@ -138,7 +139,7 @@ pub fn digests_load_nodes(
     collect(rows)
 }
 
-/// 按算法逐字段合并新哈希,返回合并后的总条数。
+/// Merge new digests by algorithm and return the total count after merging.
 pub fn digests_merge(
     case_dir: &Path,
     image_id: &str,
@@ -173,9 +174,9 @@ pub fn digests_merge(
     count(&conn, "file_digest")
 }
 
-// ── 类型识别 ────────────────────────────────────────────────────────────
+// ── Content identification ──
 
-/// 检材的全部已持久化类型识别结论。
+/// All persisted content identifications for the evidence.
 pub fn types_load(
     case_dir: &Path,
     image_id: &str,
@@ -188,7 +189,7 @@ pub fn types_load(
     collect(rows)
 }
 
-/// 一组节点的已持久化类型识别结论。
+/// Persisted content identifications for the given nodes.
 pub fn types_load_nodes(
     case_dir: &Path,
     image_id: &str,
@@ -208,7 +209,8 @@ pub fn types_load_nodes(
     collect(rows)
 }
 
-/// 写入(按节点整体替换)类型识别结论,返回总条数。
+/// Write content identifications, replacing each affected node's previous finding, and return the
+/// total count.
 pub fn types_merge(
     case_dir: &Path,
     image_id: &str,

@@ -19,18 +19,21 @@ export interface ShadowCopyInfo {
   client_accessible: boolean;
   operating_machine: string | null;
   service_machine: string | null;
-  /** 存储区缺少写时复制数据指针、无法打开时的原因。 */
+  /** Why the store could not be opened when it lacks a copy-on-write data pointer. */
   unavailable_reason: string | null;
-  /** 已为该卷影副本打开的会话镜像 ID。 */
+  /** ID of the session image already open for this shadow copy. */
   open_image_id: string | null;
 }
 
-/** 一个 NTFS 卷上的卷影副本；`shadow_copies` 为空表示有 VSS 区但没有副本。 */
+/**
+ * Shadow copies on one NTFS volume. An empty `shadow_copies` list means the volume has a VSS area
+ * but contains no copies.
+ */
 export interface ShadowVolumeInfo {
   partition_id: number;
   volume_size: number;
   shadow_copies: ShadowCopyInfo[];
-  /** VSS 元数据读取失败的原因。 */
+  /** Reason reading VSS metadata failed. */
   error: string | null;
 }
 

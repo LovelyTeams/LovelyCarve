@@ -1,23 +1,23 @@
-//! 时间线 IPC:投影物化视图的命令面。
+//! IPC for materialized timeline projections.
 //!
-//! 命令职责：
+//! Timeline commands.
 //!
-//! - `timeline_status`：状态机
-//!   `buildRequired` / `running` / `stale`(有新数据未处理) /
-//!   `ready` + 全库时间范围 startTime/endTime；
-//! - `timeline_start`：创建重建任务（遍历存量源数据
-//!   整体重投影，`TaskKind::TimelineBuild` 可 `taskCancel`），进度经
-//!   `timeline-progress` 事件与通用 `task-progress` 双通道上抛；
-//! - `timeline_types`：`group by from_app,type` 的
-//!   两级（应用 → 数据类型）维度清单；
-//! - `timeline_count`：strftime 动态时间桶聚合（时区
-//!   参数化，带 Limit/Offset 桶分页）；
-//! - `timeline_datas`：明细分页，默认 `tl_time desc`；
-//! - `timeline_export`：导出复用与明细表一致的 `TimelineQuery` 过滤条件。
+//! - `timeline_status` returns `buildRequired`, `running`, `stale`, or `ready` and the database's
+//!   startTime/endTime range.
+//! - `timeline_start` starts a full rebuild from existing source data. The
+//!   `TaskKind::TimelineBuild` task accepts `taskCancel` and reports progress on
+//!   `timeline-progress` and `task-progress`.
+//! - `timeline_types` groups results by from_app and type for a two-level application and data type
+//!   list.
+//! - `timeline_count` uses strftime for time-zone-aware time buckets and pages buckets with limit
+//!   and offset.
+//! - `timeline_datas` pages event details, newest first by default (`tl_time desc`).
+//! - `timeline_export` applies the same `TimelineQuery` filters as the event table.
 //!
-//! 时间线按检材存放（检材目录的 `timeline.db`），所有查询都带 `image_id`；
-//! 检材还没有建过时间线时按空结果返回，不建库。插件任务收尾的写路径增量
-//! 投影在 `task_scheduler::executor`（按 run_id 级联删 + 重投影），不经命令层。
+//! Store a timeline per evidence item in `timeline.db` and scope every query by `image_id`. An
+//! unbuilt timeline returns empty results without creating a database. Plugin completion updates
+//! the projection through `task_scheduler::executor`, which removes rows by run_id and projects the
+//! replacement data without going through IPC.
 
 use crate::core::common::ids::ImageId;
 use std::io::Write;
@@ -39,10 +39,10 @@ use crate::core::timeline::timeline_store::{
 use crate::state::{AppState, RunRegistration, TimelineBuildRunState};
 use crate::task_manager::{TaskCount, TaskKind, TaskOutcome, TaskProgressUnit};
 
-/// 进度事件（前端按 `image_id` 过滤）。
+/// Progress event. The frontend filters by `image_id`.
 pub const TIMELINE_PROGRESS_EVENT: &str = "timeline-progress";
 
-/// 明细分页上限（与全局搜索命中分页一致）。
+/// Page limit for event details, shared with global-search hits.
 const PAGE_MAX_LIMIT: u64 = 2000;
 const PAGE_DEFAULT_LIMIT: u64 = 200;
 
@@ -60,7 +60,7 @@ pub struct TimelineExportResult {
     pub record_count: u64,
 }
 
-/// 全库时间范围（`timeline_range` 响应；无行返回 `None`）。
+/// Database-wide time range in the `timeline_range` response. Return `None` for an empty database.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct TimelineRange {
     pub start_time: i64,
@@ -82,7 +82,7 @@ async fn active_case_dir(state: &AppState) -> Result<PathBuf, AppError> {
         .ok_or_else(|| AppError::invalid_input("时间线需要先打开案件"))
 }
 
-/// 查询投影状态、时间范围与计数。
+/// Query projection status, time range, and counts.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_status(
     state: State<'_, AppState>,
@@ -96,9 +96,9 @@ pub async fn timeline_status(
         .map_err(|err| AppError::from(err.context("读取时间线状态失败")))
 }
 
-/// 创建重建任务并等待完成（长任务，取消走
-/// `taskCancel({taskId: 'timeline-build-<imageId>'})`）。取消保留已落库的
-/// 部分投影（`status=cancelled`）。
+/// Start a rebuild and wait for it to finish. Cancel through
+/// `taskCancel({taskId: 'timeline-build-<imageId>'})`. Cancellation keeps persisted projections and
+/// reports `status=cancelled`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_start(
     app: AppHandle,
@@ -107,7 +107,8 @@ pub async fn timeline_start(
 ) -> Result<TimelineBuildSummary, AppError> {
     let case_dir = active_case_dir(&state).await?;
     let image = crate::app::access::loaded_image_app_error(&state, &image_id).await?;
-    // 同检材重建串行化：确定性任务 id + register_if_absent 拦截重复 start。
+    // Serialize rebuilds for an evidence item with a deterministic task ID and `register_if_absent`
+    // to reject duplicate starts.
     let task_id = crate::app::workflows::task_center::timeline_task_id(&image_id);
     let Some(task) = state.tasks.register_if_absent(
         task_id.clone(),
@@ -205,7 +206,7 @@ pub async fn timeline_start(
     Ok(summary)
 }
 
-/// 两级维度清单。
+/// Two-level application and data type list.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_types(
     state: State<'_, AppState>,
@@ -223,7 +224,7 @@ pub async fn timeline_types(
     .map_err(|err| AppError::from(err.context("读取时间线维度失败")))
 }
 
-/// strftime 时间桶聚合（`limit` 为 `None` = 全部桶）。
+/// Aggregate strftime buckets. `limit=None` returns all buckets.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_count(
     state: State<'_, AppState>,
@@ -245,7 +246,7 @@ pub async fn timeline_count(
     .map_err(|err| AppError::from(err.context("时间线聚合失败")))
 }
 
-/// 明细分页（默认 `tl_time desc`；`order` = `asc|desc`）。
+/// Page event details. Default to `tl_time desc` and accept `asc` or `desc` as the sort order.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_datas(
     state: State<'_, AppState>,
@@ -281,7 +282,7 @@ pub async fn timeline_datas(
     .map_err(|err| AppError::from(err.context("读取时间线明细失败")))
 }
 
-/// 检材时间线的时间范围 `min/max(tl_time)`。
+/// Time range of an evidence timeline, given by `min/max(tl_time)`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_range(
     state: State<'_, AppState>,
@@ -304,7 +305,7 @@ pub async fn timeline_range(
     .map_err(|err| AppError::from(err.context("读取时间线范围失败")))
 }
 
-/// 导出为 UTF-8 BOM CSV，沿用明细表当前过滤（`tl_time asc` 流式逐行）。
+/// Stream UTF-8 CSV with a BOM in `tl_time asc` order using the event table's current filters.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn timeline_export(
     state: State<'_, AppState>,
@@ -376,7 +377,7 @@ mod tests {
     #[test]
     fn epoch_formats_as_utc_display_string() {
         assert_eq!(format_epoch_utc(1704067200), "2024-01-01 00:00:00");
-        // 超出 chrono 可表达范围的值退回原始秒数，不 panic。
+        // Return raw seconds for values outside chrono's range.
         assert_eq!(format_epoch_utc(i64::MAX), i64::MAX.to_string());
     }
 }

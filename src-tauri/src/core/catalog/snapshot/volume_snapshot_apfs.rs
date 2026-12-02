@@ -85,7 +85,7 @@ pub(crate) fn walk_apfs_volume(
         .ok_or_else(|| anyhow!("not an APFS container key: {volume_key}"))?;
 
     // The container root listing the generic walker records: one node per
-    // APFS volume, plus the whole-volume "$未分配簇" leaf (APFS has no
+    // APFS volume, plus the whole-volume unallocated-clusters leaf (APFS has no
     // recovery container). Volume nodes are recorded first, then descended.
     let mut root_nodes = apfs_volume_nodes(Arc::clone(image), &partition)?;
     root_nodes.extend(fs_unalloc_nodes(image, &partition));

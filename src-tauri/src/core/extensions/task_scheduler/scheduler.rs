@@ -1,17 +1,16 @@
-//! 任务调度器核心:案件绑定与崩溃恢复、调度循环与派发。
+//! Scheduler core: case binding, crash recovery, the dispatch loop, and task dispatch.
 //!
-//! 分工:本文件持有状态并推进 `created → queued`;`lifecycle.rs` 负责单条
-//! 任务的 `queued → running → commit → OnTaskFinish` 与进度回流;`control.rs`
-//! 是外部控制面(任务生命周期操作、证据上下线);
-//! `watchdog.rs` 是周期巡检(离线/进度超时);`config.rs` 是参数与错误类型。
+//! This module owns scheduler state and moves `created` tasks to `queued`. `lifecycle.rs` handles
+//! execution, commit, completion, and progress. `control.rs` exposes task controls and evidence
+//! hooks. `watchdog.rs` checks for offline and stalled work. `config.rs` defines configuration and
+//! errors.
 //!
-//! 并发模型:每条运行中的任务都有自己的插件 worker,
-//! 同一插件的多条任务也并行执行;派发循环按创建顺序
-//! 派发,同时处于 queued/running 的任务不超过 `SchedulerConfig::max_running`。
-//! 进度经每次执行自己的回报通道到达,按 `(task_id, seq)` 定位。
+//! Give each running task its own plugin worker and allow concurrent tasks from the same plugin.
+//! Dispatch in creation order and cap queued and running tasks at `SchedulerConfig::max_running`.
+//! Per-attempt progress arrives through a channel keyed by `(task_id, seq)`.
 //!
-//! 台账读写一律在阻塞线程池上进行([`TaskScheduler::on_blocking`]):台账
-//! 忙或被其他连接锁住时,等待的只是那一步,不会卡住异步运行时上的 IPC 命令。
+//! Run all ledger access on the blocking pool through [`TaskScheduler::on_blocking`]. Waiting for
+//! the ledger or another connection only blocks that operation, leaving the async IPC runtime free.
 
 use std::{
     collections::HashMap,
@@ -50,25 +49,25 @@ pub(super) struct BoundCase {
     pub(super) case_dir: PathBuf,
 }
 
-/// 进程内的运行句柄。`seq` 区分同一任务
-/// 的不同次运行:任务被判离线重排队后,旧执行的 commit 不能删掉新登记。
+/// In-process handle for an execution. `seq` distinguishes attempts for one task. A late commit
+/// from an offline attempt must not remove the registration of its requeued replacement.
 pub(super) struct RunningTask {
     pub(super) seq: u64,
     pub(super) token: CancellationToken,
     /// Serializes publication + terminal state with withdrawal of this execution.
     pub(super) publication: Arc<parking_lot::Mutex<()>>,
     pub(super) started_at: Instant,
-    /// 最近一次进度回报(看门狗的进度超时计时)。
+    /// Time of the latest progress report, used by the watchdog timeout.
     pub(super) last_update: Instant,
-    /// 插件最近回报的百分比,尚未必落库。
+    /// Latest percentage reported by the plugin, which may still be pending persistence.
     pub(super) progress: i64,
-    /// 上次落库之后是否又有回报。
+    /// Whether progress arrived after the last ledger write.
     pub(super) progress_reported: bool,
     pub(super) last_written_progress: i64,
     pub(super) last_write_at: Instant,
 }
 
-/// 本轮派发出去、等待启动执行的任务。
+/// Tasks dispatched this cycle and waiting for execution to start.
 struct Dispatched {
     task: SchedTaskRecord,
     seq: u64,
@@ -86,9 +85,10 @@ pub(super) struct SchedulerInner {
     event_sink: parking_lot::Mutex<Option<EventSink>>,
     targets_source: parking_lot::RwLock<Option<TargetsSource>>,
     loops_started: AtomicBool,
-    /// 派发/巡检/控制面互斥,避免同一任务被并发改写。
+    /// Serialize dispatch, watchdog checks, and external controls to avoid concurrent writes to the
+    /// same task.
     pub(super) tick_lock: tokio::sync::Mutex<()>,
-    /// 任务行写入与其广播的顺序锁,见 [`TaskScheduler::ordered`]。
+    /// Ordering lock for ledger writes and row broadcasts. See [`TaskScheduler::ordered`].
     row_events: parking_lot::Mutex<()>,
 }
 
@@ -179,16 +179,16 @@ impl TaskScheduler {
         });
     }
 
-    /// 把一次任务行写入与它引发的广播作为一步执行。任务行由多方并发改写
-    /// (各执行的启动与提交、派发循环的进度落库、控制面、看门狗);从写库到
-    /// 广播都持有同一把锁,广播顺序就等于写入顺序,前端不会在收到较新的
-    /// 状态之后又收到较旧的(例如"成功"之后的"运行中 100%")。不可嵌套调用。
+    /// Treat a task-row write and its broadcast as one step. Start, commit, progress flushes,
+    /// controls, and the watchdog can all write concurrently. Hold the same lock from write through
+    /// broadcast so observers cannot see an older running status after a newer terminal status. Do
+    /// not nest this call.
     pub(super) fn ordered<T>(&self, step: impl FnOnce() -> T) -> T {
         let _ordered = self.inner.row_events.lock();
         step()
     }
 
-    /// [`Self::ordered`] 写入一行,并广播写入后的行。
+    /// Use [`Self::ordered`] to write a row and broadcast the resulting record.
     pub(super) fn write_task(
         &self,
         write: impl FnOnce() -> anyhow::Result<Option<SchedTaskRecord>>,
@@ -219,8 +219,8 @@ impl TaskScheduler {
         });
     }
 
-    /// 在阻塞线程池上执行一段调度器簿记。凡是读写台账的步骤都经由这里
-    /// (或本就运行在阻塞线程上),台账忙时只阻塞这一步,不占用异步工作线程。
+    /// Run one scheduler bookkeeping step in the blocking pool. Ledger operations either use this
+    /// helper or already run on a blocking thread. Database contention stays off async workers.
     pub(super) async fn on_blocking<T, F>(&self, work: F) -> SchedResult<T>
     where
         T: Send + 'static,
@@ -238,8 +238,8 @@ impl TaskScheduler {
 
     // ----- case binding -------------------------------------------------------
 
-    /// 绑定案件:打开台账上的任务表,做崩溃恢复(遗留 `queued`/`running` →
-    /// `offline` → 离线处理器分流),恢复 PostActionWatcher 登记,并启动调度循环。
+    /// Bind the case ledger, recover leftover queued and running tasks through offline handling,
+    /// restore PostActionWatcher entries, and start the scheduler loop.
     pub async fn bind_case(&self, ledger_path: &Path, case_dir: PathBuf) -> anyhow::Result<()> {
         if self.is_bound() {
             self.unbind_case().await;
@@ -262,7 +262,8 @@ impl TaskScheduler {
         Ok(())
     }
 
-    /// 崩溃恢复并登记为当前案件(`bind_case` 在阻塞线程上调用)。
+    /// Recover from the preceding process and make this case current. Call `bind_case` on a
+    /// blocking thread.
     fn recover(&self, bound: &Arc<BoundCase>) -> anyhow::Result<()> {
         let offline = bound
             .store
@@ -283,8 +284,9 @@ impl TaskScheduler {
         Ok(())
     }
 
-    /// 解绑案件:终止运行中的执行,任务置 `offline`(重开案件时由恢复流程
-    /// 重排队或判失败),清空进程内登记。
+    /// Unbind a case by stopping active executions, marking their tasks `offline`, and clearing
+    /// in-process registrations. Reopening the case recovers those tasks by requeuing or failing
+    /// them.
     pub async fn unbind_case(&self) {
         let _guard = self.inner.tick_lock.lock().await;
         let Some(bound) = self.inner.bound.lock().take() else {
@@ -339,8 +341,8 @@ impl TaskScheduler {
         self.inner.post_actions.reset();
     }
 
-    /// 启动派发与看门狗循环(进程生命周期内只启动一次;首次 tick 延后一个
-    /// 周期,避免绑定尚未收尾就派发)。
+    /// Start dispatch and watchdog loops once per process. Delay the first tick by a full interval
+    /// so case binding can finish before dispatch.
     fn ensure_loops(&self) {
         if self.inner.loops_started.swap(true, Ordering::SeqCst) {
             return;
@@ -371,9 +373,8 @@ impl TaskScheduler {
 
     // ----- dispatch -----------------------------------------------------------
 
-    /// 一轮派发:
-    /// 落库最新进度,按创建顺序把 `created` 任务派发出去(`created → queued`,
-    /// 不超过 `max_running`),并推进到期的收尾动作。
+    /// One dispatch cycle: flush progress, queue `created` tasks in creation order up to
+    /// `max_running`, and run any due evidence post-actions.
     pub async fn dispatch_tick(&self) {
         let _guard = self.inner.tick_lock.lock().await;
         let Some(bound) = self.bound() else {
@@ -511,8 +512,8 @@ impl TaskScheduler {
         }
     }
 
-    /// 仅当登记仍属于本次运行(`seq` 一致)时移除,避免旧执行误删重排队
-    /// 后的新登记。返回是否移除。
+    /// Remove the registration only if its `seq` still belongs to this attempt. Return whether the
+    /// registration was removed.
     pub(super) fn remove_running(&self, task_id: i64, seq: u64) -> bool {
         let mut running = self.inner.running.lock();
         if running.get(&task_id).is_some_and(|entry| entry.seq == seq) {

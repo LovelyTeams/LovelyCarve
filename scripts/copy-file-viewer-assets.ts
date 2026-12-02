@@ -1,13 +1,14 @@
-// 一次性填充 public/file-viewer（Flyfish File Viewer 运行时资产）。
+// Populate `public/file-viewer` with the Flyfish File Viewer runtime assets.
 //
-// 背景:file-viewer vite-plugin 的 copyAssets 默认每次 dev 启动都在
-// configureServer 里全量重写 ~2881 个文件(~160MB),对 watcher 产生数千条
-// 事件,实测把 vite 启动从 ~5s 拖到 ~170s。因此 vite.config.ts 把拷贝改为
-// `mode: 'build'`(生产构建照常拷贝到 dist),dev 不再拷贝;本脚本在 `just dev`
-// / `just dev-fe` 前执行,按 file-viewer-copy-assets 包版本判断:
-//   - public/file-viewer 不存在或版本戳不同 → 全量重拷并写版本戳
-//   - 版本一致 → 立即退出(毫秒级)
-// 升级 @file-viewer/* 依赖后版本戳自动失配,下次 dev 会重新同步。
+// By default, the File Viewer Vite plugin rewrites about 2,881 files (160 MB) in `configureServer`
+// on every dev startup. Thousands of watcher events increased measured startup time from about 5
+// seconds to 170 seconds. `vite.config.ts` uses `mode: 'build'` so the plugin still copies assets
+// into `dist` for production. This script runs before `just dev` or `just dev-fe` and checks the
+// file-viewer-copy-assets package version.
+// - If `public/file-viewer` is missing or the version stamp differs, copy all assets and write the
+//   stamp.
+// - If the stamp matches, exit in milliseconds. Upgrading `@file-viewer/*` invalidates the stamp,
+//   so the next dev startup syncs the assets again.
 import { cp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -24,7 +25,7 @@ if (!await Bun.file(join(sourceRoot, 'flyfish-viewer-manifest.json')).exists()) 
   process.exit(1);
 }
 
-// 版本未变,无需拷贝;戳缺失或损坏时重拷
+// Skip the copy if the version matches. Copy again if the stamp is missing or corrupt.
 if ((await stamp.text().catch(() => null))?.trim() === version) process.exit(0);
 
 const started = performance.now();

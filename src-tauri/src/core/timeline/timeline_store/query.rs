@@ -1,9 +1,10 @@
 //! query implementation.
 use super::*;
 
-// ── 查询：types / count / datas / range ───────────────────────────────
+// ── Timeline queries for types, buckets, details, and range ──
 
-/// 共享过滤条件构造。返回 `(where 子句, 绑定值)`;空条件返回 `"1=1"`。
+/// Build shared filters and return the WHERE expression and bind arguments. Return `"1=1"` for an
+/// empty filter set.
 pub(super) fn build_filters(query: &TimelineQuery) -> (String, Vec<Value>) {
     let mut conditions: Vec<String> = Vec::new();
     let mut values: Vec<Value> = Vec::new();
@@ -38,7 +39,7 @@ pub(super) fn build_filters(query: &TimelineQuery) -> (String, Vec<Value>) {
         conditions.push(format!("type IN ({})", slots.join(",")));
     }
     if !query.pairs.is_empty() {
-        // 行值 IN：两级勾选的 (from_app, type) 对精确匹配。
+        // Use row-valued IN to match the selected (from_app, type) pairs exactly.
         let slots: Vec<String> = query
             .pairs
             .iter()
@@ -70,7 +71,7 @@ pub(super) fn build_filters(query: &TimelineQuery) -> (String, Vec<Value>) {
     }
 }
 
-/// LIKE 转义（与 global_search_store 同法）。
+/// Escape LIKE values the same way as global_search_store.
 pub(super) fn like_needle(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -81,7 +82,7 @@ pub(super) fn value_params(values: &[Value]) -> Vec<&dyn ToSql> {
     values.iter().map(|value| value as &dyn ToSql).collect()
 }
 
-/// 两级(应用 → 数据类型)维度清单,`group by from_app, type` + 计数。
+/// Count events by from_app and type to build the two-level application and data type list.
 pub fn types(conn: &Connection) -> anyhow::Result<Vec<TimelineTypeGroup>> {
     let (where_clause, values) = build_filters(&TimelineQuery {
         show_delete: true,
@@ -108,7 +109,7 @@ pub fn types(conn: &Connection) -> anyhow::Result<Vec<TimelineTypeGroup>> {
             count: count as u64,
         };
         match groups.last_mut() {
-            // GROUP BY from_app 保序，相邻同名组合并。
+            // Keep group order by from_app and merge adjacent entries for the same application.
             Some(group) if group.from_app == from_app => group.types.push(info),
             _ => groups.push(TimelineTypeGroup {
                 from_app,
@@ -119,7 +120,8 @@ pub fn types(conn: &Connection) -> anyhow::Result<Vec<TimelineTypeGroup>> {
     Ok(groups)
 }
 
-/// strftime 动态时间桶聚合（时区参数化）。`limit/offset` 供超大桶数分页。
+/// Use strftime to aggregate with the supplied time-zone offset. Page long bucket sets using
+/// `limit/offset`.
 pub fn count_buckets(
     conn: &Connection,
     query: &TimelineQuery,
@@ -172,8 +174,8 @@ pub(super) fn map_row(row: &rusqlite::Row<'_>, eid: &str) -> rusqlite::Result<Ti
     })
 }
 
-/// 明细分页。`total` 同条件 COUNT 另查(与文件全显两段式一致,不用
-/// `COUNT(*) OVER()`)。`eid` 是库所属的检材,填进每一行。
+/// Read a detail page and issue a matching COUNT for `total`, as in flat file queries, without a
+/// window count. Set each row's evidence ID from the database's `eid`.
 pub fn page(
     conn: &Connection,
     eid: &str,
@@ -205,7 +207,7 @@ pub fn page(
     })
 }
 
-/// 时间范围 `min/max(tl_time)`。无行返回 `None`。
+/// Time range from `min/max(tl_time)`, or `None` for an empty table.
 pub fn time_range(conn: &Connection) -> anyhow::Result<Option<(i64, i64)>> {
     let (where_clause, values) = build_filters(&TimelineQuery {
         show_delete: true,
@@ -217,12 +219,13 @@ pub fn time_range(conn: &Connection) -> anyhow::Result<Option<(i64, i64)>> {
         |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
     )
     .optional()
-    // 聚合恒返回一行；MIN/MAX 为 NULL（无行）时视为无范围。
+    // The aggregate always yields one result row. NULL bounds mean that there are no timestamps.
     .map(|range| range.and_then(|(min, max)| min.zip(max)))
     .map_err(Into::into)
 }
 
-/// 导出:与明细表同条件的逐行流式读取(`tl_time asc`,不整表驻留内存)。
+/// Stream export rows in `tl_time asc` order using the same filters as the detail table, without
+/// holding all rows in memory.
 pub fn export_rows(
     conn: &Connection,
     eid: &str,

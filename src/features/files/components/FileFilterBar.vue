@@ -81,10 +81,12 @@ const conditionCount = computed(() => props.chips.length + (props.hideEmptyDirs 
 </script>
 
 <style scoped>
-/* ── 筛选条 ──
-   表格上方的第二条工具栏：左侧是列表范围与生效的列条件（每个条件一枚
-   标签，点开修改、× 移除），右侧是导出与显示列。与目录树、预览栏的标题条同高，
-   三栏的分隔线连成一线；条件多时左侧换行，整条随之增高。 */
+/*
+ * ── Filter bar ──
+ * Use a second toolbar above the table. The left side shows scope and active column conditions as
+ * editable, removable chips. Export and column visibility sit on the right. Align the divider with
+ * the tree and preview headers. Let the bar grow if conditions wrap.
+ */
 .filter-bar {
   flex-wrap: nowrap;
   gap: 12px;
@@ -200,7 +202,10 @@ button.chip-body:hover {
   align-self: flex-start;
 }
 
-/* 窄面板：范围与导出只留图标（文字仍供读屏），宽度让给条件标签。 */
+/*
+ * In a narrow panel, keep scope and export icons with accessible text and leave width for
+ * condition chips.
+ */
 @container filter-bar (max-width: 520px) {
   .compact-text {
     position: absolute;

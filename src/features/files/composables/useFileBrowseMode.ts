@@ -9,22 +9,21 @@ export function useFileBrowseMode(options: {
   loadCurrent: () => Promise<void>;
 }) {
   const deepsearch = ref(false);
-  // 搜索框文本（即时）与去抖后实际发给后端的关键词。
+  // Store immediate search input separately from the debounced keyword sent to the backend.
   const searchKeyword = ref('');
   const appliedKeyword = ref('');
   let keywordDebounceTimer: number | null = null;
-  // 切走面板时自动退出全显；切回
-  // 来按逐级浏览重载一次。
+  // Exit flat view on deactivation and reload the directory view on reactivation.
   let reloadOnActivate = false;
 
-  /** 全显开关的唯一入口：切换即清勾选并重载。 */
+  /** This is the single flat-view switch. Switching clears checked rows and reloads. */
   function showAllFiles(status: 0 | 1) {
     const next = status === 1;
     if (deepsearch.value === next) return;
     deepsearch.value = next;
     if (next) {
-      // 全显只能按服务端支持的列过滤：其它列上残留的漏斗条件在这里既不生效
-      // 也看不见，属于「隐形过滤」，进入时一律清掉。
+      // Only server-supported columns can be filtered in flat view. Clear unsupported filters on
+      // entry because they would be invisible there.
       for (const key of Object.keys(options.filters())) {
         if (!FLAT_SERVER_FILTER_COLUMNS.has(key) && options.filters()[key]) {
           options.filters()[key] = '';
@@ -32,8 +31,8 @@ export function useFileBrowseMode(options: {
         }
       }
     } else {
-      // 回到逐级浏览时锚定路径筛选改写到当前位置：原值可能指向当前层之外，
-      // 留着会把这一层过滤成空。
+      // On return to directory browsing, rewrite an anchored path filter for the current location.
+      // Its old path may otherwise hide every row here.
       options.rebasePath();
     }
     options.loadCurrent();
@@ -43,8 +42,8 @@ export function useFileBrowseMode(options: {
     showAllFiles(deepsearch.value ? 0 : 1);
   }
 
-  // 搜索框：有关键词自动进入全显，清空自动退出。
-  // 去抖后才落到 appliedKeyword，避免每击键打一次后端。
+  // A keyword activates flat view. Clearing it exits flat view. Debounce updates to appliedKeyword
+  // to avoid one backend call per keystroke.
   function onSearchKeywordInput() {
     if (keywordDebounceTimer !== null) window.clearTimeout(keywordDebounceTimer);
     keywordDebounceTimer = window.setTimeout(applySearchKeyword, FLAT_KEYWORD_DEBOUNCE_MS);
@@ -55,7 +54,8 @@ export function useFileBrowseMode(options: {
     const keyword = searchKeyword.value.trim();
     if (keyword === appliedKeyword.value) return;
     appliedKeyword.value = keyword;
-    // 已在全显中的关键词变化由请求签名 watch 重载；这里只管开关。
+    // The request-signature watcher reloads keyword changes in an already active flat view. This
+    // code only manages the mode.
     showAllFiles(keyword ? 1 : 0);
   }
 
@@ -68,7 +68,7 @@ export function useFileBrowseMode(options: {
     applySearchKeyword();
   }
 
-  /** 跳转离开时复位，不在此刻重载（面板已不可见）。 */
+  /** Reset the mode on navigation away and defer reload until the next visible activation. */
   function closeDeepSearch() {
     if (keywordDebounceTimer !== null) {
       window.clearTimeout(keywordDebounceTimer);

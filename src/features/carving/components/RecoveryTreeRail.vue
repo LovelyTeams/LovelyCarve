@@ -25,7 +25,10 @@ defineProps<{ rows: RecoveryTreeRow[]; currentKey: string; expanded: ReadonlySet
 const emit = defineEmits<{ navigate: [key: string]; toggle: [key: string] }>();
 </script>
 <style scoped>
-/* 与文件列表的目录树同一套尺寸与配色：表头与右侧表格表头同高同色。 */
+/*
+ * Match the file tree's sizing and colors, including header height and fill shared with the
+ * adjacent table.
+ */
 .tree-rail { display: flex; flex-direction: column; width: 240px; min-width: 180px; max-width: 34%; flex-shrink: 0; border-right: 1px solid var(--border-color); background: var(--surface-secondary); }
 .tree-header { display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 34px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border-color); background: color-mix(in srgb, var(--surface-tertiary) 60%, var(--surface-secondary)); flex-shrink: 0; }
 .tree-header-icon { color: var(--text-secondary); }

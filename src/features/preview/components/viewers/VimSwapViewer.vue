@@ -58,9 +58,10 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// Vim 交换文件（.swp / .swo / … 以 `b0VIM ` 开头）的「原类型视图」：fs_vim_swap_preview
-// 解析块 0 的原文件、用户、主机与进程，并按数据块取出未保存缓冲区的行。行按块内的
-// 存放顺序列出，用原文件名选择语法高亮。
+// Native Vim swap preview for .swp, .swo, and related files beginning with `b0VIM `.
+// fs_vim_swap_preview reads the original file name, user, host, and process from block zero and
+// extracts unsaved buffer lines from data blocks. Display lines in stored order and pick syntax
+// highlighting from the original file name.
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { AlertTriangle, CircleAlert, Copy, FilePen, Search } from 'lucide-vue-next';
 import { copyText } from '../../../../composables/clipboard';

@@ -45,7 +45,7 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 一条事件：事件数据与 System 字段，或 Windows 写入的 XML。
+// One event shown as its data and System fields or the XML written by Windows.
 import { computed, ref, watch } from 'vue';
 import { CircleAlert, Copy } from 'lucide-vue-next';
 import { copyText } from '../../../../composables/clipboard';

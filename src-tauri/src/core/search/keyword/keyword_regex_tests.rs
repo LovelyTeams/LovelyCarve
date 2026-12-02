@@ -21,8 +21,8 @@ fn ascii_regex_hits_raw_bytes() {
     );
     assert!(failures.is_empty(), "{failures:?}");
     let hits = scan_all(&set, b"login pass123 ok");
-    // ASCII / UTF-8 / GBK 编码在纯 ASCII 缓冲区下字节/解码结果一致，跨编码
-    // 去重剩 ASCII 侧 1 条。
+    // ASCII, UTF-8, and GBK agree on an all-ASCII buffer. Cross-encoding deduplication retains the
+    // ASCII hit.
     assert_eq!(hits.len(), 1);
     assert!(hits
         .iter()
@@ -50,7 +50,8 @@ fn ascii_pattern_builds_one_byte_regex_when_ascii_is_selected() {
 
 #[test]
 fn gbk_regex_maps_back_to_byte_offsets() {
-    // 字符类在 GBK 下必须整体成类（字节拆分会变成单字节集合）
+    // Keep the GBK character class intact. Splitting encoded bytes would create a class of
+    // individual bytes.
     let (set, failures) =
         RegexMatcherSet::build(&["密[码马]".to_string()], true, &[SearchEncoding::Gbk], 0);
     assert!(failures.is_empty(), "{failures:?}");
@@ -67,8 +68,9 @@ fn gbk_regex_maps_back_to_byte_offsets() {
 
 #[test]
 fn gbk_channel_ignores_a_leading_byte_order_mark() {
-    // 块恰好以 FF FE 开头时不能被当成 UTF-16 解码（BOM 嗅探会让偏移映射失效）。
-    // GBK 下 FE 是双字节首字节，吞掉随后的一个 `x`，第二个 `x` 起重新对齐。
+    // A block beginning with FF FE must still decode as GBK. BOM detection would break its
+    // source-offset mapping. The FE lead consumes the following `x`, and decoding realigns at the
+    // second one.
     let (set, failures) =
         RegexMatcherSet::build(&["密码".to_string()], true, &[SearchEncoding::Gbk], 0);
     assert!(failures.is_empty(), "{failures:?}");
@@ -102,7 +104,7 @@ fn utf16_regex_maps_back_to_byte_offsets() {
 
 #[test]
 fn case_insensitive_utf16_regex_passes_its_prefilter() {
-    // `(?i)` 的大小写变体展开进预筛字面量，混合大小写的 UTF-16 文本仍命中。
+    // Expand `(?i)` case variants into prefilter literals so mixed-case UTF-16 still matches.
     let (set, failures) = RegexMatcherSet::build(
         &[r"secret\d".to_string()],
         false,
@@ -119,8 +121,8 @@ fn case_insensitive_utf16_regex_passes_its_prefilter() {
 
 #[test]
 fn utf16_span_mapping_counts_surrogate_pairs() {
-    // 增补平面字符占 2 码元（4 字节）：偏移映射必须按码元而非字符数推进。
-    // 区间是解码文本（UTF-8）字节偏移：a=0..1、😀=1..5、b=5..6。
+    // A supplementary character uses two UTF-16 code units, or four bytes. Map from decoded UTF-8
+    // offsets, where a spans 0..1, the emoji spans 1..5, and b spans 5..6.
     let decoded = "a😀b密码";
     let spans = [(5usize, 6usize)]; // 「b」
     let mut emitted = Vec::new();
@@ -130,13 +132,13 @@ fn utf16_span_mapping_counts_surrogate_pairs() {
         |ch| ch.len_utf16() * 2,
         |start, len| emitted.push((start, len)),
     );
-    // a(2 字节) + 😀(4 字节) = 6；b 2 字节
+    // a consumes two source bytes and the emoji four, so b starts at six and uses two bytes.
     assert_eq!(emitted, vec![(6, 2)]);
 }
 
 #[test]
 fn gbk_span_mapping_counts_double_byte_chars() {
-    // 区间是解码文本（UTF-8）字节偏移：a=0..1、密=1..4、码=4..7、b=7..8。
+    // Decoded UTF-8 ranges: a is 0..1, the two CJK characters are 1..4 and 4..7, and b is 7..8.
     let decoded = "a密码b";
     let bytes = SearchEncoding::Gbk.encode(decoded);
     let spans = [(7usize, 8usize)]; // 「b」
@@ -148,14 +150,15 @@ fn gbk_span_mapping_counts_double_byte_chars() {
         |_| units.next().unwrap_or(1),
         |start, len| emitted.push((start, len)),
     );
-    // a(1) + 密(2) + 码(2) = 5 字节；b 1 字节
+    // a uses one source byte and the two CJK characters use two each. b therefore starts at five
+    // and uses one byte.
     assert_eq!(emitted, vec![(5, 1)]);
 }
 
 #[test]
 fn gbk_offsets_account_for_single_byte_euro_and_four_byte_sequences() {
-    // 0x80 单字节解成「€」、81 30 81 30 四字节解成 U+0080：按「非 ASCII 即两字节」
-    // 推算会把后面的命中偏移推错（越过缓冲区末尾时直接越界）。
+    // GBK byte 0x80 emits the euro sign and bytes 81 30 81 30 emit U+0080. Assuming two source
+    // bytes for every non-ASCII character misplaces subsequent hits and can map past the end.
     let (set, failures) =
         RegexMatcherSet::build(&["密码".to_string()], true, &[SearchEncoding::Gbk], 0);
     assert!(failures.is_empty(), "{failures:?}");
@@ -172,12 +175,13 @@ fn carry_rule_drops_old_hits_keeps_straddling() {
         RegexMatcherSet::build(&["abcd".to_string()], true, &[SearchEncoding::Ascii], 0);
     assert!(failures.is_empty(), "{failures:?}");
     let buffer = b"xxabcdyy";
-    // 命中 [2,6) 完全落在 carry 区 [0,6) 内：上一块已报告，丢弃
+    // Hit [2,6) lies entirely in carry [0,6) and was reported by the previous block.
     let mut hits = Vec::new();
     set.scan_chunk(buffer, 6, &mut hits);
     assert!(hits.is_empty());
 
-    // 命中 [2,6) 跨 carry=3 边界：上一块看不到（缓冲区只到 3），本块首报
+    // Hit [2,6) crosses the carry boundary at three. The previous block ended at three, so report
+    // it here.
     let mut hits = Vec::new();
     set.scan_chunk(buffer, 3, &mut hits);
     assert_eq!(hits.len(), 1);
@@ -214,7 +218,7 @@ fn case_insensitive_flag_matches_any_case() {
 
 #[test]
 fn required_literals_pick_the_most_selective_factor() {
-    // 大字符类推不出字面量，两侧字面量取更长的一个。
+    // A large class yields no usable literals. Choose the longer literal on either side.
     assert_eq!(
         required_literals("(?s)zqx[0-9]{3}jv"),
         Some(strings(&["zqx"]))
@@ -223,14 +227,14 @@ fn required_literals_pick_the_most_selective_factor() {
         required_literals(r"(?s)[a-z]+@[a-z]+\.com"),
         Some(strings(&[".com"]))
     );
-    // 选择分支与后续字面量拼接成更长的字面量。
+    // Concatenate the alternation literals with the following literal.
     assert_eq!(
         required_literals("(?s)(foo|bar)baz"),
         Some(strings(&["foobaz", "barbaz"]))
     );
-    // 至少一次的重复收尾前一段、开启后一段。
+    // A required repetition can close the previous exact run and open the next one.
     assert_eq!(required_literals("(?s)ab+c"), Some(strings(&["bc"])));
-    // 可为空的分支推不出必含字面量。
+    // A branch that can match empty cannot require a literal.
     assert_eq!(required_literals("(?s)a|b*"), None);
     assert_eq!(required_literals(r"(?s)\d{11}"), None);
 }
@@ -238,7 +242,8 @@ fn required_literals_pick_the_most_selective_factor() {
 #[test]
 fn case_insensitive_literals_expand_case_variants() {
     let literals = required_literals("(?i)(?s)pass").expect("literals");
-    // p/a 各 2 种、s 含长 s（ſ）3 种：2 × 2 × 3 × 3。
+    // There are two variants each for p and a and three for each s, including long s (ſ), for 2 × 2
+    // × 3 × 3 combinations.
     assert_eq!(literals.len(), 36);
     assert!(literals.contains(&"pass".to_string()));
     assert!(literals.contains(&"PaSs".to_string()));
@@ -247,11 +252,12 @@ fn case_insensitive_literals_expand_case_variants() {
 
 #[test]
 fn encoded_prefilter_keeps_only_round_trippable_fragments() {
-    // UTF-16：字面量原样编码，只认交错零字节的形式。
+    // The UTF-16 prefilter looks for the literal's encoded bytes with interleaved zeroes.
     let utf16 = encoded_prefilter(&strings(&["zqx"]), SearchEncoding::Utf16Le).expect("utf16");
     assert!(utf16.is_match(&SearchEncoding::Utf16Le.encode("..zqx..")));
     assert!(!utf16.is_match(b"..zqx.."));
-    // GBK：非 ASCII 字面量取其最长 ASCII 片段；全非 ASCII 时放弃预筛。
+    // For GBK, keep the longest ASCII fragment of a non-ASCII literal. Skip prefiltering when no
+    // ASCII fragment exists.
     let gbk = encoded_prefilter(&strings(&["paſs"]), SearchEncoding::Gbk).expect("gbk");
     assert!(gbk.is_match(b"xxpaxx"));
     assert!(encoded_prefilter(&strings(&["密码"]), SearchEncoding::Gbk).is_none());

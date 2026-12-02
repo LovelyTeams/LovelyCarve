@@ -1,9 +1,9 @@
-//! 插件市场 IPC:官方索引的插件清单、下载并检视一个版本、释放下载,以及从一个
-//! 目录的插件包生成 `index-v2.json`。
+//! Marketplace IPC to list the official index, download and inspect a version, release a download,
+//! and build an `index-v2.json` from a directory of packages.
 //!
-//! 市场只读取插件发布页的官方索引,没有其他索引源。下载得到的插件包仍经
-//! `plugin_install` 安装(带检视时的 SHA-256),之后或取消时调
-//! `plugin_market_release` 删掉下载文件。
+//! Read the marketplace index from the official plugin release page. Install downloaded packages
+//! through `plugin_install` using the inspected SHA-256, then remove temporary downloads through
+//! `plugin_market_release` after installation or cancellation.
 
 use super::plugin::plugin_manager;
 use crate::host::State;

@@ -1,30 +1,32 @@
-// 全局搜索 IPC:后台搜索任务与持久化命中结果的命令面。
-// Wire 契约与 `commands/global_search.rs` / `core/global_search_store.rs`
-// 镜像：全部 PLAIN SNAKE_CASE 原样透传（先例：fs.ts FsNode ↔ fs_tree.rs）。
+// Global search IPC for background search tasks and persisted hits. The wire contract mirrors
+// `commands/global_search.rs` and `core/global_search_store.rs` with plain snake_case fields passed
+// through unchanged, like `FsNode` in `fs.ts` and `fs_tree.rs`.
 //
-// 数据流：`globalSearchStart` 注册后台任务（可用 `taskCancel` 取消），任务行
-// 即时落库；扫描期间命中持续写库，前端用 `globalSearchHitsPage` 服务端分页
-// （`afterSeq` 增量轮询），进度经
-// `global-search-progress` 事件推送。历史 = 任务列表（含运行中），删除任务
-// = 删除整次搜索。
+// `globalSearchStart` registers a background task, cancellable with `taskCancel`, and records the
+// task row immediately. Hits are persisted as the scan runs. The frontend pages through them with
+// `globalSearchHitsPage`, polling incrementally with `afterSeq`. Progress arrives on
+// `global-search-progress`. The task list is also the search history and includes running searches.
+// Deleting a task deletes the whole search.
 import { invokeCmd } from './client';
 import { onEvent, type UnlistenFn } from './events';
 import type { ImageId, NodeId, VolumeKey } from './ids';
 
-/** 编码页。空数组 = 后端按全部编码处理。 */
+/** Code pages. An empty array searches all encodings supported by the backend. */
 export type SearchCodePage = 'ASCII' | 'UTF-8' | 'UTF-16LE' | 'UTF-16BE' | 'GBK';
 
-/** 搜索范围；全空 = 整镜像。 */
+/** Search scope. Empty fields search the entire image. */
 export interface GlobalSearchScope {
-  /** 卷键（part:N，后端连带 lvm:N:M）。 */
+  /** Volume keys (`part:N`, with `lvm:N:M` also supported by the backend). */
   partitions: string[];
-  /** 标签值勾选。 */
+  /** Selected tag values. */
   tags: string[];
-  /** 树节点勾选（目录 → 子树，文件 → 单文件）。 */
+  /**
+   * Selected tree nodes. A directory selects its subtree and a file selects only that file.
+   */
   tree_nodes: string[];
 }
 
-/** 一次全局搜索的参数（对应后端 `GlobalSearchOptions`）。 */
+/** Parameters for one global search, corresponding to the backend's `GlobalSearchOptions`. */
 export interface GlobalSearchOptions {
   keys: string[];
   regexes: string[];
@@ -39,7 +41,7 @@ export interface GlobalSearchOptions {
   global_cap: number;
 }
 
-/** `global_search_start` 的返回摘要（status: success | cancelled）。 */
+/** Summary returned by `global_search_start`, with status `success` or `cancelled`. */
 export interface GlobalSearchSummary {
   search_id: string;
   status: string;
@@ -56,7 +58,10 @@ export interface GlobalSearchSummary {
   truncated: boolean;
 }
 
-/** 一条命中记录（后端 `GlobalSearchHit` 的 wire 形状，snake_case 原样）。 */
+/**
+ * A single hit in the backend's `GlobalSearchHit` wire shape, with snake_case fields passed
+ * through unchanged.
+ */
 export interface GlobalSearchHit {
   hit_seq: number;
   node_id: NodeId;
@@ -64,7 +69,7 @@ export interface GlobalSearchHit {
   file_path: string;
   file_name: string;
   file_size: number;
-  /** 命中在源内的字节偏移。 */
+  /** Byte offset of the hit in its source. */
   file_offset: number;
   match_len: number;
   encoding: string;
@@ -80,7 +85,7 @@ export interface GlobalSearchHit {
   source_kind: string;
 }
 
-/** 任务/历史条目（后端 `GlobalSearchMeta`）。 */
+/** Task or history entry, corresponding to the backend's `GlobalSearchMeta`. */
 export interface GlobalSearchHistoryEntry {
   search_id: string;
   image_id: ImageId;
@@ -106,17 +111,17 @@ export interface GlobalSearchHistoryEntry {
   truncated: boolean;
 }
 
-/** 命中分页去重维度。 */
+/** Deduplication key for paginated hits. */
 export type GlobalSearchDistinct = 'none' | 'file' | 'sha256';
 
-/** 分页结果：total 为同条件（含去重）总数。 */
+/** Page of hits. `total` counts all hits under the same filters and deduplication. */
 export interface GlobalSearchPage {
   search_id: string;
   items: GlobalSearchHit[];
   total: number;
 }
 
-/** `global-search-progress` 事件载荷。 */
+/** Payload of the `global-search-progress` event. */
 export interface GlobalSearchProgress {
   search_id: string;
   image_id: ImageId;
@@ -126,15 +131,17 @@ export interface GlobalSearchProgress {
   matched_files: number;
 }
 
-/** `global_search_export` 的返回（CSV 导出）。 */
+/** Result of `global_search_export`, which exports hits as CSV. */
 export interface GlobalSearchExportResult {
   output_path: string;
   record_count: number;
 }
 
-/** 启动一次全局搜索任务。`searchId` 由调用方生成（进度事件过滤与 taskCancel
- *  用）；命令在扫描完成后返回摘要（取消返回 status=cancelled 的部分结果）。
- *  长任务，可用 `taskCancel({ taskId: searchId })` 取消。 */
+/**
+ * Start a global search. The caller creates `searchId` for filtering progress events and
+ * cancelling the task. The command returns a summary when the scan ends, including partial results
+ * with `status=cancelled` if stopped. Cancel with `taskCancel({ taskId: searchId })`.
+ */
 export function globalSearchStart(args: {
   imageId: ImageId;
   searchId: string;
@@ -143,8 +150,10 @@ export function globalSearchStart(args: {
   return invokeCmd<GlobalSearchSummary>('global_search_start', args);
 }
 
-/** 命中分页（服务端过滤/去重/增量）。`afterSeq` 为增量轮询游标：只取
- *  hit_seq 大于该值的新命中。 */
+/**
+ * Page through hits using server-side filtering, deduplication, and incremental polling. With the
+ * `afterSeq` cursor, return only new hits whose `hit_seq` exceeds it.
+ */
 export function globalSearchHitsPage(args: {
   imageId: ImageId;
   searchId: string;
@@ -157,7 +166,7 @@ export function globalSearchHitsPage(args: {
   return invokeCmd<GlobalSearchPage>('global_search_hits_page', args);
 }
 
-/** 任务列表（任务即历史；含运行中的任务，新→旧）。 */
+/** Task list, also used as history, including tasks still running. Newest first. */
 export function globalSearchHistoryList(args: {
   imageId: ImageId;
   limit?: number;
@@ -165,7 +174,7 @@ export function globalSearchHistoryList(args: {
   return invokeCmd<GlobalSearchHistoryEntry[]>('global_search_history_list', args);
 }
 
-/** 删除整次搜索（运行中的先取消再删除任务与全部命中）。 */
+/** Delete an entire search. Cancel a running search before deleting its task and all hits. */
 export function globalSearchHistoryDelete(args: {
   imageId: ImageId;
   searchId: string;
@@ -173,7 +182,7 @@ export function globalSearchHistoryDelete(args: {
   return invokeCmd<boolean>('global_search_history_delete', args);
 }
 
-/** 导出命中为 CSV，沿用与表格一致的过滤/去重条件。 */
+/** Export hits as CSV using the same filters and deduplication as the table. */
 export function globalSearchExport(args: {
   imageId: ImageId;
   searchId: string;
@@ -184,7 +193,7 @@ export function globalSearchExport(args: {
   return invokeCmd<GlobalSearchExportResult>('global_search_export', args);
 }
 
-/** 订阅 `global-search-progress` 事件（回调内按 `search_id` 过滤）。 */
+/** Subscribe to `global-search-progress` events and filter by `search_id` in the callback. */
 export function onGlobalSearchProgress(
   handler: Parameters<typeof onEvent<GlobalSearchProgress>>[1],
 ): Promise<UnlistenFn> {

@@ -1,9 +1,9 @@
-//! 全局搜索引擎:范围解析、流式扫描与命中落库。
+//! Global search engine for scope resolution, streaming scans, and persisted hits.
 //!
-//! 一次全局搜索是一个后台任务：按范围（分区 / 标签 / 树节点）
-//! 把可扫对象解析成「文件 + 可选未分配空间」清单，
-//! 用 [`MatcherSet`]（关键词 + 正则 × 选定编码页）逐对象流式扫描，命中
-//! 即时落库（[`global_search_store`]）供服务端分页；进度经回调上抛。
+//! Each search runs as a background task. Resolve its partition, tag, or tree-node scope to files
+//! and optional unallocated space. Stream each source through [`MatcherSet`], which combines
+//! keywords and regular expressions with selected encodings. Persist hits immediately through
+//! [`global_search_store`] for server-side paging and report progress by callback.
 //!
 //! - **Scope**: files come from the current index of each volume the ledger
 //!   records (opened read-only; published indexes never change). A partition
@@ -13,20 +13,20 @@
 //!   resolves a directory (a logical volume's root included) to the
 //!   half-open `full_path_low` prefix subtree on the index that holds it,
 //!   like the flat file list's Subtree scope.
-//! - **已删除文件**：`search_deleted=false` 时剔除 `is_delete=1` 行
-//!   （默认含已删除——取证语义）。
-//! - **未分配空间**：`search_empty_space=true` 时把各分区 `$未分配簇`
-//!   虚拟节点（`unalloc:`）与分区表间隙（`diskgap:`）当作可扫源，经
-//!   `parse_virtual_unalloc_id` 直接从镜像字节流读取——物理搜索通道；
-//!   标签 / 树节点范围下无意义，自动跳过。
-//! - **宿主 Docker 文件**：容器文件在范围解析时一次性映射到底层卷上的文件
-//!   节点（容器 overlay 在主镜像上只组合一次），worker 按底层节点读取；命中
-//!   仍记在容器节点上。
-//! - **CalcHash**：命中过的源在扫描收尾后多 worker 并行二次流式计算
-//!   MD5+SHA256 回填命中行。
-//! - **扫描底座**见 [`crate::core::search::global_search_scan`]：动态领取工作单元、
-//!   可随机读的大源切段直读、命中上下文随扫随取、封装镜像（EWF/VMDK/VHD/
-//!   VHDX/PMFX）每 worker 重开句柄、读错误逐源跳过不致命。
+//! - **Deleted files.** Include deleted rows by default. `search_deleted=false` excludes
+//!   `is_delete=1`.
+//! - **Unallocated space.** With `search_empty_space=true`, scan unallocated cluster nodes
+//!   (`unalloc:`) and partition-table gaps (`diskgap:`). Use `parse_virtual_unalloc_id` to read raw
+//!   image bytes. Skip these sources for tag or tree-node scopes.
+//! - **Docker on the host.** Resolve container file nodes to underlying volume nodes once while
+//!   building the scope. Build the overlay once on the main image. Workers read the underlying
+//!   nodes and attribute hits to the container nodes.
+//! - **CalcHash.** After scanning, use workers to stream matching sources a second time and add MD5
+//!   and SHA-256 digests.
+//! - **Scan mechanics.** See [`crate::core::search::global_search_scan`]. Workers claim units
+//!   dynamically, use positioned reads on segments of large sources when available, and capture
+//!   context while scanning. Give each worker its own wrapped-image handle (EWF, VMDK, VHD, VHDX,
+//!   or PMFX). A read fault aborts only that source.
 
 mod scope;
 pub use scope::resolve_encodings;
@@ -65,9 +65,9 @@ use crate::core::search::global_search_scan::{
 use crate::core::search::global_search_store::{GlobalSearchHit, HitWriter};
 use crate::core::search::keyword::keyword_search::{MatcherSet, SearchEncoding};
 
-/// 落库批次大小（控制单事务与单次查询可见延迟）。
+/// Number of hits written per batch, which bounds transaction size and visibility latency.
 const HIT_FLUSH_EVERY: usize = 500;
-/// 落库/进度节流。
+/// Throttle database flushes and progress events.
 const FLUSH_THROTTLE: Duration = Duration::from_millis(150);
 /// Upper bound on scan workers. The pool runs one worker per logical core;
 /// this only reins in machines with a great many cores, since every worker
@@ -78,14 +78,15 @@ const MAX_SEARCH_WORKERS: usize = 64;
 const MAX_HASH_WORKERS: usize = 16;
 const DEFAULT_PER_FILE_CAP: u32 = 100;
 const DEFAULT_GLOBAL_CAP: u32 = 200_000;
-/// CalcHash 二次流式读取的分块。
+/// Chunk size for the CalcHash second pass.
 const HASH_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-/// CalcHash 回填批次（单事务更新的源数）。
+/// Sources to update per CalcHash transaction.
 const HASH_WRITEBACK_BATCH: usize = 256;
-/// 命中落库失败后还允许积压待重试的条数。失败的批次留在缓冲里随下一批整批
-/// 重试；积压超过它说明落库持续失败，中止扫描、整次搜索报错。
+/// Pending hit limit after a write failure. Keep failed batches and retry with the next flush. If
+/// the backlog exceeds this limit, stop and fail the search because writes are persistently
+/// failing.
 const HIT_RETRY_BACKLOG: usize = 20 * HIT_FLUSH_EVERY;
-/// CalcHash 回填失败后还允许积压待重试的源数（同上）。
+/// Pending source limit after a CalcHash write failure, analogous to the hit limit.
 const HASH_RETRY_BACKLOG: usize = 8 * HASH_WRITEBACK_BATCH;
 
 fn default_true() -> bool {
@@ -100,68 +101,68 @@ fn default_global_cap() -> u32 {
     DEFAULT_GLOBAL_CAP
 }
 
-/// 搜索范围:分区、标签或树节点。
+/// Search scope: partition, tag, or tree node.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GlobalSearchScope {
     /// Volume indexes by key (`part:N` includes its logical volumes); empty =
     /// the whole image.
     #[serde(default)]
     pub partitions: Vec<String>,
-    /// 标签值勾选（ LovelyCarve 标签是 node→tag 字符串映射）。
+    /// Selected tag strings. LovelyCarve stores a mapping from node to tag.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// 树节点勾选（目录解析为子树，文件解析为单文件）。
+    /// Selected tree nodes. A directory expands to its subtree, while a file resolves to one file.
     #[serde(default)]
     pub tree_nodes: Vec<String>,
 }
 
-/// 一次全局搜索的全部参数（wire 结构，snake_case）。
+/// Complete search parameters in the snake_case wire format.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GlobalSearchOptions {
-    /// 关键词，逐行。
+    /// Keywords, one per line.
     #[serde(default)]
     pub keys: Vec<String>,
-    /// 正则，逐行。
+    /// Regular expressions, one per line.
     #[serde(default)]
     pub regexes: Vec<String>,
-    /// 编码页标签；空 = 全部。
+    /// Encoding labels; an empty list means all encodings.
     #[serde(default)]
     pub codepages: Vec<String>,
-    /// 是否区分大小写。
+    /// Whether to match case.
     #[serde(default)]
     pub match_case: bool,
-    /// 是否搜索已删除文件，默认开启。
+    /// Whether to scan deleted files. Defaults to true.
     #[serde(default = "default_true")]
     pub search_deleted: bool,
-    /// 是否搜索未分配空间。
+    /// Whether to scan unallocated space.
     #[serde(default)]
     pub search_empty_space: bool,
-    /// 是否为命中源回填 MD5/SHA256。
+    /// Whether to add MD5 and SHA-256 for sources with hits.
     #[serde(default)]
     pub calc_hash: bool,
     #[serde(default)]
     pub scope: GlobalSearchScope,
     #[serde(default = "default_per_file_cap")]
     pub per_file_cap: u32,
-    /// 每源首命中即停。
+    /// Stop at the first hit in each source.
     #[serde(default)]
     pub stop_after_first: bool,
     #[serde(default = "default_global_cap")]
     pub global_cap: u32,
 }
 
-/// 进度回调（已扫描/总数、累计命中、累计命中源）。`Sync` 供扫描工作池
-/// 各线程共享引用。
+/// Progress callback for scanned and total units, accumulated hits, and sources with hits. Workers
+/// share its `Sync` reference.
 pub type ProgressSink<'a> = &'a (dyn Fn(u64, u64, u64, u64) + Sync);
 
-/// 引擎入参（模式和编码由命令层编译一次后传入）。
+/// Engine input. The command layer compiles patterns and encodings once.
 pub struct GlobalSearchParams<'a> {
     pub image: &'a Arc<EvidenceSession>,
     pub case_dir: &'a Path,
     pub image_id: &'a str,
     pub search_id: &'a str,
     pub options: &'a GlobalSearchOptions,
-    /// 合并模式表：关键词在前、正则在后（与 `MatcherSet` 编号一致）。
+    /// Combined pattern order, keywords followed by regexes, matching `MatcherSet` indexes.
     pub patterns: &'a [String],
     pub keyword_count: usize,
     pub matchers: &'a MatcherSet,
@@ -183,7 +184,7 @@ pub struct ScanTuning {
     pub readers: Option<usize>,
 }
 
-/// 扫描结果摘要（wire 结构）。
+/// Scan summary in wire format.
 #[derive(Debug, Clone, serde::Serialize, Default)]
 pub struct GlobalSearchSummary {
     pub search_id: String,

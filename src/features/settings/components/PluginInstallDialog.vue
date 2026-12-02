@@ -118,7 +118,7 @@ function close() {
 
 <style scoped>
 .install-modal { width: min(560px, 100%); }
-/* 插件包自带图标时显示图标本身。 */
+/* Display the package's icon when supplied. */
 .ui-modal-icon.own { background: transparent; }
 .install-body { display: flex; flex-direction: column; gap: 12px; }
 .install-badges { display: flex; flex-wrap: wrap; gap: 6px; }

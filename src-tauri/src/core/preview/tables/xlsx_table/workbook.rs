@@ -1,17 +1,18 @@
 //! Workbook parsing, bounded sheet projection and merge metadata.
 use super::*;
 
-/// 解析镜像内 Excel 文件字节为逐 sheet 表格 + 内联样式。格式由内容自动检测（看穿
-/// 改后缀伪装）。`truncated_bytes` 由调用方传入（文件是否已被读取上限截断）。
+/// Parse spreadsheet bytes from evidence into sheet tables and inline styles. Detect from contents
+/// even if the extension was changed. The caller supplies `truncated_bytes` when the input hit the
+/// read cap.
 pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
-    // calamine 自动探测格式（按内容魔数，不信扩展名），覆盖 xlsx/xlsm/xls/xlsb/ods。
-    // Cursor<&[u8]> 满足 Read+Seek+Clone（&[u8] 为 Copy），零拷贝。
+    // calamine detects XLSX, XLSM, XLS, XLSB, and ODS by magic bytes. Cursor<&[u8]> meets Read,
+    // Seek, and Clone without copying the underlying bytes.
     let mut wb = open_workbook_auto_from_rs(Cursor::new(data)).map_err(|err| {
         anyhow::anyhow!("无法识别为 Excel 工作簿（仅支持 .xlsx/.xlsm/.xls/.xlsb/.ods）：{err}")
     })?;
 
-    // 格式标签 + 是否提供富样式。Sheets::Xlsx 同时覆盖 .xlsx 与 .xlsm（同一 reader），
-    // 故 .xlsm 另按 vbaProject.bin 细分（仅用于显示）。
+    // Determine the format label and style availability. Sheets::Xlsx uses one reader for XLSX and
+    // XLSM, so check for vbaProject.bin to distinguish their display labels.
     let (format, styles_unavailable) = match &wb {
         Sheets::Xlsx(_) => (
             if has_vba_project(data) {
@@ -27,7 +28,8 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         Sheets::Ods(_) => ("ods".to_string(), true),
     };
 
-    // sheet 名 + 可见性（先收成 owned，后续要 &mut 借用 wb 读 range）。
+    // Collect owned sheet names and visibility before mutably borrowing the workbook to read
+    // ranges.
     let sheets_meta: Vec<(String, bool, bool)> = wb
         .sheets_metadata()
         .iter()
@@ -40,10 +42,11 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         })
         .collect();
 
-    // ── Phase 1：流式读各 sheet 窗口内的原始值（行升序越过 ROW_CAP 即 break，绝不读完
-    // 超高 sheet），同时探测工作簿是否落在预览窗口内。富样式（umya 整本物化）与合并
-    // （整表 XML 扫描）都是 O(整表) 的重活，仅对落在窗口内的中小工作簿才做，大/高表只给
-    // 值以保证秒级响应。此处先收原始 Data（延迟渲染——numFmt 要等 umya 才知道）。
+    // ── Phase 1: Stream raw cell values in each sheet's preview window ──
+    // Rows arrive in increasing order, so stop beyond ROW_CAP. Also detect workbooks larger than
+    // the preview window. Rich styles materialize the workbook through umya, and merge parsing
+    // scans whole sheet XML. Reserve both passes for small enough workbooks and return values only
+    // for large or tall ones. Delay text formatting until umya supplies numFmt.
     struct SheetVals {
         cells: HashMap<(u32, u32), Data>,
         max_row: u32,
@@ -58,11 +61,11 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         let mut max_row = 0u32;
         let mut max_col = 0u32;
         let mut read_ok = true;
-        // **安全关键**：calamine 的 worksheet_range 会按使用范围包围盒物化稠密 Vec
-        // （vec![Empty; rows*cols]）——仅 A1+XFD1048576 两格即逼出约 170 亿格分配 → abort。
-        // 故 OOXML（xlsx/xlsm/xlsb）用流式 cell reader 逐格读、超窗即弃、绝不稠密化，且行
-        // 升序越过 ROW_CAP 即 break（性能：不读完超高 sheet）；.xls/.ods 无流式 reader，
-        // 退回 worksheet_range（网格远小，放大有限）。
+        // calamine's worksheet_range materializes a dense bounding rectangle. Two cells at A1 and
+        // XFD1048576 could require roughly 17 billion slots. For XLSX, XLSM, and XLSB stream one
+        // cell at a time, discard cells outside the window, and stop past ROW_CAP because rows
+        // arrive in order. XLS and ODS lack a streaming reader here and use worksheet_range, with
+        // much smaller possible grids.
         macro_rules! drain_cells {
             ($reader:expr) => {{
                 match $reader {
@@ -71,7 +74,7 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
                             let (r0, c0) = cell.get_position();
                             if r0 as usize >= ROW_CAP {
                                 max_row = max_row.max(r0.saturating_add(1));
-                                break; // 行升序：越过行上限即停（已标溢出）。
+                                break; // Rows arrive in order. Stop once one exceeds the row cap after marking overflow.
                             }
                             max_row = max_row.max(r0 + 1);
                             max_col = max_col.max(c0.saturating_add(1));
@@ -131,19 +134,22 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         });
     }
 
-    // 决定是否做重活：工作簿落在窗口内且窗口内非空格总数有界才做（否则只给值、加速）。
+    // Load styles and merges only when the workbook fits the window and the number of nonempty
+    // cells is within budget. Otherwise, return values only.
     let do_heavy = !window_overflow && in_window_cells <= HEAVY_CELL_BUDGET;
 
-    // 合并区（owned，按 sheet 名）。load_merged_regions 要扫整表 XML，故仅 do_heavy 时做。
-    // 仅 xlsx/xls 暴露；xlsb/ods 无合并 API → 空。元组 0-based 闭区间 (tr,tc,br,bc)。
+    // Collect owned merged regions keyed by sheet name. Only call load_merged_regions when do_heavy
+    // is true because it scans entire sheet XML. Only XLSX and XLS expose merge APIs. Tuples use
+    // inclusive zero-based top, left, bottom, and right coordinates.
     let merges = if do_heavy {
         collect_merges(&mut wb, &sheets_meta)
     } else {
         HashMap::new()
     };
 
-    // 富样式仅 xlsx/xlsm 且 do_heavy：umya 物化整本（O(整表)）。reader 对畸形 OOXML 会
-    // panic，故包在 catch_unwind 里，失败即 None（降级为仅值、空样式）。
+    // Load rich styles only for XLSX or XLSM when do_heavy is true. umya materializes the full
+    // workbook and can panic on malformed OOXML. Catch that panic and return values with empty
+    // styles instead.
     let umya_book = if do_heavy && !styles_unavailable {
         catch_unwind(AssertUnwindSafe(|| {
             umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data), true)
@@ -154,51 +160,55 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         None
     };
 
-    // 因体量跳过了富样式 + 合并（xlsx/xlsm 本可有样式）——前端据此提示「已省略样式/合并」。
+    // Let the frontend show an omission notice when size limits skip styles and merges for XLSX or
+    // XLSM.
     let heavy_skipped = !do_heavy && !styles_unavailable;
 
-    // ── Phase 3：逐 sheet 物化（用 Phase 1 的原始 Data + umya 样式 + 合并；此时才渲染文本）。
+    // ── Phase 3: Materialize sheet rows and render texts from raw data, umya styles, and merges ──
     let mut sheets = Vec::with_capacity(sheets_meta.len());
     let mut emitted_total = 0usize;
     let mut truncated_total = false;
 
     for ((name, hidden, very_hidden), vals) in sheets_meta.iter().zip(per_sheet) {
-        // 整 sheet 读失败（坏页等）→ 空表，不影响其他 sheet。
+        // Return an empty model for an unreadable sheet and continue with the others.
         if !vals.read_ok {
             sheets.push(empty_sheet(name, *hidden, *very_hidden));
             continue;
         }
 
-        // umya 样式/numFmt 图（仅 do_heavy 且 xlsx/xlsm，否则空），键为 1-based (row, col)。
+        // umya style and numFmt map keyed by one-based (row, col). Empty unless do_heavy is true on
+        // XLSX or XLSM.
         let (style_map, style_max_row, style_max_col) = match umya_book.as_ref() {
             Some(book) => umya_sheet_styles(book, name),
             None => (HashMap::new(), 0, 0),
         };
 
-        // 合并 → 锚点跨度 + 被覆盖集 + 合并最大行列。
+        // Turn merged regions into anchor spans, a covered-cell set, and maximum row and column
+        // positions.
         let mut anchor: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
         let mut covered: HashSet<(u32, u32)> = HashSet::new();
         let mut merge_max_row = 0u32;
         let mut merge_max_col = 0u32;
         if let Some(regions) = merges.get(name) {
             for &(r0, c0, r1, c1) in regions {
-                // 规范化端点（容错恶意/反向 ref 如 "B1:A1"，避免 u32 减法下溢 panic）。
+                // Normalize reversed ranges such as "B1:A1" before subtracting unsigned
+                // coordinates.
                 let (tr, br) = (r0.min(r1), r0.max(r1));
                 let (tc, bc) = (c0.min(c1), c0.max(c1));
                 merge_max_row = merge_max_row.max(br.saturating_add(1));
                 merge_max_col = merge_max_col.max(bc.saturating_add(1));
                 let rowspan = br - tr + 1;
                 let colspan = bc - tc + 1;
-                // 锚点只在窗口内才会被物化；窗口外的锚点无意义，跳过。
+                // Skip anchors outside the materialization window.
                 if (rowspan > 1 || colspan > 1)
                     && (tr as usize) < ROW_CAP
                     && (tc as usize) < COL_CAP
                 {
                     anchor.insert((tr + 1, tc + 1), (rowspan, colspan));
                 }
-                // **安全关键**：被覆盖集只需覆盖渲染窗口（1..=ROW_CAP × 1..=COL_CAP）。
-                // 整表合并（如 A1:XFD1048576）若按原始矩形铺会插入上百亿项 → OOM，
-                // 故先把矩形夹到窗口再铺（夹后若 start>end 则区间为空，不迭代）。
+                // Clip the covered rectangle to the one-based ROW_CAP by COL_CAP window before
+                // expanding it. A whole-sheet merge would otherwise allocate billions of entries.
+                // Skip empty clipped rectangles.
                 let r_hi = br.min(ROW_CAP as u32 - 1);
                 let c_hi = bc.min(COL_CAP as u32 - 1);
                 for r in tr..=r_hi {
@@ -219,7 +229,8 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
         let row_count = max_row.min(ROW_CAP);
         let col_count = max_col.min(COL_CAP);
 
-        // 总单元格预算用尽：本 sheet 起即放弃物化（空 rows + 标 truncated）。
+        // When the total cell budget runs out, leave this sheet and following sheets empty and flag
+        // them as truncated.
         if emitted_total >= TOTAL_CELL_CAP {
             truncated_total = true;
             sheets.push(XlsxSheet {
@@ -234,7 +245,8 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
             continue;
         }
 
-        // 物化为矩形（逐行去掉被合并覆盖者；锚点带 span；空格保留以维持列对齐）。
+        // Materialize rectangular rows, omitting cells covered by merges and setting spans on
+        // anchors. Keep ordinary empty cells for alignment.
         let mut rows = Vec::with_capacity(row_count);
         for r in 1..=row_count as u32 {
             let mut row_cells = Vec::new();
@@ -265,7 +277,8 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
                 emitted_total += 1;
             }
             rows.push(row_cells);
-            // 物化途中越过总预算：截断本 sheet 余下行（若还有行）。
+            // If materialization reaches the total budget, skip the remaining rows in this sheet
+            // and mark it truncated.
             if emitted_total >= TOTAL_CELL_CAP && (r as usize) < row_count {
                 truncated_total = true;
                 truncated_rows = true;
@@ -294,7 +307,7 @@ pub fn parse(data: &[u8], truncated_bytes: bool) -> anyhow::Result<XlsxTable> {
     })
 }
 
-/// 空表（sheet 读取失败 / 无内容）。
+/// Empty model for an unreadable or empty sheet.
 pub(super) fn empty_sheet(name: &str, hidden: bool, very_hidden: bool) -> XlsxSheet {
     XlsxSheet {
         name: name.to_string(),
@@ -307,7 +320,8 @@ pub(super) fn empty_sheet(name: &str, hidden: bool, very_hidden: bool) -> XlsxSh
     }
 }
 
-/// ZIP 容器内是否含 `xl/vbaProject.bin`（用 OOXML 项目自带的 zip v9 读，仅区分 xlsx/xlsm 标签）。
+/// Check for `xl/vbaProject.bin` using the OOXML dependency's ZIP reader solely to distinguish XLSX
+/// and XLSM labels.
 pub(super) fn has_vba_project(data: &[u8]) -> bool {
     match zip::ZipArchive::new(Cursor::new(data)) {
         Ok(mut z) => z.by_name("xl/vbaProject.bin").is_ok(),
@@ -315,8 +329,9 @@ pub(super) fn has_vba_project(data: &[u8]) -> bool {
     }
 }
 
-/// 收集合并区（owned）。仅 xlsx/xls 暴露合并 API（且在具体 reader 上，非 Reader trait /
-/// Sheets 枚举），xlsb/ods 返回空。元组为 0-based 闭区间 (top, left, bottom, right)。
+/// Collect owned merged regions. Only the concrete XLSX and XLS readers have a merge API. XLSB and
+/// ODS return an empty list. The tuple is a zero-based inclusive rectangle (top, left, bottom,
+/// right).
 pub(super) fn collect_merges(
     wb: &mut Sheets<Cursor<&[u8]>>,
     sheets_meta: &[(String, bool, bool)],
@@ -374,9 +389,9 @@ pub(super) fn collect_merges(
     merges
 }
 
-/// 构建一个 sheet 的 umya 样式/numFmt 图（键 1-based (row, col)）+ 真实最大行列
-/// （含仅有样式无值的单元格，对齐 exceljs eachCell 的网格扩展）。
-#[allow(deprecated)] // umya 3.0 将 get_* 标记为 deprecated（推荐去前缀名）；get_* 仍是稳定可用面，统一沿用。
+/// Build the umya style/numFmt map keyed by one-based (row, col), and find the true maximum row and
+/// column. Include cells with styles but no value to match ExcelJS eachCell's grid.
+#[allow(deprecated)] // umya 3.0 deprecates get_* methods in favor of unprefixed names. Keep using the existing methods consistently.
 pub(super) fn umya_sheet_styles(
     book: &umya_spreadsheet::Workbook,
     name: &str,

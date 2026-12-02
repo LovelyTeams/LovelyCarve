@@ -1,9 +1,10 @@
-//! 旧版结果(`analysis.db`)的只读查询:结果树的功能与结果项节点、分页记录
-//! 与单条详情,投影成与新版记录相同的模型(`legacy = true`)。
+//! Query legacy `analysis.db` results read-only. Map its function and result nodes, record pages,
+//! and record details onto the current model with `legacy = true`.
 //!
-//! 每个 (插件, 功能, 输入文件) 只展示最新一次运行;结果项名与列定义来自
-//! 当时插件提交的 `plugin_result_nodes`,有记录但未声明的类型按类型名合成
-//! 节点。旧结果没有字段结构与来源定位,列一律按文本展示。
+//! Show the latest run for each plugin, function, and input file. Take item names and column
+//! definitions from the plugin's original `plugin_result_nodes`. For a type with records but no
+//! declaration, create a node named after it. Legacy results have no field schemas or source
+//! locations, so display every column as text.
 
 use std::collections::{HashMap, HashSet};
 

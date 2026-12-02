@@ -1,13 +1,16 @@
 
 import { tr } from '../../../composables/useLocale';
-// 快速分析的数据组装:适用于选中系统(及在其中找到的目标)的目标级功能与检材级功能,
-// 按插件归并、分类分组与收藏持久化。
+// Build Quick Analysis data from evidence-scoped functions and targets applicable to the chosen
+// system or found within it. Group by plugin and category and persist favorites.
 //
-// - preprocessFunctions:剔除内部与文件级功能;目标级功能只在面向的某个目标
-//   (选中的系统、在它里面或整个检材里找到的目标)适用时列出,检材级功能总是列出;
-// - 同一插件的功能归并为一项,勾选插件运行它的全部功能(声明了选项时可在提交前编辑);
-// - 分类 = { favour(收藏), ...各分类, longtime };
-// - 选中的系统按检材记忆(localStorage),缺省为第一个识别出的系统。
+// - preprocessFunctions excludes internal and file-scoped analyzers. Show a target-scoped analyzer
+//   only if it applies to the selected system or a target within it or the evidence item. Always
+//   include evidence-scoped functions.
+// - Group each plugin's applicable functions so one selection runs all of them, with editable
+//   declared options before submission.
+// - Place Favorites first and long-running functions last.
+// - Remember the selected system per evidence in localStorage. Default to the first detected
+//   system.
 import { computed, ref } from 'vue';
 
 import { usePersistedRef } from '../../../composables/usePersistedRef';
@@ -16,10 +19,13 @@ import { targetMatches } from '../model/analysisTargets';
 import { categoryLabel, declaredPluginText, pluginTextKey, type PluginTextLookup } from '../../../lib/models/pluginText';
 import type { ImageId } from '../../../lib/ipc/ids';
 
-/** longtime 耗时任务分类固定在侧栏末尾。 */
+/** Keep the long-running category at the end of the sidebar. */
 export const LONGTIME_TYPE = 'longtime';
 
-/** 快速分析的勾选单位:一个插件在选中系统(与整个检材)上的全部功能。 */
+/**
+ * Select a plugin as one unit for all its applicable functions on the selected system and the
+ * evidence item.
+ */
 export interface QuickPlugin {
   id: string;
   name: string;
@@ -36,8 +42,10 @@ export interface PluginGroup {
 const FAVOURITE_KEY = 'lovelycarve-quick-analysis-favourites';
 const SYSTEM_MEMORY_PREFIX = 'lovelycarve-quick-analysis-system:';
 
-/** 模块级收藏列表(所有快速分析对话框共享,localStorage 持久化)。按插件 id 记;
- *  早先按 function 名(`插件 id/analyzer`)记的条目同样算作其插件。 */
+/**
+ * Module-level Favorites shared by all Quick Analysis dialogs and persisted in localStorage. Store
+ * plugin IDs. Legacy entries stored as `plugin id/analyzer` still select that plugin.
+ */
 export const favouriteNames = usePersistedRef<string[]>(FAVOURITE_KEY, []);
 
 function namesPlugin(name: string, pluginId: string): boolean {
@@ -60,8 +68,9 @@ export function targetsOf<T extends Pick<AnalysisTarget, 'kind'>>(fn: SchedFunct
 }
 
 /**
- * 列出可运行的功能:剔除内部功能;文件级功能要指定目标文件(从文件列表右键
- * 提交),快速分析不列出;目标级功能只在面向的某个目标适用时列出。
+ * Exclude internal functions and file-scoped functions, which require a file selected through the
+ * file-list context menu. Include target-scoped functions only when at least one candidate target
+ * matches.
  */
 export function preprocessFunctions(
   functions: SchedFunction[],
@@ -72,7 +81,10 @@ export function preprocessFunctions(
   ));
 }
 
-/** 按插件归并功能,插件与其功能都保持清单顺序;名称按界面语言取插件译文。 */
+/**
+ * Group functions by plugin in catalog order and keep function order within each group. Localize
+ * names from the package.
+ */
 export function groupByPlugin(functions: SchedFunction[], text: PluginTextLookup = declaredPluginText): QuickPlugin[] {
   const plugins = new Map<string, QuickPlugin>();
   for (const fn of functions) {
@@ -103,8 +115,10 @@ function pluginMatches(plugin: QuickPlugin, keyword: string): boolean {
 }
 
 /**
- * 按收藏 → 各分类 → longtime 组装分类;收藏的插件同时留在自己的分类里。
- * 搜索命中插件名、插件 id,或其任一功能的显示名与 function 名(小写包含)。
+ * Build the groups in this order: favorites, individual categories, then longtime. Favorite
+ * plugins also appear in their own categories.
+ * Search matches case-insensitive substrings in the plugin name or ID, or in any of its functions'
+ * display names or function names.
  */
 export function buildPluginGroups(
   plugins: QuickPlugin[],
@@ -145,18 +159,22 @@ export function buildPluginGroups(
   return groups;
 }
 
-/** 分类的展示顺序:先系统与用户层面的基本信息,再各类应用,最后文件级分析。 */
+/**
+ * Show system and user information first, followed by applications and then file-level analysis.
+ */
 const TYPE_ORDER = [
   'baseinfo', 'system', 'browserinfo', 'application', 'loginfo', 'databaseinfo', 'fileanalyzer', 'filesystem', 'analysis',
 ];
 
-/** 记忆检材上次选择的系统。 */
+/** Remember the last operating system selected for this evidence source. */
 export function useSystemMemory(imageId: ImageId) {
   return usePersistedRef<string | null>(`${SYSTEM_MEMORY_PREFIX}${imageId}`, null);
 }
 
-/** 勾选的插件 id,按勾选顺序提交。插件整体运行:它的每个功能各建一个任务,
- *  选项取默认值(多选子项默认 = 全部)。 */
+/**
+ * Submit plugin IDs in selection order. Running a plugin creates a task for each of its functions,
+ * using default options. Multi-select options default to all items.
+ */
 export function useQuickAnalysisSelection() {
   const selected = ref<Set<string>>(new Set());
   const selectionList = computed(() => [...selected.value]);

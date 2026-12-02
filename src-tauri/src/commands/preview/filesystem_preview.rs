@@ -296,15 +296,14 @@ pub async fn fs_preview(
     Ok(crate::host::Response::new(data))
 }
 
-/// 检测文件文本的字符编码（chardetng）并解码为 UTF-8 回传，让 GBK/GB18030/Big5/
-/// Shift-JIS/EUC-* 等非 UTF-8 文本在「原类型 / 文本视图」正常显示而非乱码。读取上限与
-/// `fs_preview` 一致（由调用方 `max_bytes` 传入、后端再以 2 MiB 封顶；前端两者都传同一个
-/// PREVIEW_CAP），故与十六进制视图所用的原始字节是同一段前缀，二者一致。十六进制视图仍用
-/// `fs_preview` 的原始字节；文本类视图用本命令的解码结果。
+/// Detect text encoding with chardetng and return UTF-8 so GBK, GB18030, Big5, Shift-JIS, and EUC
+/// variants display correctly in native and text previews. Honor the same `max_bytes` argument and
+/// hard 2 MiB cap as `fs_preview`. Both views receive PREVIEW_CAP and therefore use the same source
+/// prefix. Hex uses the original bytes and the text views use the decoded output.
 ///
-/// `encoding`（WHATWG 标签）跳过检测；`offset` 从文件中间读一段，未指定编码时按文件开头
-/// 检测，与第一段一致。没读到文件末尾时，末尾被截断的字符留给下一段，`next_offset`
-/// 落在字符边界上。
+/// A WHATWG `encoding` label bypasses detection. With `offset` and no explicit encoding, detect
+/// from the file start to match the first read. If more bytes remain, leave a partial trailing
+/// character for the next read and return a `next_offset` at a character boundary.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_preview_text(
     state: State<'_, AppState>,

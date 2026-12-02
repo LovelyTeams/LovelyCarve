@@ -1,6 +1,9 @@
 <template>
   <ol class="message-list" :aria-label="nodeLabel(node)">
-    <!-- 对话视图：每条记录一个气泡；本机发出的在右侧，日期变化处插一条日期分隔。 -->
+    <!--
+      Show one bubble per record. Put locally sent messages on the right and insert a date divider
+      when the day changes.
+    -->
     <li v-for="item in items" :key="item.record.recordId" class="message-item">
       <p v-if="item.day" class="message-day"><span class="mono">{{ item.day }}</span></p>
       <article class="message" :class="{ outgoing: item.outgoing, active: selectedRecordId === item.record.recordId, deleted: item.deleted }"
@@ -114,11 +117,14 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .message-list { display: flex; flex-direction: column; gap: 4px; min-height: 100%; margin: 0; padding: 16px 24px 32px; list-style: none; background: var(--surface-primary); }
 .message-item { display: flex; flex-direction: column; gap: 4px; max-width: 1040px; width: 100%; margin: 0 auto; }
 
-/* 日期分隔：居中的等宽日期小签。 */
+/* Center a compact monospaced date label. */
 .message-day { display: flex; justify-content: center; margin: 12px 0 4px; }
 .message-day span { padding: 2px 10px; border-radius: var(--radius-sm); background: var(--surface-tertiary); color: var(--text-secondary); font-size: 11px; line-height: 18px; }
 
-/* 一条消息：头像、发送方与时间，下面是气泡；本机发出的整体镜像到右侧。 */
+/*
+ * Show the avatar, sender, and time above the message bubble. Align locally sent messages to the
+ * right.
+ */
 .message { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding: 6px 8px; border-radius: var(--radius-lg); transition: background var(--transition-fast); }
 .message:hover { background: var(--hover-bg); }
 .message.active { background: var(--sidebar-active-bg); outline: 1px solid color-mix(in srgb, var(--primary-color) 70%, transparent); outline-offset: -1px; }
@@ -148,7 +154,10 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .source-link > span { overflow: hidden; text-overflow: ellipsis; }
 .message:is(:hover, :focus-within, .active) .source-link:not(:disabled) { color: var(--primary-color); }
 
-/* 已删除：红色发送方与正文、发送方删除线，外加删除徽章；底色与选中反馈不变。 */
+/*
+ * For deleted messages, show the sender and text in red, strike through the sender, and add a
+ * deletion badge. Use normal row fill and selection feedback.
+ */
 .message.deleted .message-sender { color: var(--sev-critical-fg); text-decoration: line-through; }
 .message.deleted .message-bubble { color: var(--sev-critical-fg); }
 

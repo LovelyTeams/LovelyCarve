@@ -1,16 +1,16 @@
 //! Case lifecycle IPC.
 //!
-//! | 命令 | 语义 |
+//! | Command | Purpose |
 //! |---|---|
-//! | `case_create` | 建案件目录与台账 `case.db`,加进程锁 |
-//! | `case_open` | 打开案件(进程锁 + 自愈)并登记到本地案件列表 |
-//! | `case_close` | 记审计后释放台账连接与进程锁,卸载运行态镜像 |
-//! | `case_lock` / `case_unlock` | 翻转逻辑锁 |
-//! | `case_remove` | 删除案件自己的文件并注销登记 |
-//! | `case_list` | 本地登记簿 + 台账档案摘要 |
-//! | `case_rename` | 改名并同步登记簿 |
-//! | `case_option_query` / `case_option_save` | 台账 `setting` 表的案件级 KV |
-//! | `case_evidence_platform_set` | 手动指定检材平台,优先于自动识别;`auto` 恢复自动结论 |
+//! | `case_create` | Create the case directory and `case.db` ledger, then acquire the process lock. |
+//! | `case_open` | Acquire the process lock, recover the case, and add it to the local registry. |
+//! | `case_close` | Write an audit entry, release the ledger connection and process lock, and unload runtime images. |
+//! | `case_lock` / `case_unlock` | Set or clear the logical lock. |
+//! | `case_remove` | Delete the case's own files and remove its registry entry. |
+//! | `case_list` | List registered cases and ledger summaries. |
+//! | `case_rename` | Rename the case and update the registry. |
+//! | `case_option_query` / `case_option_save` | Read or write per-case key-value settings in `setting`. |
+//! | `case_evidence_platform_set` | Override the detected platform. Use `auto` to restore the detected result. |
 //!
 //! Snapshot orchestration and the `snapshot_*` commands live in
 //! `app::workflows::snapshot::case_snapshot`.
@@ -158,8 +158,8 @@ async fn activate_case(
         let mut guard = state.active_case.lock().await;
         *guard = Some(case);
     }
-    // 任务调度绑定台账任务表(崩溃恢复、启动调度循环)。失败只记日志:任务
-    // 调度不可用不应阻止案件打开。
+    // Bind the scheduler to the ledger's task table so it can recover from crashes and start
+    // dispatching. Log failures and let the case open even if scheduling is unavailable.
     if let Err(err) = state.scheduler.bind_case(&ledger_path, case_dir).await {
         tracing::warn!("case: bind task scheduler failed: {err:#}");
     }
@@ -190,7 +190,8 @@ async fn exit_active_case(state: &State<'_, AppState>) {
     let _bcp_drained = state.bcp_imports.write().await;
     state.tasks.forget_unowned();
 
-    // 任务调度先解绑:运行中任务置 offline、终止插件 worker,再释放案件连接。
+    // Detach the scheduler before releasing the case connection. This marks running tasks offline
+    // and stops their plugin workers.
     state.scheduler.unbind_case().await;
     let closing = {
         let mut guard = state.active_case.lock().await;
@@ -497,8 +498,9 @@ pub async fn case_evidence_remove(
             .cancel_image_kind(&image_id, crate::task_manager::TaskKind::BcpImport);
         state.bcp_imports.write().await
     };
-    // 检材下线:先取消它的全部未终结任务(调度器持独立台账连接,不与案件锁
-    // 互斥),再删检材行——台账级联带走它的任务、卷记录与标签。
+    // When removing evidence, cancel its unfinished tasks before deleting its ledger row. The
+    // scheduler uses a separate ledger connection, so cancellation does not contend on the case
+    // lock. Cascades remove the evidence item's tasks, volume rows, and tags.
     let withdrawal = match state.scheduler.withdraw_evidence(&image_id).await {
         Ok(withdrawal) => {
             if withdrawal.cancelled > 0 {

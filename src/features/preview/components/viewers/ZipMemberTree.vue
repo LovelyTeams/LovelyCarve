@@ -1,6 +1,6 @@
 <template>
         <div class="zip-tree-pane">
-          <!-- 路径过滤与全部展开 / 折叠放进视图栏。 -->
+          <!-- Put path filtering and expand/collapse-all actions in the view bar. -->
           <PreviewChromeSlot area="tools">
             <div class="ui-search zip-filter">
               <Search :size="13" aria-hidden="true" />
@@ -11,8 +11,10 @@
             </button>
           </PreviewChromeSlot>
 
-          <!-- 过滤态：匹配项扁平列表；否则可折叠目录树。两种行都虚拟化渲染——
-               中央目录最多列出 5 万个成员，全部铺成 DOM 会卡住预览面板。 -->
+          <!--
+            Show a flat list of matching paths while filtering and a collapsible directory tree
+            otherwise. Virtualize both because the central directory can list 50,000 members.
+          -->
           <div ref="treeScrollEl" class="tree-scroll">
             <div v-if="filterQuery && listRows.length === 0" class="empty-row mono">{{ tr("无匹配项") }}</div>
             <div v-if="paddingTop > 0" :style="{ height: `${paddingTop}px` }" aria-hidden="true"></div>

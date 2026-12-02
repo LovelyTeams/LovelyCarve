@@ -46,8 +46,8 @@ pub struct AppState {
     /// on unload.
     pub targets: Arc<TargetCache>,
     pub tasks: TaskManager,
-    /// 插件任务调度器。案件打开时绑定台账 `case.db` 的任务表,关闭时解绑;
-    /// 未绑定时所有控制面返回“无案件”。
+    /// Plugin scheduler bound to the case.db task table while a case is open. Control methods
+    /// report no active case when unbound.
     pub scheduler: TaskScheduler,
     /// Raw signature-carving sessions. Workers update one session through a
     /// short-lived parking_lot lock while IPC readers page stable results.
@@ -105,7 +105,7 @@ pub struct AppState {
     /// evidence and volume ([`VolumeRef`](crate::core::common::ids::VolumeRef)).
     /// Process-local — each index is a scratch file in the temp directory,
     /// or held in memory when that file cannot be written — so caseless
-    /// browsing / 全显 / child-counts are served from an index just like the
+    /// directory browsing, flat view, and child counts use an index just like the
     /// case path, without ever creating a case directory. Purged per-image on
     /// unload; the case takes priority and supersedes these once a case is
     /// opened. Built and installed by `app::workflows::snapshot::snapshot_session`.
@@ -122,17 +122,17 @@ pub struct AppState {
     pub media_scratch: parking_lot::Mutex<Option<Arc<MediaScratch>>>,
     /// Serialises materialisation and byte-budget admission across keys.
     pub media_writer: Arc<Mutex<()>>,
-    /// 在跑的全局搜索任务登记（`state.global_searches`）：命令层任务列表 /
-    /// 删除时判定运行态、孤儿 running 行修复的存活集。命中与终态的权威
-    /// 存储在检材的 `search.db`（`core::search::global_search_store`）。
-    /// 每次搜索经 [`RunRegistration`] 登记，任何退出路径都会移除。
+    /// Live global searches in `state.global_searches`. The command layer uses this set for task
+    /// listing, cancellation on deletion, and repair of orphaned running rows. The evidence item's
+    /// `search.db` is authoritative for hits and terminal status. [`RunRegistration`] unregisters
+    /// on every exit.
     pub global_searches: RunRegistry<GlobalSearchRunState>,
-    /// 在跑的时间线重建登记(`state.timeline_builds`,按检材 image id 一条):
-    /// 时间线 running 判定 + 重复 start 拦截 + 孤儿 running 状态修复的存活集。
-    /// 权威状态在检材的 `timeline.db`。每次重建经 [`RunRegistration`] 登记。
+    /// In-process timeline rebuilds, one per image ID in `state.timeline_builds`. Use the set to
+    /// detect running work, reject duplicate starts, and repair orphaned running states.
+    /// `timeline.db` is authoritative. [`RunRegistration`] ties the entry to the rebuild lifetime.
     pub timeline_builds: RunRegistry<TimelineBuildRunState>,
-    /// 文件全显(allowAllFiles)实时遍历结果的小缓存,见 [`FlatWalkCache`]。
-    /// 同步锁:只在 `spawn_blocking` 线程里短暂持有。
+    /// Small cache for live flat-view walks (`allowAllFiles`). See [`FlatWalkCache`]. Hold its
+    /// synchronous lock only briefly within `spawn_blocking`.
     pub flat_walk_cache: Arc<parking_lot::Mutex<FlatWalkCache>>,
     /// The case journal writer for task events, set by `app::setup::initialize`.
     /// Shutdown flushes it before the case closes.

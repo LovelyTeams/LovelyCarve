@@ -21,9 +21,10 @@ export function useFileTree(options: FileTreeOptions) {
   let disposed = false; let navigationGeneration = 0;
   const nodes = reactive(new Map<string, TreeNodeData>());
   const childrenOf = reactive(new Map<string, string[]>());
-  // id → 该目录整棵子树是否「无任何文件」（true=只剩空目录，可隐藏；false=子树里
-  // 有文件，必显示）。仅含快照能判定的目录；未收录的 id 取不到值，过滤时退回按
-  // childCount===0 的「直接为空」判断。随 hideEmptyDirs 开启时按需经后端回填。
+  // Map node ID to whether the entire directory subtree contains no files. True means hideable,
+  // false means it must remain visible. Only snapshot-backed decisions appear here. An undefined
+  // value falls back to testing childCount===0. Fetch missing results when Hide Empty Folders is
+  // enabled.
   const emptySubtreeOf = reactive(new Map<string, boolean>());
   const rootIds = ref<string[]>([]);
   const rootLoaded = ref(false);
@@ -40,9 +41,9 @@ export function useFileTree(options: FileTreeOptions) {
     return last && last.id !== 'root' ? last.id : null;
   });
 
-  // 在树里点选的文件叶子（区别于 activeId——后者由列表导航栈推导，只会是目录）。
-  // 点文件时列表导航到其所在目录，activeId 落在父目录上，单独记下叶子 id 让被点
-  // 的文件本身也保持高亮，符合资源管理器式预期。
+  // Remember the clicked file leaf separately from activeId, which comes from the directory
+  // navigation stack. A file click navigates to its parent; the separate leaf ID keeps that file
+  // highlighted.
   const selectedLeafId = ref<string | null>(null);
 
 
@@ -117,8 +118,9 @@ export function useFileTree(options: FileTreeOptions) {
         });
       }
       rootIds.value = ids;
-      // Windows 镜像：异步还原各卷原始盘符并叠加到分区根节点。放在根列表提交
-      // 之后——SYSTEM 配置单元可达数十 MiB，绝不能阻塞首屏。
+      // After publishing the initial root list, recover original Windows drive letters
+      // asynchronously and add them to partition nodes. The SYSTEM hive may be tens of MiB and must
+      // not block the first render.
       void fetchDriveLetters(gen);
     } catch (error) {
       if (current(gen)) notifyError(tr("读取目录树失败"), String(error));
@@ -164,9 +166,9 @@ export function useFileTree(options: FileTreeOptions) {
         ids.push(n.id);
         const existing = nodes.get(n.id);
         if (existing) {
-          // 同一节点 id 可能已在别处注册过（如旧快照在分区根重复列出的子卷
-          // 根，或 syncToPath 补的占位节点）。保留其展开/已加载状态，但名称
-          // 与类型以当前目录的真实列表为准——否则这里会渲染出过期的条目。
+          // A node ID might already exist from an old snapshot that duplicates a subvolume or a
+          // placeholder added by syncToPath. Preserve expanded and loaded state, but refresh name
+          // and kind from the real listing.
           existing.name = n.name;
           existing.kind = n.kind;
         } else {
@@ -198,10 +200,9 @@ export function useFileTree(options: FileTreeOptions) {
           driveLetter: null,
         });
       }
-      // 分页只读到不含已删除项的前若干页，拿不到包含已删除项的子项总数；父目录
-      // 计数交给可见行的计数探测（与其他来源同口径），这里不再覆盖。
-      // 「隐藏空目录」开着时，先判定这批子目录再公布 childrenOf。这样展开节点
-      // 时只出现最终结果，不会先闪过随后被过滤掉的空目录。
+      // The initial pages exclude deleted entries and cannot determine a total that includes them.
+      // Leave the parent's count to visible-row probes. When hiding empty folders, resolve this
+      // batch before setting childrenOf so known empty folders do not flash during expansion.
       if (hideEmptyDirs.value) {
         await fetchEmptySubtrees(dirIds, gen);
         if (!current(gen)) return;
@@ -213,11 +214,10 @@ export function useFileTree(options: FileTreeOptions) {
       childrenOf.set(parentId, ids);
       parent.loaded = true;
     } catch (_err) {
-      // 多半是上锁的 BitLocker 分区、不支持的文件系统，或一次瞬时 IPC 失败。
-      // 故意不置 loaded / 不写 childrenOf：留着 loaded=false，下次展开或
-      // syncToPath 路过时整体重试。曾经这里把节点冻结成「已加载且为空」，
-      // 之后 syncToPath 只会往空表里补访问过的目录占位——表现为该目录在树里
-      // 永远只有子目录、没有文件。
+      // A locked BitLocker partition, unsupported filesystem, or transient IPC error can cause
+      // this. Leave loaded false and childrenOf unset so expansion or syncToPath retries. Recording
+      // a failure as a loaded empty list would leave only directory placeholders inserted by
+      // syncToPath and no files.
     } finally {
       parent.loading = false;
     }
@@ -230,9 +230,9 @@ export function useFileTree(options: FileTreeOptions) {
       if (!row.loaded) await loadChildren(row.id);
       if (!current(captured)) return;
       row.expanded = true;
-      // 子目录此前可能在「隐藏空目录」关闭时就已加载过（loadChildren 会因 loaded
-      // 而早退、不补判定）。展开时为还没判定的子目录补一次子树判定，确保「里面
-      // 全是空目录」的子目录也能在这一层被隐去。fetchEmptySubtrees 自身幂等。
+      // Subfolders may have loaded before Hide Empty Folders was enabled. Since loadChildren exits
+      // when already loaded, check unknown subtrees on expansion so recursively empty ones
+      // disappear here too. fetchEmptySubtrees is idempotent.
       if (hideEmptyDirs.value) {
         const kids = childrenOf.get(row.id);
         if (kids) {
@@ -254,18 +254,18 @@ export function useFileTree(options: FileTreeOptions) {
       options.navigate(pathFor(row.id));
       return;
     }
-    // 叶子（文件 / 符号链接 / 未分配 / 合成的「…其余 N 项」）无法作为目录进入，
-    // 一律先解析其所在目录的导航栈。
+    // Files, symlinks, unallocated nodes, and synthetic overflow rows are leaves. Resolve the
+    // navigation stack of their containing directory first.
     const dirStack = row.parentId != null ? pathFor(row.parentId) : [{ id: 'root', name: '/' }];
-    // 「…其余 N 项」是折叠占位、不是真实文件：只导航到所在目录，让右侧列表
-    // 展开被折叠的条目。
+    // The "… N more items" row is an overflow placeholder. Navigate to its containing directory so
+    // the file list can show those entries.
     if (row.id.startsWith(MORE_PREFIX)) {
       selectedLeafId.value = null;
       options.navigate(dirStack);
       return;
     }
-    // 真实文件：导航到所在目录并打开该文件的详情面板，与在右侧列表里单击该
-    // 文件一致；同时高亮该叶子。
+    // For a real file, navigate to its directory, open its details as the file list would, and
+    // highlight the tree leaf.
     selectedLeafId.value = row.id;
     options.openFile(dirStack, row.id);
   }
@@ -311,9 +311,9 @@ export function useFileTree(options: FileTreeOptions) {
       }
       const node = nodes.get(frame.id);
       if (!node) continue;
-      // 展开路径上的每个目录，包括当前所在目录——让目录树跟随并展开到当前位置，
-      // 当前目录在树里也展开其子目录，便于从树继续下钻（与右侧列表内容重叠是有意
-      // 的，符合资源管理器式目录树的预期）。
+      // Expand every directory along the route, including the current one. This keeps the tree
+      // synchronized and lets the user continue drilling down from the tree. It intentionally
+      // overlaps the right-hand list as in a typical file manager.
       if (!node.loaded) await loadChildren(node.id);
       if (!current(captured) || navigation !== navigationGeneration) return;
       node.expanded = true;
@@ -331,8 +331,8 @@ export function useFileTree(options: FileTreeOptions) {
   watch(
     () => options.pathStack(),
     () => {
-      // 列表被导航到别的目录后，树里点选的文件已不在当前目录，撤销其高亮；
-      // open-file 把列表导到该文件所在目录时父目录与 activeId 一致，保留高亮。
+      // Clear the selected leaf highlight if the file list navigates away from its parent. Keep it
+      // when opening the file navigates to that same parent.
       if (selectedLeafId.value) {
         const leaf = nodes.get(selectedLeafId.value);
         if ((leaf?.parentId ?? null) !== activeId.value) selectedLeafId.value = null;
@@ -342,9 +342,9 @@ export function useFileTree(options: FileTreeOptions) {
     { deep: true },
   );
 
-  // 镜像在无案件时装载（盘符已实时解出但未落盘），之后才打开/创建案件：重解析
-  // 一次让后端把盘符持久化到案件目录——若已缓存则是一次廉价命中。镜像随案件
-  // 打开而重载的常见路径由上面的 imageId watch 覆盖，这里只补「案件后到」的缺口。
+  // If evidence loaded before a case opened, its drive letters may exist only in memory. Resolve
+  // them again so the backend persists them to the case directory. This is a cheap cache hit if
+  // already stored. The imageId watcher covers ordinary reloads on case open.
   watch(
     options.caseId,
     caseId => {
@@ -352,15 +352,15 @@ export function useFileTree(options: FileTreeOptions) {
     },
   );
 
-  // 打开「隐藏空目录」时，对当前可见的子级目录补齐判定，让过滤立刻生效——否则
-  // 要等用户逐个展开时的后台查询才会把空目录隐去。子树判定（emptySubtreeOf）覆盖
-  // 「里面全是空目录」的递归情形；childCount 作直接为空的兜底。回填后 `visibleRows`
-  // 自动重算。已判定的目录不会触发任何额外 IPC。
+  // On enabling Hide Empty Folders, resolve all currently relevant child directories so the filter
+  // takes effect promptly. emptySubtreeOf covers recursively empty descendants, with childCount as
+  // a direct fallback. visibleRows recomputes when results arrive. Already resolved directories
+  // cause no extra IPC.
   watch(hideEmptyDirs, async on => {
     if (!on) return;
     const gen = loadGeneration;
-    // 不能从 visibleRows 取目标：开关刚打开时，未知目录已按过滤规则暂时隐藏，
-    // 再从过滤后的行里取会漏掉它们，导致它们永远没有机会完成判定。
+    // Choose targets before filtering visibleRows. The new filter may already have hidden unknown
+    // directories, leaving them no opportunity to be resolved.
     const dirs = Array.from(nodes.values()).filter(
       node => node.parentId !== null && node.kind === 'dir',
     );
@@ -374,7 +374,7 @@ export function useFileTree(options: FileTreeOptions) {
   });
 
   onScopeDispose(() => { disposed = true; loadGeneration++; navigationGeneration++; });
-  /** The synthetic「…其余 N 项」row that stands for the files the tree leaves out. */
+  /** Synthetic "… N more items" row representing files omitted from the tree. */
   const isOverflowRow = (id: string) => id.startsWith(MORE_PREFIX);
   return { activeId, selectedLeafId, visibleRows, rootNodes, rootLoaded, dockerFilesystemLoading, onRowClick, toggleExpand, hydrateRows, pathFor, isOverflowRow };
 }

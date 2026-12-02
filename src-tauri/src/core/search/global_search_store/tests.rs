@@ -6,8 +6,8 @@ fn live(search_ids: &[&str]) -> HashSet<String> {
     search_ids.iter().map(|id| id.to_string()).collect()
 }
 
-/// 另一条连接持有检材 `search.db` 的写锁（模拟同一检材另一个搜索的收尾
-/// 事务）。
+/// A separate connection holds the write lock on this evidence item's `search.db`, simulating
+/// another search's completion transaction.
 fn hold_store_write_lock(case_dir: &Path, image_id: &str) -> Connection {
     let writer = open_store(case_dir, image_id).expect("store");
     writer
@@ -28,7 +28,7 @@ fn task_lifecycle_round_trip() {
     assert_eq!(entries[0].keywords, vec!["password".to_string()]);
     assert_eq!(entries[0].regexes, vec![r"\d{4}".to_string()]);
 
-    // 命中落库 + record_count 以实数回填
+    // Persist the hits and compute record_count from the actual row count.
     append_hits(
         dir.path(),
         "image-1",
@@ -65,12 +65,12 @@ fn paging_keyword_and_incremental() {
         .collect();
     append_hits(dir.path(), "image-1", "search-1", &hits).expect("append");
 
-    // 基础分页
+    // Basic paging.
     let first = page(dir.path(), "image-1", &page_query("search-1")).expect("page");
     assert_eq!(first.items.len(), 5);
     assert_eq!(first.total, 5);
 
-    // 增量：只取 seq>2
+    // Incremental read after sequence 2.
     let mut query = page_query("search-1");
     query.after_seq = Some(2);
     let incremental = page(dir.path(), "image-1", &query).expect("page");
@@ -78,14 +78,14 @@ fn paging_keyword_and_incremental() {
     assert_eq!(incremental.items[0].hit_seq, 3);
     assert_eq!(incremental.total, 2);
 
-    // 关键词过滤命中 context_low
+    // Match the keyword against context_low.
     let mut query = page_query("search-1");
     query.keyword = Some("alpha".to_string());
     let filtered = page(dir.path(), "image-1", &query).expect("page");
     assert_eq!(filtered.items.len(), 3);
     assert_eq!(filtered.total, 3);
 
-    // 跳页
+    // Skip rows for paging.
     let mut query = page_query("search-1");
     query.skip = 3;
     query.limit = 2;
@@ -119,7 +119,7 @@ fn distinct_file_and_sha256() {
     assert_eq!(by_file.items[0].hit_seq, 0);
     assert_eq!(by_file.items[1].hit_seq, 2);
 
-    // a/b 同 sha256 → 按哈希只剩首条
+    // Files a and b share a digest, so deduplicating by SHA-256 keeps the first hit.
     let mut query = page_query("search-1");
     query.distinct = GlobalSearchDistinct::Sha256;
     let by_hash = page(dir.path(), "image-1", &query).expect("page");
@@ -155,7 +155,7 @@ fn statuses(entries: &[GlobalSearchMeta]) -> Vec<(&str, &str)> {
     statuses
 }
 
-/// 孤儿修复后的 `meta`；修复时刻取自实际结果 `actual`。
+/// Expected `meta` after orphan repair. Use the repair timestamp returned in `actual`.
 fn orphaned(meta: GlobalSearchMeta, actual: &GlobalSearchMeta) -> GlobalSearchMeta {
     GlobalSearchMeta {
         status: "failed".to_string(),
@@ -176,7 +176,7 @@ fn orphaned_running_marked_failed() {
         vec![("search-1", "failed"), ("search-2", "running")]
     );
 
-    // 已落库：再列一次（两条都算在跑，无需修复）结果不变。
+    // List again after persistence. Both are live, so no repair is needed and the result holds.
     let stored = history_list(dir.path(), "image-1", 50, || {
         live(&["search-1", "search-2"])
     })
@@ -194,7 +194,7 @@ fn orphaned_running_marked_failed() {
 
 #[test]
 fn orphaned_running_with_no_live_searches_clears_all() {
-    // 重启后的常见路径：存活集为空，全部 running 行都是孤儿。
+    // After restart, the live set is empty and all running rows are orphans.
     let dir = tempfile::tempdir().expect("tempdir");
     create_running(dir.path(), &sample_meta("search-1", "running")).expect("create 1");
     create_running(dir.path(), &sample_meta("search-2", "running")).expect("create 2");
@@ -207,7 +207,8 @@ fn orphaned_running_with_no_live_searches_clears_all() {
 
 #[test]
 fn search_finishing_during_listing_keeps_its_status() {
-    // 读行时还是 running，取存活集前恰好收尾并移除登记：不能误判为孤儿。
+    // The row was running when read but finishes and unregisters before the live-set snapshot. It
+    // must remain completed.
     let dir = tempfile::tempdir().expect("tempdir");
     create_running(dir.path(), &sample_meta("search-1", "running")).expect("create");
     let mut finished = sample_meta("search-1", "success");
@@ -226,7 +227,8 @@ fn search_finishing_during_listing_keeps_its_status() {
 
 #[test]
 fn reads_without_a_store_create_nothing() {
-    // 检材从未搜索过：读路径与删除都按空结果返回，不为此建库。
+    // An evidence item with no prior search returns empty reads and deletes without creating a
+    // database.
     let dir = tempfile::tempdir().expect("tempdir");
     assert_eq!(
         history_list(dir.path(), "image-1", 50, HashSet::new).expect("list"),
@@ -248,9 +250,9 @@ fn reads_without_a_store_create_nothing() {
 
 #[test]
 fn searches_of_different_evidence_do_not_queue() {
-    // 每个检材一个 search.db：另一个检材的搜索正持有写锁（收尾事务），
-    // 本检材搜索的启动、命中落库、哈希回填、收尾、列表、分页与删除都不能
-    // 排在它后面等满 60 s 的 busy_timeout。
+    // Each evidence item gets its own search.db. One item's final write lock must not delay
+    // another's startup, hit writes, digest updates, finalization, list, paging, or deletion for
+    // the 60-second busy timeout.
     let dir = tempfile::tempdir().expect("tempdir");
     let _other = hold_store_write_lock(dir.path(), "image-2");
     let started = std::time::Instant::now();
@@ -299,7 +301,8 @@ fn searches_of_different_evidence_do_not_queue() {
 
 #[test]
 fn finish_writes_every_counter() {
-    // 命令层按启动时的样子落 running 行（计数全 0），收尾带回扫描摘要。
+    // The command inserts a running row with zero counts, then fills them from the scan summary at
+    // completion.
     let dir = tempfile::tempdir().expect("tempdir");
     let running = GlobalSearchMeta {
         files_total: 0,
@@ -334,8 +337,8 @@ fn finish_writes_every_counter() {
 
 #[test]
 fn finish_drops_hits_written_after_the_task_was_deleted() {
-    // 删除运行中的搜索只等扫描停下 10 s：之后才停下的扫描还会落命中，
-    // 收尾时任务行已经不在。
+    // Deleting a running search waits only ten seconds for it to stop. A scanner that continues can
+    // write more hits after its task row is removed, which finalization must clean up.
     let dir = tempfile::tempdir().expect("tempdir");
     create_running(dir.path(), &sample_meta("search-1", "running")).expect("create");
     assert!(delete(dir.path(), "image-1", "search-1").expect("delete"));
@@ -357,7 +360,8 @@ fn finish_drops_hits_written_after_the_task_was_deleted() {
 
 #[test]
 fn searches_stay_with_their_evidence() {
-    // 搜索落在检材自己的库里：别的检材列不出、读不到、删不掉这次搜索。
+    // Search data belongs to its evidence item. Another item's database cannot list, read, or
+    // delete it.
     let dir = tempfile::tempdir().expect("tempdir");
     let meta = sample_meta("search-1", "success");
     create_running(dir.path(), &meta).expect("create");
@@ -401,8 +405,9 @@ fn orphan_fixup_does_not_wait_for_the_write_lock() {
     create_running(dir.path(), &sample_meta("search-1", "running")).expect("create");
     let writer = hold_store_write_lock(dir.path(), "image-1");
 
-    // 库写锁被占（同一检材另一个搜索正在收尾）：孤儿只在结果里按中断呈现，
-    // 库里仍是 running；列表不能等满 60 s 的 busy_timeout。
+    // When a second search holds this evidence item's write lock, show the orphan as interrupted in
+    // the returned list and keep polling responsive. Its stored row can stay running until the next
+    // repair.
     let started = std::time::Instant::now();
     let entries = history_list(dir.path(), "image-1", 50, HashSet::new).expect("list");
     let waited = started.elapsed();
@@ -421,7 +426,7 @@ fn orphan_fixup_does_not_wait_for_the_write_lock() {
         .expect("present");
     assert_eq!(stored, sample_meta("search-1", "running"));
 
-    // 写锁释放后，下一次列表把修复落库。
+    // When the write lock clears, the next list call persists the repair.
     writer
         .execute_batch("ROLLBACK;")
         .expect("release write lock");

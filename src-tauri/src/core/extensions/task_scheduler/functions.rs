@@ -1,9 +1,9 @@
-//! 可调度功能(function)注册表。
+//! Registry of schedulable functions.
 //!
-//! 每个插件包的每个分析器是一个 function,名字固定为 `<plugin id>/<analyzer>`;
-//! 目标(`os.linux`、`app.chrome` 这类目标类型 / 检材 / 文件)、触发方式、内部标志、
-//! 单实例、产出的记录类型、选项与画像事实(provides / requires)都来自包描述
-//! `plugin.json`。文件系统能力走懒探测路径,不进入任务调度。
+//! Each plugin analyzer defines a function named `<plugin id>/<analyzer>`. `plugin.json` declares
+//! its target type, evidence or file scope, trigger, internal and singleton flags, emitted record
+//! types, options, and provided or required profile facts. Filesystem capabilities are detected
+//! lazily outside task scheduling.
 
 use std::collections::HashMap;
 
@@ -24,35 +24,36 @@ pub struct SchedFunction {
     pub plugin_version: String,
     pub analyzer: String,
     pub display_name: String,
-    /// 结果树分类(`baseinfo`、`vehicle`……)。
+    /// Results tree category, such as `baseinfo` or `vehicle`.
     pub type_name: String,
-    /// 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。
+    /// Declared target, such as `os.linux`, `os.*`, `app.chrome`, `evidence`, or `file`.
     pub target: String,
     pub scope: AnalyzerScope,
     pub trigger: TaskTrigger,
     pub internal: bool,
     pub single_instance: bool,
-    /// 产出的记录类型(不含画像事实)。
+    /// Emitted record types. Profile facts are tracked separately.
     pub emits: Vec<String>,
-    /// 成功运行发布的画像事实。
+    /// Profile facts published by a successful run.
     pub provides: Vec<String>,
-    /// 自动运行等待的画像事实。
+    /// Profile facts required before an automatic run.
     pub requires: Vec<String>,
-    /// 文件作用域接受的扩展名与 MIME。
+    /// File extensions and MIME types accepted by file scope.
     pub extensions: Vec<String>,
     pub mime_types: Vec<String>,
-    /// 目标 / 检材作用域声明的输入路径模式。
+    /// Input path patterns for target and evidence scopes.
     pub inputs: Vec<String>,
     pub options: Vec<FunctionOption>,
-    /// 读取的其他分析器的记录(见 `read_graph`)。
+    /// Records read from other analyzers. See `read_graph`.
     pub reads: Vec<FunctionRead>,
-    /// 产出的记录类型实现的特征(`message`、`account`……)。
+    /// Features implemented by emitted record types, such as `message` or `account`.
     pub traits: Vec<String>,
-    /// 不可调度的原因:缺少产出方、字段不符或读取关系成环。
+    /// Reason scheduling is unavailable: no producer, incompatible fields, or a cycle.
     pub unavailable: Option<String>,
 }
 
-/// 一个读取:记录类型或 `@特征`、用到的字段,以及注册表里相符的产出方。
+/// One read declaration, with a record type or `@feature`, fields used, and compatible producers in
+/// the registry.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionRead {
@@ -61,11 +62,11 @@ pub struct FunctionRead {
     pub scope: ReadScope,
     pub fields: Vec<ReadField>,
     pub provided_by: Option<PluginRequirement>,
-    /// 产出方 function 名。
+    /// Producer function name.
     pub producers: Vec<String>,
 }
 
-/// 运行前可选的一个选项(默认值为 JSON)。
+/// One option that can be set before running, with a JSON default.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionOption {
@@ -83,17 +84,17 @@ pub struct FunctionChoice {
 }
 
 impl SchedFunction {
-    /// 检材上线即自动建任务:自动触发且不等待任何事实。
+    /// Create a task at evidence startup for automatic functions that do not require facts.
     pub fn is_auto_root(&self) -> bool {
         self.trigger == TaskTrigger::Auto && self.requires.is_empty()
     }
 
-    /// 是否适用于某类目标(`os.linux`、`app.chrome`)。
+    /// Whether this function applies to a target such as `os.linux` or `app.chrome`.
     pub fn applies_to(&self, kind: &str) -> bool {
         TargetPattern::parse(&self.target).is_ok_and(|pattern| pattern.matches(kind))
     }
 
-    /// 校验任务的目标与选项。
+    /// Validate the task's target and options.
     pub fn check_params(&self, params: &TaskParams) -> SchedResult<()> {
         let invalid = |message: String| Err(SchedError::InvalidParams(message));
         match self.scope {
@@ -222,8 +223,8 @@ impl FunctionRegistry {
         Self { functions }
     }
 
-    /// 自动触发、读取 `emitted` 中某个记录类型的 function(产出方成功后
-    /// 为它们建后续任务)。
+    /// Automatic functions that read a type in `emitted`. Create their follow-up tasks after the
+    /// producer succeeds.
     pub fn readers_of<'a>(
         &'a self,
         producer: &'a str,
@@ -248,12 +249,12 @@ impl FunctionRegistry {
             .find(|entry| entry.function == function)
     }
 
-    /// 检材上线时自动建任务的 function。
+    /// Functions that start automatically when evidence opens.
     pub fn auto_roots(&self) -> impl Iterator<Item = &SchedFunction> {
         self.functions.iter().filter(|entry| entry.is_auto_root())
     }
 
-    /// 等待 `facts` 中至少一个事实的自动 function。
+    /// Automatic functions waiting for one or more facts in `facts`.
     pub fn waiting_for<'a>(
         &'a self,
         facts: &'a [String],
@@ -267,7 +268,7 @@ impl FunctionRegistry {
         })
     }
 
-    /// 发布 `fact` 的 function。
+    /// Functions that provide `fact`.
     pub fn providers_of<'a>(
         &'a self,
         fact: &'a str,

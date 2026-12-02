@@ -80,7 +80,7 @@ import { levelShortLabel } from '../model/stackView';
 
 // Pure-presentation stripe-layout diagram: it recomputes md's chunk placement
 // from the array geometry so the picture *is* the reconstruction, not a stock
-// illustration — every md RAID5/6 rotation (异步 = asymmetric, 同步 =
+// illustration for each md RAID5/6 rotation (the localized layout names refer to asymmetric and
 // symmetric), RAID4, RAID10 copies and RAID1 mirrors.
 const props = defineProps<{
   /** md level: 0, 1, 4, 5, 6 or 10. */
@@ -89,7 +89,7 @@ const props = defineProps<{
   layout: number;
   /** Number of columns (= raid_disks). */
   numDisks: number;
-  /** Per-slot disk label (index = slot); falls back to `槽位 N`. */
+  /** Per-slot disk label. The array index is the slot number. Defaults to `Slot N`. */
   diskLabels?: (string | null)[];
   /** Slots whose data is rebuilt or served by other members. */
   missingSlots?: number[];

@@ -4,7 +4,7 @@
     <PreviewState v-else-if="error" tone="error" :icon="CircleAlert" :title="tr('无法解析 GGUF 结构')" :description="error" mono-description />
 
     <template v-else-if="report">
-      <!-- 概览：模型名 + 标签 + 关键数字 + 技术细节 -->
+      <!-- Overview with model name, tags, key counts, and technical details. -->
       <header class="report-head">
         <div class="report-icon"><Boxes :size="20" /></div>
         <div class="report-title">
@@ -32,7 +32,7 @@
         <div><dt>{{ tr("元数据项") }}</dt><dd>{{ report.metadata_kv_count.toLocaleString() }}</dd></div>
       </dl>
 
-      <!-- 解析警告 -->
+      <!-- Parse warnings. -->
       <section v-if="report.parse_warnings.length" class="ui-alert warn report-warnings" role="note">
         <AlertTriangle :size="14" />
         <div class="warn-body">
@@ -41,7 +41,7 @@
         </div>
       </section>
 
-      <!-- 张量类型分布 -->
+      <!-- Tensor type distribution. -->
       <section v-if="report.tensor_types.length" class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("张量类型分布") }}</h4>
@@ -64,7 +64,7 @@
         </div>
       </section>
 
-      <!-- 元数据 -->
+      <!-- Metadata. -->
       <section class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("元数据") }} <span class="ui-count">{{ report.metadata.length }}</span></h4>
@@ -98,7 +98,7 @@
         </div>
       </section>
 
-      <!-- 张量 -->
+      <!-- Tensors. -->
       <section class="section">
         <div class="section-head">
           <h4 class="section-title">
@@ -144,9 +144,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// GGUF（llama.cpp / ggml 大模型权重容器）的「原类型视图」：调用 fs_gguf_preview
-// 拿结构化报告，按模型来源视角渲染（架构 / 量化 / 参数量 / 张量类型分布 / 完整
-// 元数据 / 张量布局）。只读文件前部头区，不触碰数 GB 的权重数据本体。
+// Native view for llama.cpp and ggml's GGUF model container. Read the structured report from
+// fs_gguf_preview and display architecture, quantization, parameter counts, tensor types, metadata,
+// and tensor layout. Read the header area only, without reading the gigabytes of weight data.
 import { computed, ref, watch } from 'vue';
 import { AlertTriangle, Boxes, CircleAlert, Search } from 'lucide-vue-next';
 import { fsGgufPreview, type GgufMetaEntry, type GgufReport } from '../../../../lib/ipc/gguf';
@@ -175,7 +175,7 @@ const quantLabel = computed(() => {
   return r.file_type !== null ? `${r.quantization}（ID ${r.file_type}）` : r.quantization;
 });
 
-// 参数量人性化：663000000 → "663M"，7000000000 → "7B"。
+// Abbreviate parameter counts, for example 663000000 as "663M" and 7000000000 as "7B".
 function compactCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '—';
   const units: [number, string][] = [
@@ -196,7 +196,7 @@ function compactCount(n: number): string {
 
 const humanParams = computed(() => (report.value ? compactCount(report.value.total_parameters) : ''));
 
-// 张量类型分布配色：循环用主题的分类色板。
+// Cycle through the theme's category colors for tensor distribution.
 function typeColor(i: number): string {
   return `var(--chart-${(i % 6) + 1})`;
 }
@@ -255,7 +255,7 @@ watch(() => [props.imageId, props.nodeId], load, { immediate: true });
 
 <style scoped src="../../../../styles/report-viewer.css"></style>
 <style scoped>
-/* ── 张量类型分布 ── */
+/* ── Tensor type distribution ── */
 .share-bar {
   display: flex;
   height: 8px;

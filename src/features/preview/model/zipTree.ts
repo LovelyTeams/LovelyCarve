@@ -27,9 +27,10 @@ export function buildZipTree(entries: readonly ZipPreviewEntry[]): ZipTreeNode {
       }
       if (isLast) {
         child.entry = e;
-        // 「目录优先」：ZIP 允许同时存在文件成员 `a` 与 `a/` 下的成员（规范化后路径
-        // 都是 `a`）。绝不把已有子节点 / 中间段 / 显式目录的节点降级成文件——否则
-        // 其子树会在树里失联。冲突的文件成员仍可经过滤框（扁平匹配）访问。
+        // Prefer directories when paths conflict. A ZIP member named `a` can coexist with entries
+        // beneath `a/`, which normalizes to the same path. Keep nodes with children and explicit
+        // directories expandable. The conflicting file remains available through flat path
+        // filtering.
         child.isDir = child.isDir || child.children.size > 0 || e.kind === 'dir';
       } else {
         child.isDir = true;

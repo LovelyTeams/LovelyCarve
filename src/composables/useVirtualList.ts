@@ -5,10 +5,12 @@ export interface UseVirtualListOptions<T> {
   itemHeight: number;
   containerRef: Ref<HTMLElement | null>;
   overscan?: number;
-  /** 服务端分页(infinite 模型)下的总行数:滚动高度与可视区间按它计算,
-   *  而不是按已加载的 `items.length`,这样滚动条一开始就反映全部结果;
-   *  区间内尚未加载的下标不产出行(留白),由宿主监听 `range` 补页。
-   *  省略或小于 `items.length` 时退化为普通的按已加载行数虚拟化。 */
+  /**
+   * Server-side total row count for infinite scrolling. Compute scroll height and the visible
+   * range against this total so the initial scrollbar represents the whole result. Omit unloaded
+   * indexes until the host loads their pages in response to `range`. If this value is omitted or
+   * below `items.length`, virtualize the loaded rows.
+   */
   virtualCount?: Ref<number> | ComputedRef<number>;
 }
 
@@ -72,13 +74,12 @@ export function useVirtualList<T>(opts: UseVirtualListOptions<T>) {
     { immediate: true, flush: 'post' },
   );
 
-  // 宿主组件在 <KeepAlive> 下被切走再切回时，Vue 把缓存的 DOM 搬回文档，浏览器
-  // 会把滚动容器的 scrollTop 静默重置为 0（不派发 scroll 事件）；停用期间的窗口
-  // resize 也不会被 ResizeObserver 补到。此时响应式 scrollTop / viewportHeight
-  // 仍停在切走前的旧值，paddingTop 会按旧滚动位置撑出一段空白、把头部几行顶出
-  // 视口（表现为「列表从第 N 行才开始、顶部留白」）。激活时按真实 DOM 重新同步
-  // 一次。containerRef 不变则上面的 watch 不会重跑 attach，必须单独在这里补同步；
-  // 不在 KeepAlive 下时 onActivated 永不触发，无副作用。
+  // Vue can move cached DOM back into the document when a KeepAlive component is reactivated. The
+  // browser may reset scrollTop to zero without a scroll event, and ResizeObserver does not replay
+  // viewport changes that occurred while inactive. Stale scrollTop or viewportHeight would leave a
+  // blank top spacer and hide initial rows. Sync from the real DOM on activation even when
+  // containerRef did not change, which means the attach watcher will not rerun. onActivated only
+  // fires for cached components.
   onActivated(() => {
     if (!attachedEl) return;
     scrollTop.value = attachedEl.scrollTop;
@@ -122,7 +123,7 @@ export function useVirtualList<T>(opts: UseVirtualListOptions<T>) {
   const visibleItems = computed<VirtualItem<T>[]>(() => {
     const { start, end } = range.value;
     const items = opts.items.value;
-    // 区间可能越过已加载行(服务端分页的留白段),只产出真实存在的行。
+    // An unloaded paging range can extend beyond loaded rows. Emit only rows that exist.
     const loadedEnd = Math.min(end, items.length);
     const result: VirtualItem<T>[] = new Array(Math.max(0, loadedEnd - start));
     for (let i = start; i < loadedEnd; i++) {
@@ -132,9 +133,8 @@ export function useVirtualList<T>(opts: UseVirtualListOptions<T>) {
   });
 
   const paddingTop = computed(() => range.value.start * opts.itemHeight);
-  // 下垫按「实际产出的最后一行」算,而不是按区间末尾:区间越过已加载行时
-  // 留白段也计入下垫,总高度始终等于 itemCount × 行高,滚动条不会在补页
-  // 前后跳动。
+  // Calculate the bottom spacer from the last emitted row so it includes any unloaded part of the
+  // range. Total height remains itemCount times row height before and after a page loads.
   const paddingBottom = computed(() => {
     const renderedEnd = Math.max(range.value.start, Math.min(range.value.end, loadedCount.value));
     return Math.max(0, (itemCount.value - renderedEnd) * opts.itemHeight);

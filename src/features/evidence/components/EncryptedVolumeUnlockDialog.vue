@@ -133,12 +133,15 @@ import BitlockerMemoryCandidates from './BitlockerMemoryCandidates.vue';
 const props = defineProps<{
   open: boolean;
   info: ImageInfo;
-  /** 从分区行打开时固定该分区，从卷卡标题打开时允许选择区域。 */
+  /**
+   * Lock the partition selection when opened from a partition row. Allow choosing a region when
+   * opened from the volume card header.
+   */
   partitionId: number | null;
 }>();
 const emit = defineEmits<{ close: [] }>();
 
-// ── 格式与区域 ────────────────────────────────────────────────────────────
+// ── Format and region ──
 const scheme = ref<EncryptionScheme>('luks');
 const mode = ref<CredentialMode>('password');
 const schemeOptions = computed<UiSelectOption<EncryptionScheme>[]>(() =>
@@ -167,7 +170,7 @@ watch(scheme, next => {
   if (!credentialModes(next).includes(mode.value)) mode.value = credentialModes(next)[0]!;
 });
 
-// ── 凭据 ──────────────────────────────────────────────────────────────────
+// ── Credentials ──
 const modes = computed(() => credentialModes(scheme.value));
 const passwordLabel = computed(() => {
   switch (scheme.value) {
@@ -210,7 +213,7 @@ const credential = computed<UnlockCredential | null>(() => {
   }
 });
 
-// ── 格式专属信息 ──────────────────────────────────────────────────────────
+// ── Format-specific information ──
 const encryptedRootPath = ref('');
 const inventoryNoteId = useId();
 const logicalVolumeIndex = ref(0);
@@ -297,7 +300,8 @@ function clearCredentials() {
   clearRecovery();
 }
 
-// 分区行固定目标；卡片入口优先选第一个检测到且未解锁的加密分区，否则整个镜像。
+// From a partition row, keep its target fixed. From the card, prefer the first detected locked
+// region, or the whole image when none exists.
 watch(() => props.open, isOpen => {
   if (!isOpen) {
     clearCredentials();

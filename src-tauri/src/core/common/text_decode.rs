@@ -1,16 +1,16 @@
-//! 文本「原类型视图 / 文本视图」的字符编码检测 + 解码。前端此前一律按 UTF-8
-//! 解码原始字节，GBK/GB18030/Big5/Shift-JIS/EUC-* 等非 UTF-8 文本会被解成乱码。
-//! 这里改为先用 chardetng（Firefox 的遗留内容编码检测器）猜出编码，再用
-//! encoding_rs 解码为 UTF-8 String 回传，前端直接渲染。
+//! Detect and decode character encodings for native and plain-text previews. Treating all bytes as
+//! UTF-8 garbles legacy text such as GBK, GB18030, Big5, Shift-JIS, and EUC. Use chardetng,
+//! Firefox's legacy encoding detector, to choose an encoding and encoding_rs to decode it to a
+//! UTF-8 string for rendering.
 //!
-//! 检测策略：BOM 权威优先（UTF-8 / UTF-16LE / UTF-16BE 由文件头声明，胜过统计
-//! 猜测），无 BOM 时交给 chardetng 统计检测。chardetng 1.0 不给数值置信度，故以
-//! `from_bom`（是否 BOM 声明）+ `had_errors`（解码是否遇到无法映射的字节）作为
-//! 「这次猜测有多可信」的信号——前端据此弱化提示并允许用户手动改编码。
+//! A UTF-8, UTF-16LE, or UTF-16BE BOM takes precedence over statistical detection. Without a BOM,
+//! use chardetng. Version 1.0 has no numeric confidence score, so expose `from_bom` and
+//! `had_errors` as separate signals. The UI can adjust its wording and let the user override the
+//! encoding.
 //!
-//! 读取的常是文件的一段而非全部：样本在文件中途结束时，末尾被截断的多字节字符
-//! 不能算作错误（否则 GBK 等多字节编码会被排除，检测退回 windows-1252），解码时
-//! 也留给下一段，`next_offset` 从该字符的起点继续。
+//! Reads often cover part of a file. A multibyte character cut off at the end of a sample is not an
+//! encoding error. Otherwise encodings such as GBK could lose to windows-1252 during detection.
+//! Defer the partial character to the next range and have `next_offset` point to its first byte.
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{CoderResult, Decoder, Encoding};
@@ -19,18 +19,21 @@ use serde::Serialize;
 /// The smallest read that holds any character of a supported encoding.
 pub const MIN_SPAN_BYTES: usize = 4;
 
-/// 一次文本预览的解码结果。`text` 已是 UTF-8，前端文本/代码/Markdown/结构化
-/// 视图直接渲染；`encoding` 等字段驱动「编码」徽标与覆盖入口。
+/// Decoded text preview. `text` is UTF-8 and can be rendered directly in text, code, Markdown, and
+/// structured views. The encoding fields drive the badge and override control.
 #[derive(Debug, Serialize)]
 pub struct DecodedText {
-    /// 用检测出的（或 BOM 声明的）编码解码而成的 UTF-8 文本。
+    /// UTF-8 text decoded using the detected or BOM-declared encoding.
     pub text: String,
-    /// 实际使用的编码 WHATWG 规范名，如 `UTF-8` / `GBK` / `Big5` / `Shift_JIS`。
+    /// Canonical WHATWG name of the encoding used, for example `UTF-8`, `GBK`, `Big5`, or
+    /// `Shift_JIS`.
     pub encoding: String,
-    /// 编码来自文件头 BOM（权威）而非统计检测——UI 据此把「自动检测」表述为「BOM 声明」。
+    /// The file's BOM declared the encoding. This lets the UI label it as BOM-declared instead of
+    /// automatically detected.
     pub from_bom: bool,
-    /// 解码过程中出现过该编码无法映射的字节（已用 U+FFFD 替换）。检测误判或本是
-    /// 二进制内容时为 true，是「若仍乱码请手动改编码」的提示信号。
+    /// True when decoding replaced unmappable bytes with U+FFFD. Misidentified encoding or binary
+    /// content can cause this. The UI uses it as a hint that the user may need to override the
+    /// encoding.
     pub had_errors: bool,
 }
 
@@ -137,9 +140,9 @@ pub fn detect(sample: &[u8], span: Span) -> Guess {
             from_bom: true,
         };
     }
-    // 允许 UTF-8 与 ISO-2022-JP 作为结果——这是取证查看器而非会执行脚本的浏览器，
-    // 不存在「检测 UTF-8 会被网页滥用」的顾虑，检测面越宽越好。只有样本到达文件
-    // 末尾时才告诉检测器输入已结束。
+    // Allow UTF-8 and ISO-2022-JP. This forensic viewer displays text without executing scripts, so
+    // it can support a wider detection set than a browser. Tell the detector it reached the end of
+    // input only when the sample reaches the file's actual end.
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(sample, span.ends_file());
     Guess {
@@ -214,7 +217,8 @@ pub fn decode_span(bytes: &[u8], span: Span, guess: Guess) -> (DecodedText, usiz
     (decoded(text, had_errors), covered)
 }
 
-/// 检测 `bytes`（一个完整文件）的字符编码并解码为 UTF-8。空输入按空 UTF-8 处理。
+/// Detect the encoding of a complete file and decode `bytes` to UTF-8. Treat an empty input as
+/// empty UTF-8.
 pub fn decode(bytes: &[u8]) -> DecodedText {
     decode_span(bytes, Span::Whole, detect(bytes, Span::Whole)).0
 }
@@ -246,7 +250,7 @@ mod tests {
 
     #[test]
     fn gbk_chinese_decodes_without_mojibake() {
-        // “你好世界” in GBK (each char 2 bytes), no BOM.
+        // Four GBK-encoded characters for “Hello, world,” two bytes each, without a BOM.
         let gbk = [0xC4, 0xE3, 0xBA, 0xC3, 0xCA, 0xC0, 0xBD, 0xE7];
         let r = decode(&gbk);
         assert_eq!(r.text, "你好世界");

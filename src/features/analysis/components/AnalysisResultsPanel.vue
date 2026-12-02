@@ -1,7 +1,10 @@
 <template>
   <section ref="panel" class="analysis-results" :aria-label="tr('分析结果')">
     <p class="sr-only" role="status">{{ statusText }}</p>
-    <!-- 搜索、阅读方式与导出共用一条工具栏，完整路径与完成时间留在页脚。 -->
+    <!--
+      Put search, view mode, and export on one toolbar. Show the full result path and completion
+      time in the footer.
+    -->
     <div v-if="selectedNode" class="ui-toolbar results-toolbar" :class="{ records: selectedNode.kind === 'result' }">
       <span v-if="selectedNode.kind === 'result'" class="result-scope" :title="selectedNode.bcpPath ? crumbLabel : [scopeLabel(selectedNode), selectedNode.targetLabel].filter(Boolean).join(' · ')">
         <PluginIcon v-if="!selectedNode.bcpPath" :svg="recordIcon(selectedNode)" :size="18" :fallback="Table2" />
@@ -338,7 +341,8 @@ function sortIcon(column: string) {
   return sort.value.descending ? ArrowDown : ArrowUp;
 }
 
-// ── 列筛选 ── 表头漏斗打开气泡,勾选去重值即服务端过滤;不同列之间且、同列内或。
+// ── Column filters ── The funnel opens the distinct-value picker. Combine columns with AND and
+// checked values in one column with OR.
 const filtersActive = computed(() => Object.keys(filters.value).length > 0);
 const filtersCount = computed(() => Object.keys(filters.value).length);
 const filtersChipTitle = computed(() => Object.entries(filters.value)
@@ -347,7 +351,7 @@ const filtersChipTitle = computed(() => Object.entries(filters.value)
     return `${column ? columnLabel(selectedNode.value, column) : id}: ${values.map(value => filterValueText(column, value)).join('、')}`;
   })
   .join('\n'));
-/** 一个筛选值按单元格的同一口径显示(空串 = 空单元格)。 */
+/** Display filter values like record cells. An empty string represents an empty cell. */
 function filterValueText(column: RecordColumn | undefined, value: string): string {
   if (!value) return tr("(空)");
   if (!column) return value;
@@ -383,8 +387,8 @@ function toggleColumnValue(value: string, checked: boolean) {
   const current = filters.value[column.id] ?? [];
   applyColumnFilter(column.id, checked ? [...current, value] : current.filter(item => item !== value));
 }
-// 关键词或其它列的筛选变化后,已打开气泡里的计数会过时,重新统计;本列自己的
-// 勾选不参与本列的统计,重查只会闪烁,排除在外。
+// Refresh an open filter popover when the keyword or a different column changes. This column's own
+// checked values are excluded from its counts, so they do not trigger a refresh and flicker.
 watch(() => JSON.stringify([keyword.value, Object.entries(filters.value).filter(([id]) => id !== columnFilter.column?.id)]), () => {
   if (columnFilter.visible && columnFilter.column) void loadColumnValues(columnFilter.column.id);
 });
@@ -398,7 +402,8 @@ function cellText(record: AnalysisRecord, column: RecordColumn, maxLength = 120)
   return truncateText(valueText(record.values[column.id], column), maxLength);
 }
 
-// ── 记录右键菜单 ── 表格与属性视图共用：查看、定位，复制右键处的值或整条记录。
+// ── Record context menu ── The table and property views share actions to inspect, locate, and copy
+// the clicked cell or whole record.
 const { menu: recordMenu, openFromEvent: openRecordMenu } = useContextMenu<{ record: AnalysisRecord; columnId: string | null }>();
 function onRecordContextMenu(event: MouseEvent, record: AnalysisRecord) {
   const columnId = (event.target as Element | null)?.closest<HTMLElement>('[data-column]')?.dataset.column ?? null;
@@ -408,7 +413,10 @@ function onPropertyContextMenu(event: MouseEvent, recordId: string, columnId: st
   const record = records.value.find(candidate => candidate.recordId === recordId);
   if (record) openRecordMenu(event, { record, columnId });
 }
-/** 可见列的表头与值，制表符分隔，可直接粘进表格；值经 tsvEscape 中和公式与控制字符。 */
+/**
+ * Copy visible headers and values as tab-delimited text for spreadsheets. tsvEscape neutralizes
+ * formula prefixes and control characters.
+ */
 function recordTsv(record: AnalysisRecord): string {
   const node = selectedNode.value;
   const visible = tableColumns.value;
@@ -468,7 +476,10 @@ const selectedCrumb = computed<string[]>(() => {
   return crumb;
 });
 
-/** 状态栏的结果路径：检材 › 目标 › 分类 › 记录类型（运行信息以分析器名结尾）。 */
+/**
+ * Status bar path shows evidence, target, category, and record type. In a run overview the path
+ * ends with the analyzer name.
+ */
 const crumbLabel = computed(() => selectedCrumb.value.join(' › ') || (selectedNode.value ? nodeLabel(selectedNode.value) : ''));
 const { locale } = useLocale();
 const completedLabel = computed(() => {
@@ -478,7 +489,10 @@ const completedLabel = computed(() => {
   return Number.isNaN(completed.getTime()) ? '' : completed.toLocaleString(locale.value, { hour12: false });
 });
 
-/** 详情字段:类型声明的列(含只在详情显示的列)在前,未声明的值补在后。 */
+/**
+ * List declared fields first, including detail-only fields, and append undeclared values
+ * afterward.
+ */
 const detailFields = computed<FileDetailField[]>(() => {
   const record = detail.value;
   if (!record) return [];
@@ -589,30 +603,39 @@ async function exportCsv(): Promise<void> {
 .records-table th:last-child { z-index: 3; background: color-mix(in srgb, var(--surface-tertiary) 60%, var(--surface-secondary)); }
 .records-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .records-table .numeric .sort-header, .records-table .numeric .title-cell { justify-content: flex-end; }
-/* 吸附的末列画在行描边之上：选中行由它补齐上、右、下三段描边（下边借底边框，与行描边同一像素行），
-   选中浅底下再垫一层不透明底色，横向滚动时下面的列不会透出来。 */
+/*
+ * Draw the sticky last cell above the row outline. It supplies the selected row's top, right, and
+ * bottom edges, with the bottom border on the same pixel as the row outline. Paint an opaque base
+ * under the tint so scrolling columns cannot show through.
+ */
 .records-table tr.active td:last-child {
   border-bottom-color: var(--row-selected-ring);
   background: linear-gradient(var(--sidebar-active-bg), var(--sidebar-active-bg)), var(--surface-secondary);
   box-shadow: inset 0 1px 0 var(--row-selected-ring), inset -1px 0 0 var(--row-selected-ring), inset 1px 0 0 color-mix(in srgb, var(--border-color) 70%, transparent);
 }
-/* 悬停行的吸附列跟着换底，避免行中间出现一块白。 */
+/* Match the sticky cell's hover fill to the rest of the row. */
 .records-table tbody tr:hover:not(.active) td:last-child { background: linear-gradient(var(--surface-tertiary), var(--surface-tertiary)), var(--surface-secondary); }
 .records-table td.empty { color: var(--text-secondary); }
-/* 已删除的记录：底色、悬停与选中照常，文字转红，首列名称加删除线并带删除徽章。 */
+/*
+ * Use normal fill, hover, and selection feedback for deleted records. Color the text red and put a
+ * strikethrough and badge on the first name.
+ */
 .records-table tr.deleted td { color: var(--sev-critical-fg); }
 .records-table tr.deleted .title-text { text-decoration: line-through; }
 .sort-header { display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .head-inner { display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; }
 .head-inner .sort-header { width: auto; flex: 1; min-width: 0; }
-/* 列筛选漏斗:平时隐藏,指针进入表头时淡入;该列有生效条件时常亮填充。 */
+/*
+ * Fade the column funnel in when the pointer enters the header. Keep a filled icon visible while
+ * that column has active filters.
+ */
 .head-funnel { display: inline-grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px; padding: 0; background: transparent; border: none; border-radius: var(--radius-sm); color: var(--text-secondary); cursor: pointer; opacity: 0; transition: color var(--transition-fast), background var(--transition-fast), opacity var(--transition-fast); }
 thead:hover .head-funnel { opacity: 0.55; }
 .head-funnel:hover { color: var(--primary-color); background: var(--hover-bg); opacity: 1; }
 .head-funnel:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; opacity: 1; }
 .head-funnel.active, thead:hover .head-funnel.active { color: var(--primary-color); background: var(--sidebar-active-bg); opacity: 1; }
 .head-funnel.active svg { fill: currentColor; }
-/* 工具栏的筛选摘要:点了清掉全部列筛选。 */
+/* Clicking the toolbar's filter summary clears all column filters. */
 .filter-chip { gap: 4px; color: var(--primary-color); }
 .filter-chip > span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sort-header > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

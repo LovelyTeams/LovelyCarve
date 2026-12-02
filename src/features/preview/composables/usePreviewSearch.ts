@@ -178,8 +178,8 @@ export function usePreviewSearch(options: {
       e.preventDefault();
       gotoMatch(-1);
     } else if (e.key === 'Escape') {
-      // 文档级 Escape 链（文件列表）后两级是关面板/清勾选——搜索框里的
-      // Esc 只该清搜索词，必须在这里消费掉。
+      // Consume Escape in the search field. It clears the search term without reaching the
+      // file-list document handler, which would close details or clear checked rows.
       e.stopPropagation();
       if (searchQuery.value) searchQuery.value = '';
     }
@@ -200,7 +200,7 @@ export function usePreviewSearch(options: {
     currentHexStart.value = -1;
     clearDomCurrent(textEl.value);
     clearDomCurrent(mdEl.value);
-    // 表格的 <mark> 在子组件里，靠 focusMatch(-1) 清当前态。
+    // Table viewers own their `<mark>` elements. Call focusMatch(-1) to clear the active match.
     csvViewerRef.value?.focusMatch(-1);
     sqliteViewerRef.value?.focusMatch(-1);
   }

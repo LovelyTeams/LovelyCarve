@@ -1,10 +1,11 @@
 
 import { tr } from '../../../composables/useLocale';
-// 分析结果页状态层:树 检材→目标→分类→记录类型,记录类型带着发布它的运行。选中
-// 记录类型 → 服务端分页表格(列与字段类型来自插件声明,可按列排序),点行 → 右侧
-// 详情;选中运行(由它的记录类型合成,`analysisRunNodes`)→ 运行审计(输入、选项、
-// 画像事实、告警与读不出的源字节)。任务完成只"标脏",面板激活时整树重拉(WS 只发
-// 信号不搬数据,前端无状态视图)。
+// State for the analysis results page. The tree groups evidence, target, category, and record type
+// and pins each record type's publishing run. A selected type loads a server-paged and sortable
+// table using the plugin schema. A selected row shows details. A selected run from
+// `analysisRunNodes` loads its audit, with inputs, options, profile facts, warnings, and unreadable
+// source bytes. Completion events only mark the view dirty. Reload the whole tree when the panel
+// activates.
 import { computed, effectScope, ref, shallowRef, watch, type EffectScope } from 'vue';
 
 import {
@@ -28,10 +29,10 @@ import { bcpDirectoryResults, buildBcpDirectories } from '../model/bcpDirectory'
 import { analysisCaseDirectory, analysisCompletedRuns } from './analysisContext';
 import type { ImageId } from '../../../lib/ipc/ids';
 
-/** 分析结果表格的分页大小。 */
+/** Page size for the analysis results table. */
 export const ANALYSIS_PAGE_SIZE = 100;
 
-/** 筛选清单一次列出的去重值上限(与后端 facet 默认一致)。 */
+/** Maximum distinct values shown by a filter popover, matching the backend facet default. */
 export const ANALYSIS_FACET_LIMIT = 200;
 
 /** Per-export cancellation and page progress, independent of the visible result selection. */
@@ -46,11 +47,11 @@ export interface AnalysisSort {
   descending: boolean;
 }
 
-// ── 模块级单例状态(面板卸载后保留,激活时按脏标记重拉) ────────────────
+// ── Module-level state survives panel unload and reloads on activation when dirty ──
 const tree = shallowRef<AnalysisResultNode[]>([]);
 const treeLoading = ref(false);
 const treeError = ref<string | null>(null);
-/** 任务事件置脏;激活/挂载时 `ensureFresh` 整树重拉。 */
+/** Task events mark the view dirty. `ensureFresh` reloads the tree on mount or activation. */
 const dirty = ref(true);
 
 /** A record type (`result`, the table) or a run (`run`, its audit). */
@@ -67,7 +68,10 @@ const media = shallowRef<RecordMediaLayout | null>(null);
 const recordsTotal = ref(0);
 const pageIndex = ref(0);
 const keyword = ref('');
-/** 每列勾选的值(column id → 值数组;'' = 空单元格),不同列之间且、同列内或。 */
+/**
+ * Checked values keyed by column ID. Empty strings match empty cells. Combine columns with AND and
+ * a column's own values with OR.
+ */
 const filters = ref<Record<string, string[]>>({});
 const sort = shallowRef<AnalysisSort | null>(null);
 const recordsLoading = ref(false);
@@ -80,7 +84,7 @@ const selectedRecordId = ref<string | null>(null);
 const audit = shallowRef<AnalysisRunAudit | null>(null);
 const auditLoading = ref(false);
 const auditError = ref<string | null>(null);
-/** 筛选清单的去重值(打开气泡的那一列)。 */
+/** Distinct options for the column with an active popover. */
 const columnValues = shallowRef<AnalysisRecordValues | null>(null);
 const columnValuesColumn = ref('');
 const columnValuesLoading = ref(false);
@@ -92,7 +96,10 @@ let detailRequestId = 0;
 let auditRequestId = 0;
 let columnValuesRequestId = 0;
 let caseVersion = 0;
-/** Run ID or fully qualified function whose results the next tree load opens (任务中心「查看分析结果」). */
+/**
+ * Run ID or fully qualified function to open when the next tree load finishes, requested from the
+ * task center's View Analysis Results action.
+ */
 let requestedAnalyzer: string | null = null;
 
 /** Show one run or fully qualified function's results instead of the default first populated item.
@@ -151,7 +158,7 @@ function setImageId(imageId: ImageId): void {
 
 let subscriptions: EffectScope | null = null;
 
-/** 树里是否还有当前选中节点(重拉后保持选中)。 */
+/** Check whether the current node still exists so selection can survive a reload. */
 function findNode(
   nodes: AnalysisResultNode[],
   nodeId: string,
@@ -222,7 +229,7 @@ async function refreshTree(): Promise<void> {
   }
 }
 
-/** 筛选状态的 IPC 形式:每列一项,没有勾选时省略。 */
+/** IPC filter entries, one per column. Omit columns without checked values. */
 function filtersToIpc(entries: [string, string[]][]): AnalysisColumnFilter[] | undefined {
   const filters = entries.filter(([, values]) => values.length > 0).map(([column, values]) => ({ column, values }));
   return filters.length ? filters : undefined;
@@ -287,7 +294,7 @@ async function loadAudit(): Promise<void> {
 }
 
 export function useAnalysisResults() {
-  // 任务完成时只标脏,激活面板时才整树重拉。
+  // Mark the tree dirty on completion and wait until panel activation to reload.
   if (!subscriptions) {
     subscriptions = effectScope(true);
     subscriptions.run(() => {
@@ -316,12 +323,15 @@ export function useAnalysisResults() {
     Math.max(1, Math.ceil(recordsTotal.value / ANALYSIS_PAGE_SIZE)),
   );
 
-  /** 面板激活/挂载时调用:脏了才整树重拉。 */
+  /** On mount or activation, reload only if the tree is dirty. */
   function ensureFresh(): void {
     if (dirty.value && !treeLoading.value) void refreshTree();
   }
 
-  /** 选中记录类型 → 重置分页与排序加载表格;选中运行 → 读取运行审计。 */
+  /**
+   * A record type selection resets page and sort and loads the table. A run selection loads its
+   * audit.
+   */
   async function selectNode(node: AnalysisResultNode): Promise<void> {
     if (node.kind !== 'result' && node.kind !== 'run') return;
     if (selectedNode.value?.nodeId === node.nodeId) return;
@@ -337,14 +347,16 @@ export function useAnalysisResults() {
     void loadRecords();
   }
 
-  /** 关键词过滤,复用于导出。 */
+  /** Keyword filtering shared with export. */
   function applyKeyword(value: string): void {
     keyword.value = value.trim();
     pageIndex.value = 0;
     void loadRecords();
   }
 
-  /** 勾选/取消一列的值(空数组即清除该列);回到第一页重查。 */
+  /**
+   * Update a column's selected values and requery from the first page. An empty list clears it.
+   */
   function applyColumnFilter(column: string, values: string[]): void {
     const next = { ...filters.value };
     if (values.length) next[column] = [...values];
@@ -354,13 +366,13 @@ export function useAnalysisResults() {
     void loadRecords();
   }
 
-  /** 清除一列的筛选。 */
+  /** Clear the filter for one column. */
   function clearColumnFilter(column: string): void {
     if (!filters.value[column]) return;
     applyColumnFilter(column, []);
   }
 
-  /** 清除全部列筛选。 */
+  /** Clear every column filter. */
   function clearFilters(): void {
     if (!Object.keys(filters.value).length) return;
     filters.value = {};
@@ -368,7 +380,9 @@ export function useAnalysisResults() {
     void loadRecords();
   }
 
-  /** 读取筛选清单的一列去重值(按当前关键词与其它列的筛选统计)。 */
+  /**
+   * Read distinct values for one column under the current keyword and other column filters.
+   */
   async function loadColumnValues(column: string): Promise<void> {
     const node = selectedNode.value;
     if (!node || node.kind !== 'result') return;
@@ -414,7 +428,8 @@ export function useAnalysisResults() {
     detailColumns.value = [];
     detailError.value = null;
     detailLoading.value = true;
-    // 记录属于当前结果项所在的检材(结果按检材分库存放)。
+    // Load the record from the evidence item associated with this result. Each evidence item has
+    // its own result database.
     const imageId = selectedNode.value?.imageId ?? currentImageId.value ?? '';
     try {
       const found = await analysisRecordDetail({ imageId, recordId });
@@ -429,7 +444,10 @@ export function useAnalysisResults() {
     }
   }
 
-  /** 导出当前记录类型(带当前关键词与排序),逐页拉全量后拼 CSV。 */
+  /**
+   * Export the current type with the selected keyword and sort order. Fetch every page to build
+   * the CSV.
+   */
   async function exportRecords(
     buildCsv: (items: AnalysisRecord[], columns: RecordColumn[]) => string,
     writeCsv: (csv: string) => Promise<unknown>,
@@ -488,7 +506,7 @@ export function useAnalysisResults() {
     return collected.length;
   }
 
-  /** 强制整树重拉(手动刷新按钮)。 */
+  /** Force a whole-tree reload from the manual refresh button. */
   function reload(): void {
     void refreshTree();
   }

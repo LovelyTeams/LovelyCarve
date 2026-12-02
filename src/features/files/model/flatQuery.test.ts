@@ -21,7 +21,7 @@ function sources(overrides: Partial<FlatFilterSources> = {}): FlatFilterSources 
 describe('buildFlatFilter', () => {
   it('omits every inactive condition so no filter is an empty object', () => {
     expect(buildFlatFilter(sources())).toEqual({});
-    // 未激活的大小 / 时间状态即便带着旧的 applied 值也不发。
+    // Do not send inactive size or time conditions, even if they retain an old applied value.
     expect(
       buildFlatFilter(
         sources({
@@ -60,7 +60,7 @@ describe('buildFlatFilter', () => {
     );
     expect(filter).toEqual({
       keyword: 'Evidence',
-      // 带通配符的名称模式原样保留(尾随空格可能是模式的一部分)。
+      // Preserve wildcard names verbatim because trailing whitespace can be part of the pattern.
       nameQuery: '*.pdf ',
       pathQuery: '/Windows/System32',
       extQuery: 'PD',

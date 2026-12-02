@@ -1,38 +1,50 @@
-// 插件包 IPC:列出、检视与安装(.lcpkg)、卸载、读取说明。安装
-// 分两步:先 `pluginInspect` 读出插件包是什么,再带上它报告的 SHA-256 调
-// `pluginInstall`。分析器不直接调用,一律经任务调度(`tasks.ts`)运行。
+// Plugin package IPC for listing, inspecting, installing, and uninstalling .lcpkg packages and
+// reading their documentation. Installation first calls `pluginInspect` to read the package, then
+// passes the reported SHA-256 to `pluginInstall`. Analyzers always run through task scheduling
+// (`tasks.ts`).
 import { invokeCmd } from './client';
 import type { RecordColumn, RecordPropertyLayout } from './analysisResults';
 
 export type PluginPermission = 'file_materialize' | 'network';
-/** Rust `AnalyzerScope`:一次运行看的是按 id 选定的一个目标(识别出的系统、探测器找到的目标)、
- *  整个检材,还是选中的文件。 */
+/**
+ * Rust `AnalyzerScope`. A run can inspect a target selected by ID (a detected system or a target
+ * reported by a detector), the whole evidence source, or the selected file.
+ */
 export type AnalyzerScope = 'target' | 'evidence' | 'files';
-/** Rust `TaskTrigger`:检材上线或事实发布时自动建任务,或只由用户发起。 */
+/**
+ * Rust `TaskTrigger`. Create tasks automatically when evidence comes online or facts are
+ * published, or create tasks only on user request.
+ */
 export type AnalyzerTrigger = 'auto' | 'manually';
 
 export interface PluginAnalyzerInfo {
   id: string;
   name: string;
-  /** 声明的目标(`os.linux`、`os.*`、`app.chrome`、`evidence`、`file`)。 */
+  /** Declared targets (`os.linux`, `os.*`, `app.chrome`, `evidence`, and `file`). */
   target: string;
   scope: AnalyzerScope;
   category: string;
   trigger: AnalyzerTrigger;
-  /** 产出的记录类型(不含画像事实)。 */
+  /** Produced record types, excluding profile facts. */
   emits: string[];
   provides: string[];
   requires: string[];
-  /** 读取的记录类型或 `@特征`。 */
+  /** Record types or `@traits` the analyzer reads. */
   reads: string[];
-  /** 不可调度的原因:缺少产出方、字段不符或读取关系成环。 */
+  /**
+   * Reason scheduling is unavailable: missing producer, field mismatch, or a circular read
+   * dependency.
+   */
   unavailable: string | null;
 }
 
-/** Rust `RequiredPlugin`:分析器读取其记录的插件包,以及已安装的版本是否满足要求。 */
+/**
+ * Rust `RequiredPlugin`. A package whose records the analyzer reads, with an indication of whether
+ * the installed version meets the requirement.
+ */
 export interface RequiredPlugin {
   id: string;
-  /** 版本要求(`>=1.2`)。 */
+  /** Version requirement (`>=1.2`). */
   version: string;
   installed: string | null;
   satisfied: boolean;
@@ -41,51 +53,57 @@ export interface RequiredPlugin {
 export interface PluginRecordTypeInfo {
   recordType: string;
   label: string;
-  /** 记录类型的图标(插件库内的 SVG 文档)。 */
+  /** Record type icon, an SVG document included in the plugin library. */
   icon: string | null;
   fields: RecordColumn[];
   properties?: RecordPropertyLayout | null;
 }
 
-/** 语言包:语言 → 键 → 译文(键如 `analyzer.users.name`、`record.linux.user`)。 */
+/**
+ * Translations keyed by language and then by resource key, such as `analyzer.users.name` or
+ * `record.linux.user`.
+ */
 export type PluginLocales = Record<string, Record<string, string>>;
 
 export interface PluginPackageInfo {
   id: string;
   name: string;
-  /** 插件图标:编译进插件库的 SVG 文档(来自 plugin.json)。 */
+  /** Plugin icon from plugin.json, compiled into the plugin library as an SVG document. */
   icon: string;
   version: string;
   description: string | null;
   publisher: string | null;
   license: string | null;
-  /** 插件包带 README.md(`pluginReadme`)。 */
+  /** The package includes README.md, accessible via `pluginReadme`. */
   hasReadme: boolean;
   directory: string;
-  /** 当前平台的库文件。 */
+  /** Library file for the current platform. */
   library: string;
   libraryPresent: boolean;
-  /** 用户安装(可卸载),不是随程序附带。 */
+  /** User-installed and removable. Bundled plugins do not have this flag. */
   removable: boolean;
   memoryLimit: number;
   fingerprint: string;
   permissions: PluginPermission[];
-  /** 构建库所用的 SDK 版本(来自 plugin.json)。 */
+  /** SDK version used to build the library, from plugin.json. */
   sdk: string;
-  /** 包描述的哈希;每次握手都核对库报告的描述与它一致。 */
+  /**
+   * Hash of the package descriptor. Each handshake checks that the descriptor reported by the
+   * library matches it.
+   */
   schemaHash: string;
   analyzers: PluginAnalyzerInfo[];
-  /** 分析器读取其记录的插件包。 */
+  /** Plugin packages whose records the analyzer reads. */
   requires: RequiredPlugin[];
-  /** 插件包调用的宿主服务(`sqlite@1`……)。 */
+  /** Host services called by this package, such as `sqlite@1`. */
   services: string[];
-  /** 插件包的探测器找到的目标类型。 */
+  /** Target types recognized by the package's detectors. */
   detectors: PluginDetectorInfo[];
   records: PluginRecordTypeInfo[];
   locales: PluginLocales;
 }
 
-/** 一个探测器:找到的目标类型与它在哪里找。 */
+/** A detector's target type and where it looks for that target. */
 export interface PluginDetectorInfo {
   /** `app.chrome`。 */
   kind: string;
@@ -93,7 +111,7 @@ export interface PluginDetectorInfo {
   on: string;
 }
 
-/** 加载失败的插件包与原因。 */
+/** Plugin packages that failed to load, with their failure reasons. */
 export interface RejectedPluginPackage {
   directory: string;
   error: string;
@@ -102,21 +120,21 @@ export interface RejectedPluginPackage {
 export interface PluginListResponse {
   packages: PluginPackageInfo[];
   rejected: RejectedPluginPackage[];
-  /** 用户安装的插件包所在目录。 */
+  /** Directory holding user-installed plugin packages. */
   installDirectory: string | null;
 }
 
 export interface InstalledPluginPackage {
   pluginId: string;
   version: string;
-  /** 被替换的旧版本。 */
+  /** Previous version replaced by this change. */
   replaced: string | null;
 }
 
-/** Rust `PackageChange`:插件包相对已安装版本的变化。 */
+/** Rust `PackageChange`. How the package differs from the installed version. */
 export type PackageChange = 'new' | 'upgrade' | 'downgrade' | 'reinstall' | 'rebuild';
 
-/** Rust `PackageRejection::reason`:插件包不能检视或安装的原因。 */
+/** Rust `PackageRejection::reason`. Why the package could not be inspected or installed. */
 export type PackageRejectionReason =
   | 'noInstallRoot'
   | 'invalidArchive'
@@ -131,27 +149,27 @@ export interface InspectedAnalyzer {
   id: string;
   name: string;
   scope: AnalyzerScope;
-  /** 声明的目标(`os.linux`、`os.*`、`evidence`、`file`)。 */
+  /** Declared targets (`os.linux`, `os.*`, `evidence`, and `file`). */
   target: string;
-  /** 产出的记录类型(不含画像事实)。 */
+  /** Produced record types, excluding profile facts. */
   emits: string[];
 }
 
-/** 检视出的插件包为何不能安装。 */
+/** Why the inspected package is ineligible for installation. */
 export interface InstallBlock {
   reason: PackageRejectionReason;
   message: string;
 }
 
-/** 插件包将安装什么(只读出,不运行其中任何代码)。 */
+/** What the plugin package would install, read without executing package code. */
 export interface PackageInspection {
   archive: string;
-  /** 插件包文件的 SHA-256;安装时要求同一份字节。 */
+  /** SHA-256 of the package file. Installation requires byte-for-byte identity. */
   sha256: string;
   size: number;
   pluginId: string;
   name: string;
-  /** 插件包 plugin.json 里的插件图标(SVG 文档)。 */
+  /** Plugin icon from the package's plugin.json, as an SVG document. */
   icon: string | null;
   version: string;
   description: string | null;
@@ -160,49 +178,58 @@ export interface PackageInspection {
   permissions: PluginPermission[];
   memoryLimit: number;
   analyzers: InspectedAnalyzer[];
-  /** 分析器读取其记录的插件包;缺少时不妨碍安装,读取它的分析器暂不可用。 */
+  /**
+   * Packages whose records the analyzer reads. Missing dependencies allow installation, but
+   * dependent analyzers remain unavailable.
+   */
   requires: RequiredPlugin[];
-  /** 插件包调用的宿主服务。 */
+  /** Host services called by the plugin package. */
   services: string[];
   recordTypes: number;
   sdk: string | null;
   schemaHash: string | null;
   locales: PluginLocales;
-  /** 当前平台的库文件(包内相对路径)。 */
+  /** Library file for this platform, as a path relative to the package. */
   library: string;
-  /** 库文件的 SHA-256;插件包没有当前平台的库时为 null。 */
+  /** SHA-256 of the library file. Null when the package lacks a library for this platform. */
   librarySha256: string | null;
   installed: { version: string; bundled: boolean; librarySha256: string | null } | null;
   change: PackageChange;
   blocked: InstallBlock | null;
 }
 
-/** 插件包的文件扩展名。 */
+/** Plugin package file extension. */
 export const PLUGIN_PACKAGE_EXTENSION = 'lcpkg';
 
 export function pluginList(): Promise<PluginListResponse> {
   return invokeCmd<PluginListResponse>('plugin_list');
 }
 
-/** 检视 `.lcpkg` 插件包:标识、声明、摘要与已安装版本的关系。 */
+/**
+ * Inspect an `.lcpkg` package to read its identity, declarations, digest, and relationship to the
+ * installed version.
+ */
 export function pluginInspect(archive: string): Promise<PackageInspection> {
   return invokeCmd<PackageInspection>('plugin_inspect', { archive });
 }
 
 /**
- * 安装检视过的 `.lcpkg`(`sha256` 取检视结果);库先在插件进程中通过启动校验,
- * 才替换已安装的同 ID 版本。内置插件不能替换。
+ * Install an inspected `.lcpkg` using the reported `sha256`. The library must pass startup
+ * validation in the plugin process before replacing an installed version with the same ID. Bundled
+ * plugins cannot be replaced.
  */
 export function pluginInstall(archive: string, sha256: string): Promise<InstalledPluginPackage> {
   return invokeCmd<InstalledPluginPackage>('plugin_install', { archive, sha256 });
 }
 
-/** 插件包的 README.md;没有时为 null。 */
+/** The plugin package's README.md, or null if absent. */
 export function pluginReadme(pluginId: string): Promise<string | null> {
   return invokeCmd<string | null>('plugin_readme', { pluginId });
 }
 
-/** 卸载用户安装的插件包;已发布的分析结果保留在案件里。 */
+/**
+ * Uninstall a user-installed plugin package. Published analysis results remain in the case.
+ */
 export function pluginUninstall(pluginId: string): Promise<void> {
   return invokeCmd<void>('plugin_uninstall', { pluginId });
 }

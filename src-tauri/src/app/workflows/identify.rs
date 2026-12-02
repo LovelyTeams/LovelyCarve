@@ -1,17 +1,22 @@
-//! 自动识别平台 IPC:结果回写与任务链触发。
+//! Platform autodetection IPC, result persistence, and task startup.
 //!
-//! 识别完成后回写检材的 platform/type/extra 和分区信息。提供两条路径:
+//! Detection updates the evidence platform, type, extra metadata, and partition information. It can
+//! start in two ways.
 //!
-//! - [`autodetect_evidence`]:前端手动触发(`trigger: manually`),返回完整报告;
-//! - [`spawn_first_task`]:检材首次登记进案件时由 `register_and_snapshot`
-//!   拉起的后台首任务。
+//! - [`autodetect_evidence`] runs detection on a manual frontend request (`trigger: manually`) and
+//!   returns the full report.
+//! - [`spawn_first_task`] starts the background task from `register_and_snapshot` when evidence is
+//!   first registered in the case.
 //!
-//! 两条路径都登记为 `TaskManager` 的 `autoDetect` 任务(id 按检材固定,并发的
-//! 两次运行共用一份登记与取消令牌;首任务标为自动触发)。登记释放前把结论(平台、
-//! 检材类型)与结局报给登记,任务中心据此列出;同时以 [`AUTODETECT_FINISHED_EVENT`]
-//! 广播报告,或以 [`AUTODETECT_FAILED_EVENT`] 广播失败与取消,供镜像信息页使用。有活动案件且检材已登记时
-//! 把结论写回台账的检材行(平台、类型与完整报告 JSON);无案件时只返回报告。识别在
-//! `spawn_blocking` 上跑——分区根目录列举与归档条目走查都是同步 I/O。
+//! Both paths register an `autoDetect` task with `TaskManager`. The ID is stable per evidence item,
+//! which lets concurrent runs share one registration and cancellation token. The initial task is
+//! marked automatic. Report the platform, evidence type, and outcome before releasing the
+//! registration so the task center can show them. Broadcast the report on
+//! [`AUTODETECT_FINISHED_EVENT`], or a failure or cancellation on [`AUTODETECT_FAILED_EVENT`], for
+//! the image information page. If the evidence belongs to the active case, update its ledger row
+//! with the platform, type, and full JSON report. Without a case, return the report alone.
+//! Detection runs on `spawn_blocking` because partition-root listing and archive traversal use
+//! synchronous I/O.
 
 use crate::core::common::ids::ImageId;
 use std::sync::Arc;
@@ -28,19 +33,20 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::state::AppState;
 use crate::task_manager::{TaskFlag, TaskKind, TaskLabel, TaskManager, TaskRegistration};
 
-/// 识别完成事件,载荷为 [`AutoDetectReport`]。
+/// Detection completion event carrying an [`AutoDetectReport`].
 pub const AUTODETECT_FINISHED_EVENT: &str = "autodetect-finished";
-/// 识别失败或取消事件,载荷为 [`AutoDetectFailed`]。
+/// Detection failure or cancellation event carrying [`AutoDetectFailed`].
 pub const AUTODETECT_FAILED_EVENT: &str = "autodetect-failed";
 
-/// 失败载荷;`error` 沿用命令错误的稳定 IPC 形状,取消为 `cancelled` 码。
+/// Failure payload. `error` uses the stable IPC command-error shape, with the code `cancelled` for
+/// cancellations.
 #[derive(Clone, Serialize)]
 struct AutoDetectFailed<'a> {
     image_id: &'a str,
     error: &'a AppError,
 }
 
-/// 手动触发识别。
+/// Trigger detection manually.
 pub async fn autodetect_evidence(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -51,8 +57,9 @@ pub async fn autodetect_evidence(
     run_autodetect(&app, &state.tasks, &state.active_case, image, task).await
 }
 
-/// 检材首次上线的首任务。同步登记,`image_load` 返回前任务中心已能看到它;
-/// 失败只进任务中心与日志:识别不成功不影响检材加载。
+/// Register the initial detection task synchronously so it is visible in the task center before
+/// `image_load` returns. Failures are logged and shown in the task center. Evidence loading can
+/// still succeed.
 pub(crate) fn spawn_first_task(
     app: AppHandle,
     tasks: TaskManager,
@@ -73,7 +80,8 @@ pub(crate) fn spawn_first_task(
     });
 }
 
-/// 任务 id 按检材固定:同时进行的首任务与手动重跑共用一份登记,任务中心只显示一条。
+/// Use a stable task ID per evidence item so a simultaneous initial run and manual rerun share one
+/// registration and task center entry.
 fn register(tasks: &TaskManager, image: &EvidenceSession) -> TaskRegistration {
     tasks.register(
         format!("autodetect:{}", image.id),
@@ -82,8 +90,9 @@ fn register(tasks: &TaskManager, image: &EvidenceSession) -> TaskRegistration {
     )
 }
 
-/// 识别并回写,把结论与结局报给登记,再广播结论或失败;登记最后释放,
-/// 领域事件总在 `task-lifecycle` 的 finished 之前。
+/// Detect and persist results, report the findings and outcome to the registration, then broadcast
+/// success or failure. Release the registration last so the domain event precedes the
+/// `task-lifecycle` finished event.
 async fn run_autodetect(
     app: &AppHandle,
     tasks: &TaskManager,
@@ -136,7 +145,7 @@ async fn detect_and_persist(
     image: Arc<EvidenceSession>,
     task: &TaskRegistration,
 ) -> Result<AutoDetectReport, AppError> {
-    // `TaskKind::AutoDetect` 不占后台配额:这里不排队,只把任务标为运行中。
+    // `TaskKind::AutoDetect` is exempt from the background quota, so mark it running immediately.
     let _permit = tasks.acquire_resources(task).await?;
     let cancel = task.token();
     let detection = {
@@ -147,7 +156,7 @@ async fn detect_and_persist(
         .await
         .map_err(|err| AppError::task_panicked("autodetect_evidence", err))?
         .map_err(|cancelled| AppError::cancelled(cancelled.to_string()))?;
-    // 识别收尾之后才到的取消同样不回写。
+    // Skip persistence if cancellation arrives after detection completes.
     if cancel.is_cancelled() {
         return Err(AppError::cancelled(autodetect::DetectCancelled.to_string()));
     }
@@ -155,8 +164,9 @@ async fn detect_and_persist(
     Ok(report)
 }
 
-/// 回写:平台、检材类型,以及完整报告(厂商、显示名、备份特征、告警、逐
-/// 分区判定)。检材不在案件中时静默跳过。
+/// Persist the platform, evidence type, and full report, including vendor, display name, backup
+/// markers, warnings, and each partition's finding. Silently skip evidence that is absent from the
+/// case.
 async fn persist_report(active_case: &Mutex<Option<CaseState>>, report: &AutoDetectReport) {
     let detection_json = match serde_json::to_string(report) {
         Ok(json) => json,

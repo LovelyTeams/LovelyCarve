@@ -46,30 +46,31 @@ export function useFileNavigation(options: {
     options.loadCurrent();
   }
 
-  // 树里单击文件：导航到其所在目录并打开该文件的详情面板，与在右侧列表单击
-  // 该文件一致（详情默认「原类型视图」）。
+  // A file click in the tree navigates to its containing directory and opens its details, the same
+  // as clicking it in the file list. The default preview is the native view.
   function onTreeOpenFile(newStack: StackFrame[], fileId: string) {
-    // 已在目标目录：直接选中并打开详情，不重载——保留勾选 / 滚动位置。
+    // If already in the directory, select the row and open details without reloading, preserving
+    // checks and scroll.
     const sameDir =
       stack.value.length === newStack.length &&
       stack.value.every((f, i) => f.id === newStack[i].id);
     if (sameDir) {
-      // entries 是未过滤列表：命中即打开详情（详情面板独立于列表过滤）；
-      // 仅当该行未被过滤隐藏（在 filteredEntries 中可见）时才滚动定位。
+      // Find the file in the unfiltered entries. The detail panel can open independently of
+      // filtering. Scroll to it only when filteredEntries still contains that row.
       const node = entries.value.find(n => n.id === fileId);
       if (node) {
         selectedKey.value = rowKeyOf(node);
         detailNode.value = node;
         previewVisible.value = true;
-        // 滚到「选中的那一行」本身（按 rowKey 配对）：硬链接在全显里有多行，
-        // 用 id 另找首个可见同 id 行可能滚到与高亮不同的一行。
+        // Scroll to the selected row by rowKey. A node ID search can find a different hard-link row
+        // in flat view.
         const idx = options.filteredRows().findIndex(n => rowKeyOf(n) === rowKeyOf(node));
         if (idx >= 0) options.scrollToRow(idx);
         return;
       }
     }
-    // 切目录：导航到文件所在目录，装载完成后选中该文件并打开其详情面板，
-    // 复用 goUp/goTo 的「装载后定位子项」机制（附带 openDetail 标记）。
+    // Navigate to the parent directory and open the file after loading. Reuse the child-selection
+    // flow from goUp and goTo with openDetail set.
     pendingRestore.value = { scrollTop: 0, childId: fileId, openDetail: true };
     stack.value = newStack.slice();
     options.rebasePath();
@@ -124,8 +125,8 @@ export function useFileNavigation(options: {
     if (node.kind !== 'dir') return;
     detailNode.value = null;
     lastActivateAt = performance.now();
-    // 离开本层前记下滚动位置，goUp/goTo 返回时恢复——「钻进去看一眼再退出来
-    // 继续扫」是最高频的浏览动作，每次都跳回顶部会让人反复找位置。
+    // Save scroll before leaving the level and restore it when goUp or goTo returns. This keeps
+    // exploratory browsing anchored instead of resetting to the top.
     const top = stack.value[stack.value.length - 1];
     if (top) top.scrollTop = options.container()?.scrollTop ?? 0;
     pendingRestore.value = null;

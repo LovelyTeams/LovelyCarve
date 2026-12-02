@@ -1,7 +1,9 @@
 <template>
   <div class="report-viewer pe-viewer">
     <template v-if="report">
-      <!-- 概览：格式 / 类型 + 标签 + 关键数字 + 技术细节 -->
+      <!--
+        Overview with executable format and type, labels, key counts, and technical details.
+      -->
       <header class="report-head">
         <div class="report-icon"><Binary :size="20" /></div>
         <div class="report-title">
@@ -41,7 +43,7 @@
         <div class="wide"><dt>{{ tr("安全特性") }}</dt><dd>{{ joinList(report.dll_characteristic_flags, tr) || '—' }}</dd></div>
       </dl>
 
-      <!-- 解析警告 -->
+      <!-- Parse warnings. -->
       <section v-if="report.parse_warnings.length" class="ui-alert warn report-warnings" role="note">
         <AlertTriangle :size="14" />
         <div class="warn-body">
@@ -50,7 +52,7 @@
         </div>
       </section>
 
-      <!-- 节区表 -->
+      <!-- Section table. -->
       <section class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("节区") }} <span class="ui-count">{{ report.sections.length }}</span></h4>
@@ -85,7 +87,7 @@
         </div>
       </section>
 
-      <!-- 导入表 -->
+      <!-- Import table. -->
       <section v-if="report.imports.length" class="section">
         <div class="section-head">
           <h4 class="section-title">{{ tr("导入表") }} <span class="ui-count">{{ report.imports.length }}</span></h4>
@@ -110,7 +112,7 @@
         </div>
       </section>
 
-      <!-- 导出表 -->
+      <!-- Export table. -->
       <section v-if="report.exports && report.exports.entries.length" class="section">
         <div class="section-head">
           <h4 class="section-title">
@@ -140,7 +142,7 @@
         <div v-if="report.exports.total > report.exports.entries.length" class="trunc-note mono">{{ tr("已截断，仅显示前") }} {{ report.exports.entries.length }} {{ tr("项") }}</div>
       </section>
 
-      <!-- 版本信息 -->
+      <!-- Version information. -->
       <section v-if="report.version_info" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("版本信息") }}</h4></div>
         <dl class="report-fields">
@@ -152,7 +154,7 @@
         </dl>
       </section>
 
-      <!-- 调试目录 -->
+      <!-- Debug directory. -->
       <section v-if="report.debug.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("调试目录") }}</h4></div>
         <div v-for="(d, i) in report.debug" :key="i" class="debug-entry">
@@ -162,7 +164,7 @@
         </div>
       </section>
 
-      <!-- 数据目录 -->
+      <!-- Data directories. -->
       <section class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("数据目录") }}</h4></div>
         <div class="table-scroll">
@@ -187,9 +189,9 @@ import { tr } from '../../../../composables/useLocale';
 import { joinList } from '../../../../i18n/translate';
 
 import { vDisclosureMotion } from '../../../../composables/uiMotionDirectives';
-// PE 文件的「原类型视图」：由 BinaryViewer 传入已解析的 PeReport，按取证视角渲染
-// （编译时间 / 节区熵 / 导入导出 / PDB 路径 / 版本资源 / overlay）。
-// 版式与其他结构化报告一致：概览头 + 关键数字 + 平铺的分节。
+// Native PE preview of BinaryViewer's parsed PeReport. Show compile time, section entropy, imports
+// and exports, PDB path, version resources, and overlay. Use the same overview, statistics, and
+// stacked sections as other structured reports.
 import { computed, ref } from 'vue';
 import { AlertTriangle, Binary, ChevronRight, Search, Shield, ShieldCheck } from 'lucide-vue-next';
 import type { PeReport } from '../../../../lib/ipc/binary';
@@ -203,7 +205,7 @@ const props = defineProps<{
 const importFilter = ref('');
 const exportFilter = ref('');
 
-// 模板沿用 `report.*` 写法，这里把 prop 暴露为同名计算属性。
+// Expose the prop as a computed value named report so the template can use `report.*`.
 const report = computed(() => props.report);
 
 const kindBadge = computed(() => {
@@ -213,8 +215,9 @@ const kindBadge = computed(() => {
   return 'EXE';
 });
 
-// 概览标题：优先用版本资源里的描述 / 产品名 / 原始文件名（注意可被伪造，权威
-// 信息看下方标签），都没有时退回类型 / 格式。
+// Prefer the version resource's description, product name, or original file name for the title.
+// Those fields can be forged, so the report badges identify the parsed type and format. Use that
+// type and format as the fallback title.
 const titleText = computed(() => {
   const vi = props.report.version_info;
   const pick = (k: string) => vi?.strings.find((s) => s.key === k)?.value?.trim();
@@ -228,7 +231,7 @@ const titleText = computed(() => {
   );
 });
 
-// 代码节熵 > 7.2 是典型的压缩/加密特征（UPX 等壳）。
+// Code section entropy above 7.2 is typical of packed or encrypted contents, such as UPX.
 const packedSuspect = computed(() =>
   props.report.sections.some((s) => s.is_code && s.entropy != null && s.entropy > 7.2),
 );
@@ -266,7 +269,7 @@ const filteredExports = computed(() => {
 
 <style scoped src="../../../../styles/report-viewer.css"></style>
 <style scoped>
-/* ── 调试目录 ── */
+/* ── Debug directory ── */
 .debug-entry {
   display: flex;
   align-items: center;

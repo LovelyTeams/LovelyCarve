@@ -43,7 +43,7 @@ pub struct AnalysisTreeNode {
     /// Warnings the run of a result node kept.
     pub warning_count: u64,
     /// The run of a result node read upstream runs that were run again
-    /// since ("依赖已更新").
+    /// since this run read them ("Dependency updated").
     pub stale: bool,
     /// A result of an earlier LovelyCarve version (`analysis.db`), shown
     /// read-only without schema or provenance.

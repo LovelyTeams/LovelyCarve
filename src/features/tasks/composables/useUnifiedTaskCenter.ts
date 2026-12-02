@@ -1,5 +1,6 @@
-// 当前检材的任务中心:统一列表中属于这份检材的任务(以及尚未属于任何检材的
-// 打开检材任务)、进行中的计数与相关的调度通知,和按任务提供的操作。
+// Task center for the current evidence source. It shows matching tasks from the unified list,
+// open-evidence tasks awaiting an evidence assignment, the active task count, relevant scheduler
+// notifications, and per-task actions.
 import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 
 import { tr } from '../../../composables/useLocale';

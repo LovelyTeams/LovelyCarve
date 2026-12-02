@@ -13,30 +13,35 @@ crate-type = ["cdylib"]
 
 [features]
 default = []
-# 原类型视图「文字识别（OCR）」（PP-OCRv6-tiny，oar-ocr + 同一份 ONNX Runtime）。
-# `ocr` 是 CPU 基线；`ocr-cuda` 叠加 NVIDIA CUDA 执行提供者（带 CPU 回退，无 GPU 时自动退化），
-# 由 Windows *-full 入口启用。macOS 无 CUDA 二进制，Unix 完整构建只开 `ocr`。
+# Native-preview OCR uses PP-OCRv6-tiny via oar-ocr on the same ONNX Runtime. `ocr` enables the CPU
+# baseline. `ocr-cuda` adds the NVIDIA CUDA provider with automatic CPU fallback and is used by the
+# Windows `*-full` recipes. macOS has no CUDA binaries, and full Unix builds enable `ocr`.
 ocr = ["dep:oar-ocr", "dep:oar-ocr-core", "dep:image"]
 ocr-cuda = ["ocr", "oar-ocr/cuda"]
 
 [dependencies]
 abi = { package = "lovelycarve-component-abi", path = "../abi" }
-# OCR 把文件字节解成 RgbImage 喂给 oar-ocr；版本对齐 oar-ocr 传递依赖的 image 0.25。
+# Decode file bytes to an `RgbImage` for oar-ocr. Use the same image 0.25 version as its transitive
+# dependency.
 image = { version = "0.25.10", optional = true }
-# PP-OCRv6-tiny 检测 + 识别管线，复用 magika 同版本的 ort 2.0.0-rc.12。
-# 0.10 要求 ort rc.13，与 vendored magika 的 rc.12 固定版本冲突；两者暂留 0.7。
+# Use PP-OCRv6-tiny for detection and recognition and share Magika's ort 2.0.0-rc.12. oar-ocr 0.10
+# requires rc.13, which conflicts with vendored Magika, so keep the compatible 0.7 dependencies for
+# now.
 oar-ocr = { version = "0.7.4", optional = true }
-# 直接命名 OrtSessionConfig / OrtExecutionProvider 以显式配置执行提供者（CUDA 优先 + CPU 回退）。
+# Name `OrtSessionConfig` and `OrtExecutionProvider` directly to configure CUDA first and CPU as a
+# fallback.
 oar-ocr-core = { version = "0.7.4", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
-# ONNX Runtime 没有 Intel Mac（x86_64-apple-darwin）的预编译库：该平台的组件不含
-# Magika，`component.describe` 报告不支持文件类型识别，其余平台照常静态链接。
+# ONNX Runtime has no prebuilt library for Intel Macs (`x86_64-apple-darwin`). Their component omits
+# Magika and reports file-type identification as unsupported through `component.describe`. Other
+# platforms link ONNX Runtime statically.
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 magika = { path = "../../vendor/magika" }
-# magika 依赖 ort 但把链接方式留给最终库；download-binaries 让 ort 的构建脚本在构建期
-# 拉取并静态链接 ONNX Runtime，组件运行时无需额外的 ONNX Runtime DLL。
+# Magika depends on ort and leaves linkage to the final library. The `download-binaries` feature
+# fetches and statically links ONNX Runtime at build time, so the component runs without a separate
+# ONNX Runtime DLL.
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["ndarray", "std", "download-binaries", "tls-native"] }
 
 [lints]

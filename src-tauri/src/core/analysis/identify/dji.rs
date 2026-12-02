@@ -262,7 +262,8 @@ mod tests {
     fn dji_folder_flows_through_platform_report_and_system_discovery() {
         let directory = tempfile::tempdir().expect("fixture directory");
         std::fs::create_dir_all(directory.path().join("system/bin")).expect("system directory");
-        // AOSP 自带的应用名含 backup,不能把飞行器系统树改判成手机备份。
+        // An AOSP app name can contain backup. That marker alone cannot reclassify an aircraft's
+        // system tree as a phone backup.
         std::fs::create_dir_all(directory.path().join("system/priv-app/SharedStorageBackup"))
             .expect("AOSP application directory");
         std::fs::write(directory.path().join("system/build.prop"), PROPERTIES).expect("properties");

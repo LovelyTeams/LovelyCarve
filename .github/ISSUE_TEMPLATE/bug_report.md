@@ -6,7 +6,10 @@ labels: ""
 assignees: ""
 ---
 
-<!-- 安全漏洞请按 SECURITY.md 私下报告。不要上传真实检材、案件目录、个人数据或密钥。 -->
+<!--
+  Report security vulnerabilities privately as described in SECURITY.md. Keep real evidence, case
+  directories, personal data, and keys out of the report.
+-->
 
 ## 环境
 
@@ -24,4 +27,7 @@ assignees: ""
 
 ## 日志或最小样本
 
-<!-- 日志和截图先脱敏。样本优先使用合成数据，注明来源、许可、大小和 SHA-256。构建问题请附失败的 just 配方及相关错误。 -->
+<!--
+  Redact logs and screenshots. Prefer synthetic samples and include their source, license, size,
+  and SHA-256. For build failures, include the failing just recipe and relevant errors.
+-->

@@ -3,10 +3,12 @@ import type { ImageId, NodeId } from './ids';
 
 
 
-// ---- SQLite 预览（原类型视图）。类型镜像 core/sqlite_preview.rs 的
-// Serialize 输出。 -------------------------------------------------------
+// SQLite preview in the native-format view. Types mirror the serialized output of
+// `core/sqlite_preview.rs`.
 
-/** 单元格值。BLOB 不下发内容，只给字节数，UI 显示占位符。 */
+/**
+ * Cell value. BLOB values include only the byte count, which the UI displays as a placeholder.
+ */
 export type SqliteCell =
   | { kind: 'null' }
   | { kind: 'integer'; value: number }
@@ -19,20 +21,26 @@ export interface SqliteColumn {
   type_name: string;
   notnull: boolean;
   default_value: string | null;
-  /** 主键序号（PRAGMA table_info 的 pk 列）；0 = 非主键。 */
+  /**
+   * Primary-key column ordinal from `pk` in `PRAGMA table_info`. Zero indicates a column outside
+   * the primary key.
+   */
   pk: number;
 }
 
 export interface SqliteTable {
   name: string;
-  /** `"table"` / `"view"`，镜像 sqlite_master.type。 */
+  /** `"table"` or `"view"`, mirroring `sqlite_master.type`. */
   kind: string;
   columns: SqliteColumn[];
-  /** 视图不计数，为 null。 */
+  /** Null for views, whose rows are not counted. */
   row_count: number | null;
-  /** 头部采样行（后端 LIMIT 50），按 columns 顺序。 */
+  /** Sample of the first rows, capped by the backend at 50, in `columns` order. */
   sample_rows: SqliteCell[][];
-  /** 该表单独解析失败时的错误（坏页/虚表等），不影响其他表。 */
+  /**
+   * Error parsing this table, such as a corrupt page or a virtual table failure. Other tables
+   * remain available.
+   */
   error: string | null;
   create_sql: string | null;
 }
@@ -56,40 +64,56 @@ export interface SqliteDigest {
   header: SqliteHeader;
   tables: SqliteTable[];
   indexes: SqliteIndex[];
-  /** true 表示库是加密的（SQLCipher），本次已用密钥成功解密——UI 据此显示
-   *  「已解密」徽章。 */
+  /**
+   * True if the SQLCipher database was successfully decrypted with the supplied key. The UI shows
+   * a decrypted badge.
+   */
   encrypted: boolean;
-  /** 一并导入预览 VFS 的 -wal 文件名；非空表示预览是 SQLite 回放 WAL 后的
-   *  状态，而非最后一次 checkpoint。 */
+  /**
+   * Name of the `-wal` file imported alongside the database into the preview VFS. A nonempty name
+   * means that SQLite replayed the WAL, so the preview includes changes since the last checkpoint.
+   */
   sidecars: string[];
   bytes_copied: number;
   truncated: boolean;
 }
 
-/** 加密（SQLCipher）库的解密参数。字段全可选；passphrase 与 rawHexKey 二选一
- *  （rawHexKey 优先）。compatibility/pageSize/kdfIter 用于非默认或旧版库
- *  （如微信：raw key + 1024 页 + 低 kdf_iter）。 */
+/**
+ * Decryption options for SQLCipher databases. All fields are optional. Choose `passphrase` or
+ * `rawHexKey`, with `rawHexKey` taking precedence. `compatibility`, `pageSize`, and `kdfIter`
+ * support non-default and older databases, such as WeChat with a raw key, 1024-byte pages, and a
+ * low KDF iteration count.
+ */
 export interface SqliteKey {
-  /** 文本口令，按 PBKDF2 派生。 */
+  /** Text passphrase used for PBKDF2 key derivation. */
   passphrase?: string | null;
-  /** 256-bit raw key 的 hex（64 字符），可再带 16 字节 salt（共 96 字符）。 */
+  /**
+   * 256-bit raw key in hex (64 characters), optionally followed by a 16-byte salt (96 characters
+   * total).
+   */
   rawHexKey?: string | null;
-  /** SQLCipher 兼容版本 1~4（cipher_compatibility）。 */
+  /** SQLCipher compatibility version 1 through 4 (`cipher_compatibility`). */
   compatibility?: number | null;
-  /** 页大小（cipher_page_size，字节）。 */
+  /** Page size in bytes (`cipher_page_size`). */
   pageSize?: number | null;
-  /** KDF 迭代次数（kdf_iter）。 */
+  /** KDF iteration count (`kdf_iter`). */
   kdfIter?: number | null;
 }
 
-/** 后端返回的「需要密钥」错误前缀：前端据此弹出密钥输入表单。 */
+/**
+ * Error prefix the backend returns when a key is needed. The frontend uses it to open the key
+ * entry form.
+ */
 export const SQLITE_LOCKED = 'SQLITE_LOCKED';
 
-/** 把镜像内的 SQLite 库（连同 WAL sidecar）导入后端预览 VFS 后只读打开，
- *  返回全库摘要：表/视图的列定义、行数与采样行。`parentId` 是库所在目录的
- *  节点，用来查找同目录的 -wal。加密库需传 `key`；密钥/参数不对时 reject
- *  且消息以 `SQLITE_LOCKED` 开头。非 SQLite / 损坏的库也 reject，错误信息
- *  可直接展示。 */
+/**
+ * Import the image's SQLite database and WAL sidecar into the backend's preview VFS and open it
+ * read-only. Return a database summary with columns, row counts, and samples for tables and views.
+ * `parentId` identifies the containing directory, where the backend looks for the `-wal` file.
+ * Pass `key` for an encrypted database. Invalid keys or decryption parameters reject with a
+ * message beginning `SQLITE_LOCKED`. Non-SQLite or corrupt databases also reject with messages
+ * suitable for display.
+ */
 export function fsSqlitePreview(args: {
   imageId: ImageId;
   nodeId: NodeId;
@@ -99,12 +123,15 @@ export function fsSqlitePreview(args: {
   return invokeCmd<SqliteDigest>('fs_sqlite_preview', args);
 }
 
-/** 删除记录的表归属，镜像 core/sqlite_recovery.rs 的 `TableLink`：
- *  known = 页仍属于该表的 B 树；inferred = 空闲页，行结构只匹配一张表；
- *  ambiguous = 匹配多张表（给出的是最佳猜测）；unattributed = 无法归属。 */
+/**
+ * Table attribution for deleted records, mirroring `TableLink` in `core/sqlite_recovery.rs`.
+ * `known` means the page still belongs to the table's B-tree. `inferred` means the record is on a
+ * free page and its structure matches exactly one table. `ambiguous` means multiple tables match
+ * and the result gives the best guess. `unattributed` means no table can be assigned.
+ */
 export type SqliteTableLink = 'known' | 'inferred' | 'ambiguous' | 'unattributed';
 
-/** 删除记录的来源，镜像 `RecordOrigin`。 */
+/** Source of a deleted record, mirroring `RecordOrigin`. */
 export type SqliteRecordOrigin =
   | 'freelist_page'
   | 'in_page'
@@ -117,28 +144,31 @@ export type SqliteRecordOrigin =
   | 'journal_prior';
 
 export interface SqliteRecoveredRecord {
-  /** 所属或最匹配的表；无法归属时为 null。 */
+  /** Owning or best-matching table. Null if the record could not be attributed. */
   table: string | null;
   link: SqliteTableLink;
   origin: SqliteRecordOrigin;
-  /** 记录所在的页（从 1 起；回滚日志记录为日志里还原的页）。 */
+  /**
+   * Page containing the record, numbered from 1. For rollback journal records, this is the page
+   * reconstructed from the journal.
+   */
   page: number | null;
-  /** 页内字节偏移。 */
+  /** Byte offset within the page. */
   offset: number | null;
-  /** 空闲块重建会覆盖 rowid，此时为 null。 */
+  /** Null when freeblock reconstruction overwrites the rowid. */
   rowid: number | null;
-  /** 雕刻记录的启发式置信度，(0, 1]。 */
+  /** Heuristic confidence for a carved record, in the interval (0, 1]. */
   confidence: number | null;
-  /** WAL 记录所在的帧号（从 0 起）。 */
+  /** Zero-based WAL frame number containing the record. */
   wal_frame: number | null;
-  /** 跨溢出页重组时用到的溢出页。 */
+  /** Overflow pages used to reconstruct the record. */
   overflow_pages: number[];
   values: SqliteCell[];
-  /** 回滚日志的修改前版本：该行当前的值。 */
+  /** For a before-image from the rollback journal, the current values of that row. */
   current_values: SqliteCell[] | null;
 }
 
-/** 从空闲区恢复的、已删除或被替换的 sqlite_master 行。 */
+/** Deleted or replaced `sqlite_master` rows recovered from free space. */
 export interface SqliteRecoveredSchema {
   object_type: string;
   name: string;
@@ -147,27 +177,31 @@ export interface SqliteRecoveredSchema {
   sql: string;
 }
 
-/** 一个库的删除记录恢复结果，镜像 `SqliteRecovery`。 */
+/** Deleted record recovery result for one database, mirroring `SqliteRecovery`. */
 export interface SqliteRecovery {
   page_size: number;
   page_count: number;
   freelist_pages: number;
-  /** 加密库按页解密所用的 SQLCipher 参数说明，如「SQLCipher 4 · 页大小 4096」。 */
+  /**
+   * SQLCipher settings used for per-page decryption, such as “SQLCipher 4 · page size 4096.”
+   */
   cipher: string | null;
-  /** 参与恢复的 sidecar（-wal 或 -journal）文件名。 */
+  /** Name of a sidecar used in recovery (`-wal` or `-journal`). */
   sidecars: string[];
-  /** 需要和结果一起展示的说明。 */
+  /** Notes to display alongside the results. */
   notes: string[];
   records: SqliteRecoveredRecord[];
-  /** 超出上限（20,000 条）未返回的记录数。 */
+  /** Number of records omitted beyond the 20,000-record cap. */
   omitted: number;
   schemas: SqliteRecoveredSchema[];
 }
 
-/** 从 SQLite 库的空闲页、页内空闲区、溢出链、未检查点的 -wal 与回滚
- *  -journal 中恢复已删除的行，不含现存行。加密库传浏览器解密时用的同一
- *  `key`，后端会按页重新解密；缺少或密钥不对时 reject 且消息以
- *  `SQLITE_LOCKED` 开头。 */
+/**
+ * Recover deleted rows from SQLite free pages, free space within pages, overflow chains,
+ * uncheckpointed WAL, and the rollback journal. Live rows are excluded. For encrypted databases,
+ * pass the same `key` used to open the preview. The backend decrypts each page again. A missing or
+ * incorrect key rejects with a message starting with `SQLITE_LOCKED`.
+ */
 export function fsSqliteDeletedRecords(args: {
   imageId: ImageId;
   nodeId: NodeId;
@@ -177,20 +211,26 @@ export function fsSqliteDeletedRecords(args: {
   return invokeCmd<SqliteRecovery>('fs_sqlite_deleted_records', args);
 }
 
-/** 单张表的一页行数据（后端复用 `fsSqlitePreview` 导入好的预览 VFS 会话）。 */
+/**
+ * Page of rows for one table. The backend reuses the preview VFS session populated by
+ * `fsSqlitePreview`.
+ */
 export interface SqliteRows {
   columns: SqliteColumn[];
   rows: SqliteCell[][];
-  /** 全表 COUNT(*)，驱动前端分页器。 */
+  /** Full-table `COUNT(*)` used by the frontend paginator. */
   total: number;
-  /** 回显的（已 clamp）偏移量。 */
+  /** The applied offset returned after clamping. */
   offset: number;
   returned: number;
 }
 
-/** 取某张表的一页行。`orderBy` 须为该表真实列名（否则后端忽略排序）；
- *  `limit` 后端硬上限 1000；加密库传同一 `key`。复用 fsSqlitePreview 的
- *  VFS 会话缓存，翻页/排序不重新读取整库。 */
+/**
+ * Fetch one page of rows from a table. `orderBy` must be a column in that table or the backend
+ * ignores it. The backend caps `limit` at 1,000. Pass the same `key` for encrypted databases.
+ * Paging and sorting reuse the `fsSqlitePreview` VFS session cache without rereading the whole
+ * database.
+ */
 export function fsSqliteTableRows(args: {
   imageId: ImageId;
   nodeId: NodeId;

@@ -1,8 +1,8 @@
-//! 端到端 PE 解析探针：打开镜像 → 枚举分区 → 走文件树找 PE 文件 → 解析并
-//! 打印报告摘要。用于在不起 UI 的情况下验证 `fs_pe_preview` 的完整链路。
+//! End-to-end PE probe. Open an image, enumerate partitions, walk the file tree for PE files, and
+//! parse them and print summaries. This exercises `fs_pe_preview` without the UI.
 //!
 //! ```text
-//! cargo run --release --example probe_pe -- <镜像路径> [最多解析个数，默认 5]
+//! cargo run --release --example probe_pe -- <image-path> [max-files, default 5]
 //! ```
 
 use std::sync::Arc;

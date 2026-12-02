@@ -1,12 +1,12 @@
-//! ELF（可执行与可链接格式）→ 「原类型视图」结构化报告，基于 [`goblin`] 解析。
+//! Parse ELF executables and linkable objects with goblin for the native preview.
 //!
-//! Linux 镜像里占主导的可执行格式。取证向：机器/ABI、文件类型、PIE、解释器、
-//! soname、依赖库（DT_NEEDED）、rpath/runpath（常硬编码私有路径）、GNU build-id
-//! （PT_NOTE）、安全缓解（RELRO / NX 栈 / PIE / BIND_NOW / 符号剥离）、段/节
-//! 布局（含每节 Shannon 熵）、符号摘要（导入/导出/是否 stripped）。
+//! ELF is the primary executable format in Linux images. The report includes architecture and ABI,
+//! file type, PIE, interpreter, soname, DT_NEEDED libraries, embedded rpath and runpath, GNU build
+//! ID from PT_NOTE, mitigations such as RELRO, NX stack, PIE, BIND_NOW and stripping, segment and
+//! section layout with Shannon entropy, and import/export and stripping information.
 //!
-//! 大地址（入口、段虚拟地址、节地址）序列化为十六进制字符串，避免超出 JS 安全
-//! 整数；文件偏移/大小为数值。
+//! Encode entry points and virtual segment and section addresses as hex strings to avoid exceeding
+//! JavaScript's safe integer range. File offsets and sizes stay numeric.
 
 use goblin::elf::{dynamic, header, note, program_header as ph, section_header as sh, sym, Elf};
 use serde::Serialize;
@@ -16,7 +16,8 @@ use crate::core::preview::binary::binfmt_util::EntropyBudget;
 const MAX_SECTIONS: usize = 256;
 const MAX_PHDRS: usize = 128;
 const MAX_NEEDED: usize = 256;
-/// 导入/导出符号各自的列举上限（超出截断并置 *_truncated）。
+/// Cap listed imports and exports separately and set the corresponding truncated flag when
+/// exceeded.
 const MAX_LISTED_SYMS: usize = 512;
 
 #[derive(Debug, Serialize)]
@@ -30,17 +31,17 @@ pub struct ElfReport {
     pub os_abi_label: String,
     pub elf_type: String,
     pub is_pie: bool,
-    /// 入口地址（十六进制字符串）。
+    /// Entry address as a hex string.
     pub entry: String,
     pub interpreter: Option<String>,
     pub soname: Option<String>,
-    /// DT_NEEDED 依赖库。
+    /// DT_NEEDED dependencies.
     pub needed: Vec<String>,
     pub rpaths: Vec<String>,
     pub runpaths: Vec<String>,
-    /// GNU build-id（十六进制），来自 PT_NOTE / .note.gnu.build-id。
+    /// GNU build ID in hex, from PT_NOTE or .note.gnu.build-id.
     pub build_id: Option<String>,
-    /// 安全缓解标签（RELRO / NX / PIE / BIND_NOW / stripped）。
+    /// Mitigation labels: RELRO, NX, PIE, BIND_NOW, and stripped.
     pub security_flags: Vec<String>,
     pub program_headers: Vec<ElfSegment>,
     pub sections: Vec<ElfSection>,
@@ -55,7 +56,7 @@ pub struct ElfSegment {
     pub ptype: String,
     pub perms: String,
     pub offset: u64,
-    /// 虚拟地址（十六进制字符串）。
+    /// Virtual address as a hex string.
     pub vaddr: String,
     pub filesz: u64,
     pub memsz: u64,
@@ -66,7 +67,7 @@ pub struct ElfSection {
     pub name: String,
     pub sh_type: String,
     pub flags: String,
-    /// 节地址（十六进制字符串）。
+    /// Section address as a hex string.
     pub addr: String,
     pub offset: u64,
     pub size: u64,
@@ -141,7 +142,7 @@ pub fn build(elf: &Elf, data: &[u8], file_size: u64) -> ElfReport {
                 .as_ref()
                 .is_some_and(|d| d.info.flags_1 & dynamic::DF_1_PIE != 0));
 
-    // 安全缓解
+    // Security mitigations.
     let mut security_flags = Vec::new();
     let mut has_gnu_stack = false;
     let mut nx_stack = true;
@@ -188,7 +189,7 @@ pub fn build(elf: &Elf, data: &[u8], file_size: u64) -> ElfReport {
     // build-id（GNU note）
     let build_id = extract_build_id(elf, data, &mut warnings);
 
-    // 段
+    // Segments.
     let mut program_headers = Vec::new();
     for p in elf.program_headers.iter().take(MAX_PHDRS) {
         let perms = format!(
@@ -213,7 +214,7 @@ pub fn build(elf: &Elf, data: &[u8], file_size: u64) -> ElfReport {
         ));
     }
 
-    // 节（含熵）
+    // Sections and their entropy.
     let mut sections = Vec::new();
     let mut budget = EntropyBudget::new();
     for s in elf.section_headers.iter().take(MAX_SECTIONS) {
@@ -372,7 +373,7 @@ mod tests {
     use super::*;
     use goblin::Object;
 
-    /// 手工构造一个最小 ELF64（小端，x86-64，DYN/PIE），只含头部。
+    /// Build a header-only, little-endian x86-64 ELF64 with type DYN for the PIE test.
     fn minimal_elf64() -> Vec<u8> {
         let mut d = vec![0u8; 64];
         d[0..4].copy_from_slice(b"\x7fELF");

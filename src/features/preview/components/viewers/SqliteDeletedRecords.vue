@@ -9,7 +9,10 @@
     </div>
 
     <template v-else-if="result">
-      <!-- 筛选放进视图栏，扫描概况放进状态栏（只在本视图显示时）。 -->
+      <!--
+        Put filters in the view bar and the scan summary in the status bar only while this view is
+        active.
+      -->
       <PreviewChromeSlot area="tools" :active="active">
         <UiSelect v-model="tableFilter" class="sm filter-select" :options="tableOptions" :aria-label="tr('按表筛选')" />
         <UiSelect v-model="originFilter" class="sm filter-select" :options="originOptions" :aria-label="tr('按来源筛选')" />
@@ -129,10 +132,10 @@
 import { tr } from '../../../../composables/useLocale';
 import { joinList } from '../../../../i18n/translate';
 
-// SQLite 浏览器的「已删除记录」：后端从空闲页、页内空闲区、溢出链、未检查点
-// 的 -wal 和回滚 -journal 中恢复的行（不含现存行）。按表、来源筛选，前端分页；
-// 选中某张现存表时按它的列名显示值。回滚日志里修改前的版本，与当前值不同的
-// 单元格会标出来。
+// Deleted Records reads backend recovery results from free pages, free space in used pages,
+// overflow chains, uncheckpointed WAL, and rollback journals. Current rows are excluded. Filter by
+// table and source and page in the frontend. Use live schema column names for a selected table.
+// Highlight cells that differ from the live value in a recovered pre-update journal version.
 import { computed, ref, shallowRef, watch } from 'vue';
 import {
   AlertCircle, AlertTriangle, ArchiveRestore, ChevronLeft, ChevronRight, FilterX,
@@ -149,22 +152,24 @@ const props = withDefaults(defineProps<{
   imageId: ImageId;
   nodeId: NodeId;
   parentId: NodeId | null;
-  /** 浏览器解密该库时用的密钥；明文库为 null。 */
+  /** Key used to open the database. Null for plaintext databases. */
   sqliteKey: SqliteKey | null;
-  /** 现存的表，用来给选中表的记录配上列名。 */
+  /** Current tables provide column names for records recovered for the selected table. */
   tables: SqliteTable[];
-  /** 本视图正在显示：只有这时它的筛选与翻页才放进预览的视图栏和状态栏。 */
+  /**
+   * Only place recovery filters and pagination in the shared bars when this view is active.
+   */
   active?: boolean;
 }>(), { active: true });
 
 const emit = defineEmits<{
-  /** 扫描完成：恢复到的记录总数（含未列出的）。 */
+  /** Total recovered record count after scanning, including rows not displayed. */
   counted: [count: number];
 }>();
 
 const PAGE_SIZE = 100;
 const MAX_LISTED = (20_000).toLocaleString();
-// 「未归属」筛选项的值；表名不会含 NUL。
+// Value of the Unassigned filter option. A table name cannot contain NUL.
 const UNATTRIBUTED = '\u0000unattributed';
 
 const ORIGIN_ORDER: SqliteRecordOrigin[] = [
@@ -221,7 +226,7 @@ const result = shallowRef<SqliteRecovery | null>(null);
 const tableFilter = ref('');
 const originFilter = ref<SqliteRecordOrigin | ''>('');
 const offset = ref(0);
-// 单调请求序号：密钥或文件变化时丢弃过期响应。
+// Use increasing request IDs so file or key changes invalidate stale replies.
 let requestSeq = 0;
 
 const records = computed(() => result.value?.records ?? []);
@@ -298,7 +303,10 @@ function overflowTitle(record: SqliteRecoveredRecord): string | undefined {
   return record.overflow_pages.length ? tr("溢出页：{0}", { 0: record.overflow_pages.join(', ') }) : undefined;
 }
 
-/** 两个单元格是否已知不同；BLOB 只下发大小，大小相同时无法判断。 */
+/**
+ * Report whether two cell values are known to differ. Blob previews provide only length, so
+ * equal-sized blobs cannot be compared here.
+ */
 function differs(left: SqliteCell, right: SqliteCell | undefined): boolean {
   if (!right || left.kind !== right.kind) return true;
   if (left.kind === 'null' || right.kind === 'null') return false;

@@ -134,9 +134,9 @@ impl<'a> BtrfsVolume<'a> {
                                     });
                             }
                         }
-                        // ROOT_REF 的 key 是 (父子卷 ROOT_REF 子子卷)，payload 里的
-                        // name 是子子卷在父目录里的名字——注意方向：oid 是父，offset
-                        // 才是被引用的子卷。
+                        // The ROOT_REF key has parent subvolume as objectid and child subvolume as
+                        // offset. Its payload name is the name of the child in the parent
+                        // directory.
                         KEY_ROOT_REF => {
                             let parent_subvol = oid;
                             let child_subvol = key.offset.get();

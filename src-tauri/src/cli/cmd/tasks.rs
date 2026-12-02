@@ -29,24 +29,31 @@ pub struct TasksArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TasksCommand {
-    /// 列出任务（默认）：插件任务与本进程的内置任务
+    /// List plugin tasks and built-in tasks running in this process. This is the default.
+    #[command(about = "列出任务（默认）：插件任务与本进程的内置任务")]
     Ls(TaskList),
-    /// 查看一个任务
+    /// Show a task.
+    #[command(about = "查看一个任务")]
     Show(TaskId),
-    /// 等待后台任务与插件任务结束；有任务失败时以 tasksFailed 失败
+    /// Wait for background and plugin tasks to finish. Return tasksFailed if any task fails.
+    #[command(about = "等待后台任务与插件任务结束；有任务失败时以 tasksFailed 失败")]
     Wait,
-    /// 取消运行中的任务
+    /// Cancel a running task.
+    #[command(about = "取消运行中的任务")]
     Cancel(TaskId),
-    /// 从头重新运行插件任务
+    /// Run a plugin task again from the beginning.
+    #[command(about = "从头重新运行插件任务")]
     Restart(TaskId),
-    /// 删除插件任务及其发布的结果
+    /// Delete a plugin task and its published results.
+    #[command(about = "删除插件任务及其发布的结果")]
     Rm(TaskId),
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskList {
-    /// 只列这份检材的任务
+    /// Show tasks for this evidence item only.
+    #[arg(help = "只列这份检材的任务")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -54,7 +61,8 @@ pub struct TaskList {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskId {
-    /// 任务 ID（tasks ls 返回；插件任务形如 plugin:12）
+    /// Task ID returned by `tasks ls`. Plugin IDs look like `plugin:12`.
+    #[arg(help = "任务 ID（tasks ls 返回；插件任务形如 plugin:12）")]
     #[arg(value_name = "任务ID")]
     pub task_id: String,
 }
@@ -69,20 +77,25 @@ pub struct IndexArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndexCommand {
-    /// 列出案件中的卷索引（默认）
+    /// List case volume indexes. This is the default.
+    #[command(about = "列出案件中的卷索引（默认）")]
     Ls,
-    /// 构建卷索引（后台运行；用 tasks wait 等待）
+    /// Build a volume index in the background. Use `tasks wait` to wait for it.
+    #[command(about = "构建卷索引（后台运行；用 tasks wait 等待）")]
     Build(VolumeArg),
-    /// 把卷索引的每一行导出为 JSONL
+    /// Export every row of a volume index as JSONL.
+    #[command(about = "把卷索引的每一行导出为 JSONL")]
     Export(IndexExportArgs),
-    /// 删除卷索引
+    /// Delete a volume index.
+    #[command(about = "删除卷索引")]
     Rm(VolumeArg),
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeArg {
-    /// 卷（/<别名>/part:0 等，见 volumes）
+    /// Volume, for example `/<alias>/part:0`. See `volumes`.
+    #[arg(help = "卷（/<别名>/part:0 等，见 volumes）")]
     #[arg(value_parser = parse_address, value_name = "卷")]
     pub volume: Address,
 }
@@ -90,10 +103,12 @@ pub struct VolumeArg {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexExportArgs {
-    /// 卷（/<别名>/part:0 等，见 volumes）
+    /// Volume, for example `/<alias>/part:0`. See `volumes`.
+    #[arg(help = "卷（/<别名>/part:0 等，见 volumes）")]
     #[arg(value_parser = parse_address, value_name = "卷")]
     pub volume: Address,
-    /// 输出文件（必须不存在；导出成功后才出现）
+    /// Output file, which must not exist yet. It appears only after a successful export.
+    #[arg(help = "输出文件（必须不存在；导出成功后才出现）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "文件")]
     pub output: HostPath,
 }
@@ -101,13 +116,16 @@ pub struct IndexExportArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MountArgs {
-    /// 要挂载的卷或目录；省略时列出挂载
+    /// Volume or directory to mount. Omit it to list mounts.
+    #[arg(help = "要挂载的卷或目录；省略时列出挂载")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
-    /// 挂载点（盘符如 X: 或空目录）；默认自动选择
+    /// Drive letter such as X: or an empty directory. Defaults to automatic selection.
+    #[arg(help = "挂载点（盘符如 X: 或空目录）；默认自动选择")]
     #[arg(value_name = "挂载点")]
     pub mount_point: Option<String>,
-    /// 同时以这个名称共享为 SMB
+    /// Also share the mount over SMB under this name.
+    #[arg(help = "同时以这个名称共享为 SMB")]
     #[arg(long, value_name = "共享名")]
     pub share: Option<String>,
 }
@@ -115,7 +133,8 @@ pub struct MountArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmountArgs {
-    /// 挂载 ID（mount 列出）
+    /// Mount ID returned by `mount`.
+    #[arg(help = "挂载 ID（mount 列出）")]
     #[arg(value_name = "挂载ID")]
     pub mount_id: String,
 }

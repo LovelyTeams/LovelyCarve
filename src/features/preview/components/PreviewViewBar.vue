@@ -1,6 +1,9 @@
 <template>
-  <!-- 一行视图栏：左侧切换视图，右侧是当前视图的工具（查看器经 PreviewChromeSlot 放进来的
-       控件排在内置工具之后）与查找开关。面板较窄时工具另起一行、左对齐。 -->
+  <!--
+    Use one row for view switching on the left and actions and Find on the right. Insert
+    viewer-supplied PreviewChromeSlot controls after the built-in tools. On narrow panels, wrap
+    tools to a left-aligned second row.
+  -->
   <div class="preview-viewbar">
     <div class="ui-seg view-switch" role="tablist" :aria-label="tr('预览视图')" @keydown="onSwitchKeydown">
       <button
@@ -19,7 +22,9 @@
     </div>
 
     <div ref="toolsEl" class="viewbar-tools">
-      <!-- 字符集列：仅十六进制视图，勾选要显示的字符集列（跨会话记忆）。 -->
+      <!--
+        Hex-only controls for selecting encoding columns. Remember selections across sessions.
+      -->
       <div v-if="activeTab === 'hex' && fileContent && !focusTarget" class="charset-picker">
         <button
           type="button"
@@ -44,7 +49,9 @@
         </template>
       </div>
 
-      <!-- 图片的原类型视图：扫描二维码（WeChat 检测器 + 多种变换）与识别文字（PP-OCRv6）。 -->
+      <!--
+        Native image tools for WeChat QR scanning with transforms and PP-OCRv6 text recognition.
+      -->
       <template v-if="activeTab === 'raw' && category === 'image' && fileContent">
         <button type="button" class="ui-btn sm" :disabled="qrScanning"
           :title="qrScanning ? tr('正在扫描二维码…') : tr('扫描图中的二维码（WeChat 检测器 + 多种图像变换）')" @click="emit('qrScan')">
@@ -157,7 +164,7 @@ function onSwitchKeydown(event: KeyboardEvent) {
   margin-left: auto;
 }
 
-/* 没有工具时不占位；查找开关在有工具时排在它们之后。 */
+/* With no tools, leave no gap. When tools exist, place Find after them. */
 .viewbar-tools:not(:has(*)) {
   display: none;
 }
@@ -166,7 +173,10 @@ function onSwitchKeydown(event: KeyboardEvent) {
   margin-left: auto;
 }
 
-/* 窄面板：视图切换与查找开关留在第一行，工具另起一行并左对齐。 */
+/*
+ * On narrow panels, keep view selection and Find on the first row and align tools left on a second
+ * row.
+ */
 @container file-preview (max-width: 480px) {
   .viewbar-tools {
     order: 3;

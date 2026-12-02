@@ -1,6 +1,6 @@
-//! 插件目录指纹:插件身份的信息展示(设置页、`PluginDefinition`)。
-//! 不再参与信任判定——LovelyCarve 对发现到的插件一律信任可运行,
-//! 指纹仅用于标识插件版本/内容变化。
+//! Plugin directory fingerprint exposed as identity metadata by Settings and `PluginDefinition`.
+//! Discovery makes a package eligible to run. The fingerprint shows differences in plugin versions
+//! or contents.
 
 use std::fs;
 use std::io::Read as _;

@@ -68,7 +68,9 @@ onBeforeUnmount(() => { generation++; });
 
 <template>
   <section class="range-preview" :aria-label="tr('命中字节预览')">
-    <!-- 回到命中放进视图栏；命中位置与分段翻页放进状态栏。 -->
+    <!--
+      Put Return to Hit in the view bar and the hit position and range paging in the status bar.
+    -->
     <PreviewChromeSlot area="tools">
       <button type="button" class="ui-btn sm ghost" :title="tr('回到命中位置')" :aria-label="tr('回到命中位置')" :disabled="loading" @click="goTo(target.offset)">
         <Crosshair :size="13" />{{ tr("回到命中") }}

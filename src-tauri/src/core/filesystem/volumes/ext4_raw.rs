@@ -30,14 +30,16 @@ pub struct RawInode {
     pub mtime: u32,
     pub dtime: u32,
     pub flags: u32,
-    /// `i_blocks_lo`：512 字节单位的占用块数，判定快速符号链接用。
+    /// `i_blocks_lo` counts allocated 512-byte sectors for fast-symlink detection.
     pub blocks_lo: u32,
-    /// `i_file_acl_lo`：扩展属性块指针，非零时要从 `blocks_lo` 里扣除。
+    /// `i_file_acl_lo` points to the extended attribute block. Subtract its usage from the sector
+    /// count when present.
     pub file_acl: u32,
-    /// `i_file_acl_high`：64-bit 文件系统上的扩展属性块高 16 位。
+    /// `i_file_acl_high` contains the high 16 bits of the extended attribute block pointer on
+    /// 64-bit filesystems.
     pub file_acl_high: u16,
-    /// `i_extra_isize`：128-byte 基础 inode 之后的扩展字段长度；内联 xattr
-    /// 头紧跟在这段扩展字段之后。
+    /// `i_extra_isize` gives the size of the extra fields after the 128-byte base inode. The inline
+    /// xattr header follows those fields.
     pub extra_isize: u16,
     /// The in-inode extended attribute table is present: its magic follows the
     /// extra fields (the same test ext4-view applies before parsing it).
@@ -140,7 +142,7 @@ impl RawInode {
         self.flags & EXT4_EXTENTS_FL != 0
     }
 
-    /// 内联数据文件（i_block 里直接存内容，无数据块分配）。
+    /// Inline file data is stored in i_block without allocating data blocks.
     pub fn is_inline_data(&self) -> bool {
         self.flags & EXT4_INLINE_DATA_FL != 0
     }
@@ -443,7 +445,8 @@ pub(crate) fn looks_like_filename(bytes: &[u8]) -> bool {
         })
 }
 
-/// 一片连续的逻辑字节：空洞（读零），或镜像绝对偏移 `physical` 起的数据。
+/// One contiguous span of logical bytes, either a hole that reads as zeroes or data starting at
+/// absolute image offset `physical`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DataPiece {
     Zero(u64),
@@ -458,13 +461,14 @@ impl DataPiece {
     }
 }
 
-/// 把 extent 数据段展开成首尾相接、总长恰为 `size` 的逻辑字节片。流式读与随机读
-/// 共用这一份映射，两条读路径因此逐字节一致：
+/// Expand extent runs into adjacent logical spans with a total length of exactly `size`. Streaming
+/// and random reads share this mapping and return the same bytes.
 ///
-/// - 段间与尾部空洞读零；
-/// - 越过镜像末端（`image_len`）的段只保留镜像内的部分，缺口由其后的空洞补零；
-/// - 段按逻辑起点顺序接续，重叠段（损坏的 extent 树）不回退逻辑位置，紧接在已
-///   产出的字节之后——与流式读一直以来的推进方式相同。
+/// - Read inter-run and trailing holes as zeroes.
+/// - Clip ranges that cross `image_len` and fill the resulting gap with the following hole.
+/// - Add runs by logical start. A corrupted tree with overlapping runs never moves the logical
+///   cursor backward. Append the next run after bytes already emitted, matching the streaming
+///   reader's historical behavior.
 pub(crate) fn plan_data_pieces(runs: &[FsDataRun], size: u64, image_len: u64) -> Vec<DataPiece> {
     let mut pieces = Vec::with_capacity(runs.len() * 2 + 1);
     let mut logical = 0u64;
@@ -569,8 +573,8 @@ mod tests {
 
     #[test]
     fn plan_zero_fills_bytes_past_the_image_end() {
-        // 第一段有一半落在镜像外：可读部分照读，缺口由下一段前的空洞补零，
-        // 后续段的逻辑位置不受影响。
+        // Half the first run lies outside the image. Read the available bytes, fill the hole before
+        // the next run with zeroes, and preserve later logical offsets.
         let runs = [run(0, 6000, 4096), run(8192, 100, 4096)];
         assert_eq!(
             plan_data_pieces(&runs, 12_288, 8000),
@@ -590,7 +594,8 @@ mod tests {
 
     #[test]
     fn plan_continues_overlapping_runs_after_emitted_bytes() {
-        // 损坏 extent 树的重叠段不回退：第二段紧接在第一段产出的字节之后。
+        // Overlapping runs in a corrupt extent tree do not move the cursor backward. Append the
+        // second run after the bytes emitted for the first.
         let runs = [run(0, 1000, 4096), run(2048, 9000, 4096)];
         assert_eq!(
             plan_data_pieces(&runs, 10_000, u64::MAX),

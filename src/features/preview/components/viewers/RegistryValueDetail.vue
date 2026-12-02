@@ -31,7 +31,7 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 注册表值的完整内容：字符串、多字符串或数值，以及原始数据的十六进制。
+// Full registry value data as a string, multi-string, or number, with its original bytes in hex.
 import { computed, ref, watch } from 'vue';
 import { CircleAlert, Copy } from 'lucide-vue-next';
 import { copyText } from '../../../../composables/clipboard';

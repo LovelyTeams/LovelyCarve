@@ -1,28 +1,28 @@
-//! PE 资源树中 RT_VERSION（版本信息）资源的定位与解析。
+//! Locate and parse the RT_VERSION resource in a PE resource tree.
 //!
-//! 只为「原类型视图」抽取 VS_FIXEDFILEINFO（文件/产品版本号）和
-//! StringFileInfo 键值对（CompanyName / OriginalFilename 等取证常用字段），
-//! 不做完整资源枚举。容错原则：结构异常时返回已收集到的部分，所有偏移按
-//! 敌意数据做边界检查。由 [`binfmt_pe`](crate::core::preview::binary::binfmt_pe) 从 goblin 已解析
-//! 的节区表建 RVA→文件偏移映射后喂入（goblin 的资源树无一次到位的版本访问器）。
+//! Extract VS_FIXEDFILEINFO file and product versions and StringFileInfo values used in forensics,
+//! such as CompanyName and OriginalFilename. Return any fields collected before a malformed
+//! structure and bounds-check every offset. [`binfmt_pe`](crate::core::preview::binary::binfmt_pe)
+//! supplies an RVA mapping from goblin's section table because goblin has no direct
+//! version-resource accessor.
 
 use serde::Serialize;
 
 use crate::core::preview::binary::binfmt_util::{u16le, u32le};
 
-/// StringFileInfo 键值对数量上限（跨多语言表合计）。
+/// Cap StringFileInfo key-value pairs across all languages.
 const MAX_STRINGS: usize = 64;
-/// 资源树/版本块递归深度上限，防御自引用的损坏资源目录。
+/// Cap recursion into resource directories and version blocks to bound self-referential structures.
 const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, Serialize)]
 pub struct PeVersionInfo {
-    /// VS_FIXEDFILEINFO 的二进制版本号，格式 `a.b.c.d`。
+    /// Binary file or product version from VS_FIXEDFILEINFO, in `a.b.c.d` form.
     pub file_version: Option<String>,
     pub product_version: Option<String>,
-    /// StringFileInfo 键值对（CompanyName、FileDescription、OriginalFilename…）。
+    /// StringFileInfo fields such as CompanyName, FileDescription, and OriginalFilename.
     pub strings: Vec<VersionString>,
-    /// Translation 表（语言 ID + 代码页），如 `"0409 04b0"`。
+    /// Language-ID and code-page pairs from Translation, for example `"0409 04b0"`.
     pub translations: Vec<String>,
 }
 
@@ -32,8 +32,8 @@ pub struct VersionString {
     pub value: String,
 }
 
-/// 在资源树中找到第一个 RT_VERSION 资源并解析。`rva_to_off` 来自调用方的
-/// 节区映射；`rsrc_rva` 是 Resource 数据目录的 RVA。
+/// Find and parse the first RT_VERSION resource. `rva_to_off` is the caller's section mapping and
+/// `rsrc_rva` is the Resource directory RVA.
 pub fn version_info(
     data: &[u8],
     rva_to_off: impl Fn(u32) -> Option<usize>,
@@ -42,11 +42,11 @@ pub fn version_info(
     let base =
         rva_to_off(rsrc_rva).ok_or_else(|| anyhow::anyhow!("资源目录 RVA 无法定位到文件偏移"))?;
 
-    // 三层目录：类型 → 名称/ID → 语言，之后是数据条目。前两层必须是子目录
-    // （offset 高位为 1），叶子必须是数据条目（高位为 0）——标志位不符说明
-    // 资源树损坏或被构造，沿错误结构走只会读出垃圾。
+    // The hierarchy is type, name or ID, and language. The first two levels point to subdirectories
+    // with the offset's high bit set. Language leaves point to data entries with the bit clear.
+    // Reject inconsistent flags instead of following a malformed tree.
     let Some((type_dir, true)) = find_entry(data, base, 0, EntryMatch::Id(16)) else {
-        return Ok(None); // 没有版本资源（或标志位异常），正常情况
+        return Ok(None); // No version resource or unexpected entry flags.
     };
     let Some((name_dir, true)) = find_entry(data, base, type_dir, EntryMatch::First) else {
         return Ok(None);
@@ -54,7 +54,7 @@ pub fn version_info(
     let Some((leaf, false)) = find_entry(data, base, name_dir, EntryMatch::First) else {
         return Ok(None);
     };
-    // leaf 应为数据条目偏移（相对 rsrc base）：IMAGE_RESOURCE_DATA_ENTRY
+    // The leaf is an IMAGE_RESOURCE_DATA_ENTRY offset relative to the resource base.
     let de = base + leaf;
     let data_rva = u32le(data, de).ok_or_else(|| anyhow::anyhow!("资源数据条目越界"))?;
     let data_size = u32le(data, de + 4).unwrap_or(0) as usize;
@@ -67,15 +67,15 @@ pub fn version_info(
 }
 
 enum EntryMatch {
-    /// 按资源 ID 匹配（RT_VERSION = 16）。
+    /// Match a resource ID. RT_VERSION is 16.
     Id(u32),
-    /// 取第一个条目（名称或 ID 不限）。
+    /// Take the first name or ID entry.
     First,
 }
 
-/// 在 `dir_off`（相对 rsrc base）处的资源目录里找条目。返回条目 offset 字段
-/// 去掉子目录标志位后的值（仍相对 rsrc base）和「是否子目录」（高位 1 =
-/// 子目录，0 = 数据条目），由调用方按所在层级校验。
+/// Find an entry in the directory at `dir_off` relative to the resource base. Return its relative
+/// offset with the high bit removed and a subdirectory flag. The caller validates the flag for the
+/// current depth.
 fn find_entry(data: &[u8], base: usize, dir_off: usize, want: EntryMatch) -> Option<(usize, bool)> {
     let dir = base + dir_off;
     let named = u16le(data, dir + 12)? as usize;
@@ -86,7 +86,8 @@ fn find_entry(data: &[u8], base: usize, dir_off: usize, want: EntryMatch) -> Opt
         let key = u32le(data, e)?;
         let offset = u32le(data, e + 4)?;
         let matched = match want {
-            // ID 条目的 key 高位为 0；命名条目（高位 1）不参与 ID 匹配
+            // A numeric ID has its high bit clear. Named entries have that bit set and are excluded
+            // from ID matching.
             EntryMatch::Id(id) => key & 0x8000_0000 == 0 && key == id,
             EntryMatch::First => true,
         };
@@ -99,12 +100,13 @@ fn find_entry(data: &[u8], base: usize, dir_off: usize, want: EntryMatch) -> Opt
 
 // ---- VS_VERSIONINFO ------------------------------------------------------
 
-/// 4 字节对齐（相对版本块起始）。
+/// Align to four bytes relative to the version block start.
 fn align4(off: usize) -> usize {
     (off + 3) & !3
 }
 
-/// 读 UTF-16LE NUL 结尾字符串，返回（字符串, NUL 之后的偏移）。
+/// Read a NUL-terminated UTF-16LE string and return it with the offset immediately after the
+/// terminator.
 fn utf16z(d: &[u8], mut off: usize) -> Option<(String, usize)> {
     let mut units = Vec::new();
     loop {
@@ -114,7 +116,7 @@ fn utf16z(d: &[u8], mut off: usize) -> Option<(String, usize)> {
             break;
         }
         if units.len() >= 512 {
-            return None; // 无终止符的损坏数据
+            return None; // Malformed string without a terminator.
         }
         units.push(u);
     }
@@ -126,11 +128,11 @@ struct VersionBlock {
     value_len: usize,
     is_text: bool,
     key: String,
-    /// value（若有）的起始偏移；children 紧随 value 对齐之后。
+    /// Start of the optional value. Children begin after the aligned end of the value.
     value_off: usize,
 }
 
-/// 读一个 {wLength, wValueLength, wType, szKey, padding} 块头。
+/// Read a block header containing wLength, wValueLength, wType, szKey, and padding.
 fn block_header(d: &[u8], off: usize) -> Option<VersionBlock> {
     let w_length = u16le(d, off)? as usize;
     let value_len = u16le(d, off + 2)? as usize;
@@ -160,7 +162,7 @@ fn parse_vs_versioninfo(d: &[u8]) -> Option<PeVersionInfo> {
         translations: Vec::new(),
     };
 
-    // VS_FIXEDFILEINFO（可选，52 字节，签名 0xFEEF04BD）
+    // Optional 52-byte VS_FIXEDFILEINFO with signature 0xFEEF04BD.
     let mut child_off = root.value_off;
     if root.value_len >= 52 && u32le(d, root.value_off) == Some(0xfeef_04bd) {
         let v = root.value_off;
@@ -182,7 +184,7 @@ fn parse_vs_versioninfo(d: &[u8]) -> Option<PeVersionInfo> {
     Some(info)
 }
 
-/// 递归走 StringFileInfo / VarFileInfo 子块。
+/// Recurse into StringFileInfo and VarFileInfo.
 fn walk_children(d: &[u8], mut off: usize, end: usize, info: &mut PeVersionInfo, depth: usize) {
     if depth >= MAX_DEPTH {
         return;
@@ -192,16 +194,16 @@ fn walk_children(d: &[u8], mut off: usize, end: usize, info: &mut PeVersionInfo,
             break;
         };
         if block.end <= off {
-            break; // 长度不前进，防死循环
+            break; // Stop if length fails to advance.
         }
         match (depth, block.key.as_str()) {
             (0, "StringFileInfo") | (0, "VarFileInfo") => {
                 walk_children(d, block.value_off, block.end, info, depth + 1);
             }
-            // StringFileInfo 下的 StringTable（key 是 lang+codepage 十六进制）
+            // StringTable within StringFileInfo. Its key is a hex language-ID and code-page pair.
             (1, _) if !block.is_text || block.value_len == 0 => {
                 if block.key == "Translation" {
-                    // VarFileInfo/Translation：u32 数组 lang|codepage
+                    // VarFileInfo/Translation is a u32 array of language and code-page pairs.
                     let mut v = block.value_off;
                     while v + 4 <= block.end && info.translations.len() < 16 {
                         if let (Some(lang), Some(cp)) = (u16le(d, v), u16le(d, v + 2)) {
@@ -213,7 +215,7 @@ fn walk_children(d: &[u8], mut off: usize, end: usize, info: &mut PeVersionInfo,
                     walk_children(d, block.value_off, block.end, info, depth + 1);
                 }
             }
-            // StringTable 下的 String：value 是 UTF-16 文本
+            // A String under StringTable stores UTF-16 text.
             (2, _) if block.is_text && info.strings.len() < MAX_STRINGS => {
                 let value = utf16z(d, block.value_off)
                     .map(|(s, _)| s)
@@ -233,8 +235,7 @@ fn walk_children(d: &[u8], mut off: usize, end: usize, info: &mut PeVersionInfo,
 mod tests {
     use super::*;
 
-    /// 构造一个最小 VS_VERSIONINFO：fixed info + StringFileInfo/StringTable
-    /// 一个键值对。
+    /// Construct a minimal VS_VERSIONINFO with fixed info and one StringFileInfo/StringTable pair.
     fn push_u16(v: &mut Vec<u8>, x: u16) {
         v.extend_from_slice(&x.to_le_bytes());
     }
@@ -252,11 +253,11 @@ mod tests {
 
     #[test]
     fn parses_minimal_versioninfo() {
-        // String 块："CompanyName" = "ACME"
+        // String block: "CompanyName" = "ACME".
         let mut s = Vec::new();
-        push_u16(&mut s, 0); // wLength 占位
-        push_u16(&mut s, 5); // wValueLength（字符数含 NUL）
-        push_u16(&mut s, 1); // 文本
+        push_u16(&mut s, 0); // Placeholder for wLength.
+        push_u16(&mut s, 5); // wValueLength counts characters including NUL.
+        push_u16(&mut s, 1); // String text.
         push_utf16z(&mut s, "CompanyName");
         pad4(&mut s);
         push_utf16z(&mut s, "ACME");
@@ -287,7 +288,7 @@ mod tests {
         let sfi_len = sfi.len() as u16;
         sfi[0..2].copy_from_slice(&sfi_len.to_le_bytes());
 
-        // 根块 + VS_FIXEDFILEINFO
+        // Root block and VS_FIXEDFILEINFO.
         let mut root = Vec::new();
         push_u16(&mut root, 0);
         push_u16(&mut root, 52);

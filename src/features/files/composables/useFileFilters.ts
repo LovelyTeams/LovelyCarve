@@ -29,9 +29,9 @@ export function useFileFilters(options: {
     ),
   );
 
-  // 过滤实际生效值。小列表与输入同步；条目超过 LARGE_FILE_LIST 时按 200ms 去抖——
-  // 全显百万行下每击键全量重过滤会让输入框体感「坏了」。输入框/漏斗高亮/
-  // 路径跟随读 filters（即时），filteredEntries 读这里。
+  // Effective filters. Keep them in sync on small lists and debounce for 200 ms above
+  // LARGE_FILE_LIST to avoid filtering a huge flat view on each keystroke. Inputs, funnel
+  // highlights, and path-follow use immediate filters. filteredEntries uses this debounced value.
   const effectiveFilters = reactive<Record<string, string>>({ ...filters });
   let filterDebounceTimer: number | null = null;
 
@@ -76,9 +76,8 @@ export function useFileFilters(options: {
     hideFilterPopover();
   }
 
-  // Enter/Esc 需避开两类误触发：IME 组合提交/取消（keydown.key 同样是 Enter/Escape，
-  // 但 isComposing 为 true），以及焦点落在按钮上的 Enter（应执行按钮自身的动作，
-  // 否则「禁用」按钮上按 Enter 会反过来激活过滤器）。
+  // Ignore Enter and Escape during IME composition. Let Enter activate a focused button normally,
+  // so pressing it on a Disable button cannot enable the column filter instead.
   function onSizeFormEnter(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.target instanceof HTMLElement && e.target.tagName === 'BUTTON') return;
@@ -89,8 +88,8 @@ export function useFileFilters(options: {
   function onFilterCloseKey(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
-    // 文档级 Escape 链（onRowMenuKeydown）不能再收到这次按键，
-    // 否则关气泡的同时还会顺手关掉详情面板/清空勾选。
+    // Stop Escape from reaching the document's row-menu handler, which could also close the detail
+    // panel or clear checked rows.
     e.stopPropagation();
     hideFilterPopover();
   }
@@ -153,7 +152,7 @@ export function useFileFilters(options: {
     return !!filters[key]?.trim();
   }
 
-  // 漏斗悬停提示里的条件摘要——读「激活」时的快照，罗列的就是真正生效的条件。
+  // The funnel tooltip summarizes the applied filter snapshot.
   function filterSummaryOf(key: string): string {
     if (key === 'size') {
       return sizeFilterSummary();
@@ -166,13 +165,16 @@ export function useFileFilters(options: {
 
   function clearAllFilters() {
     for (const k of Object.keys(filters)) filters[k] = '';
-    // 清除要即时生效，不等大列表的去抖窗口。
+    // Apply clears immediately, bypassing the large-list debounce.
     for (const k of Object.keys(effectiveFilters)) effectiveFilters[k] = '';
     resetSizeFilter();
     resetAllTimeFilters();
   }
 
-  /** 移除单列条件（筛选条上的条件标签）；与「清除全部」一样即时生效。 */
+  /**
+   * Remove one column condition from its chip and apply the change immediately, as with clearing
+   * all.
+   */
   function clearColumnFilter(key: string) {
     if (key === 'size') resetSizeFilter();
     else if (isTimeColumn(key)) resetTimeFilter(key);
@@ -183,17 +185,17 @@ export function useFileFilters(options: {
     if (filterPopover.visible && filterPopover.key === key) hideFilterPopover();
   }
 
-  // ── 列头漏斗过滤气泡 ──
-  // 漏斗常驻列标题，点击在标题下方弹出输入框；输入即过滤，
-  // Esc / Enter / 点击外部 / 滚动表格 时关闭。气泡 Teleport 到 body 以避免
-  // 被表格滚动容器裁剪，定位沿用右键菜单的 fixed + 视口收拢方案。
+  // ── Column filter popover ──
+  // Click the funnel to show the input below the header. Typing filters immediately. Escape, Enter,
+  // outside presses, and relevant scroll close it. Teleport to body to avoid clipping and reuse the
+  // context menu's fixed positioning and viewport clamping.
   const filterPopover = reactive({ visible: false, key: '', x: 0, y: 0, width: 232 });
   const filterPopoverEl = ref<HTMLElement | null>(null);
   const filterPopoverColumn = computed(
     () => COLUMNS.find(c => c.key === filterPopover.key) ?? null,
   );
-  // 打开气泡时表格的水平滚动位置——纵向滚动不移动 sticky 表头里的漏斗锚点，
-  // 只有横向滚动才会让气泡错位、需要关闭。
+  // Capture horizontal scroll when opening. A sticky header keeps its anchors during vertical
+  // scrolling. Only horizontal scroll shifts the funnel relative to the popover.
   let popoverAnchorScrollLeft = 0;
 
   function focusPopoverInput() {
@@ -208,10 +210,9 @@ export function useFileFilters(options: {
       hideFilterPopover();
       return;
     }
-    // 大小列是三行结构化表单、时间列是带日历 + 时间轮面板的范围表单，
-    // 都需要比单行关键字输入更宽的面板。时间列宽度按固定格尺寸精确推算：
-    // 日历 7×34+12 + 时间轮 3×34+4 + 面板 padding/border/gap + 气泡 padding。
-    // 全路径列要容纳整条路径的候选列表，也放宽。
+    // Give size and time forms more width than keyword filters. Size uses three form rows. Time
+    // needs seven 34px calendar cells plus spacing, three 34px wheel columns, and panel padding,
+    // borders, and gap. Use a wider path picker for full-path suggestions too.
     const request = ++popoverGeneration;
     const width =
       c.key === 'path' ? 384 : c.filterMode === 'size' ? 300 : c.filterMode === 'time' ? 404 : 232;
@@ -223,7 +224,7 @@ export function useFileFilters(options: {
     filterPopover.visible = true;
     timeCalOpen.value = null;
     closePathSuggest();
-    if (c.key === 'path') ensureCurrentPathLevel(); // 预取当前层，输入 "/" 即刻有候选
+    if (c.key === 'path') ensureCurrentPathLevel(); // Prefetch the current level so entering "/" has immediate suggestions.
     popoverAnchorScrollLeft = options.container()?.scrollLeft ?? 0;
     nextTick(() => {
       if (disposed || request !== popoverGeneration || !filterPopover.visible) return;
@@ -233,35 +234,34 @@ export function useFileFilters(options: {
     });
   }
 
-  // 外点关闭用 pointerdown + 包含判断，而不是 click + stopPropagation：在输入框里
-  // 拖选文本、松手落在气泡外时，click 会派发到共同祖先（body）上，误关气泡。
+  // Use outside pointerdown with a containment check so dragging text inside an input and releasing
+  // outside does not misfire. A click synthesized at the common body ancestor would close it.
   function onFilterOutsidePointerDown(e: PointerEvent) {
     const t = e.target;
     if (!(t instanceof Element)) return;
     if (filterPopoverEl.value?.contains(t)) return;
-    // 单位下拉框（UiSelect）的列表 Teleport 在 body 下，同属气泡交互。
+    // The UiSelect unit menu is teleported under body but belongs to the popover interaction.
     if (t.closest('.ui-select-list')) return;
-    // 漏斗按钮与筛选条上的条件标签自身的开/关/换列由 click 阶段的
-    // toggleFilterPopover 决定；非左键（右键/中键）不会产生 click，不能豁免，
-    // 否则气泡留着不关。
+    // Handle filter changes on click for funnels and condition chips. Right and middle buttons do
+    // not fire that click, so they still need to count as outside presses.
     if (e.button === 0 && t.closest('.head-funnel, [data-filter-anchor]')) return;
     hideFilterPopover();
   }
 
-  // capture 阶段会收到文档里所有元素的 scroll——包括气泡输入框自己的横向滚动
-  // （输入长哈希/路径时光标越过右缘就会触发），所以必须排除气泡内部的事件。
+  // Document scroll capture receives events from the popover's inputs too. Long hashes or paths can
+  // scroll an input as its caret moves. Ignore internal events.
   function onFilterScrollAway(e: Event) {
     const t = e.target;
     if (t instanceof Node && filterPopoverEl.value?.contains(t)) return;
     if (t instanceof Element && t.closest('.ui-select-list')) return;
-    // 输入过滤会缩短虚拟列表、触发 table-wrap 的 scrollTop 钳制滚动；表头是
-    // sticky 的，纵向滚动不影响锚点，只在横向滚动（漏斗真的移位）时才关闭。
+    // Filtering can shorten the virtual list and clamp its vertical scroll. The sticky header keeps
+    // the funnel in place, so close only on horizontal scroll.
     const wrap = options.container();
     if (wrap && t === wrap) {
       if (loading.value) {
-        // 装载中表体塌缩成单行状态行，表格宽度收窄会把 scrollLeft 钳到 0——
-        // 这是布局引发的，不是用户滚动；重设锚点而不是关掉正在输入的气泡
-        // （路径跟随导航每次击键都可能触发装载）。
+        // Loading can collapse the table to one state row and clamp scrollLeft. Recalculate the
+        // anchor instead of closing the active input because this is a layout change. Path-follow
+        // can load on each keystroke.
         popoverAnchorScrollLeft = wrap.scrollLeft;
         return;
       }

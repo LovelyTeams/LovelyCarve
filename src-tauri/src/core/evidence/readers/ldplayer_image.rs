@@ -1,4 +1,4 @@
-//! LDPlayer (雷电模拟器) `.ldbk` backup loader.
+//! Read LDPlayer `.ldbk` backups.
 //!
 //! A `.ldbk` file is a non-solid 7z archive holding an emulator instance's
 //! virtual disks (`*.vmdk`, each a `monolithicSparse` VMDK that carries its OWN

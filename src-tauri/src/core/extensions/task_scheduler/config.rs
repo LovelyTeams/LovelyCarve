@@ -1,15 +1,15 @@
-//! 调度参数与控制面错误类型。
+//! Scheduler configuration and control errors.
 //!
-//! 看门狗参数通过 `LOVELYCARVE_TASK_CHECK_INTERVAL` /
-//! `LOVELYCARVE_TASK_OFFLINE_TIMEOUT` / `LOVELYCARVE_TASK_UPDATE_TIMEOUT` 配置(秒)。
-//! `LOVELYCARVE_TASK_MAX_RUNNING` 是同时执行的任务数上限(全部插件合计)。
+//! Configure watchdog intervals and timeouts in seconds through `LOVELYCARVE_TASK_CHECK_INTERVAL`,
+//! `LOVELYCARVE_TASK_OFFLINE_TIMEOUT`, and `LOVELYCARVE_TASK_UPDATE_TIMEOUT`.
+//! `LOVELYCARVE_TASK_MAX_RUNNING` bounds concurrent executions across all plugins.
 
 use std::time::Duration;
 
-/// 默认同时执行的任务数:每条任务一个插件 worker(独立进程,内存上限由
-/// 插件包声明),多数插件以检材 I/O 为主,4 条并行不至于拖垮单块磁盘。
+/// Default concurrent tasks. Each task gets a worker subprocess with the memory limit in its
+/// package. Most plugins are I/O-bound, and four concurrent tasks avoid overloading one disk.
 pub const DEFAULT_MAX_RUNNING: usize = 4;
-/// `LOVELYCARVE_TASK_MAX_RUNNING` 的上限。
+/// Upper bound for `LOVELYCARVE_TASK_MAX_RUNNING`.
 const MAX_RUNNING_CEILING: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub struct SchedulerConfig {
     pub offline_timeout: Duration,
     pub update_timeout: Duration,
     pub post_action_debounce: Duration,
-    /// 同时处于 queued/running 的任务数上限,不区分插件。
+    /// Maximum queued and running tasks across all plugins.
     pub max_running: usize,
 }
 
@@ -29,7 +29,8 @@ impl SchedulerConfig {
     pub const ENV_UPDATE_TIMEOUT: &'static str = "LOVELYCARVE_TASK_UPDATE_TIMEOUT";
     pub const ENV_MAX_RUNNING: &'static str = "LOVELYCARVE_TASK_MAX_RUNNING";
 
-    /// 从环境读取;`lookup` 注入便于测试,不改进程环境。
+    /// Read configuration from the environment. Inject `lookup` for tests so they do not modify
+    /// process state.
     pub fn from_env(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let positive = |key: &str| {
             lookup(key)
@@ -58,7 +59,7 @@ impl Default for SchedulerConfig {
     }
 }
 
-/// 调度器控制面错误;命令层映射为 IPC 错误码。
+/// Scheduler control errors, mapped to IPC error codes by the command layer.
 #[derive(Debug, thiserror::Error)]
 pub enum SchedError {
     #[error("没有打开的案件，任务调度未启用")]

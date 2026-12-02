@@ -1,4 +1,4 @@
-//! The flat file listing ("全显": `deepsearch` in the frontend,
+//! The flat file listing (`deepsearch` in the frontend,
 //! `allowAllFiles` here): `fs_flat_page` and `fs_flat_ext_counts`.
 //!
 //! A flat request has the shape of a directory request plus one flag: with
@@ -37,10 +37,10 @@ use crate::core::filesystem::tree::fs_tree::{self, FsNode, FsWalkEntry, NodeKind
 use crate::state::{AppState, FlatWalkCache, FlatWalkKind, FlatWalkRows};
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
-/// 起点范围内按扩展名聚合的文件数(文件类别条的计数来源)。
+/// Count files by extension within the starting scope for the file-category bar.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FsFlatExtCounts {
-    /// 小写扩展名 → 数量;无扩展名的键为空串。
+    /// Map lowercase extensions to counts. Use an empty key for files without an extension.
     pub counts: BTreeMap<String, u64>,
     pub total: u64,
 }
@@ -52,7 +52,7 @@ struct FlatSources {
     index_targets: Vec<SnapshotIndexTarget>,
 }
 
-/// 归一化后的一次全显请求。
+/// One normalized flat-view request.
 struct FlatRequest {
     image_id: String,
     parent_id: String,
@@ -66,8 +66,8 @@ struct FlatRequest {
 #[path = "filesystem_flat_indexed_tests.rs"]
 mod indexed_tests;
 
-/// 文件全显的一页。`allow_all_files` 控制是否递归平铺子树;
-/// 未置位的请求就是逐级浏览,应走 `fs_children`。
+/// A page of flat file results. `allow_all_files` controls whether to flatten a subtree
+/// recursively. Requests without it belong in `fs_children` for directory browsing.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)]
 pub async fn fs_flat_page(
@@ -144,8 +144,8 @@ pub async fn fs_flat_page(
     result
 }
 
-/// 起点范围内的扩展名直方图,供文件类别条在全显下按整棵子树计数(与逐级
-/// 浏览按整目录计数同口径,不受列表过滤影响)。
+/// Extension histogram for the entire starting subtree. The flat-view category bar counts the full
+/// subtree, just as directory browsing counts the entire directory, independently of list filters.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_flat_ext_counts(
     state: State<'_, AppState>,
@@ -239,8 +239,9 @@ fn compute_flat_page(
 ) -> Result<FsFlatPage, AppError> {
     let mut index_pages: Vec<FlatIndexPage> = Vec::new();
     let force_window = sources.index_targets.len() > 1;
-    // 拼接行数已知(缓存命中)时,把窗口下界从 0 收缩到 skip - 拼接行数:
-    // 参与合并区间 [skip, skip+limit) 的索引行不可能排在自身下标之前。
+    // If the stitched-row count is cached, raise the window start from zero to skip minus that
+    // count. An index row in the merged interval `[skip, skip+limit)` cannot appear before its own
+    // index.
     let spliced_hint = cache
         .lock()
         .get(
@@ -278,7 +279,8 @@ fn compute_flat_page(
         }
     }
     if index_pages.len() == 1 && !index_pages[0].windowed {
-        // 单卷、范围内无已删目录:SQL 已直接切好页(LIMIT/OFFSET + 窗口 count)。
+        // One volume with no deleted directories in scope. SQL already paged through LIMIT/OFFSET
+        // and provided the window count.
         let page = index_pages.remove(0);
         tracing::debug!(
             "fs_flat_page index-hit image={} parent={} total={}",
@@ -339,7 +341,7 @@ fn compute_flat_page(
     Ok(page_from_rows(&walked.entries, request, walked.truncated))
 }
 
-/// 内存行 → 过滤 + 排序后的全部行与总数(装配器的一个来源)。
+/// Filter and sort the in-memory rows and return all matching rows and their count for the merger.
 fn filtered_sorted(rows: &[FsWalkEntry], request: &FlatRequest) -> (Vec<FsWalkEntry>, u64) {
     let mut kept: Vec<&FsWalkEntry> = rows
         .iter()
@@ -350,7 +352,8 @@ fn filtered_sorted(rows: &[FsWalkEntry], request: &FlatRequest) -> (Vec<FsWalkEn
     (kept.into_iter().cloned().collect(), total)
 }
 
-/// 内存行 → 一页:过滤、排序、跳 `skip` 取 `limit`,总数为过滤后行数。
+/// Filter and sort the in-memory rows, skip `skip`, and take `limit`. Report the total after
+/// filtering.
 fn page_from_rows(rows: &[FsWalkEntry], request: &FlatRequest, truncated: bool) -> FsFlatPage {
     let mut kept: Vec<&FsWalkEntry> = rows
         .iter()

@@ -1,23 +1,23 @@
-//! 还原 Windows 源系统给各卷分配的**原始盘符**（C:、D:…）。
+//! Recover the original drive letters that the source Windows installation assigned to its volumes,
+//! such as C: or D:.
 //!
-//! 盘符不在分区表或文件系统里，而在注册表 `HKLM\SYSTEM\MountedDevices`：每个
-//! `\DosDevices\X:` 值是一段 REG_BINARY，把盘符映射到一个卷标识——
+//! Windows stores drive letters in `HKLM\SYSTEM\MountedDevices`. Each `\DosDevices\X:` REG_BINARY
+//! value maps a drive letter to a volume identifier.
 //!
-//! - **MBR / 基本盘**：恰 12 字节 = 4 字节 MBR 磁盘签名（磁盘偏移 0x1B8）
-//!   + 8 字节分区起始字节偏移（小端）。
-//! - **GPT 盘**：含 `DMIO:ID:`（**ASCII**，8 字节）前缀，其后是 16 字节
-//!   GPT 分区**唯一** GUID（磁盘混合端序）。
-//! - `\??\Volume{…}` 等非盘符项跳过。
+//! - **MBR/basic disk.** Exactly 12 bytes: four bytes for the MBR disk signature at disk offset
+//!   0x1B8, followed by the eight-byte partition start in little-endian byte order.
+//! - **GPT.** An eight-byte ASCII `DMIO:ID:` prefix precedes the partition's 16-byte unique GUID in
+//!   on-disk mixed byte order.
+//! - Skip entries without a drive letter, such as `\??\Volume{…}`.
 //!
-//! 本模块读 SYSTEM 配置单元、解出这些值，再按「签名 + 偏移」（MBR）或
-//! 「唯一 GUID」（GPT）关联到本镜像的分区，返回 `分区 id → 盘符`。配置单元经
-//! 与 [`crate::core::analysis::identify::os_detect`] 同款的
-//! `fs_tree` 路径解析 + 限额读取读出，天然覆盖 NTFS / 已解锁 BitLocker——
-//! Windows 的 SYSTEM 配置单元只可能落在这类卷上。
+//! Read the SYSTEM hive and match its decoded values to image partitions by MBR signature and
+//! offset or by unique GPT GUID. Return a mapping from partition IDs to drive letters. Use the same
+//! `fs_tree` path resolution and bounded reads as [`crate::core::analysis::identify::os_detect`],
+//! covering NTFS and unlocked BitLocker volumes that can hold a Windows SYSTEM hive.
 //!
-//! 关联的**目标**卷可以是镜像里的任意分区（数据盘也有盘符），与能否读取其
-//! 文件系统无关——匹配只看签名/偏移/GUID。指向别的物理盘（签名不符 / GUID
-//! 不在本镜像）的盘符静默丢弃。
+//! Any partition in the image can be the target, including a data partition whose filesystem cannot
+//! be read. Association uses only the signature, offset, or GUID. Discard mappings to another
+//! physical disk when the signature or GUID does not match this image.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -35,46 +35,47 @@ use crate::core::evidence::partitions::{PartitionKind, TableScheme};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree;
 
-/// SYSTEM 配置单元在真实安装上通常 10–40 MiB；与 `os_detect`
-/// 同量级上限，留足让 notatin 跟随 cell 偏移。
+/// Real SYSTEM hives are typically 10–40 MiB. Use a limit on the same scale as `os_detect` so
+/// notatin can follow cell offsets.
 const SYSTEM_READ_CAP: usize = 64 * 1024 * 1024;
 const SYSTEM_HIVE_PATH: &str = "/Windows/System32/config/SYSTEM";
 const MOUNTED_DEVICES_KEY: &str = "MountedDevices";
-/// MBR 磁盘签名：磁盘偏移 0x1B8（440）起 4 字节。
+/// Four-byte MBR disk signature at disk offset 0x1B8 (440).
 const MBR_SIGNATURE_OFFSET: u64 = 0x1B8;
-/// GPT 盘的 MountedDevices 值前缀 `DMIO:ID:`（ASCII，8 字节），其后紧跟
-/// 16 字节 GPT 分区唯一 GUID（磁盘混合端序）。在真实 GPT 镜像上实测确认。
+/// GPT MountedDevices prefix `DMIO:ID:`, eight ASCII bytes followed by a 16-byte unique partition
+/// GUID in on-disk mixed byte order. Verified with a real GPT image.
 const DMIO_MARKER: &[u8] = b"DMIO:ID:";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DriveLetterAssignment {
     pub partition_id: u8,
-    /// 形如 `"C:"`——始终带尾冒号、大写。
+    /// An uppercase drive letter with a trailing colon, for example `"C:"`.
     pub drive_letter: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DriveLetterReport {
     pub assignments: Vec<DriveLetterAssignment>,
-    /// 多个 Windows 安装的 MountedDevices 对同一分区给出不同盘符，或同一盘符
-    /// 指向两个分区（双系统 / 重装）时为 true；UI 给盘符加 `?` 提示歧义。
+    /// True if Windows installations assign different letters to one partition or the same letter
+    /// to different partitions, as with dual boot or reinstalls. The UI adds `?` to indicate
+    /// ambiguity.
     pub ambiguous: bool,
 }
 
-/// 一条 `\DosDevices\X:` 值解出的卷指向。
+/// Volume reference decoded from one `\DosDevices\X:` value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DecodedBlob {
-    /// MBR / 基本盘：磁盘签名 + 分区起始字节偏移。
+    /// MBR/basic volume identified by disk signature and partition start in bytes.
     Mbr { signature: [u8; 4], start_byte: u64 },
-    /// GPT 盘：分区唯一 GUID 的原始 16 字节（字节序在关联时两解释都试）。
+    /// GPT partition's raw 16-byte unique GUID. Try both byte-order interpretations when matching.
     Gpt { raw_guid: [u8; 16] },
 }
 
-/// 解析镜像所有 Windows 卷的 SYSTEM 配置单元，还原 `分区 id → 原始盘符`。
-/// 失败（无 Windows 卷 / 上锁 / 无 MountedDevices）时返回空 assignments，
-/// 调用方据此不显示徽标，不影响浏览。
+/// Parse the SYSTEM hives from every Windows volume in the image and map partition IDs to original
+/// drive letters. If there is no readable Windows volume or no MountedDevices, return empty
+/// assignments so browsing continues without badges.
 pub fn read_image_drive_letters(image: &Arc<EvidenceSession>) -> DriveLetterReport {
-    // ── 关联键（覆盖镜像内**全部**分区，与可读性无关）──
+    // ── Association keys for all image partitions, including unreadable volumes ──
     let mbr_signature = read_mbr_signature(image);
     let sector = image.sector_size as u64;
     let offset_map: Vec<(u64, u8)> = image
@@ -89,7 +90,7 @@ pub fn read_image_drive_letters(image: &Arc<EvidenceSession>) -> DriveLetterRepo
         }
     }
 
-    // ── 扫描候选卷上的 SYSTEM 配置单元，合并 MountedDevices 结果 ──
+    // ── Read candidate SYSTEM hives and merge MountedDevices mappings ──
     let mut by_partition: HashMap<u8, String> = HashMap::new();
     let mut by_letter: HashMap<String, u8> = HashMap::new();
     let mut ambiguous = false;
@@ -122,10 +123,11 @@ pub fn read_image_drive_letters(image: &Arc<EvidenceSession>) -> DriveLetterRepo
         };
         for (letter, blob) in entries {
             let Some(part_id) = correlate(&blob, mbr_signature, &offset_map, &guid_map) else {
-                continue; // 指向别的物理盘或本镜像没有的卷
+                continue; // This value points to a different physical disk or a volume missing from the image.
             };
-            // 首个写入者优先；跨配置单元的冲突（同分区不同字母 / 同字母不同
-            // 分区）置歧义，但不覆盖已确定的赋值。
+            // The first assignment wins. If another hive maps the same partition to a different
+            // letter or the same letter to a different partition, mark it ambiguous and retain the
+            // original assignment.
             let part_conflict = by_partition.get(&part_id).is_some_and(|l| *l != letter);
             let letter_conflict = by_letter.get(&letter).is_some_and(|p| *p != part_id);
             if part_conflict || letter_conflict {
@@ -153,8 +155,8 @@ pub fn read_image_drive_letters(image: &Arc<EvidenceSession>) -> DriveLetterRepo
     }
 }
 
-/// MBR 磁盘签名，仅当本盘是 MBR 表时有意义（GPT 的保护性 MBR 在 0x1B8 多为
-/// 全 0，无法区分多盘，视为无效）。
+/// Use the MBR signature only for an MBR partition table. A protective GPT MBR usually has a zero
+/// signature and cannot distinguish disks.
 fn read_mbr_signature(image: &Arc<EvidenceSession>) -> Option<[u8; 4]> {
     if image.table_scheme != Some(TableScheme::Mbr) {
         return None;
@@ -173,8 +175,8 @@ fn is_candidate_partition(
     image.readable_partition_kind(partition_id, kind) == PartitionKind::Ntfs
 }
 
-/// 按 POSIX 路径在卷里逐段解析（大小写不敏感），读出文件内容。与
-/// 注册表文件读取限额同 [`SYSTEM_READ_CAP`]。
+/// Resolve each component of the POSIX path case-insensitively and read the file with the
+/// [`SYSTEM_READ_CAP`] registry limit.
 fn read_file(
     image: &Arc<EvidenceSession>,
     root_id: &str,
@@ -208,7 +210,7 @@ fn read_file(
     Ok(Some(bytes))
 }
 
-/// 解析 `MountedDevices` 键，返回每个盘符及其解码后的卷指向。
+/// Parse `MountedDevices` into drive letters and decoded volume references.
 fn parse_mounted_devices(hive: &[u8]) -> anyhow::Result<Vec<(String, DecodedBlob)>> {
     let filter = FilterBuilder::new()
         .add_key_path(MOUNTED_DEVICES_KEY)
@@ -229,7 +231,7 @@ fn parse_mounted_devices(hive: &[u8]) -> anyhow::Result<Vec<(String, DecodedBlob
         }
         for value in key.value_iter() {
             let Some(letter) = dos_device_letter(&value.get_pretty_name()) else {
-                continue; // \??\Volume{…} 等非盘符项
+                continue; // Skip entries such as `\??\Volume{…}` that have no drive letter.
             };
             if let (CellValue::Binary(bytes), _) = value.get_content() {
                 if let Some(blob) = decode_blob(&bytes) {
@@ -241,8 +243,8 @@ fn parse_mounted_devices(hive: &[u8]) -> anyhow::Result<Vec<(String, DecodedBlob
     Ok(out)
 }
 
-/// 从 MountedDevices 值名提取盘符：`\DosDevices\C:` → `Some("C:")`（规范成
-/// 大写）；`\??\Volume{…}` 等返回 `None`。
+/// Extract an uppercase drive letter from a value name. `\DosDevices\C:` yields `Some("C:")`.
+/// Entries such as `\??\Volume{…}` yield `None`.
 fn dos_device_letter(name: &str) -> Option<String> {
     const PREFIX: &str = "\\DosDevices\\";
     let head = name.get(..PREFIX.len())?;
@@ -257,9 +259,10 @@ fn dos_device_letter(name: &str) -> Option<String> {
     }
 }
 
-/// 解码一条 MountedDevices REG_BINARY 值。
+/// Decode a MountedDevices REG_BINARY value.
 fn decode_blob(bytes: &[u8]) -> Option<DecodedBlob> {
-    // MBR / 基本盘：恰 12 字节 = 4 字节磁盘签名 + 8 字节起始字节偏移（LE）。
+    // MBR/basic disk: exactly 12 bytes, comprising a four-byte disk signature and an eight-byte
+    // little-endian partition start in bytes.
     if bytes.len() == 12 {
         let signature: [u8; 4] = bytes[0..4].try_into().ok()?;
         let start_byte = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
@@ -268,8 +271,8 @@ fn decode_blob(bytes: &[u8]) -> Option<DecodedBlob> {
             start_byte,
         });
     }
-    // GPT 盘：定位 `DMIO:ID:`，其后 16 字节即分区唯一 GUID。（确切偏移在真实
-    // 镜像上以日志核验过；find 容忍前缀填充。）
+    // For GPT, locate `DMIO:ID:` and take the next 16 bytes as the unique partition GUID. Logs from
+    // a real image verified the offset. Searching for the prefix permits leading padding.
     if let Some(pos) = find_subslice(bytes, DMIO_MARKER) {
         let start = pos + DMIO_MARKER.len();
         let raw_guid: [u8; 16] = bytes.get(start..start + 16)?.try_into().ok()?;
@@ -278,7 +281,8 @@ fn decode_blob(bytes: &[u8]) -> Option<DecodedBlob> {
     None
 }
 
-/// 把解码值关联到本镜像的某个分区 id；无法关联（别的物理盘 / 不存在）→ None。
+/// Match the decoded reference to a partition ID in this image. Return None if it points elsewhere
+/// or has no matching partition.
 fn correlate(
     blob: &DecodedBlob,
     mbr_signature: Option<[u8; 4]>,
@@ -290,7 +294,7 @@ fn correlate(
             signature,
             start_byte,
         } => {
-            // 签名须与本盘一致，否则盘符属于另一物理盘。
+            // A different signature identifies another physical disk and cannot match this image.
             if mbr_signature != Some(*signature) {
                 return None;
             }
@@ -300,8 +304,9 @@ fn correlate(
                 .map(|&(_, id)| id)
         }
         DecodedBlob::Gpt { raw_guid } => {
-            // 分区表里存的是 canonical 字节；MountedDevices 多为磁盘混合端序。
-            // 两种解释都查，避免字节序约定差异漏配（128 位 GUID 误配概率可忽略）。
+            // Partition tables store the GUID in canonical byte order, while MountedDevices usually
+            // uses on-disk mixed order. Try both conventions to avoid missing a match. A collision
+            // between unrelated 128-bit GUIDs is negligible.
             if let Some(id) = guid_map.get(raw_guid) {
                 return Some(*id);
             }
@@ -334,15 +339,15 @@ mod tests {
             dos_device_letter("\\??\\Volume{12345678-0000-0000-0000-000000000000}"),
             None
         );
-        assert_eq!(dos_device_letter("\\DosDevices\\CD:"), None); // 非「字母+冒号」
+        assert_eq!(dos_device_letter("\\DosDevices\\CD:"), None); // Value does not have the letter-and-colon shape.
         assert_eq!(dos_device_letter(""), None);
     }
 
     #[test]
     fn decode_mbr_blob() {
         let mut blob = Vec::new();
-        blob.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]); // 签名
-        blob.extend_from_slice(&1_048_576u64.to_le_bytes()); // 偏移 1 MiB
+        blob.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]); // Disk signature.
+        blob.extend_from_slice(&1_048_576u64.to_le_bytes()); // Offset of 1 MiB.
         assert_eq!(
             decode_blob(&blob),
             Some(DecodedBlob::Mbr {
@@ -358,7 +363,7 @@ mod tests {
             0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
             0xFF, 0x00,
         ];
-        let mut blob = b"DMIO:ID:".to_vec(); // ASCII 前缀（真实 GPT 镜像实测格式）
+        let mut blob = b"DMIO:ID:".to_vec(); // ASCII prefix verified on a real GPT image.
         blob.extend_from_slice(&guid);
         assert_eq!(blob.len(), 24);
         assert_eq!(
@@ -381,7 +386,7 @@ mod tests {
             signature: [0xDE, 0xAD, 0xBE, 0xEF],
             start_byte: 1_048_576,
         };
-        // 签名一致 → 命中。
+        // The matching disk signature gives a match.
         assert_eq!(
             correlate(
                 &blob,
@@ -391,12 +396,12 @@ mod tests {
             ),
             Some(3)
         );
-        // 签名不符（别的物理盘）→ 丢弃。
+        // A different physical disk signature is rejected.
         assert_eq!(
             correlate(&blob, Some([0, 0, 0, 1]), &offset_map, &guid_map),
             None
         );
-        // 偏移不在本盘 → 丢弃。
+        // An offset outside this disk is rejected.
         let other = DecodedBlob::Mbr {
             signature: [0xDE, 0xAD, 0xBE, 0xEF],
             start_byte: 999,
@@ -420,7 +425,7 @@ mod tests {
         ];
         let mut guid_map = HashMap::new();
         guid_map.insert(canonical, 2u8);
-        // 原样匹配。
+        // Match the raw bytes directly.
         assert_eq!(
             correlate(
                 &DecodedBlob::Gpt {
@@ -432,7 +437,7 @@ mod tests {
             ),
             Some(2)
         );
-        // 磁盘混合端序：原样查不到，但解码成 canonical 后命中。
+        // Mixed-endian GUID bytes match after decoding to canonical order.
         let on_disk = [
             0xDD, 0xCC, 0xBB, 0xAA, 0x22, 0x11, 0x44, 0x33, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00,
             0x12, 0x34,
@@ -446,7 +451,7 @@ mod tests {
             ),
             Some(2)
         );
-        // 未知 GUID → 丢弃。
+        // Reject an unknown GUID.
         assert_eq!(
             correlate(
                 &DecodedBlob::Gpt {
@@ -460,9 +465,9 @@ mod tests {
         );
     }
 
-    /// Env-gated 实测：把 `LOVELYCARVE_DRIVE_LETTERS_TEST` 设为某个真实 Windows
-    /// 镜像（raw/dd/E01/VMDK）路径，断言至少解出一个盘符且包含 `C:`，并打印
-    /// 全部 `分区 id → 盘符`（`-- --nocapture`）便于核对 MBR/GPT 解码。
+    /// Set `LOVELYCARVE_DRIVE_LETTERS_TEST` to a real Windows raw, dd, E01, or VMDK image to run
+    /// this test. Require at least one drive letter, including `C:`. Run with `-- --nocapture` to
+    /// print all partition-to-letter mappings for comparison with the MBR or GPT layout.
     #[test]
     fn recovers_drive_letters_on_real_image_when_env_path_is_set() {
         let Some(path) = std::env::var_os("LOVELYCARVE_DRIVE_LETTERS_TEST") else {

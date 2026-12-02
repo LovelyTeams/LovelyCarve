@@ -1,48 +1,50 @@
-//! CSV / TSV → 行列二维数组解析，供「原类型视图」表格渲染（前端 CsvViewer）。
-//! 解析在后端：镜像内文件经 `fs_tree::read_file_limited` 取字节后在此解析成结构化
-//! 表格，前端只负责渲染表格与搜索/排序交互（与 SQLite / PE / GGUF 原类型视图同构）。
+//! Parse CSV and TSV into a row-and-column model for the native CsvViewer. Read evidence bytes
+//! through `fs_tree::read_file_limited` and return parsed rows. The frontend handles rendering,
+//! search, and sorting, as with the other structured native previews.
 //!
-//! 解析遵循 RFC 4180 的常见宽松实现（行为对齐原前端 `src/lib/table/csv.ts`）：
-//! - 字段以分隔符分隔，记录以 `\n` / `\r\n` / 裸 `\r` 分隔；
-//! - 字段可用双引号包裹，引号内的分隔符 / 换行为字面量，`""` 表示一个字面引号；
-//! - 引号只在字段起始处才开启包裹（`a"b` 中的引号为字面量，贴近表格软件行为）；
-//! - 末尾单个换行不产出多余空记录（但中间空行保留为单空字段行，取证忠实）；
-//! - 字段不做 trim（忠实保留原始空白）。
+//! Use the permissive RFC 4180 interpretation from `src/lib/table/csv.ts`.
+//! - Split fields on the delimiter and records on `\n`, `\r\n`, or bare `\r`.
+//! - Double quotes can wrap a field. Inside quotes, delimiters and line breaks are literal, and
+//!   `""` represents one quote.
+//! - A quote starts a quoted field only at its beginning. Treat the quote in `a"b` as literal.
+//! - A final newline does not add another record. Keep interior blank lines as records with one
+//!   empty field.
+//! - Preserve field whitespace exactly.
 
 use serde::Serialize;
 
-/// 支持的分隔符候选。`\t` = TSV，其余为 CSV 变体（含欧式分号、竖线）。
-/// 顺序即平局时的优先级（嗅探打平取靠前者）。
+/// Delimiter candidates in tie-breaking order: tab for TSV and CSV variants including semicolon and
+/// pipe.
 pub const DELIMITERS: [char; 4] = [',', ';', '\t', '|'];
 
-/// 单次返回的最大数据行数；超出标记 `truncated_rows`，`rows` 只截前 `MAX_ROWS` 行
-/// （`total_rows` 仍报读取窗口内的真实总数）。与前端渲染上限解耦——前端可再窗口化，
-/// 但 IPC payload 必须有界。
+/// Cap returned data at `MAX_ROWS` and set `truncated_rows` when exceeded. `total_rows` still
+/// counts all parsed rows in the read window. This bounds IPC even if the frontend virtualizes more
+/// rows.
 pub const MAX_ROWS: usize = 50_000;
 
-/// 解析结果。字段以 camelCase 序列化，直接对应前端 `CsvTable` 接口。
+/// Parse result serialized in camelCase to match the frontend `CsvTable` contract.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CsvTable {
-    /// 实际使用的分隔符（单字符字符串）。
+    /// The delimiter used, as a one-character string.
     pub delimiter: String,
-    /// 分隔符是否为自动嗅探（true）还是调用方明确指定（false）。
+    /// True for a detected delimiter and false for one selected by the caller.
     pub sniffed: bool,
-    /// 返回的行（含可能的表头行），按文件序；ragged（行可不等长，前端按
-    /// `col_count` 右侧补空）。至多 `MAX_ROWS` 行。
+    /// Rows in file order, including any header row. The frontend pads shorter rows to `col_count`.
+    /// Return at most `MAX_ROWS` rows.
     pub rows: Vec<Vec<String>>,
-    /// 返回行内的最大列宽，渲染时用来补齐成矩形。
+    /// Maximum displayed column count, used to pad ragged rows.
     pub col_count: usize,
-    /// 读取窗口内解析到的总行数（用于「共 N 行」提示）。
+    /// Total parsed rows in the read window, for the row-count notice.
     pub total_rows: usize,
-    /// 总行数超过 `MAX_ROWS`，`rows` 只含前 `MAX_ROWS` 行。
+    /// The total exceeded `MAX_ROWS`, and only that many leading rows are returned.
     pub truncated_rows: bool,
-    /// 文件大于读取上限，仅解析了前缀字节（由调用方按读取结果置位）。
+    /// The caller sets this flag when the read cap allowed only a prefix of the file to be parsed.
     pub truncated_bytes: bool,
 }
 
-/// 把分隔符字符串（前端传入，如 "," / "\t"）解析为单个字符；空串 / `"auto"`
-/// 视为「自动嗅探」（返回 None）。多字符时取首字符。
+/// Parse a delimiter such as comma or tab as one character. Empty or `"auto"` requests detection
+/// and returns None. Take the first character of a longer value.
 pub fn delimiter_from_str(s: Option<&str>) -> Option<char> {
     match s {
         None => None,
@@ -51,13 +53,13 @@ pub fn delimiter_from_str(s: Option<&str>) -> Option<char> {
     }
 }
 
-/// 嗅探最可能的分隔符：在前若干行内统计各候选「引号外」的出现次数，取最多者。
-/// 全为 0（如只有一列、无分隔符）时回退逗号。平局按 `DELIMITERS` 顺序取靠前者。
+/// Count each delimiter candidate outside quotes in the first few rows. Use the most frequent. If
+/// all counts are zero, default to comma. Break ties in `DELIMITERS` order.
 fn sniff_delimiter(chars: &[char]) -> char {
     let mut counts = [0usize; DELIMITERS.len()];
     let mut in_quotes = false;
     let mut lines = 0usize;
-    // 只看头部即可定分隔符；大文件不必整篇扫描（上限约 64K 字符）。
+    // Detect from an initial sample capped at roughly 64K characters.
     let cap = chars.len().min(64 * 1024);
     let mut i = 0;
     while i < cap {
@@ -65,7 +67,7 @@ fn sniff_delimiter(chars: &[char]) -> char {
         if in_quotes {
             if c == '"' {
                 if chars.get(i + 1) == Some(&'"') {
-                    i += 2; // 跳过转义引号的两个字符
+                    i += 2; // Skip the two characters in an escaped quote.
                     continue;
                 }
                 in_quotes = false;
@@ -109,13 +111,14 @@ fn sniff_delimiter(chars: &[char]) -> char {
     }
 }
 
-/// 把 CSV/TSV 字符序列解析成行列二维数组（ragged，行可不等长）。空输入返回空。
+/// Parse CSV or TSV into potentially ragged rows. Empty input returns no rows.
 fn parse_rows(chars: &[char], delimiter: char) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
-    // 当前字段是否仍在起始处（尚未追加任何字符）——决定一个引号是开启包裹还是字面量。
+    // Track whether any character has been appended to the field. At its start, a quote can open a
+    // quoted field. Later quotes are literal.
     let mut field_start = true;
     let n = chars.len();
     let mut i = 0;
@@ -164,7 +167,7 @@ fn parse_rows(chars: &[char], delimiter: char) -> Vec<Vec<String>> {
                 2
             } else {
                 1
-            }; // \r\n 与裸 \r 都算一个记录分隔
+            }; // Treat CRLF and bare CR as one record separator each.
             continue;
         }
         field.push(c);
@@ -172,7 +175,8 @@ fn parse_rows(chars: &[char], delimiter: char) -> Vec<Vec<String>> {
         i += 1;
     }
 
-    // 收尾：仅当尚有挂起内容时补最后一条记录——末尾单个换行不产出空行。
+    // At EOF, append a final record only when there is pending content. A trailing newline does not
+    // produce an empty row.
     if !field.is_empty() || !row.is_empty() {
         row.push(field);
         rows.push(row);
@@ -180,11 +184,11 @@ fn parse_rows(chars: &[char], delimiter: char) -> Vec<Vec<String>> {
     rows
 }
 
-/// 解析文件字节为结构化表格。`delimiter` 为 None 时自动嗅探；`truncated_bytes`
-/// 由调用方传入（文件是否已被读取上限截断）。
+/// Parse bytes as a table. A missing `delimiter` requests detection. The caller supplies
+/// `truncated_bytes` when the file exceeded its read window.
 pub fn parse(data: &[u8], delimiter: Option<char>, truncated_bytes: bool) -> CsvTable {
-    // 字节 → 文本：UTF-8 lossy（非法字节 → U+FFFD，对齐前端 TextDecoder 的非 fatal
-    // 行为），并去掉可能的前导 BOM。
+    // Decode lossy UTF-8, replacing invalid bytes with U+FFFD as the frontend's nonfatal
+    // TextDecoder does. Strip a leading BOM.
     let mut text = String::from_utf8_lossy(data).into_owned();
     if text.starts_with('\u{feff}') {
         text.remove(0);

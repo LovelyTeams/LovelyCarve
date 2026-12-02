@@ -1,9 +1,10 @@
 //! hash implementation.
 use super::*;
 
-/// CalcHash：命中过的源多 worker 并行二次流式计算 MD5 + SHA256，回填在调用
-/// 线程的写入连接上分批提交。单个源读取失败只记 warn；回填失败的批次留待
-/// 重试，积压超限或收尾仍写不进去时返回错误，哈希不会静默缺失。
+/// In CalcHash, workers stream hit sources again to compute MD5 and SHA-256. Commit updates in
+/// batches on the caller's write connection. Log an individual source read failure. Retry failed
+/// write batches and report an error if the backlog reaches its limit or the final flush still
+/// fails, so missing digests are visible.
 pub(super) fn fill_source_hashes(
     params: &GlobalSearchParams<'_>,
     sources: &[&ScanSource],
@@ -73,7 +74,7 @@ pub(super) fn fill_source_hashes(
     })
 }
 
-/// CalcHash 回填的批量落库（同 [`flush_hits`]，积压上限 [`HASH_RETRY_BACKLOG`]）。
+/// Persist CalcHash updates in bulk, like [`flush_hits`], bounded by [`HASH_RETRY_BACKLOG`].
 pub(super) fn write_hashes(
     writer: &mut HitWriter,
     batch: &mut Vec<(String, String, String)>,
@@ -84,7 +85,7 @@ pub(super) fn write_hashes(
     .with_context(|| format!("保存命中源哈希失败（{} 个源未保存）", batch.len()))
 }
 
-/// 流式计算源的 MD5 + SHA256。
+/// Stream a source to compute MD5 and SHA-256.
 pub(super) fn hash_source(
     session: &mut FsSession<'_>,
     source: &ScanSource,

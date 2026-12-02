@@ -15,10 +15,13 @@ export function evidenceDisplayName(info: Pick<ImageInfo, 'path' | 'source_forma
   return info.path.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? info.path;
 }
 
-/** 没有可浏览数据结构的分区（MSR 等未知类型、BIOS Boot、扩展分区容器），整行弱化。 */
+/**
+ * Dim the row for partitions without browsable data structures, such as MSR, BIOS Boot, and
+ * extended partition containers.
+ */
 export const QUIET_KINDS = new Set(['unknown', 'biosboot', 'extended']);
 
-// 后端 TableScheme 序列化为全小写。
+// The backend serializes TableScheme in lowercase.
 export const SCHEME_LABELS: Record<string, string> = {
   gpt: 'GPT',
   mbr: 'MBR (DOS)',
@@ -35,12 +38,12 @@ export const SCHEME_LABELS: Record<string, string> = {
 
 export function partitionTitle(p: { id: number; kind: string; start_lba: number; label: string | null }, tr: Translator = sourceText): string {
   if (p.label) return p.label;
-  // 与后端 fs_tree.rs::partition_name 一致：只留序号。类型在徽章、
-  // 几何在起始扇区列，都不进标题。
+  // Match fs_tree.rs::partition_name by keeping only the partition number. Present type in a badge
+  // and geometry in the start-sector column.
   return tr("分区 {0}", { 0: p.id });
 }
 
-/** 起始扇区的悬停提示：完整范围、长度与字节偏移。 */
+/** The starting-sector tooltip shows full bounds, length, and byte offset. */
 export function partitionGeometry(p: DiskPartition, sectorSize: number, unit: string, tr: Translator = sourceText): string {
   const end = p.start_lba + p.length_lba - 1;
   const offset = (p.start_lba * sectorSize).toString(16).toUpperCase();
@@ -48,8 +51,8 @@ export function partitionGeometry(p: DiskPartition, sectorSize: number, unit: st
 }
 
 
-// 分类色取 themes.css 的 --chart-1..6：三个主题各自定义了一套
-// 与主题氛围匹配的色板（亮色饱和调 / 暗色亮调 / 粉色玫瑰系）。
+// Use chart colors --chart-1 through --chart-6 from themes.css. Each theme provides its own
+// palette.
 const PART_COLORS = [
   'var(--chart-1)',
   'var(--chart-2)',
@@ -108,8 +111,8 @@ export interface InfoRow {
   acquisitionKey?: string;
 }
 
-// 头部之外的检材事实：精确字节数、扇区大小、磁盘标识；卷影副本会话再加来源。
-// 镜像 ID 与镜像文件的创建 / 修改时间是本机侧信息，不在此列。
+// Evidence facts beyond the header include exact size, sector size, and disk identity. Shadow copy
+// sessions also show their source. Runtime image ID and host file timestamps are local metadata.
 export function evidenceFacts(info: ImageInfo | null, tr: Translator = sourceText): InfoRow[] {
   if (!info) return [];
   const rows: InfoRow[] = [
@@ -171,7 +174,9 @@ export function acquisitionRows(info: ImageInfo | null, tr: Translator = sourceT
     .map(([label, value, mono]) => ({ label: tr(label), value, mono, acquisitionKey: label }));
 }
 
-/** 直接显示的采集字段；其余放进「更多采集信息」。 */
+/**
+ * Show these acquisition fields directly and place the rest under More Acquisition Information.
+ */
 export const ACQUISITION_HIGHLIGHTS = new Set(['案件编号', '证据编号', '检验人', '采集时间', '设备型号', '序列号']);
 
 export type HashVerdict = 'match' | 'mismatch' | 'pending';

@@ -1,6 +1,9 @@
 <template>
-  <!-- 状态栏：左侧是文件本身的事实（真实类型、大小、离线状态）与查看器的统计，右侧是
-       当前视图的阅读设置（文本编码）与翻页。查看器经 PreviewChromeSlot 填入两端。 -->
+  <!--
+    Show identified type, size, offline state, and viewer statistics on the left. Put reading
+    preferences such as encoding and paging on the right. Viewers populate each side through
+    PreviewChromeSlot.
+  -->
   <footer class="ui-footbar preview-statusbar">
     <div ref="startEl" class="status-group status-start">
       <span v-if="indexOnly" class="ui-badge sm info" :title="tr('属性来自已有索引，正文预览需恢复源镜像')">{{ tr("离线索引") }}</span>
@@ -30,14 +33,17 @@
     <span class="ui-footbar-spacer" />
 
     <div ref="endEl" class="status-group status-end">
-      <!-- 文本编码：文本 / 代码 / Markdown / 结构化视图回显自动检测的编码，可就地纠正。 -->
+      <!--
+        Display the detected text encoding and allow overrides in text, code, Markdown, and
+        structured previews.
+      -->
       <label v-if="encodingVisible" class="encoding" :title="encodingTitle">
         <AlertTriangle v-if="encodingWarn" :size="12" class="encoding-warn" />
         <span class="sr-only">{{ tr("文本编码") }}</span>
         <UiSelect v-model="encoding" class="sm mono encoding-select" :options="encodingOptions" :aria-label="tr('文本编码')" />
       </label>
 
-      <!-- 十六进制：选区读数 + 分页。 -->
+      <!-- Hex view selection readout and page controls. -->
       <template v-if="hexPaging">
         <span v-if="hasSelection" class="ui-footbar-stat sel-info">
           {{ tr("已选") }} <strong>{{ selCount.toLocaleString() }}</strong> {{ tr("字节") }}
@@ -116,7 +122,10 @@ defineExpose({ start: startEl, end: endEl });
   gap: 4px 8px;
 }
 
-/* 真实类型：未识别时是一个轻量的文字按钮，识别后显示 Magika 标签；扩展名不符时转为警告色。 */
+/*
+ * Before identification, show a small text action. Afterwards show the Magika label and use
+ * warning color when it conflicts with the extension.
+ */
 .status-chip {
   display: inline-flex;
   align-items: center;

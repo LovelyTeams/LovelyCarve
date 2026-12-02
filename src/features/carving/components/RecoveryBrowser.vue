@@ -3,7 +3,9 @@
     <UiTransition kind="horizontal"><RecoveryTreeRail v-show="treeVisible" :rows="treeRows" :current-key="currentKey" :expanded="expanded" :loading="loading"
       @navigate="emit('navigate', $event)" @toggle="emit('toggle-expanded', $event)" /></UiTransition>
     <div class="browser-main">
-      <!-- 地址栏：与文件列表一致，目录树开关、返回上一级与面包屑。 -->
+      <!--
+        Match the file page address bar with a directory tree toggle, up button, and breadcrumbs.
+      -->
       <div class="path-bar">
         <button class="ui-icon-btn" type="button" :aria-pressed="treeVisible" :aria-label="tr('切换目录树')" :title="tr('显示 / 隐藏目录树')" @click="treeVisible = !treeVisible"><PanelLeft :size="16" /></button>
         <button class="ui-icon-btn" type="button" :aria-label="tr('返回上一级')" :title="tr('返回上一级')" :disabled="!breadcrumbs.length" @click="emit('go-up')"><ArrowUp :size="16" /></button>

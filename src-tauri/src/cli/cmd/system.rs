@@ -17,7 +17,8 @@ use crate::cli::{
 pub struct TzArgs {
     #[command(subcommand)]
     pub command: Option<TzCommand>,
-    /// 检材或其中的路径：看这个位置的有效时区与识别结果
+    /// Evidence or a path within it. Show the effective time zone and detection result for that location.
+    #[arg(help = "检材或其中的路径：看这个位置的有效时区与识别结果")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Option<Address>,
 }
@@ -25,17 +26,20 @@ pub struct TzArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TzCommand {
-    /// 保存显示时区：给检材路径时只对该检材，否则对整个案件；auto 清除设置
+    /// Save the display time zone for the indicated evidence item, or for the entire case if no evidence path is given. `auto` clears the stored setting.
+    #[command(about = "保存显示时区：给检材路径时只对该检材，否则对整个案件；auto 清除设置")]
     Set(TzSet),
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TzSet {
-    /// IANA 名称（Asia/Shanghai）、UTC、±HH:MM 或 auto
+    /// IANA name such as Asia/Shanghai, UTC, ±HH:MM, or auto.
+    #[arg(help = "IANA 名称（Asia/Shanghai）、UTC、±HH:MM 或 auto")]
     #[arg(value_name = "时区", allow_hyphen_values = true)]
     pub zone: String,
-    /// 只对这份检材保存
+    /// Save the setting for this evidence item only.
+    #[arg(help = "只对这份检材保存")]
     #[arg(value_parser = parse_address, value_name = "检材")]
     pub path: Option<Address>,
 }
@@ -43,7 +47,8 @@ pub struct TzSet {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaArgs {
-    /// 命令，如 ls 或 sqlite query；省略时列出全部命令
+    /// Command, such as `ls` or `sqlite query`. Omit it to list all commands.
+    #[arg(help = "命令，如 ls 或 sqlite query；省略时列出全部命令")]
     #[arg(value_name = "命令")]
     pub words: Vec<String>,
 }
@@ -60,7 +65,8 @@ pub enum Shell {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionArgs {
-    /// shell 类型
+    /// Shell type.
+    #[arg(help = "shell 类型")]
     #[arg(value_enum)]
     pub shell: Shell,
 }
@@ -68,7 +74,8 @@ pub struct CompletionArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteArgs {
-    /// 已输入的单词
+    /// Words already entered.
+    #[arg(help = "已输入的单词")]
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub words: Vec<String>,
 }
@@ -76,7 +83,8 @@ pub struct CompleteArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchArgs {
-    /// 允许并行的只读请求数（1–64）
+    /// Maximum parallel read-only requests (1–64).
+    #[arg(help = "允许并行的只读请求数（1–64）")]
     #[arg(short = 'j', long, default_value_t = 1)]
     pub jobs: usize,
 }
@@ -84,13 +92,16 @@ pub struct BatchArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcArgs {
-    /// 后端命令名，如 fs_child_counts（rpc --list 列出）
+    /// Backend command name, such as fs_child_counts. Use `rpc --list` to see the names.
+    #[arg(help = "后端命令名，如 fs_child_counts（rpc --list 列出）")]
     #[arg(value_name = "命令", required_unless_present = "list")]
     pub operation: Option<String>,
-    /// 参数 JSON 对象，键为 IPC 参数名（文本或 @文件）；imageId 也可以写检材别名
+    /// JSON argument object given directly or through `@file`. Keys are IPC argument names. `imageId` also accepts an evidence alias.
+    #[arg(help = "参数 JSON 对象，键为 IPC 参数名（文本或 @文件）；imageId 也可以写检材别名")]
     #[arg(long, value_parser = parse_body, value_name = "JSON")]
     pub body: Option<Value>,
-    /// 列出全部后端命令及其参数
+    /// List all backend commands and their arguments.
+    #[arg(help = "列出全部后端命令及其参数")]
     #[arg(long)]
     pub list: bool,
 }

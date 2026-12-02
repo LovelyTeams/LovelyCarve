@@ -1,10 +1,11 @@
-//! PostActionWatcher:检材任务完成后的防抖与收尾动作。
+//! PostActionWatcher debounces and runs follow-up actions after all tasks on an evidence item
+//! finish.
 //!
-//! 按检材登记 `PostActionEntry`;某检材的全部任务完成后启动防抖,防抖到期
-//! 仍全部完成则执行台账 `task_followup.actions` 中的动作,成功后写
-//! `done_at` 保证幂等;失败只记日志并保留未执行标记,下一轮全部完成时重试
-//! ("action %q failed for eid=%d")。启动时 `init_from_db` 从台账恢复登记
-//! ("initFromDB restored eid=%d create=%d finish=%d"),崩溃重启不丢。
+//! Register a `PostActionEntry` for each evidence item. When its tasks finish, start a debounce. If
+//! they are still complete at expiry, run the actions from `task_followup.actions` and record
+//! `done_at` on success to avoid repeating them. Log failures and keep the marker unset so a later
+//! completion can retry. At startup, `init_from_db` restores registrations from the ledger,
+//! including after a crash.
 
 use std::{
     collections::HashMap,
@@ -19,10 +20,10 @@ use super::{
     store::TaskStore,
 };
 
-/// 默认防抖时长。
+/// Default debounce interval.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_secs(5);
 
-/// `task_followup.actions` 的一项。
+/// One `task_followup.actions` entry.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PostAction {
     pub action: String,
@@ -30,7 +31,7 @@ pub struct PostAction {
     pub params: serde_json::Value,
 }
 
-/// 传给动作处理器的上下文。
+/// Context passed to an action handler.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostActionRequest {
     pub evidence_id: i64,
@@ -38,9 +39,9 @@ pub struct PostActionRequest {
     pub params: serde_json::Value,
 }
 
-/// 收尾动作处理器。实现者按 `request.action` 名注册,返回错误即视为该动作
-/// 失败:watcher 记日志、推送 `PostActionFailed` 通知并保留重试机会;
-/// 实现必须幂等,因为重试会再次调用。
+/// Post-action handler registered under its `request.action` name. Errors cause logging and a
+/// `PostActionFailed` event, with the action still eligible to retry. Handlers must be idempotent
+/// because a retry calls them again.
 pub trait PostActionHandler: Send + Sync {
     fn run(&self, request: &PostActionRequest) -> anyhow::Result<()>;
 }
@@ -61,7 +62,7 @@ struct PostActionEntry {
     debounce_deadline: Option<Instant>,
 }
 
-/// 一次到期执行的结果。
+/// Outcome of one expired debounce.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PostActionReport {
     pub evidence_id: i64,
@@ -112,12 +113,13 @@ impl PostActionWatcher {
             .insert(action.into(), Arc::new(handler));
     }
 
-    /// 清空登记(案件切换)。
+    /// Clear registrations on case switch.
     pub fn reset(&self) {
         self.entries().clear();
     }
 
-    /// 从台账恢复登记;已全部完成且动作未执行的检材立即进入防抖。
+    /// Restore registrations from the ledger. Evidence with all tasks complete and pending actions
+    /// enters the debounce immediately.
     pub fn init_from_db(&self, store: &TaskStore) -> anyhow::Result<()> {
         let now = Instant::now();
         let mut restored = HashMap::new();
@@ -147,7 +149,8 @@ impl PostActionWatcher {
         Ok(())
     }
 
-    /// 新任务登记:创建计数 +1,取消进行中的防抖(还有任务没跑完)。
+    /// Increment the creation count for a new task and cancel any pending debounce while work
+    /// remains.
     pub fn on_task_created(&self, evidence_id: i64) {
         let mut entries = self.entries();
         let entry = entries.entry(evidence_id).or_default();
@@ -155,7 +158,8 @@ impl PostActionWatcher {
         entry.debounce_deadline = None;
     }
 
-    /// 任务终结:完成计数 +1;以台账里的任务状态为准判断"全部完成"后启动防抖。
+    /// Increment the finished count. Start the debounce after the ledger confirms all tasks are
+    /// complete.
     pub fn on_task_finished(&self, store: &TaskStore, evidence_id: i64) -> anyhow::Result<()> {
         let aggregate = store.evidence_task_status(evidence_id)?;
         let mut entries = self.entries();
@@ -172,7 +176,7 @@ impl PostActionWatcher {
         Ok(())
     }
 
-    /// 任务删除:计数同步减少,防止“全部完成”判定被幽灵任务卡住。
+    /// Adjust counts when a task is deleted so a missing row cannot hold completion open.
     pub fn on_task_removed(&self, store: &TaskStore, evidence_id: i64) -> anyhow::Result<()> {
         let aggregate = store.evidence_task_status(evidence_id)?;
         let mut entries = self.entries();
@@ -186,12 +190,12 @@ impl PostActionWatcher {
         Ok(())
     }
 
-    /// 检材已从案件移除:丢弃它的登记。
+    /// Discard the registration when the evidence is removed.
     pub fn forget(&self, evidence_id: i64) {
         self.entries().remove(&evidence_id);
     }
 
-    /// 防抖到期的检材(消费掉 deadline)。
+    /// Return evidence whose debounce has expired and consume its deadline.
     pub fn take_due(&self, now: Instant) -> Vec<i64> {
         let mut entries = self.entries();
         let mut due = entries
@@ -210,7 +214,8 @@ impl PostActionWatcher {
         due
     }
 
-    /// 执行检材的收尾动作。调用前调用方需再次确认仍全部完成。
+    /// Run follow-up actions for an evidence item. The caller must recheck that all tasks are
+    /// complete.
     pub fn execute(&self, store: &TaskStore, evidence_id: i64) -> anyhow::Result<PostActionReport> {
         let mut report = PostActionReport {
             evidence_id,
@@ -381,7 +386,7 @@ mod tests {
                 params: serde_json::json!({"n": 1}),
             }]
         );
-        // 有失败:未打幂等标记,下次仍会执行。
+        // A failure leaves the completion marker unset so the action remains eligible to run again.
         assert_eq!(
             store
                 .evidence_post_actions(evidence_id)

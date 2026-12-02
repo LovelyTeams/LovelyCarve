@@ -21,32 +21,43 @@ pub struct CarveArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CarveCommand {
-    /// 列出检材的恢复扫描（默认）
+    /// List recovery scans for the evidence. This is the default.
+    #[command(about = "列出检材的恢复扫描（默认）")]
     Ls(EvidenceOption),
-    /// 可雕刻的文件格式
+    /// List file formats that can be carved.
+    #[command(about = "可雕刻的文件格式")]
     Formats,
-    /// 开始扫描：文件系统记录恢复与（或）签名雕刻，在后台运行
+    /// Start a background scan for filesystem recovery, signature carving, or both.
+    #[command(about = "开始扫描：文件系统记录恢复与（或）签名雕刻，在后台运行")]
     Start(StartArgs),
-    /// 扫描的阶段、进度与摘要
+    /// Show a scan's phase, progress, and summary.
+    #[command(about = "扫描的阶段、进度与摘要")]
     Status(ScanId),
-    /// 扫描结果：雕刻出的文件，或 --fs 文件系统恢复出的文件
+    /// Show carved files, or filesystem-recovered files with `--fs`.
+    #[command(about = "扫描结果：雕刻出的文件，或 --fs 文件系统恢复出的文件")]
     Results(ResultsArgs),
-    /// 输出一个雕刻结果的内容（原始字节）
+    /// Write one carved result's original bytes.
+    #[command(about = "输出一个雕刻结果的内容（原始字节）")]
     Cat(CatArgs),
-    /// 暂停扫描
+    /// Pause a scan.
+    #[command(about = "暂停扫描")]
     Pause(ScanId),
-    /// 继续暂停的扫描
+    /// Resume a paused scan.
+    #[command(about = "继续暂停的扫描")]
     Resume(ScanId),
-    /// 把恢复出的文件导出到新目录
+    /// Export recovered files to a new directory.
+    #[command(about = "把恢复出的文件导出到新目录")]
     Export(ExportArgs),
-    /// 删除已结束的扫描及其结果
+    /// Delete a finished scan and its results.
+    #[command(about = "删除已结束的扫描及其结果")]
     Rm(ScanRemove),
 }
 
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceOption {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -71,37 +82,48 @@ pub enum Filesystem {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartArgs {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(value_name = "别名")]
     pub evidence: Option<String>,
-    /// 扫描范围
+    /// Scan scope.
+    #[arg(help = "扫描范围")]
     #[arg(long, value_enum, default_value_t = Scope::Whole)]
     pub scope: Scope,
-    /// --scope partition 的分区序号
+    /// Partition number for `--scope partition`.
+    #[arg(help = "--scope partition 的分区序号")]
     #[arg(long, value_name = "序号")]
     pub partition: Option<u8>,
-    /// --scope range 的起始扇区
+    /// Starting sector for `--scope range`.
+    #[arg(help = "--scope range 的起始扇区")]
     #[arg(long, value_name = "扇区")]
     pub start_sector: Option<u64>,
-    /// --scope range 的扇区数
+    /// Sector count for `--scope range`.
+    #[arg(help = "--scope range 的扇区数")]
     #[arg(long, value_name = "扇区数")]
     pub sectors: Option<u64>,
-    /// 雕刻的格式，逗号分隔（carve formats 列出）；默认全部
+    /// Comma-separated formats to carve. See `carve formats`. Defaults to all formats.
+    #[arg(help = "雕刻的格式，逗号分隔（carve formats 列出）；默认全部")]
     #[arg(long, value_delimiter = ',', value_name = "格式")]
     pub types: Vec<String>,
-    /// 同时恢复这些文件系统的记录，逗号分隔
+    /// Also recover records from these comma-separated filesystems.
+    #[arg(help = "同时恢复这些文件系统的记录，逗号分隔")]
     #[arg(long, value_enum, value_delimiter = ',', value_name = "文件系统")]
     pub fs: Vec<Filesystem>,
-    /// 文件系统恢复也列出已知分区中的现存文件
+    /// Include existing files from recognized partitions in filesystem recovery.
+    #[arg(help = "文件系统恢复也列出已知分区中的现存文件")]
     #[arg(long)]
     pub existing: bool,
-    /// 不做签名雕刻，只恢复文件系统记录
+    /// Recover filesystem records only, with signature carving disabled.
+    #[arg(help = "不做签名雕刻，只恢复文件系统记录")]
     #[arg(long)]
     pub no_signatures: bool,
-    /// 单个雕刻结果的最大字节数
+    /// Maximum byte size of one carved result.
+    #[arg(help = "单个雕刻结果的最大字节数")]
     #[arg(long, value_parser = super::parse_size, value_name = "大小")]
     pub max_file_size: Option<u64>,
-    /// 最多保留的雕刻结果数
+    /// Maximum number of carved results to retain.
+    #[arg(help = "最多保留的雕刻结果数")]
     #[arg(long)]
     pub max_results: Option<usize>,
 }
@@ -109,7 +131,8 @@ pub struct StartArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanId {
-    /// 扫描 ID（carve start 返回的 scanId）
+    /// Scan ID returned as scanId by `carve start`.
+    #[arg(help = "扫描 ID（carve start 返回的 scanId）")]
     #[arg(value_name = "扫描ID")]
     pub scan_id: String,
 }
@@ -117,10 +140,12 @@ pub struct ScanId {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanRemove {
-    /// 扫描 ID
+    /// Scan ID.
+    #[arg(help = "扫描 ID")]
     #[arg(value_name = "扫描ID")]
     pub scan_id: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -128,25 +153,32 @@ pub struct ScanRemove {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultsArgs {
-    /// 扫描 ID
+    /// Scan ID.
+    #[arg(help = "扫描 ID")]
     #[arg(value_name = "扫描ID")]
     pub scan_id: String,
-    /// 列出文件系统恢复出的文件（在该阶段结束前为空）
+    /// List files recovered by the filesystem phase. Results are empty until that phase completes.
+    #[arg(help = "列出文件系统恢复出的文件（在该阶段结束前为空）")]
     #[arg(long)]
     pub fs: bool,
-    /// 只看这种格式
+    /// Show only this format.
+    #[arg(help = "只看这种格式")]
     #[arg(long, value_name = "格式")]
     pub format: Option<String>,
-    /// 只看这个类别
+    /// Show only this category.
+    #[arg(help = "只看这个类别")]
     #[arg(long, value_name = "类别")]
     pub category: Option<String>,
-    /// 最低置信度（0–100）
+    /// Minimum confidence (0–100).
+    #[arg(help = "最低置信度（0–100）")]
     #[arg(long)]
     pub min_confidence: Option<u8>,
-    /// 上一页给出的游标
+    /// Cursor returned by the preceding page.
+    #[arg(help = "上一页给出的游标")]
     #[arg(long, value_name = "游标")]
     pub cursor: Option<String>,
-    /// 每页条数
+    /// Entries per page.
+    #[arg(help = "每页条数")]
     #[arg(long, default_value_t = 200)]
     pub limit: usize,
 }
@@ -154,13 +186,16 @@ pub struct ResultsArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatArgs {
-    /// 扫描 ID
+    /// Scan ID.
+    #[arg(help = "扫描 ID")]
     #[arg(value_name = "扫描ID")]
     pub scan_id: String,
-    /// 雕刻结果 ID
+    /// Carved result ID.
+    #[arg(help = "雕刻结果 ID")]
     #[arg(value_name = "结果ID")]
     pub artifact_id: String,
-    /// 最多读取的字节数
+    /// Maximum bytes to read.
+    #[arg(help = "最多读取的字节数")]
     #[arg(long)]
     pub max_bytes: Option<u64>,
 }
@@ -168,19 +203,24 @@ pub struct CatArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportArgs {
-    /// 扫描 ID
+    /// Scan ID.
+    #[arg(help = "扫描 ID")]
     #[arg(value_name = "扫描ID")]
     pub scan_id: String,
-    /// 输出目录（必须不存在）
+    /// Output directory, which must not exist yet.
+    #[arg(help = "输出目录（必须不存在）")]
     #[arg(short = 'o', long, value_parser = parse_host_path, value_name = "目录")]
     pub output: HostPath,
-    /// 只导出这些雕刻结果，逗号分隔；默认全部
+    /// Export only these comma-separated carved result IDs. Defaults to all.
+    #[arg(help = "只导出这些雕刻结果，逗号分隔；默认全部")]
     #[arg(long, value_delimiter = ',', value_name = "ID")]
     pub artifacts: Vec<String>,
-    /// 不导出雕刻结果
+    /// Skip carved results when exporting.
+    #[arg(help = "不导出雕刻结果")]
     #[arg(long, conflicts_with = "artifacts")]
     pub no_artifacts: bool,
-    /// 同时导出这些文件系统恢复结果（候选编号，逗号分隔）
+    /// Also export these comma-separated filesystem recovery candidate IDs.
+    #[arg(help = "同时导出这些文件系统恢复结果（候选编号，逗号分隔）")]
     #[arg(long, value_delimiter = ',', value_name = "编号")]
     pub files: Vec<String>,
 }

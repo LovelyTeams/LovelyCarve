@@ -31,7 +31,7 @@ describe('timelineView granularity ladder', () => {
 
 describe('timelineView bucketRange', () => {
   it('converts a year bucket back to inclusive unix seconds in UTC', () => {
-    // 2024 年桶（UTC 聚合）：[2024-01-01 00:00:00, 2024-12-31 23:59:59]。
+    // The UTC bucket for 2024 is [2024-01-01 00:00:00, 2024-12-31 23:59:59].
     expect(bucketRange('2024', 'year', 0)).toEqual({
       start: 1704067200,
       end: 1735689599,
@@ -39,12 +39,12 @@ describe('timelineView bucketRange', () => {
   });
 
   it('applies the aggregation timezone inversely', () => {
-    // UTC+8 下 2024 年桶起点是 UTC 2023-12-31 16:00:00。
+    // In UTC+8, the 2024 bucket starts at 2023-12-31 16:00:00 UTC.
     expect(bucketRange('2024', 'year', 8).start).toBe(1704067200 - 8 * 3600);
   });
 
   it('handles hour buckets whose label contains a space', () => {
-    // 2024-01-01 08 时桶（UTC）：[08:00:00, 08:59:59]。
+    // The UTC bucket for the 08:00 hour on 2024-01-01 is [08:00:00, 08:59:59].
     expect(bucketRange('2024-01-01 08', 'hour', 0)).toEqual({
       start: 1704096000,
       end: 1704099599,
@@ -52,7 +52,7 @@ describe('timelineView bucketRange', () => {
   });
 
   it('carries month overflow into the next year', () => {
-    // 2023-12 月桶的 end = 2024-01-01 00:00:00 UTC - 1。
+    // The December 2023 bucket ends one second before 2024-01-01 00:00:00 UTC.
     expect(bucketRange('2023-12', 'month', 0).end).toBe(1704067199);
   });
 

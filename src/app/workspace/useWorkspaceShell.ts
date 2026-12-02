@@ -24,9 +24,10 @@ type WorkspaceShellOptions = {
   /** Open the case-manager modal. Called when the user tries to open a file
    *  with no active case — they must create / open a case there first. */
   onNeedCase: () => void;
-  /** Show the "添加检材" chooser (镜像文件 / 文件夹 / RAID 磁盘). The shell only
-   *  gates on the active case and delegates the actual pick + load to AppShell.vue,
-   *  which owns the dialog state and the RAID-reconstruction orchestration. */
+  /**
+   * Open Add Evidence for image files, folders, or RAID disks. The shell checks the case.
+   * AppShell.vue owns the chooser, picking and loading flows, and RAID reconstruction.
+   */
   onRequestAddImage: () => void;
   /** Close the case gate before replaying a pending open action. */
   onCaseGateSatisfied?: () => void;
@@ -107,10 +108,11 @@ export function useWorkspaceShell(options: WorkspaceShellOptions) {
     return outcome;
   };
 
-  /** Public-facing "add image" — what the welcome screen, sidebar open
-   *  button, "+" button on Tabbar, and Ctrl+O all call. Gates on an active
-   *  case, then opens the chooser dialog (镜像文件 / 文件夹 / RAID 磁盘); AppShell.vue
-   *  picks the source and runs the matching load flow. */
+  /**
+   * The welcome page, sidebar, add button in the tab bar, and Ctrl+O use this entry point. Check
+   * the active case, then open the chooser for an image file, folder, or RAID disk. AppShell.vue
+   * handles picking and loading.
+   */
   const handleOpenFile = async () => {
     if (!ensureCaseBeforeOpen({ kind: 'choose-source' })) return;
     options.onRequestAddImage();

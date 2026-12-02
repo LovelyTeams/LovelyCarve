@@ -12,7 +12,7 @@ export function useSearchConfiguration(options: SearchConfigurationOptions) {
   let generation = 0;
   let disposed = false;
   const current = (captured: number) => !disposed && captured === generation;
-  // ── 新建搜索任务对话框 ─────────────────────────────────────────────
+  // ── New search task dialog ──
   const keywordInput = ref<HTMLTextAreaElement | null>(null);
   const dialogVisible = ref(false);
   const starting = ref(false);

@@ -1,12 +1,11 @@
-//! 全局搜索 IPC:后台搜索任务与持久化命中结果的命令面。
+//! IPC for background global search and persisted hits.
 //!
-//! `global_search_start` 把一次搜索注册为后台任务（`TaskKind::GlobalSearch`，
-//! 可 `taskCancel`），任务行即时落库（`running`）——任务即历史；命中经
-//! [`crate::core::search::global_search_store`] 流式落库，前端用
-//! `global_search_hits_page` 服务端分页 + `after_seq` 增量轮询。
-//! 进度经 `global-search-progress`
-//! 事件与通用 `task-progress` 双通道上抛。取消后已落库的部分结果保留
-//! （任务行改 `cancelled`）。导出复用与表格一致的过滤/去重条件。
+//! `global_search_start` registers a cancellable `TaskKind::GlobalSearch` task and immediately
+//! writes a `running` row, which also serves as search history. Stream hits to
+//! [`crate::core::search::global_search_store`]. The frontend pages through
+//! `global_search_hits_page` and polls for new hits using `after_seq`. Report progress through both
+//! `global-search-progress` and `task-progress`. On cancellation, retain persisted hits and mark
+//! the row `cancelled`. Export uses the same filters and deduplication as the table.
 
 use crate::core::common::ids::ImageId;
 use std::collections::HashSet;
@@ -30,13 +29,13 @@ use crate::state::{AppState, GlobalSearchRunState, RunRegistration};
 use crate::task_manager::{TaskCount, TaskFlag, TaskKind, TaskOutcome, TaskProgressUnit};
 use {crate::app::access::loaded_image_app_error, crate::commands::quote_csv_field};
 
-/// 进度事件（前端按 `search_id`/`image_id` 过滤）。
+/// Progress event. The frontend filters by `search_id` and `image_id`.
 pub const GLOBAL_SEARCH_PROGRESS_EVENT: &str = "global-search-progress";
 
-/// 命中分页上限，供滚动预取。
+/// Maximum hit page size for scroll prefetch.
 const PAGE_MAX_LIMIT: u64 = 2000;
 const PAGE_DEFAULT_LIMIT: u64 = 200;
-/// 删除运行中搜索时等待扫描停止的上限。
+/// Maximum time to wait for scanning to stop when deleting an active search.
 const DELETE_CANCEL_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,7 +61,8 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 关键词/正则去重（保留首个顺序），trim 后为空的行丢弃。
+/// Deduplicate keywords and regexes in first-seen order. Drop entries that are blank after
+/// trimming.
 fn normalize_patterns(raw: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -78,8 +78,8 @@ fn normalize_patterns(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// 启动一次全局搜索任务。长任务：命令在扫描完成后返回摘要（含
-/// `status=cancelled` 的部分结果摘要）；取消走 `taskCancel({taskId: searchId})`。
+/// Start global search and return its summary after scanning, including partial results with
+/// `status=cancelled` where applicable. Call `taskCancel({taskId: searchId})` to cancel.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn global_search_start(
     app: AppHandle,
@@ -101,7 +101,8 @@ pub async fn global_search_start(
     let matchers = MatcherSet::build_plan(&keywords, &regexes, options.match_case, &encodings)
         .map_err(AppError::invalid_input)?;
 
-    // 注册取消令牌在任何 await 之前（早到的取消不能落进注册间隙）。
+    // Register the cancellation token before the first await so an early cancellation cannot miss
+    // it.
     let task = state.tasks.register(
         search_id.clone(),
         TaskKind::GlobalSearch,
@@ -133,7 +134,7 @@ pub async fn global_search_start(
         case.dir.clone()
     };
 
-    // 任务行先行落库：启动即可见（任务即历史）。
+    // Persist the task row before scanning so it is visible as history immediately.
     let started_ms = now_ms();
     let meta = GlobalSearchMeta {
         search_id: search_id.clone(),
@@ -159,8 +160,8 @@ pub async fn global_search_start(
         read_errors: 0,
         truncated: false,
     };
-    // 先登记在跑、再落 running 行：任务列表先读行、后取存活集，读到的
-    // running 行必然已登记，刚启动的搜索不会被当成孤儿改判 failed。
+    // Register the search as live before writing the running row. The task list reads rows before
+    // the live set, so a newly started search cannot be mistaken for an orphan.
     let registration = RunRegistration::insert(
         &state.global_searches,
         search_id.clone(),
@@ -194,7 +195,8 @@ pub async fn global_search_start(
     let runs = Arc::clone(&state.global_searches);
     let tasks = state.tasks.clone();
     let app_for_progress = app.clone();
-    // 闭包拿走扫描所需的克隆，原值留给收尾（任务行落终态、登记移除）。
+    // Move clones needed for scanning into the closure. Keep the originals to write the final
+    // status and remove the registration.
     let scan_image = Arc::clone(&image);
     let scan_case_dir = case_dir.clone();
     let scan_image_id = image_id.clone();
@@ -255,8 +257,9 @@ pub async fn global_search_start(
         Err(err) => Err(AppError::task_panicked("global_search_start", err)),
     };
 
-    // 收尾：任务行改终态（扫描失败也落 failed，不留 running 行）+ 滚动清理
-    // 旧任务；终态落库之后才移除在跑登记，任务列表据此判孤儿。
+    // Write a final status, including failed when scanning errors, and trim old tasks. Remove the
+    // live registration only after persisting the final status so the task list can recover orphan
+    // rows.
     let mut final_meta = meta;
     final_meta.finished_ms = Some(now_ms());
     match &scanned {
@@ -280,8 +283,8 @@ pub async fn global_search_start(
         global_search_store::finish(&finish_case_dir, &finish_meta)
     })
     .await;
-    // 任务行收尾失败不吞掉搜索结果——记 warn，历史里该行保持 running，
-    // 登记移除后由任务列表的孤儿修复改判 failed。
+    // Log a warning if writing the final status fails and still return the search result. The task
+    // list will mark the orphaned running row failed after the registration is removed.
     match finish_result {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
@@ -329,7 +332,7 @@ pub async fn global_search_start(
     Ok(summary)
 }
 
-/// 序列化范围回显（分区/标签/树节点）。
+/// Serialize the scope for display: partition, tag, or tree node.
 fn serialize_scope(options: &GlobalSearchOptions) -> serde_json::Value {
     serde_json::json!({
         "partitions": options.scope.partitions,
@@ -338,8 +341,8 @@ fn serialize_scope(options: &GlobalSearchOptions) -> serde_json::Value {
     })
 }
 
-/// 命中分页：服务端过滤/去重/增量。`distinct` 为 `file`（按文件）或
-/// `sha256`（按哈希）；`after_seq` 为增量轮询游标。
+/// Page hits with server-side filters, deduplication, and incremental updates. `distinct` can be
+/// `file` or `sha256`, and `after_seq` is the polling cursor.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)]
 pub async fn global_search_hits_page(
@@ -368,8 +371,9 @@ pub async fn global_search_hits_page(
         .map_err(|err| AppError::from(err.context("读取搜索命中失败")))
 }
 
-/// 任务列表（含运行中；孤儿 running 行改判 failed）。任务面板运行期间每 2 s
-/// 轮询一次：读路径不建库、不建表，孤儿修复只短等写锁（见
+/// List tasks including active searches. Repair orphaned running rows as failed. The panel polls
+/// every two seconds while a search is active. Reads do not create the database or tables. Orphan
+/// repair waits only briefly for the write lock. See
 /// [`global_search_store::history_list`]）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn global_search_history_list(
@@ -390,8 +394,7 @@ pub async fn global_search_history_list(
     .map_err(|err| AppError::from(err.context("读取搜索任务列表失败")))
 }
 
-/// 删除整次搜索：运行中的先取消并等扫描停下，
-/// 再删除任务行与全部命中。
+/// Delete a search and all its hits. Cancel an active scan and wait for it to stop before deleting.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn global_search_history_delete(
     state: State<'_, AppState>,
@@ -428,8 +431,8 @@ pub async fn global_search_history_delete(
     Ok(deleted)
 }
 
-/// 导出命中为 UTF-8 BOM CSV，沿用表格当前的过滤与去重。
-/// 逐行流式写入，不整表驻留内存。
+/// Stream hits as UTF-8 CSV with a BOM using the table's current filters and deduplication. Write
+/// one row at a time to bound memory.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn global_search_export(
     state: State<'_, AppState>,

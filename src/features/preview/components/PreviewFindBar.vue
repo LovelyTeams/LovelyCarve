@@ -1,6 +1,9 @@
 <template>
-  <!-- 查找栏：按查找开关或 Ctrl+F 打开，有查找词时一直显示（含拆分 / 停靠恢复的查找词）。
-       Enter / Shift+Enter 逐项定位，Esc 清空并收起。 -->
+  <!--
+    Open Find from the toolbar or Ctrl+F. Keep it visible while it has a term, including a term
+    restored after splitting or docking. Enter and Shift+Enter navigate matches. Escape clears and
+    closes it.
+  -->
   <div :id="id" class="preview-findbar" role="search" :aria-label="tr('查找')">
     <div class="ui-search find-field">
       <Search :size="13" aria-hidden="true" />
@@ -55,7 +58,8 @@ const countText = computed(() => {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && !event.isComposing) {
-    // 文档级的 Esc 依次关闭面板与清空勾选，这里只收起查找。
+    // Consume Escape here to close Find without triggering the document's panel and selection
+    // actions.
     event.stopPropagation();
     event.preventDefault();
     emit('close');

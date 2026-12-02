@@ -1,6 +1,6 @@
-//! 记录库查询:已发布运行、运行的记录类型、类型化分页与单条详情、运行审计、
-//! 画像事实与时间线投影源。读路径不建库——检材还没有 `records.db` 就是
-//! 还没有结果。
+//! Query published runs, record types, typed record pages, record details, run audits, profile
+//! facts, and timeline sources. A missing `records.db` means no results. Reads do not create the
+//! store.
 
 use std::{collections::BTreeMap, path::Path};
 

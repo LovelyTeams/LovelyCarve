@@ -1,5 +1,5 @@
 <template>
-    <!-- 新建搜索任务对话框：关键词、正则、编码页、范围与选项。 -->
+    <!-- Set keywords, regexes, encodings, scope, and options for a new search task. -->
     <Teleport to="body">
       <Transition name="ui-modal">
       <div v-if="open" class="ui-modal-overlay gs-modal-overlay" @keydown.esc.stop="emit('close')">
@@ -48,7 +48,7 @@
                       {{ tr(tab.label) }}
                     </button>
                   </div>
-                  <!-- 按分区 -->
+                  <!-- Partition scope. -->
                   <div v-if="draft.scopeMode === 'partitions'" class="gs-scope-body">
                     <div v-if="loadingPartitions" class="task-state">
                       <Loader2 :size="13" class="spin" /><span>{{ tr("正在读取分区…") }}</span>
@@ -80,7 +80,7 @@
                       </label>
                     </div>
                   </div>
-                  <!-- 按标签 -->
+                  <!-- Tag scope. -->
                   <div v-else-if="draft.scopeMode === 'tags'" class="gs-scope-body">
                     <label
                       v-for="tag in FILE_TAGS"
@@ -91,7 +91,7 @@
                       <span class="tag-chip" :class="TAG_STYLE[tag]">{{ tr(tag) }}</span>
                     </label>
                   </div>
-                  <!-- 按目录 -->
+                  <!-- Directory scope. -->
                   <div v-else class="gs-scope-body">
                     <textarea
                       class="ui-textarea mono"

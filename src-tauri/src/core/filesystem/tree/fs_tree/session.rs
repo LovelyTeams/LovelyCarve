@@ -40,7 +40,7 @@ impl<'a> FsSession<'a> {
     /// Children of `parent_id`, identical to [`children_for_image`] but serving
     /// every subtree listing from a cached volume handle. Root listings
     /// (`part:N`, `lvm:N:M`) keep their explicit per-kind augmentation
-    /// (`$未分配簇`) and open their volume once — only the deep
+    /// (the unallocated-clusters leaf) and open their volume once. Only the deep
     /// subtree listings, the O(files) hot path, reuse the cache.
     pub fn children(&mut self, parent_id: &str) -> anyhow::Result<Vec<FsNode>> {
         self.children_with_options(
@@ -122,7 +122,7 @@ impl<'a> FsSession<'a> {
         }
 
         // A plain ext4 partition root: list its root inode, then append the same
-        // FS-level "$未分配簇" node the generic dispatcher does.
+        // filesystem-level unallocated-clusters node the generic dispatcher does.
         if let Some(part_str) = parent_id.strip_prefix("part:") {
             let is_ext4 = find_partition(self.image, part_str)
                 .map(|p| p.kind == PartitionKind::Ext4)
@@ -141,7 +141,7 @@ impl<'a> FsSession<'a> {
         }
 
         // A partition root whose filesystem is one of the cached path-addressed
-        // kinds: list its root, then append "$未分配簇" exactly like the
+        // kinds: list its root, then append the unallocated-clusters node exactly like the
         // generic dispatcher.
         if let Some(part_str) = parent_id.strip_prefix("part:") {
             let kind = find_partition(self.image, part_str).map(|p| p.kind).ok();

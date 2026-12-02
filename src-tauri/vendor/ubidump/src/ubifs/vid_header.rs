@@ -4,42 +4,42 @@ use crate::utils::crc::crc32_jamcrc;
 use byteorder::{BigEndian, ReadBytesExt};
 use std::io::{Cursor, Read};
 
-/// UBI 卷ID头结构
+/// UBI volume identifier header.
 #[derive(Debug, Clone)]
 pub struct UbiVidHead {
-    /// 魔术数字
+    /// Magic number.
     pub magic: [u8; 4],
-    /// 版本
+    /// Header version.
     pub version: u8,
-    /// 卷类型
+    /// Volume type.
     pub vol_type: u8,
-    /// 复制标志
+    /// Copy flag.
     pub copy_flag: u8,
-    /// 兼容性
+    /// Compatibility flag.
     pub compat: u8,
-    /// 卷ID
+    /// Volume ID.
     pub vol_id: u32,
-    /// 逻辑块号
+    /// Logical eraseblock number.
     pub lnum: u32,
-    /// 数据大小
+    /// Data size.
     pub data_size: u32,
-    /// 使用的EB数量
+    /// Used eraseblock count.
     pub used_ebs: u32,
-    /// 数据填充大小
+    /// Data padding size.
     pub data_pad: u32,
-    /// 数据CRC
+    /// Data CRC.
     pub data_crc: u32,
-    /// 序列号
+    /// Sequence number.
     pub sqnum: u64,
-    /// 头CRC
+    /// Header CRC.
     pub _hdr_crc: u32,
 }
 
 impl UbiVidHead {
-    /// VID头大小
+    /// Volume identifier header size.
     pub const HDR_SIZE: usize = 64;
 
-    /// 解析二进制数据为VID头
+    /// Parse the binary volume identifier header.
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < Self::HDR_SIZE {
             return Err(UbiDumpError::ParseError(format!(
@@ -51,11 +51,11 @@ impl UbiVidHead {
 
         let mut cursor = Cursor::new(data);
 
-        // 读取魔术数字
+        // Read the magic number.
         let mut magic = [0u8; 4];
         cursor.read_exact(&mut magic)?;
 
-        // 验证魔术数字
+        // Validate the magic number.
         if magic != *UBI_VID_MAGIC {
             return Err(UbiDumpError::ParseError(format!(
                 "VID头魔术数字错误: 预期 {:?}, 实际 {:?}",
@@ -63,38 +63,38 @@ impl UbiVidHead {
             )));
         }
 
-        // 读取版本、卷类型、复制标志、兼容性
+        // Read the version, volume type, copy flag, and compatibility flag.
         let version = cursor.read_u8()?;
         let vol_type = cursor.read_u8()?;
         let copy_flag = cursor.read_u8()?;
         let compat = cursor.read_u8()?;
 
-        // 读取卷ID和逻辑块号
+        // Read the volume ID and logical eraseblock number.
         let vol_id = cursor.read_u32::<BigEndian>()?;
         let lnum = cursor.read_u32::<BigEndian>()?;
 
-        // 跳过4字节保留字段
+        // Skip four reserved bytes.
         cursor.set_position(cursor.position() + 4);
 
-        // 读取数据大小、使用的EB数量、数据填充大小、数据CRC
+        // Read the data size, used eraseblock count, data padding size, and data CRC.
         let data_size = cursor.read_u32::<BigEndian>()?;
         let used_ebs = cursor.read_u32::<BigEndian>()?;
         let data_pad = cursor.read_u32::<BigEndian>()?;
         let data_crc = cursor.read_u32::<BigEndian>()?;
 
-        // 跳过4字节保留字段
+        // Skip four reserved bytes.
         cursor.set_position(cursor.position() + 4);
 
-        // 读取序列号
+        // Read the sequence number.
         let sqnum = cursor.read_u64::<BigEndian>()?;
 
-        // 跳过12字节保留字段
+        // Skip 12 reserved bytes.
         cursor.set_position(cursor.position() + 12);
 
-        // 读取头CRC
+        // Read the header CRC.
         let hdr_crc = cursor.read_u32::<BigEndian>()?;
 
-        // 验证CRC
+        // Validate the CRC.
         let computed_crc = crc32_jamcrc(&data[..60]);
         if computed_crc != hdr_crc {
             return Err(UbiDumpError::CrcError {

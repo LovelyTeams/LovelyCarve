@@ -93,12 +93,12 @@ fn partition_root_subvolume_filter_skips_default_and_default_refs() {
         parent_subvols: vec![FS_TREE_OBJECTID],
         ..independent.clone()
     };
-    // 嵌套子卷：挂在另一个（存在的）非默认子卷下，例如 @rootfs/root。
+    // Nested subvolume mounted below an existing non-default subvolume, for example @rootfs/root.
     let mounted_in_subvol = SubvolEntry {
         parent_subvols: vec![256],
         ..independent.clone()
     };
-    // 悬空引用：父子卷的 ROOT_ITEM 已不存在，等同无主。
+    // Dangling reference. A missing parent ROOT_ITEM leaves the child orphaned.
     let dangling_parent = SubvolEntry {
         parent_subvols: vec![999],
         ..independent.clone()

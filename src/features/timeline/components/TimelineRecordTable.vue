@@ -69,7 +69,8 @@ watch(() => props.revision, () => {
 });
 onScopeDispose(() => { generation++; });
 
-// 右键：选中该事件（右侧显示详情），菜单作用于它。
+// Right-clicking selects the event and shows its details on the right. The context menu acts on
+// that event.
 const { menu: rowMenu, openFromEvent } = useContextMenu<TimelineRow>();
 function onRowContextMenu(event: MouseEvent, row: TimelineRow) {
   emit('select', row.id);

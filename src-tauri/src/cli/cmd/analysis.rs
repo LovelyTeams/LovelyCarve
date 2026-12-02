@@ -46,29 +46,43 @@ pub struct AnalyzeArgs {
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AnalyzeCommand {
-    /// 列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器
+    /// List analyzers, their target types and emitted records, and the analyzers available for each evidence target. Targets include the entire evidence item, detected systems, and detector matches.
+    #[command(
+        about = "列出分析器（目标与产出的记录类型），以及检材上的目标（整个检材、识别出的系统、探测器找到的目标）和各目标上可运行的分析器"
+    )]
     Ls(EvidenceOption),
-    /// 每个分析器在每个目标上的状态：已发布（及各记录类型的条数）、运行中、等待中、失败、已取消、未运行或不可用；不加 --detect 时只读案件文件，不占用案件
+    /// Show each analyzer's status on each target: published with counts by record type, running, queued, failed, cancelled, not yet run, or unavailable. Without `--detect`, read case files without taking the case lock.
+    #[command(
+        about = "每个分析器在每个目标上的状态：已发布（及各记录类型的条数）、运行中、等待中、失败、已取消、未运行或不可用；不加 --detect 时只读案件文件，不占用案件"
+    )]
     Status(status::StatusArgs),
-    /// 为一个插件在一个目标上的全部或部分分析器建一批任务
+    /// Create tasks for all or selected analyzers from one plugin on a single target.
+    #[command(about = "为一个插件在一个目标上的全部或部分分析器建一批任务")]
     Run(RunArgs),
-    /// 在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果
+    /// Run one analyzer from a plugin directory with plugin.json, or a declarative package with package.toml, in a temporary case. List records without creating tasks or keeping results.
+    #[command(
+        about = "在临时案件里运行插件包目录（带 plugin.json 的插件包，或带 package.toml 的声明式插件包）的一个分析器并列出记录；不建任务，不留结果"
+    )]
     Try(TryArgs),
 }
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TryArgs {
-    /// 插件包目录
+    /// Plugin package directory.
+    #[arg(help = "插件包目录")]
     #[arg(value_parser = parse_host_path, value_name = "插件包目录")]
     pub package: HostPath,
-    /// 分析器 ID
+    /// Analyzer ID.
+    #[arg(help = "分析器 ID")]
     #[arg(value_name = "分析器")]
     pub analyzer: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 目标 ID（analyze ls 列出）；省略时取分析器适用的第一个目标
+    /// Target ID from `analyze ls`. Defaults to the first target the analyzer supports.
+    #[arg(help = "目标 ID（analyze ls 列出）；省略时取分析器适用的第一个目标")]
     #[arg(long, value_name = "目标ID")]
     pub target: Option<String>,
 }
@@ -76,7 +90,8 @@ pub struct TryArgs {
 #[derive(Args, Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceOption {
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
 }
@@ -84,30 +99,43 @@ pub struct EvidenceOption {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunArgs {
-    /// 插件，或 插件/分析器[,分析器…]（analyze ls 的 function，如
-    /// org.lovelycarve.linuxinfo/users,groups）；只写插件时运行它适用于目标的全部分析器
+    /// Plugin or `plugin/analyzer[,analyzer…]`. Use the function names from `analyze ls`, for example `org.lovelycarve.linuxinfo/users,groups`. A plugin by itself selects all its analyzers that apply to the target.
+    #[arg(
+        help = "插件，或 插件/分析器[,分析器…]（analyze ls 的 function，如 org.lovelycarve.linuxinfo/users,groups）；只写插件时运行它适用于目标的全部分析器"
+    )]
     #[arg(value_name = "插件[/分析器,…]")]
     pub analyzers: String,
-    /// 检材别名；只有一份检材时可省略
+    /// Evidence alias. Omit it if there is only one evidence item.
+    #[arg(help = "检材别名；只有一份检材时可省略")]
     #[arg(long, value_name = "别名")]
     pub evidence: Option<String>,
-    /// 目标（analyze ls 返回的目标 ID：系统如 linux@part:2，探测器找到的目标如 app.chrome@part:3/Users/alice/…）；与 --file 都省略时为整个检材
+    /// Target ID from `analyze ls`, such as `linux@part:2` for a system or `app.chrome@part:3/Users/alice/…` for a detector target. Omitting both this option and `--file` selects the entire evidence item.
+    #[arg(
+        help = "目标（analyze ls 返回的目标 ID：系统如 linux@part:2，探测器找到的目标如 app.chrome@part:3/Users/alice/…）；与 --file 都省略时为整个检材"
+    )]
     #[arg(long, value_name = "目标ID", conflicts_with = "file")]
     pub target: Option<String>,
-    /// 文件级分析器的目标文件
+    /// Input file for a file-level analyzer.
+    #[arg(help = "文件级分析器的目标文件")]
     #[arg(long, value_parser = parse_address, value_name = "路径")]
     pub file: Option<Address>,
-    /// 分析器选项 键=值（可重复）；值是 JSON 时保持类型；只交给声明了它的分析器
+    /// Repeatable analyzer option in `key=value` form. Preserve the type of JSON values and pass each option only to analyzers that declare it.
+    #[arg(help = "分析器选项 键=值（可重复）；值是 JSON 时保持类型；只交给声明了它的分析器")]
     #[arg(long = "option", value_name = "键=值")]
     pub options: Vec<String>,
-    /// 分析器选项的 JSON 对象（文本或 @文件）；与 --option 合并
+    /// Analyzer options as a JSON object supplied directly or through `@file`. Merge it with `--option`.
+    #[arg(help = "分析器选项的 JSON 对象（文本或 @文件）；与 --option 合并")]
     #[arg(long, value_name = "JSON")]
     pub options_json: Option<String>,
-    /// 等待这批任务结束，返回每个任务的状态、运行 ID 和各记录类型的条数
+    /// Wait for the batch to finish and return each task's status, run ID, and counts per record type.
+    #[arg(help = "等待这批任务结束，返回每个任务的状态、运行 ID 和各记录类型的条数")]
     #[arg(long)]
     #[serde(default)]
     pub wait: bool,
-    /// 只为在该目标上还没有已发布结果的分析器建任务；已有结果或不可用的分析器跳过，列在 skipped 中
+    /// Schedule only analyzers without published results on this target. List analyzers with results and unavailable analyzers under `skipped`.
+    #[arg(
+        help = "只为在该目标上还没有已发布结果的分析器建任务；已有结果或不可用的分析器跳过，列在 skipped 中"
+    )]
     #[arg(long)]
     #[serde(default)]
     pub missing: bool,

@@ -3,9 +3,9 @@ import type { ImageId, NodeId } from './ids';
 
 
 
-// ---- Realm 预览（原类型视图）。类型镜像 core/realm_preview.rs 的
-// Serialize 输出（camelCase）。解析使用 vendored realm-db-reader 的内存
-// reader，不创建临时文件；前端按页浏览表数据。 ---------------------------
+// Realm preview in the native-format view. Types mirror the camelCase serialized output of
+// `core/realm_preview.rs`. The vendored realm-db-reader parses in memory without temporary files.
+// The frontend browses table data one page at a time.
 
 export interface RealmColumn {
   index: number;

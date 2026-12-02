@@ -1,7 +1,7 @@
 <template>
   <div class="report-viewer macho-viewer">
     <template v-if="report">
-      <!-- 概览 -->
+      <!-- Overview. -->
       <header class="report-head">
         <div class="report-icon"><Binary :size="20" /></div>
         <div class="report-title">
@@ -31,7 +31,7 @@
         <div v-if="report.uuid" class="wide"><dt>UUID</dt><dd>{{ report.uuid }}</dd></div>
       </dl>
 
-      <!-- 解析警告 -->
+      <!-- Parse warnings. -->
       <section v-if="report.parse_warnings.length" class="ui-alert warn report-warnings" role="note">
         <AlertTriangle :size="14" />
         <div class="warn-body">
@@ -40,7 +40,7 @@
         </div>
       </section>
 
-      <!-- 架构（Fat） -->
+      <!-- Architectures in fat binaries. -->
       <section v-if="report.is_fat && report.arches.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("架构") }} <span class="ui-count">{{ report.arches.length }}</span></h4></div>
         <div class="table-scroll">
@@ -57,7 +57,7 @@
         </div>
       </section>
 
-      <!-- 依赖 dylib -->
+      <!-- dylib dependencies. -->
       <section v-if="report.libs.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("依赖 dylib") }} <span class="ui-count">{{ report.libs.length }}</span></h4></div>
         <div class="tag-list">
@@ -65,7 +65,7 @@
         </div>
       </section>
 
-      <!-- 段 + 节 -->
+      <!-- Segments and sections. -->
       <section v-if="report.segments.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("段") }} <span class="ui-count">{{ report.segments.length }}</span></h4></div>
         <div class="framed-list">
@@ -101,7 +101,7 @@
         </div>
       </section>
 
-      <!-- 加载命令分布 -->
+      <!-- Load command distribution. -->
       <section v-if="report.load_commands.length" class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("加载命令分布") }} <span class="ui-count">{{ lcTotal }}</span></h4></div>
         <div class="table-scroll">
@@ -117,7 +117,7 @@
         </div>
       </section>
 
-      <!-- 符号摘要 -->
+      <!-- Symbol summary. -->
       <section class="section">
         <div class="section-head"><h4 class="section-title">{{ tr("符号摘要") }}</h4></div>
         <dl class="report-stats">
@@ -135,9 +135,10 @@
 import { tr } from '../../../../composables/useLocale';
 
 import { vDisclosureMotion } from '../../../../composables/uiMotionDirectives';
-// Mach-O 文件的「原类型视图」：由 BinaryViewer 传入已解析的 MachoReport，按取证
-// 视角渲染（CPU/类型/标志、UUID、最低系统、依赖 dylib、段/节熵、加载命令分布、
-// 符号摘要、代码签名/加密）。通用二进制列出全部架构。版式与 PeViewer 一致。
+// Native Mach-O preview receives a parsed MachoReport from BinaryViewer. Show CPU, type, flags,
+// UUID, minimum OS, dylibs, segment and section entropy, load command and symbol summaries, code
+// signing, and encryption. List all architectures in a universal binary. Match the PE report
+// layout.
 import { computed } from 'vue';
 import { AlertTriangle, Binary, ChevronRight, ShieldCheck } from 'lucide-vue-next';
 import type { MachoReport } from '../../../../lib/ipc/binary';

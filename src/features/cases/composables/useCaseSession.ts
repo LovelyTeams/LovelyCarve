@@ -139,7 +139,7 @@ async function refreshSnapshots(): Promise<void> {
   // With a case open, the backend `snapshot_list` is authoritative — replace.
   // With NO case open, `snapshots` holds only the synthesized caseless session
   // entries (see upsertSessionSnapshot); leave them intact — resetting to the
-  // case-only list ([]) here would wipe the "快照就绪" chip on any caseless
+  // case-only list ([]) here would clear the "Snapshot ready" chip on any caseless
   // refreshActive() (e.g. opening the Case Manager modal). closeCase() clears
   // the ref explicitly when a case is closed, so no stale case entries linger.
   if (activeCase.value) {
@@ -153,7 +153,7 @@ async function refreshSnapshots(): Promise<void> {
 
 // Caseless session snapshots: the backend `snapshot_list` is case-only, so when
 // no case is open we synthesize a `SnapshotInfo` from the terminal build event
-// (which carries entry_count + truncated) to drive the "快照就绪" chip. Dropped
+// (which carries entry_count and truncated) to drive the "Snapshot ready" chip. Dropped
 // on cancel/error; the case path's authoritative list supersedes these the
 // moment a case opens.
 function upsertSessionSnapshot(payload: SnapshotProgress): void {
@@ -256,8 +256,9 @@ export function useCaseSession() {
       recordCase(dir, activeCase.value.name);
       await refreshSnapshots().catch(() => { });
       await refreshCases();
-      // 即发即忘：开关开启 + 文件夹模式时，把案件内全部证据分区自动挂上。
-      // 不 await——案件已打开成功，挂载在后台进行并自带提示，不拖慢打开。
+      // When automatic mounting and folder mode are both enabled, dispatch mounts for every
+      // evidence partition in the case. The case is already open, so run mounts in the background
+      // with their own feedback.
       caseOpened?.(activeCase.value);
     } finally {
       if (revision === caseRevision) busy.value = false;

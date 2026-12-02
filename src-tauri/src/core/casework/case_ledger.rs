@@ -1,17 +1,20 @@
-//! 案件台账 `case.db`:连接策略、结构与案件档案 / 设置。
+//! Case ledger `case.db`, including connection policy, schema, case profile, and settings.
 //!
-//! 台账是案件里唯一需要备份的库,只放与检材数量或人工操作次数同阶的行:
-//! 案件档案、检材登记(`core::casework::case_ledger_evidence`)、卷发布记录
-//! (`core::casework::case_ledger_volumes`)、插件任务(`core::extensions::task_scheduler`)、人工标签
-//! (`core::casework::tag_store`)、检材级事实(盘符、读故障)、设置与哈希链审计
-//! (`core::casework::case_journal`)。与文件数量同阶的数据都在 `evidence/<uid>/` 下。
+//! The ledger is the only database that needs backing up. Its row counts scale with evidence items
+//! and manual operations: case profile, evidence registration
+//! (`core::casework::case_ledger_evidence`), volume publication
+//! (`core::casework::case_ledger_volumes`), plugin tasks (`core::extensions::task_scheduler`), tags
+//! (`core::casework::tag_store`), evidence facts such as drive letters and read faults, settings,
+//! and the audit chain (`core::casework::case_journal`). Data that scales with file count lives in
+//! `evidence/<uid>/`.
 //!
-//! 写入纪律:台账上的每个写事务都是毫秒级的;读-改-写一律 `BEGIN IMMEDIATE`
-//! 开局即取写锁,不会在读锁升级时撞上 `SQLITE_BUSY`;事务里不做文件 I/O、
-//! 不等其它锁。于是台账写者之间只有短暂排队,忙等上限 [`BUSY_TIMEOUT`] 足够。
+//! Keep ledger writes within milliseconds. Begin every read-modify-write with `BEGIN IMMEDIATE` to
+//! acquire the write lock up front and avoid `SQLITE_BUSY` on a lock upgrade. Do not perform file
+//! I/O or wait on other locks in the transaction. With short writes, [`BUSY_TIMEOUT`] bounds the
+//! time queued behind another writer.
 //!
-//! 版本:`application_id` 标识这是 LovelyCarve 案件台账,`user_version` 是结构
-//! 版本。不是当前版本的台账拒绝打开——不迁移、不兼容。
+//! `application_id` identifies a LovelyCarve case ledger. `user_version` identifies the schema
+//! version. Open only the current version, without migration or compatibility conversion.
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,13 +26,15 @@ use rusqlite::{
 
 /// `PRAGMA application_id`:ASCII "LCCD"(LovelyCarve Case Database)。
 pub const APPLICATION_ID: i32 = 0x4C43_4344;
-/// 台账结构版本。
+/// Ledger schema version.
 pub const SCHEMA_VERSION: i32 = 1;
-/// 台账连接的忙等上限。台账只有短事务,正常情况下等不满。
+/// Ledger connection busy timeout. Transactions are short, so normal writes should acquire the lock
+/// well before it expires.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 台账结构。外键一律 `ON DELETE CASCADE` 到检材:删除检材行即带走它的
-/// 卷发布、标签、盘符、读故障与任务;审计链只记检材 uid,不随检材删除。
+/// Ledger schema. Foreign keys cascade when an evidence row is removed, including its published
+/// volumes, tags, drive letters, read faults, and tasks. The audit chain retains the evidence UID
+/// without a cascading foreign key.
 const SCHEMA: &str = r#"
 CREATE TABLE case_profile (
     singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -151,19 +156,20 @@ CREATE TABLE journal (
 );
 "#;
 
-/// 台账里的 UTC 时间戳:RFC 3339、毫秒精度、`Z` 结尾。字典序即时间序。
+/// Ledger timestamps are UTC RFC 3339 with millisecond precision and a trailing `Z`. Lexicographic
+/// order matches chronological order.
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// 两个台账时间戳之间的整秒数;任一无法解析时为 `None`。
+/// Whole seconds between two ledger timestamps, or `None` if either cannot be parsed.
 pub fn seconds_between(start: &str, end: &str) -> Option<i64> {
     let start = chrono::DateTime::parse_from_rfc3339(start).ok()?;
     let end = chrono::DateTime::parse_from_rfc3339(end).ok()?;
     Some((end - start).num_seconds().max(0))
 }
 
-/// 案件档案(`case_profile` 唯一一行)。
+/// Case profile, stored in the sole `case_profile` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseProfile {
     pub case_uid: String,
@@ -176,7 +182,8 @@ pub struct CaseProfile {
     pub updated_at: String,
 }
 
-/// 在台账上开一个写事务(`BEGIN IMMEDIATE`)。连接只有共享借用时用它代替
+/// Open a ledger write transaction using `BEGIN IMMEDIATE`. Use this when the connection is
+/// borrowed immutably.
 /// `Connection::transaction`。
 pub fn write_transaction(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
@@ -207,7 +214,8 @@ fn validate(conn: &Connection, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 建一个新台账并写入案件档案。文件已存在时失败,绝不覆盖已有案件。
+/// Create a ledger and write the initial case profile. An existing file causes an error to protect
+/// the existing case.
 pub fn create(path: &Path, profile: &CaseProfile) -> anyhow::Result<Connection> {
     if path.exists() {
         anyhow::bail!("case database {} already exists", path.display());
@@ -244,12 +252,13 @@ pub fn create(path: &Path, profile: &CaseProfile) -> anyhow::Result<Connection> 
     Ok(conn)
 }
 
-/// 打开已有台账。不存在、不是 LovelyCarve 台账或结构版本不符时失败。
+/// Open an existing ledger. Fail if it is missing, it is not a LovelyCarve ledger, or its schema
+/// version differs.
 pub fn open(path: &Path) -> anyhow::Result<Connection> {
     open_with_timeout(path, BUSY_TIMEOUT)
 }
 
-/// [`open`],指定忙等上限。
+/// Like [`open`], with a caller-specified busy timeout.
 pub fn open_with_timeout(path: &Path, busy_timeout: Duration) -> anyhow::Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
@@ -282,7 +291,7 @@ pub fn load_profile(conn: &Connection) -> anyhow::Result<CaseProfile> {
     .context("read case profile")
 }
 
-/// 改案件名称。
+/// Rename the case.
 pub fn set_name(tx: &Transaction<'_>, name: &str) -> anyhow::Result<()> {
     tx.execute(
         "UPDATE case_profile SET name = ?1, updated_at = ?2 WHERE singleton = 1",
@@ -291,7 +300,8 @@ pub fn set_name(tx: &Transaction<'_>, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 翻转逻辑锁(锁定后拒绝改名、移除检材与重建快照)。
+/// Set or clear the logical lock. A locked case rejects renames, evidence removal, and snapshot
+/// rebuilds.
 pub fn set_locked(tx: &Transaction<'_>, locked: bool) -> anyhow::Result<()> {
     tx.execute(
         "UPDATE case_profile SET locked = ?1, updated_at = ?2 WHERE singleton = 1",
@@ -300,7 +310,7 @@ pub fn set_locked(tx: &Transaction<'_>, locked: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 刷新档案的更新时间(检材增删等案件内容变化)。
+/// Refresh the profile timestamp after changes such as adding or removing evidence.
 pub fn touch(tx: &Transaction<'_>) -> anyhow::Result<()> {
     tx.execute(
         "UPDATE case_profile SET updated_at = ?1 WHERE singleton = 1",
@@ -309,7 +319,7 @@ pub fn touch(tx: &Transaction<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 案件级设置;`prefix` 为空返回全部,按键排序。
+/// Return case settings ordered by key. An empty `prefix` matches every setting.
 pub fn settings_query(conn: &Connection, prefix: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut upper = prefix.to_string();
     upper.push(char::MAX);
@@ -321,7 +331,7 @@ pub fn settings_query(conn: &Connection, prefix: &str) -> anyhow::Result<Vec<(St
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-/// 写入案件级设置(upsert);空键忽略。
+/// Upsert a case setting, ignoring an empty key.
 pub fn settings_save(conn: &Connection, entries: &[(String, String)]) -> anyhow::Result<()> {
     let tx = write_transaction(conn)?;
     {
@@ -340,7 +350,7 @@ pub fn settings_save(conn: &Connection, entries: &[(String, String)]) -> anyhow:
     Ok(())
 }
 
-/// 读取单个设置。
+/// Read one setting.
 pub fn setting(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     conn.query_row(
         "SELECT value FROM setting WHERE key = ?1",
@@ -351,7 +361,7 @@ pub fn setting(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     .map_err(Into::into)
 }
 
-/// 检材整数主键;检材不在案件中时为 `None`。
+/// Evidence row's integer primary key, or `None` if the item is outside the case.
 pub fn evidence_id(conn: &Connection, image_id: &str) -> anyhow::Result<Option<i64>> {
     conn.query_row(
         "SELECT id FROM evidence WHERE uid = ?1",

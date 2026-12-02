@@ -18,8 +18,8 @@ export function useFileTreeMetadata(options: FileTreeMetadataOptions) {
       if (!options.current(gen)) return;
       options.publishLetters(report.assignments.map(assignment => ({ id: `part:${assignment.partition_id}`, letter: report.ambiguous ? `${assignment.drive_letter}?` : assignment.drive_letter })));
     } catch {
-      // 非 Windows 源、上锁的 BitLocker、或无 MountedDevices——静默跳过，
-      // 浏览不受影响（与 fetchChildCounts 的尽力而为一致）。
+      // Quietly skip non-Windows evidence, locked BitLocker, and missing MountedDevices. Browsing
+      // continues, as with best-effort child counts.
     }
   }
 

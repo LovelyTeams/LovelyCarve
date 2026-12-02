@@ -129,8 +129,8 @@ export function memberShortLabel(m: RaidArrayMember, imagePaths: ReadonlyMap<str
   return p ? baseName(p) : m.origin.image_id.slice(0, 8);
 }
 
-// Display names for md RAID5/6 layouts. The 异步/同步 wording is the convention
-// domestic forensic / RAID rebuild tools use: 异步 = asymmetric, 同步 = symmetric.
+// Display names for md RAID5/6 layouts. The Chinese terminology used by local RAID reconstruction
+// tools maps the labels to asymmetric or symmetric rotation.
 const PARITY_LAYOUT_NAMES: Record<number, string> = {
   0: '左异步',
   1: '右异步',
@@ -172,7 +172,7 @@ export function levelLabel(arr: RaidArray, tr: Translator = sourceText): string 
   return name ? tr(name) : `RAID ${arr.level}`;
 }
 
-/** RAID10 copy layout, e.g. `近端 2 份`, `远端 2 份`, `偏移 2 份`. */
+/** RAID10 copy placement, for example two near, far, or offset copies. */
 export function raid10LayoutName(layout: number, tr: Translator = sourceText): string {
   const { near, far, offset } = decodeRaid10Layout(layout);
   const parts: string[] = [];

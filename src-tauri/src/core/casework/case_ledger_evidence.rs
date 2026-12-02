@@ -1,11 +1,14 @@
-//! 台账中的检材登记,以及挂在检材上的小型事实:原始盘符、源读故障。
+//! Register evidence and store small per-item facts in the ledger, including original drive letters
+//! and source read faults.
 //!
-//! 检材以 `uid`(LovelyCarve image id)为外部身份,整数 `id` 只在台账内做外键;
-//! `path_key`(`core::casework::case::evidence_path_key`)唯一,同一来源在案件里只有一条
-//! 记录。删除检材行由外键级联带走它的卷发布、标签、盘符、读故障与任务。
+//! Use `uid`, the LovelyCarve image ID, as the external identity. The integer `id` is an internal
+//! ledger key. A unique `path_key` from `core::casework::case::evidence_path_key` permits one
+//! registration per source. Removing evidence cascades to published volumes, tags, drive letters,
+//! read faults, and tasks.
 //!
-//! 检验人手动指定的平台存在 `setting` 表的 `evidence.platform.<uid>` 键下(台账结构
-//! 不变),读检材时一并带出,删除检材时一并删除;`evidence.platform` 列只放自动识别结论。
+//! Store the examiner's manual platform under `evidence.platform.<uid>` in `setting` without a
+//! schema change. Read it alongside the evidence row and remove it with the item. The
+//! `evidence.platform` column stores the autodetection result only.
 
 use anyhow::Context;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
@@ -16,7 +19,7 @@ use crate::core::analysis::identify::win_drive_letters::{
 use crate::core::casework::case_ledger::{evidence_id, now};
 use crate::core::evidence::image::BadRegion;
 
-/// 一条检材登记。
+/// One registered evidence item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub id: i64,
@@ -24,24 +27,24 @@ pub struct EvidenceRecord {
     pub path: String,
     pub format: String,
     pub size_bytes: u64,
-    /// 自动识别出的平台(未识别为 `None`)。
+    /// Detected platform, or `None` if detection found no match.
     pub platform: Option<String>,
-    /// 自动识别出的检材类型(`disk` / `compressfile` / 备份枚举词)。
+    /// Detected evidence type: `disk`, `compressfile`, or a backup enum value.
     pub kind: Option<String>,
     pub added_at: String,
     pub updated_at: String,
-    /// 检验人手动指定的平台,优先于自动识别,重新识别不覆盖。
+    /// Examiner-selected platform. This takes precedence and survives autodetection reruns.
     pub manual_platform: Option<String>,
 }
 
-/// 手动平台在 `setting` 表中的键前缀,后接检材 uid。
+/// Prefix for manual platform keys in `setting`, followed by the evidence UID.
 pub const MANUAL_PLATFORM_KEY_PREFIX: &str = "evidence.platform.";
 
 fn manual_platform_key(uid: &str) -> String {
     format!("{MANUAL_PLATFORM_KEY_PREFIX}{uid}")
 }
 
-/// 登记输入。
+/// Evidence registration input.
 #[derive(Debug, Clone, Copy)]
 pub struct NewEvidence<'a> {
     pub uid: &'a str,
@@ -52,20 +55,20 @@ pub struct NewEvidence<'a> {
     pub added_at: &'a str,
 }
 
-/// [`register`] 的结果。
+/// Outcome of [`register`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Registration {
-    /// 新登记。
+    /// Newly registered.
     Added(EvidenceRecord),
-    /// 已登记,来源属性有变化并已刷新。
+    /// An existing registration was refreshed after source properties changed.
     Refreshed(EvidenceRecord),
-    /// 已登记且无变化。
+    /// An existing registration required no update.
     Unchanged(EvidenceRecord),
-    /// 同一来源已作为另一个检材登记,本次登记被拒绝。
+    /// Registration was rejected because the source belongs to a different evidence item.
     SourceTaken { existing_uid: String },
 }
 
-/// 检材列与它的手动平台;`manual` 是按 `?1 || uid` 连接的 `setting` 行。
+/// Evidence row and manual platform. `manual` joins the `setting` row using `?1 || uid`.
 const COLUMNS: &str = "e.id, e.uid, e.path, e.format, e.size_bytes, e.platform, e.kind, \
                        e.added_at, e.updated_at, manual.value";
 
@@ -85,7 +88,7 @@ fn record_from_row(row: &Row<'_>) -> rusqlite::Result<EvidenceRecord> {
     })
 }
 
-/// 全部检材,按登记顺序。
+/// All evidence items in registration order.
 pub fn list(conn: &Connection) -> anyhow::Result<Vec<EvidenceRecord>> {
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM evidence e
@@ -110,7 +113,8 @@ pub fn get(conn: &Connection, uid: &str) -> anyhow::Result<Option<EvidenceRecord
     .map_err(Into::into)
 }
 
-/// 登记或刷新一个检材(以 `uid` 幂等)。来源已被另一个检材占用时不写入。
+/// Register or refresh one item idempotently by `uid`. Skip the write when the source belongs to
+/// another item.
 pub fn register(tx: &Transaction<'_>, evidence: NewEvidence<'_>) -> anyhow::Result<Registration> {
     let size = i64::try_from(evidence.size_bytes).context("evidence size exceeds i64")?;
     if let Some(existing_uid) = tx
@@ -168,8 +172,8 @@ pub fn register(tx: &Transaction<'_>, evidence: NewEvidence<'_>) -> anyhow::Resu
     }
 }
 
-/// 删除检材行(级联带走卷发布、标签、盘符、读故障与任务)与它的手动平台。
-/// 返回被删的行。
+/// Remove the evidence row and manual platform setting. Its published volumes, tags, drive letters,
+/// read faults, and tasks cascade. Return the deleted row.
 pub fn delete(tx: &Transaction<'_>, uid: &str) -> anyhow::Result<Option<EvidenceRecord>> {
     let Some(existing) = get(tx, uid)? else {
         return Ok(None);
@@ -182,8 +186,8 @@ pub fn delete(tx: &Transaction<'_>, uid: &str) -> anyhow::Result<Option<Evidence
     Ok(Some(existing))
 }
 
-/// 回写自动识别结论。`platform` 为 `None` 时保留原值(未命中不清空)。
-/// 检材不在案件中时返回 `None`。
+/// Persist the detected platform. `None` leaves the stored platform in place. Return `None` when
+/// the evidence is outside the case.
 pub fn record_detection(
     tx: &Transaction<'_>,
     uid: &str,
@@ -203,8 +207,8 @@ pub fn record_detection(
     get(tx, uid)
 }
 
-/// 写入检验人手动指定的平台;`None` 清除手动选择,恢复自动识别结论。检材不在
-/// 案件中时返回 `None`。
+/// Write the examiner's manual platform. `None` clears the override and restores detection. Return
+/// `None` when the evidence is outside the case.
 pub fn set_manual_platform(
     tx: &Transaction<'_>,
     uid: &str,
@@ -229,7 +233,7 @@ pub fn set_manual_platform(
     get(tx, uid)
 }
 
-/// 自动识别的完整报告 JSON。
+/// Complete autodetection report as JSON.
 pub fn detection(conn: &Connection, uid: &str) -> anyhow::Result<Option<String>> {
     Ok(conn
         .query_row(
@@ -241,9 +245,9 @@ pub fn detection(conn: &Connection, uid: &str) -> anyhow::Result<Option<String>>
         .flatten())
 }
 
-// ── 原始盘符 ────────────────────────────────────────────────────────────
+// ── Original drive letters ──
 
-/// 已缓存的盘符报告;没有缓存(或检材不在案件中)时为 `None`。
+/// Cached drive-letter report, or `None` if the cache or evidence row is absent.
 pub fn drive_letters(conn: &Connection, uid: &str) -> anyhow::Result<Option<DriveLetterReport>> {
     let mut statement = conn.prepare(
         "SELECT d.partition_id, d.letter, d.ambiguous
@@ -276,7 +280,8 @@ pub fn drive_letters(conn: &Connection, uid: &str) -> anyhow::Result<Option<Driv
     }))
 }
 
-/// 整体替换检材的盘符报告;空报告即清除缓存。检材不在案件中时返回 `false`。
+/// Replace the evidence item's entire drive-letter report. An empty report clears the cache. Return
+/// `false` if the item is absent from the case.
 pub fn replace_drive_letters(
     tx: &Transaction<'_>,
     uid: &str,
@@ -304,9 +309,9 @@ pub fn replace_drive_letters(
     Ok(true)
 }
 
-// ── 源读故障 ────────────────────────────────────────────────────────────
+// ── Source read faults ──
 
-/// 检材持久化的读故障区间(按偏移排序)。
+/// Persisted read-fault ranges for the evidence, ordered by offset.
 pub fn read_faults(conn: &Connection, uid: &str) -> anyhow::Result<Vec<BadRegion>> {
     let mut statement = conn.prepare(
         "SELECT r.offset, r.length
@@ -328,7 +333,8 @@ pub fn read_faults(conn: &Connection, uid: &str) -> anyhow::Result<Vec<BadRegion
     Ok(regions)
 }
 
-/// 以已合并的区间整体替换检材的读故障记录。检材不在案件中时返回 `false`。
+/// Replace the evidence item's read-fault report with the merged ranges. Return `false` if the item
+/// is absent from the case.
 pub fn replace_read_faults(
     tx: &Transaction<'_>,
     uid: &str,
@@ -474,7 +480,7 @@ mod tests {
             ),
             (Some("linux"), Some("windows"))
         );
-        // 重新识别只更新自动结论。
+        // Rerunning detection updates only the automatic result.
         let redetected = record_detection(&tx, "img", Some("android"), "backup", "{}")
             .expect("detect")
             .expect("row");

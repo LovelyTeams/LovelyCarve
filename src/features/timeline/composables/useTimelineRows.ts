@@ -13,7 +13,7 @@ export function useTimelineRows(options: { imageId: () => ImageId; buildQuery: (
   const selectedRowId = ref<number | null>(null);
   const selectedRow = computed(() => rows.value.find(row => row.id === selectedRowId.value) ?? null);
   const rowsError = ref('');
-  /** 请求代际：切换条件后旧响应丢弃。 */
+  /** Use request generations to discard stale responses after the query criteria change. */
   let rowsGeneration = 0;
   let fetchingGeneration: number | null = null;
   let disposed = false;

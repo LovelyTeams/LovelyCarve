@@ -51,15 +51,20 @@ pub enum Scheme {
 #[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum HeaderArg {
-    /// 标准卷与隐藏卷的卷头
+    /// Try the standard and hidden volume headers.
+    #[value(help = "标准卷与隐藏卷的卷头")]
     Auto,
-    /// 只读标准卷头
+    /// Read only the standard volume header.
+    #[value(help = "只读标准卷头")]
     Normal,
-    /// 只读隐藏卷头
+    /// Read only the hidden volume header.
+    #[value(help = "只读隐藏卷头")]
     Hidden,
-    /// 卷内嵌入的备份卷头
+    /// Read the backup headers embedded in the volume.
+    #[value(help = "卷内嵌入的备份卷头")]
     Backup,
-    /// 系统加密：读取磁盘第 62 扇区的卷头
+    /// For system encryption, read the header in disk sector 62.
+    #[value(help = "系统加密：读取磁盘第 62 扇区的卷头")]
     System,
 }
 
@@ -105,10 +110,12 @@ impl PrfArg {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncryptionArgs {
-    /// 分区（/<别名>/part:N）或整份检材（/<别名>）
+    /// Partition (`/<alias>/part:N`) or whole evidence item (`/<alias>`).
+    #[arg(help = "分区（/<别名>/part:N）或整份检材（/<别名>）")]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// FileVault：本地 EncryptedRoot.plist(.wipekey)
+    /// Local FileVault `EncryptedRoot.plist` (`.wipekey`) file.
+    #[arg(help = "FileVault：本地 EncryptedRoot.plist(.wipekey)")]
     #[arg(long, value_parser = parse_host_path, value_name = "文件")]
     pub plist: Option<HostPath>,
 }
@@ -116,65 +123,89 @@ pub struct EncryptionArgs {
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockArgs {
-    /// 分区（/<别名>/part:N），或整份加密检材（/<别名>：VeraCrypt 容器、BitLocker To Go、iOS 备份）
+    /// Partition (`/<alias>/part:N`) or whole encrypted evidence item (`/<alias>`), such as a VeraCrypt container, BitLocker To Go volume, or iOS backup.
+    #[arg(
+        help = "分区（/<别名>/part:N），或整份加密检材（/<别名>：VeraCrypt 容器、BitLocker To Go、iOS 备份）"
+    )]
     #[arg(value_parser = parse_address, value_name = "路径")]
     pub path: Address,
-    /// 加密类型；默认按分区类型识别（VeraCrypt 没有签名，须指定）
+    /// Encryption type. Defaults to detection from the partition type. Specify VeraCrypt explicitly because it has no signature.
+    #[arg(help = "加密类型；默认按分区类型识别（VeraCrypt 没有签名，须指定）")]
     #[arg(long, value_enum)]
     pub scheme: Option<Scheme>,
-    /// 密码（@文件、- 或在终端中输入）
+    /// Password from `@file`, stdin (`-`), or a terminal prompt.
+    #[arg(help = "密码（@文件、- 或在终端中输入）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub password: Option<Secret>,
-    /// BitLocker 48 位恢复密码
+    /// BitLocker 48-digit recovery password.
+    #[arg(help = "BitLocker 48 位恢复密码")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub recovery_password: Option<Secret>,
-    /// BitLocker 启动密钥（.BEK 文件）
+    /// BitLocker startup key (`.BEK` file).
+    #[arg(help = "BitLocker 启动密钥（.BEK 文件）")]
     #[arg(long, value_parser = parse_host_path, value_name = "文件")]
     pub startup_key: Option<HostPath>,
-    /// BitLocker FVEK（十六进制，即 BitLocker 的主密钥）；原始 FVEK 没有认证，须核验解密结果
+    /// BitLocker FVEK in hex. A raw FVEK is unauthenticated, so verify the decrypted output.
+    #[arg(
+        help = "BitLocker FVEK（十六进制，即 BitLocker 的主密钥）；原始 FVEK 没有认证，须核验解密结果"
+    )]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub fvek: Option<Secret>,
-    /// BitLocker Elephant Diffuser 的 tweak 密钥（十六进制，配合 --fvek）
+    /// BitLocker Elephant Diffuser tweak key in hex, used with `--fvek`.
+    #[arg(help = "BitLocker Elephant Diffuser 的 tweak 密钥（十六进制，配合 --fvek）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub tweak: Option<Secret>,
-    /// BitLocker VMK（十六进制）
+    /// BitLocker VMK in hex.
+    #[arg(help = "BitLocker VMK（十六进制）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub vmk: Option<Secret>,
-    /// BitLocker：在这个内存镜像中搜索 VMK 并用它解锁
+    /// Search the specified memory image for a BitLocker VMK and use it to unlock the volume.
+    #[arg(help = "BitLocker：在这个内存镜像中搜索 VMK 并用它解锁")]
     #[arg(long, value_parser = parse_host_path, value_name = "内存镜像")]
     pub vmk_from: Option<HostPath>,
-    /// LUKS、FileVault（以及 BitLocker FVEK）：已恢复的主密钥（十六进制）
+    /// Recovered master key in hex for LUKS or FileVault, or the BitLocker FVEK.
+    #[arg(help = "LUKS、FileVault（以及 BitLocker FVEK）：已恢复的主密钥（十六进制）")]
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = parse_secret, value_name = "@文件")]
     pub master_key: Option<Secret>,
-    /// VeraCrypt PIM（0 为默认值）
+    /// VeraCrypt PIM. Defaults to zero.
+    #[arg(help = "VeraCrypt PIM（0 为默认值）")]
     #[arg(long, default_value_t = 0)]
     pub pim: u32,
-    /// VeraCrypt 卷头；默认同时尝试标准卷与隐藏卷
+    /// VeraCrypt header selection. The default tries both standard and hidden headers.
+    #[arg(help = "VeraCrypt 卷头；默认同时尝试标准卷与隐藏卷")]
     #[arg(long, value_enum)]
     pub header: Option<HeaderArg>,
-    /// VeraCrypt 只尝试这一种密钥派生（默认全部尝试）
+    /// Try only this VeraCrypt key derivation. The default tries all supported derivations.
+    #[arg(help = "VeraCrypt 只尝试这一种密钥派生（默认全部尝试）")]
     #[arg(long, value_enum)]
     pub prf: Option<PrfArg>,
-    /// VeraCrypt 密钥文件或密钥文件目录（可重复）
+    /// VeraCrypt keyfile or keyfile directory. Repeatable.
+    #[arg(help = "VeraCrypt 密钥文件或密钥文件目录（可重复）")]
     #[arg(long = "keyfile", value_parser = parse_host_path, value_name = "文件")]
     #[serde(default)]
     pub keyfiles: Vec<HostPath>,
-    /// FileVault 逻辑卷或 APFS 卷的序号（encryption 输出的 index）
+    /// FileVault logical volume or APFS volume index from `encryption`.
+    #[arg(help = "FileVault 逻辑卷或 APFS 卷的序号（encryption 输出的 index）")]
     #[arg(long, value_name = "序号")]
     pub logical_volume: Option<usize>,
-    /// FileVault：本地 EncryptedRoot.plist(.wipekey)
+    /// Local FileVault `EncryptedRoot.plist` (`.wipekey`) file.
+    #[arg(help = "FileVault：本地 EncryptedRoot.plist(.wipekey)")]
     #[arg(long, value_parser = parse_host_path, value_name = "文件")]
     pub plist: Option<HostPath>,
-    /// 加密区域相对检材的字节偏移（不按分区选择时）
+    /// Byte offset of the encrypted area from the start of the evidence when no partition is selected.
+    #[arg(help = "加密区域相对检材的字节偏移（不按分区选择时）")]
     #[arg(long)]
     pub offset: Option<u64>,
-    /// 加密区域的字节长度；默认到检材末尾。VeraCrypt 区域须为检材扇区大小的整数倍
+    /// Byte length of the encrypted area. Defaults to the end of the evidence. A VeraCrypt area must span whole evidence sectors.
+    #[arg(help = "加密区域的字节长度；默认到检材末尾。VeraCrypt 区域须为检材扇区大小的整数倍")]
     #[arg(long)]
     pub length: Option<u64>,
-    /// 解密结果作为新的检材，而不是在原检材中直接可读（给 --offset 时总是新检材）
+    /// Open the decrypted view as a new evidence item. `--offset` always creates a new item.
+    #[arg(help = "解密结果作为新的检材，而不是在原检材中直接可读（给 --offset 时总是新检材）")]
     #[arg(long)]
     pub new_image: bool,
-    /// 新检材的别名
+    /// Alias for the new evidence.
+    #[arg(help = "新检材的别名")]
     #[arg(long = "as", value_name = "别名")]
     pub alias: Option<String>,
 }

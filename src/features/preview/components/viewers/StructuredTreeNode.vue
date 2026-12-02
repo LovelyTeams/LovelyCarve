@@ -37,8 +37,9 @@
 <script setup lang="ts">
 import { tr } from '../../../../composables/useLocale';
 
-// 「树」视图的一行：缩进 + 折叠箭头 + 键/值，容器递归渲染子项。
-// 折叠状态各实例自持（深度 < 2 默认展开），与「图」视图的折叠互不影响。
+// One tree row with indent, disclosure, and key or value. Containers recursively render children.
+// Each instance tracks expansion, defaulting to open below depth two, independently of graph
+// expansion.
 import { computed, ref } from 'vue';
 import { ChevronRight } from 'lucide-vue-next';
 import type { PValue } from '../../model/structured/parse';
@@ -67,7 +68,8 @@ const valueText = computed(() => {
   const v = props.value;
   switch (v.t) {
     case 'string': {
-      // 单行化 + 截断：取证数据里常有几百 KB 的 base64 串，整串渲染会撑爆行宽 / 卡顿。
+      // Keep values on one line and truncate them. A forensic base64 string can occupy hundreds of
+      // KiB and make a row too wide or slow to render.
       const s = v.v.replace(/\s+/g, ' ');
       return `"${s.length > 200 ? `${s.slice(0, 200)}…` : s}"`;
     }
@@ -91,8 +93,8 @@ const children = computed<{ label: string; value: PValue }[]>(() => {
   return [];
 });
 
-// 单层渲染行数上限——超大容器（默认展开的根可达数万项）只渲染前 CAP 项，
-// 其余补一条省略行，避免一次性建出数万个 DOM 行卡死。
+// Cap rows per expanded level. A large root can have tens of thousands of child entries. Render the
+// first CAP and one overflow row to keep DOM size bounded.
 const CHILD_CAP = 1000;
 const visibleChildren = computed(() =>
   children.value.length > CHILD_CAP ? children.value.slice(0, CHILD_CAP) : children.value,

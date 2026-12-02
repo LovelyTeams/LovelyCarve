@@ -162,7 +162,10 @@ onBeforeUnmount(() => cleanupGesture?.());
 .right > .dock-resize { left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
 .bottom > .dock-resize { top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; }
 .dock-resize:hover, .dock-resize:focus-visible { background: var(--primary-glow); outline: none; }
-/* 并排时与目录树、筛选条同高（48px），三栏的分隔线连成一线。 */
+/*
+ * Match the file tree and filter strip's 48px header height in side-by-side mode so the dividers
+ * align.
+ */
 .dock-header { display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 4px 8px 4px 6px; border-bottom: 1px solid var(--border-color); background: var(--surface-primary); cursor: grab; user-select: none; touch-action: none; }
 .dock-header.dragging { background: var(--sidebar-active-bg); cursor: grabbing; }
 .grip { color: var(--text-secondary); flex: none; opacity: 0.7; }

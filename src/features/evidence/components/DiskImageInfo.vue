@@ -5,8 +5,11 @@
       <p class="ui-empty-title">{{ tr("未加载镜像") }}</p>
     </div>
     <div v-else class="overview ui-stagger">
-      <!-- 检材头部：哪份检材（文件名、格式、完整路径、容量），右侧是平台识别结论与原始镜像导出。
-           不做卡片；页面名由侧栏给出。 -->
+      <!--
+        The header identifies the evidence by name, format, full path, and capacity. Show detected
+        platform and raw image export on the right. Keep the header plain because the sidebar
+        already names the page.
+      -->
       <EvidenceHeader :info="info" @copy="copyText" />
       <div v-if="info.index_only" class="ui-alert info" role="status">{{ tr("离线索引：源镜像不可用") }}</div>
       <IosBackupCard v-if="info.ios_backup" :key="info.id" :info="info" @open-image="emit('open-image', $event)" />
@@ -14,7 +17,7 @@
       <EvidenceVolumes v-if="!info.index_only && !info.ios_backup" :key="info.id" :info="info" :can-unlock-container="supportsBlockOperations" :case-directory="activeCase?.dir"
         @open-image="emit('open-image', $event)" @copy="copyText" />
 
-      <!-- RAID 检测（与该镜像无关时自隐） -->
+      <!-- Hide RAID detection when the image is irrelevant. -->
       <RaidStackPanel v-if="supportsBlockOperations" :info="info" @open-image="emit('open-image', $event)" />
 
       <div v-if="!info.index_only" class="overview-grid">
@@ -79,6 +82,6 @@ async function copyText(label: string, value: string) {
   --ui-stagger-step: 60ms;
 }
 
-/* ── 完整性校验与详细信息 ── */
+/* ── Integrity checks and details ── */
 .overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); align-items: start; gap: 16px; }
 </style>

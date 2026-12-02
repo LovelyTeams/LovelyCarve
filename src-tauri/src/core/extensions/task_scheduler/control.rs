@@ -1,12 +1,13 @@
-//! 调度器控制面:任务创建、取消、启动、重启、删除与证据上线/下线钩子。
+//! Scheduler controls for task creation, cancellation, start, restart, and deletion, with evidence
+//! open and removal hooks.
 //!
-//! 每个操作先校验状态机(`model.rs` 的 `can_*`),再改写台账,最后广播;
-//! 对运行中的任务,取消会撤销执行 token 并终止该任务的插件 worker,同一
-//! 插件的其他任务不受影响。状态改写只从读到的状态迁出:与同时到达的
-//! commit 竞争时,晚到的一方得到"状态已变"的错误,而不是覆盖对方。
+//! Each operation checks the state machine's `can_*` methods in `model.rs`, writes the ledger, and
+//! broadcasts the change. Cancelling a running task revokes its token and stops that task's worker.
+//! Other tasks from the same plugin keep running. Apply a state transition only from the state that
+//! was read. If a concurrent commit wins, report that the state has changed.
 //!
-//! 同步方法(查询、建任务、证据上线)直接读写台账,调用方应在阻塞线程上
-//! 调用;异步方法自行把台账步骤放到阻塞线程池。
+//! Synchronous queries, task creation, and evidence startup directly access the ledger and belong
+//! on a blocking thread. Async methods move ledger operations to the blocking pool themselves.
 
 use std::sync::Arc;
 
@@ -28,18 +29,18 @@ pub(super) fn needs_upstream(function: &SchedFunction) -> bool {
 use crate::core::common::error::Failure;
 use crate::core::extensions::plugin::{AnalyzerScope, TaskTrigger};
 
-/// 检材移除前的任务收尾([`TaskScheduler::withdraw_evidence`] 的结果)。
+/// Task cleanup before evidence removal, returned by [`TaskScheduler::withdraw_evidence`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvidenceWithdrawal {
-    /// 台账检材主键;检材不在案件中(或没有绑定案件)时为 `None`。
+    /// Primary key in the ledger, or `None` when no case is bound or the evidence is absent.
     pub evidence_id: Option<i64>,
-    /// 检材的全部任务,删除检材行时随之级联删除。
+    /// All tasks for the evidence item. Removing its ledger row cascades to these tasks.
     pub task_ids: Vec<i64>,
-    /// 本次取消的未终结任务数。
+    /// Number of unfinished tasks cancelled by this operation.
     pub cancelled: usize,
 }
 
-/// 改写单条任务状态的控制操作。
+/// Control operation for changing one task's state.
 #[derive(Clone, Copy, Debug)]
 enum Control {
     Cancel,
@@ -116,7 +117,7 @@ impl TaskScheduler {
         }
     }
 
-    /// 按 image id 过滤任务;未知检材返回空。
+    /// Filter tasks by image ID. Unknown evidence yields an empty list.
     pub fn list_for_image(
         &self,
         image_id: Option<&str>,
@@ -148,10 +149,10 @@ impl TaskScheduler {
 
     // ----- create -------------------------------------------------------------
 
-    /// 手动建任务。目标与选项按分析器的作用域和选项声明校验;目标作用域的
-    /// 目标必须是该检材上的、分析器适用的目标(识别出的系统或探测器找到的
-    /// 目标)。单实例约束命中时返回已有任务。阻塞(可能识别检材上的系统、
-    /// 运行探测器),在阻塞线程上调用。
+    /// Create a task manually. Validate the target and options against the analyzer's scope and
+    /// declarations. A target-scoped analyzer needs an applicable detected system or detector
+    /// target on this evidence. A singleton match returns the existing task. This can detect
+    /// systems or run detectors and belongs on a blocking thread.
     pub fn create_task(
         &self,
         function: &str,
@@ -278,8 +279,8 @@ impl TaskScheduler {
 
     // ----- evidence hooks -----------------------------------------------------
 
-    /// 证据上线:为自动触发、不等待事实的 function 建首任务(目标作用域按
-    /// 适用的目标各一条)。阻塞,在阻塞线程上调用。
+    /// When evidence becomes available, create a task for each automatic function that needs no
+    /// facts, one per matching target for target-scoped functions. Run on a blocking thread.
     pub fn on_evidence_online(&self, image_id: &str) -> SchedResult<Vec<InsertOutcome>> {
         let bound = self.require_bound()?;
         let evidence_id = bound
@@ -314,8 +315,9 @@ impl TaskScheduler {
         Ok(outcomes)
     }
 
-    /// 检材移除前:取消该检材全部未终结任务,返回它的全部任务。删除检材行
-    /// 时台账级联删除这些任务,随后调用 [`Self::forget_evidence`] 广播移除。
+    /// Before removing evidence, cancel every unfinished task and return all its tasks. The ledger
+    /// cascades their deletion from the evidence row. Then call [`Self::forget_evidence`] to
+    /// broadcast removal.
     pub async fn withdraw_evidence(&self, image_id: &str) -> SchedResult<EvidenceWithdrawal> {
         let Some(bound) = self.bound() else {
             return Ok(EvidenceWithdrawal::default());
@@ -353,7 +355,8 @@ impl TaskScheduler {
         })
     }
 
-    /// 检材行已删除(任务随之级联删除):广播任务移除,丢弃收尾动作登记。
+    /// After the evidence row and its tasks have been deleted, broadcast task removal and discard
+    /// post-action registrations.
     pub fn forget_evidence(&self, withdrawal: &EvidenceWithdrawal) {
         let Some(evidence_id) = withdrawal.evidence_id else {
             return;
@@ -369,7 +372,8 @@ impl TaskScheduler {
 
     // ----- control ------------------------------------------------------------
 
-    /// 取消任务:校验状态 → 置 `cancel` → 终止 worker → 完成处理。
+    /// Cancel a task by checking its state, setting it to `cancel`, terminating the worker, and
+    /// handling completion.
     pub async fn cancel(&self, task_id: i64) -> SchedResult<SchedTaskRecord> {
         let bound = self.require_bound()?;
         let _guard = self.inner.tick_lock.lock().await;
@@ -389,7 +393,7 @@ impl TaskScheduler {
         Ok(cancelled)
     }
 
-    /// 启动任务:离线任务(以及旧案件里暂停的任务)重新排队(`created`)。
+    /// Start a task by requeuing it as `created` if offline or if paused in a legacy case.
     pub async fn start(&self, task_id: i64) -> SchedResult<SchedTaskRecord> {
         let bound = self.require_bound()?;
         let _guard = self.inner.tick_lock.lock().await;
@@ -397,8 +401,8 @@ impl TaskScheduler {
             .await?
     }
 
-    /// 重启任务:终态任务重建一条新任务(`parent_tid` 指向原任务);离线
-    /// 任务直接重排队。
+    /// Restart a terminal task by creating a new task with `parent_tid` set to the original.
+    /// Requeue an offline task directly.
     pub async fn restart(&self, task_id: i64) -> SchedResult<SchedTaskRecord> {
         let bound = self.require_bound()?;
         let _guard = self.inner.tick_lock.lock().await;
@@ -406,7 +410,7 @@ impl TaskScheduler {
             .await?
     }
 
-    /// 删除终态任务并广播。
+    /// Delete a terminal task and broadcast removal.
     pub async fn remove(&self, task_id: i64) -> SchedResult<SchedTaskRecord> {
         let bound = self.require_bound()?;
         let _guard = self.inner.tick_lock.lock().await;
@@ -414,7 +418,7 @@ impl TaskScheduler {
             .await?
     }
 
-    /// 设置检材的收尾动作(台账 `task_followup`),重置执行标记。
+    /// Set evidence post-actions in the ledger's `task_followup` and reset execution markers.
     pub fn set_evidence_post_actions(
         &self,
         image_id: &str,
@@ -438,8 +442,8 @@ impl TaskScheduler {
         Ok(())
     }
 
-    /// 校验并改写状态,返回 `(改写前, 改写后)`。读与写之间若有 commit 先
-    /// 改了状态,按新状态报 `InvalidState`。
+    /// Validate and apply a transition, returning the old and new states. If a commit changes the
+    /// state between read and write, return `InvalidState` with the current state.
     fn apply_control(
         &self,
         bound: &BoundCase,
@@ -558,8 +562,8 @@ impl TaskScheduler {
             .store
             .remove(task_id)?
             .ok_or(SchedError::TaskNotFound(task_id))?;
-        // 删除任务时同时清理已发布的结果与时间线投影。尽力而为:失败只
-        // 留下孤儿运行,不影响任务删除本身。
+        // Also clean up published results and timeline projections when deleting a task. A cleanup
+        // failure can leave an orphan run but does not prevent task removal.
         if let Err(error) = bound.runner.remove_results(&removed) {
             tracing::warn!(
                 "remove analysis results for task {} ({}): {error:#}",
@@ -581,8 +585,8 @@ impl TaskScheduler {
         Ok(removed)
     }
 
-    /// 撤销执行:撤销 token、移除运行登记、终止该任务的插件实例。没有进程内
-    /// 执行(未派发、已离线)时什么也不做。
+    /// Revoke the execution token, remove its live registration, and stop its plugin instance. An
+    /// undispatched or offline task has no local execution to revoke.
     async fn stop_execution(&self, bound: &Arc<BoundCase>, task: &SchedTaskRecord) {
         let entry = self.inner.running.lock().remove(&task.id);
         let Some(entry) = entry else {

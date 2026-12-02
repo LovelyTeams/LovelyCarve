@@ -1,15 +1,15 @@
-//! 自动任务:检材上线时的首任务,与画像事实发布后的后续任务。
+//! Automatic startup tasks and follow-ups after publishing profile facts.
 //!
-//! - 检材上线:为每个自动触发、不等待事实的 function 建任务——检材作用域
-//!   一条,目标作用域为每个适用的目标(识别出的系统、探测器找到的目标)各一条;
-//! - 任务成功:它的 function 声明发布(provides)的事实唤醒等待(requires)
-//!   这些事实的自动 function,在同一检材、同一目标上建任务。所需事实都要
-//!   有成功的发布者(同一目标,或整个检材);同一作业已有过任务(任何状态)
-//!   就不再自动建,自动链因此不会循环,重跑由用户发起;
-//! - 失败/取消:不建后续任务。
+//! - When evidence opens, create one task per automatic evidence-scoped function without fact
+//!   requirements, or one per applicable detected system or detector target for target scope.
+//! - On success, the function's provided facts wake automatic functions that require them on the
+//!   same evidence and target. Each required fact needs a successful publisher on that target or
+//!   the whole evidence. Any prior task for the same job prevents automatic recreation, breaking
+//!   cycles and leaving reruns to the user.
+//! - On failure or cancellation, do not create follow-ups.
 //!
-//! 自动建的任务 `trigger = auto`,离线时重排队;用户手动建的任务
-//! `trigger = manually`,离线时判失败。
+//! Tasks with `trigger = auto` requeue on going offline. Tasks with `trigger = manually` fail
+//! instead.
 
 use super::{
     functions::{FunctionRegistry, SchedFunction},
@@ -45,7 +45,7 @@ impl From<TargetEntry> for LocatedTarget {
     }
 }
 
-/// 建任务的归属上下文:台账检材主键与目标参数。
+/// Task ownership context, including the ledger evidence key and target arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskTarget {
     pub evidence_id: i64,
@@ -84,7 +84,7 @@ pub fn target_params(target: &LocatedTarget) -> TaskParams {
     }
 }
 
-/// 检材上线自动建首任务。
+/// Create initial tasks automatically when evidence opens.
 pub fn create_first_tasks(
     store: &TaskStore,
     registry: &FunctionRegistry,
@@ -122,7 +122,8 @@ pub fn create_first_tasks(
     Ok(outcomes)
 }
 
-/// 任务成功后,按它发布的事实建后续任务(见模块说明)。
+/// After a successful task, create follow-ups for its published facts. See the module
+/// documentation.
 pub fn check_follow_ups(
     store: &TaskStore,
     registry: &FunctionRegistry,

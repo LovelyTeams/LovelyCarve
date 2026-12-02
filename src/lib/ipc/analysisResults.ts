@@ -1,16 +1,19 @@
-// 分析结果浏览 IPC:结果树、分页表格、单条详情与运行审计。
-// 节点名、列与字段类型都来自插件声明的记录结构,前端零硬编码;旧版本
-// LovelyCarve 写下的结果(legacy)只读展示,没有字段类型与来源路径。
+// IPC for browsing analysis results: the results tree, paginated tables, record details, and run
+// audits. Node names, columns, and field types all come from plugin-declared schemas. Legacy
+// results saved by older versions of LovelyCarve are read-only and lack field types and source
+// paths.
 import { invokeCmd } from './client';
 import type { BadRegion } from './fs/export';
 import type { ImageId, NodeId } from './ids';
 
-/** 结果树:检材 → 目标(识别出的系统、分析的文件或整个检材)→ 分类 → 记录类型。
- *  记录类型节点带着发布它的运行。`run` 不在后端的树里:界面把一次运行的记录类型
- *  合成一个运行节点,用来查看运行审计。 */
+/**
+ * The results tree groups evidence into targets (detected systems, analyzed files, or the whole
+ * evidence source), then categories and record types. Each record type carries its publishing run.
+ * The UI groups record types from the same run under a synthetic `run` node to expose its audit.
+ */
 export type AnalysisNodeKind = 'evidence' | 'target' | 'class' | 'result' | 'run';
 
-/** Rust `FieldKind`:值的显示、排序与检索方式。 */
+/** Rust `FieldKind`. Determines how values are displayed, sorted, and searched. */
 export type RecordFieldKind =
   | 'text'
   | 'int'
@@ -25,13 +28,21 @@ export type RecordFieldKind =
   | 'enum'
   | 'list'
   | 'json'
-  /** 另一条记录(按键字段取值;列的 `references` 是它的记录类型)。 */
+  /**
+   * Another record, looked up by its key fields. The column's `references` specifies its record
+   * type.
+   */
   | 'ref'
-  /** 检材里的文件或字节范围:`{ root, path, offset?, length?, mime?, node? }`。 */
+  /**
+   * A file or byte range in the evidence source: `{ root, path, offset?, length?, mime?, node? }`.
+   */
   | 'file'
-  /** 插件解出的字节:页里是 `{ mime, size, sha256 }`,字节用 `analysisRecordBlob` 取。 */
+  /**
+   * Bytes extracted by a plugin. The page carries `{ mime, size, sha256 }`. Fetch the bytes with
+   * `analysisRecordBlob`.
+   */
   | 'blob'
-  /** 位置:`{ lat, lon, accuracy? }`。 */
+  /** Location: `{ lat, lon, accuracy? }`. */
   | 'geo'
   | 'url';
 
@@ -40,23 +51,26 @@ export interface RecordColumnChoice {
   label: string;
 }
 
-/** 记录类型的一列(插件声明的字段)。 */
+/** A record type's column, declared as a field by the plugin. */
 export interface RecordColumn {
   id: string;
   label: string;
   kind: RecordFieldKind;
-  /** 记录身份的一部分。 */
+  /** Part of the record's identity. */
   key: boolean;
-  /** 只在详情里显示,不占表格列。 */
+  /** Shown only in the record details and omitted from table columns. */
   hidden: boolean;
-  /** 时间戳字段进入时间线时的角色。 */
+  /** Role of the timestamp field when projected to the timeline. */
   timeline: string | null;
   choices: RecordColumnChoice[];
-  /** `ref` 列指向的记录类型。 */
+  /** The record type referenced by a `ref` column. */
   references?: string;
 }
 
-/** 记录类型的媒体:作为图片、声音或视频显示的 `file` / `blob` 字段。Rust `MediaLayout`。 */
+/**
+ * Record media layout, corresponding to Rust `MediaLayout`. Displays `file` or `blob` fields as
+ * images, audio, or video.
+ */
 export interface RecordMediaLayout {
   field: string;
   caption?: string | null;
@@ -67,35 +81,39 @@ export interface AnalysisResultNode {
   kind: AnalysisNodeKind;
   label: string;
   imageId: ImageId;
-  /** 结果分类(`baseinfo`、`vehicle`……)。 */
+  /** Result category (`baseinfo`, `vehicle`, and so on). */
   typeName: string;
   pluginId: string;
   analyzer: string;
-  /** 分析器的默认名称(结果节点)。 */
+  /** The analyzer's default name on a result node. */
   analyzerName?: string;
   /** `<plugin id>/<analyzer>`。 */
   function: string;
-  /** 文件分析的输入文件节点。 */
+  /** The input file node for file analysis. */
   sourceNodeId: NodeId | null;
-  /** 运行的目标(系统名、文件名);整个检材为空。 */
+  /**
+   * The run target, such as a system name or file name. Empty for the whole evidence source.
+   */
   targetLabel: string;
-  /** 结果项的记录类型。 */
+  /** The result item's record type. */
   artifactType: string;
-  /** 结果项所属的已发布运行。 */
+  /** The published run that owns the result item. */
   runId: string;
-  /** 结果项的运行发布的时间。 */
+  /** When the result item's run was published. */
   completedAt: string;
   childCount: number;
-  /** 结果项的运行留下的告警数。 */
+  /** Number of warnings reported by the result item's run. */
   warningCount: number;
-  /** 结果项的运行读过的上游运行已被重跑(依赖已更新)。 */
+  /**
+   * An upstream run read by this result item's run has since been rerun, updating the dependency.
+   */
   stale: boolean;
   legacy: boolean;
-  /** 记录类型的图标(插件库内的 SVG 文档,结果节点)。 */
+  /** Record type icon on a result node, supplied as an SVG document in the plugin library. */
   icon?: string;
-  /** 标为已删除的记录数(声明了删除标记的记录类型)。 */
+  /** Count of records marked as deleted, for record types that declare a deletion flag. */
   deletedCount?: number;
-  /** 按分组字段取值拆出的子项(结果节点)。 */
+  /** Child items on a result node, split by the grouping field's value. */
   groups?: ResultGroups;
   bcpGroups?: BcpRowGroup[];
   /** Selection scope and breadcrumb attached to BCP directory leaves in the workspace. */
@@ -106,19 +124,23 @@ export interface AnalysisResultNode {
   children: AnalysisResultNode[];
 }
 
-/** 记录类型按分组字段拆出的子项。镜像 Rust `ResultGroups`。 */
+/** Child items split by a record type's grouping field. Mirrors Rust `ResultGroups`. */
 export interface ResultGroups {
   column: RecordColumn;
-  /** 记录多的在前。 */
+  /** Groups with more records come first. */
   values: ResultGroup[];
-  /** 取值多于列出的数目;记录类型本身仍含全部记录。 */
+  /**
+   * There are more values than are listed here. The record type still contains every record.
+   */
   truncated: boolean;
 }
 
 export interface ResultGroup {
-  /** 表格单元格同口径的值;null 为没有值的记录。 */
+  /**
+   * Value in the same representation used by table cells. Null represents records with no value.
+   */
   value: unknown;
-  /** 记录查询的 `group` 参数('' 为没有值的记录)。 */
+  /** The record query's `group` parameter. Use `''` for records without a value. */
   filter: string;
   count: number;
   deleted: number;
@@ -148,16 +170,19 @@ export interface BcpRecordScope {
   account?: string;
 }
 
-/** 记录的来源:卷内路径(`root` + `path`)或文件树节点,可带字节范围。 */
+/**
+ * Record source: a path within a volume (`root` and `path`) or a file-tree node, optionally with a
+ * byte range.
+ */
 export interface RecordSource {
-  /** 卷键(`part:2`)。 */
+  /** Volume key (`part:2`). */
   root?: string;
-  /** 卷内路径。 */
+  /** Path within the volume. */
   path?: string;
   nodeId?: NodeId;
   offset?: number;
   length?: number;
-  /** 记录在来源里的位置(`第 12 行`)。 */
+  /** Position of the record in its source, such as line 12. */
   note?: string;
 }
 
@@ -169,7 +194,7 @@ export interface AnalysisRecord {
   recordType: string;
   title: string;
   severity: RecordSeverity | null;
-  /** 按列 id 的值。 */
+  /** Values keyed by column ID. */
   values: Record<string, unknown>;
   sources: RecordSource[];
   imageId: ImageId;
@@ -185,13 +210,13 @@ export interface RecordPropertyLayout {
 
 /** Plugin-declared roles of a conversation: one message bubble per record. Rust `MessageLayout`. */
 export interface RecordMessageLayout {
-  /** 消息正文(text 字段)。 */
+  /** Message body (text field). */
   body: string;
-  /** 收发时间(timestamp 字段)。 */
+  /** Time sent or received (timestamp field). */
   time?: string | null;
-  /** 发送方(text / enum 字段)。 */
+  /** Sender (text or enum field). */
   sender?: string | null;
-  /** 为 true 的是本机发出的消息(bool 字段)。 */
+  /** True for messages sent by this device (bool field). */
   outgoing?: string | null;
 }
 
@@ -200,13 +225,15 @@ export interface AnalysisRecordsPage {
   columns: RecordColumn[];
   properties?: RecordPropertyLayout | null;
   messages?: RecordMessageLayout | null;
-  /** 拆分子项的分组字段。 */
+  /** Field used to split results into child groups. */
   group?: string | null;
-  /** 标记已删除记录的 bool 字段。 */
+  /** Boolean field that marks deleted records. */
   deleted?: string | null;
-  /** 作为记录媒体显示的字段。 */
+  /** Fields displayed as record media. */
   media?: RecordMediaLayout | null;
-  /** 记录类型实现的特征:特征 → 角色 → 字段 id(含 `message`)。 */
+  /**
+   * Traits the record type implements, mapped from trait to role to field ID, including `message`.
+   */
   traits?: Record<string, Record<string, string>>;
   items: AnalysisRecord[];
 }
@@ -218,14 +245,14 @@ export interface AnalysisRecordDetail {
 
 export interface AnalysisRunTarget {
   kind: 'files' | 'system' | 'evidence';
-  /** 系统 id、输入文件节点,整个检材为空。 */
+  /** System ID or input file node. Empty for the whole evidence source. */
   id: string;
   label: string;
 }
 
-/** 运行拿到的一个输入文件。 */
+/** An input file supplied to the run. */
 export interface AnalysisRunInput {
-  /** 视图内路径(文件分析为文件名)。 */
+  /** Path within the view. For file analysis this is the file name. */
   path: string;
   root: string | null;
   rootPath: string | null;
@@ -246,7 +273,10 @@ export interface AnalysisRunRecordType {
   count: number;
 }
 
-/** 一次运行的审计:输入、选项、画像事实、告警与读不出而以零填充的源字节。 */
+/**
+ * Audit of a run's inputs, options, profile facts, warnings, and unreadable source bytes replaced
+ * with zeroes.
+ */
 export interface AnalysisRunAudit {
   runId: string;
   state: 'published' | 'superseded';
@@ -260,7 +290,7 @@ export interface AnalysisRunAudit {
   inputs: AnalysisRunInput[];
   inputCount: number;
   schemaHash: string;
-  /** 运行的插件库的 SHA-256;内置导入(BCP)为 null。 */
+  /** SHA-256 of the run's plugin library. Null for built-in imports (BCP). */
   librarySha256: string | null;
   summary: string | null;
   recordCount: number;
@@ -272,9 +302,12 @@ export interface AnalysisRunAudit {
   startedAt: string;
   finishedAt: string | null;
   publishedAt: string | null;
-  /** 运行读过记录的上游运行;`current` 为它仍是所在作业已发布的运行。 */
+  /**
+   * Upstream runs whose records this run read. `current` indicates that the run is still the
+   * published run for its job.
+   */
   upstream: AnalysisRunUpstream[];
-  /** 有上游运行已被重跑(依赖已更新)。 */
+  /** An upstream run has been rerun, updating the dependency. */
   stale: boolean;
 }
 
@@ -288,12 +321,15 @@ export interface AnalysisRunUpstream {
   current: boolean;
 }
 
-/** 记录 `blob` 字段的字节(插件解出的媒体)。 */
+/** Bytes for a record's `blob` field, such as media extracted by a plugin. */
 export function analysisRecordBlob(args: { imageId: ImageId; recordId: string; field: string }): Promise<ArrayBuffer> {
   return invokeCmd<ArrayBuffer>('analysis_record_blob', args);
 }
 
-/** 检材 → 分类 → 分析器运行 → 记录类型 整树(未开案件返回空)。 */
+/**
+ * Full results tree from evidence to category, analyzer run, and record type. Returns an empty
+ * tree when no case is open.
+ */
 export function analysisResultTree(): Promise<AnalysisResultNode[]> {
   return invokeCmd<AnalysisResultNode[]>('analysis_result_tree');
 }
@@ -302,25 +338,31 @@ export function importBcpAnalysis(imageId: ImageId): Promise<{ runId: string; re
   return invokeCmd('bcp_import', { imageId });
 }
 
-/** 一列勾选的值:单元格等于其中任一个即匹配,空串表示空单元格。镜像 Rust `ColumnFilter`。 */
+/**
+ * Selected values for one column. A cell matches if it equals any selected value. An empty string
+ * matches an empty cell. Mirrors Rust `ColumnFilter`.
+ */
 export interface AnalysisColumnFilter {
   column: string;
   values: string[];
 }
 
-/** 按选中结果项的 runId 服务端分页读取一种记录,翻页期间不切换运行。 */
+/**
+ * Page through one record type on the server using the selected result item's runId. Keep the same
+ * run across pages.
+ */
 export function analysisRecordsPage(args: {
   imageId: ImageId;
   runId: string;
   recordType: string;
   legacy: boolean;
   keyword?: string;
-  /** 列值筛选:同列内或,跨列且。 */
+  /** Column value filters are ORed within a column and ANDed across columns. */
   filters?: AnalysisColumnFilter[];
   bcpScope?: BcpRecordScope;
-  /** 只取分组字段的这个子项(`ResultGroup.filter`)。 */
+  /** Restrict the query to this child of the grouping field (`ResultGroup.filter`). */
   group?: string;
-  /** 列 id,或 `title`。 */
+  /** Column ID or `title`. */
   sort?: string;
   descending?: boolean;
   skip: number;
@@ -342,22 +384,28 @@ export function analysisRecordsPage(args: {
   });
 }
 
-/** 一列的去重值与计数(筛选清单的候选),按关键词与其它列的筛选计算。 */
+/**
+ * Distinct values and counts for one column, used as filter choices and computed using the keyword
+ * and filters on other columns.
+ */
 export interface AnalysisRecordValueCount {
-  /** 值本身(字符串/数字/布尔/null,与表格单元格同口径);null 为空单元格。 */
+  /**
+   * The value itself, with the same representation as a table cell (string, number, boolean, or
+   * null). Null represents an empty cell.
+   */
   value: unknown;
   count: number;
 }
 
-/** 一列的去重值统计。 */
+/** Distinct-value statistics for one column. */
 export interface AnalysisRecordValues {
   total: number;
-  /** 去重值多于返回的条数。 */
+  /** There are more distinct values than the response contains. */
   truncated: boolean;
   values: AnalysisRecordValueCount[];
 }
 
-/** 统计一列的去重值(筛选清单的数据源)。 */
+/** Count distinct values for one column to populate its filter choices. */
 export function analysisRecordValues(args: {
   imageId: ImageId;
   runId: string;
@@ -365,10 +413,13 @@ export function analysisRecordValues(args: {
   legacy: boolean;
   keyword?: string;
   bcpScope?: BcpRecordScope;
-  /** 只统计分组字段的这个子项。 */
+  /** Count only records in this child of the grouping field. */
   group?: string;
   column: string;
-  /** 已生效的列值筛选(同 recordsPage 口径);本列自己的筛选不参与统计。 */
+  /**
+   * Active column value filters, interpreted as in recordsPage. Exclude this column's own filter
+   * from the counts.
+   */
   filters?: AnalysisColumnFilter[];
   limit?: number;
 }): Promise<AnalysisRecordValues> {
@@ -386,7 +437,10 @@ export function analysisRecordValues(args: {
   });
 }
 
-/** 单条记录详情(表格行 → 右侧预览),带它所属类型的列。 */
+/**
+ * Details for one record, opened from the table row in the right-hand preview, with the columns
+ * for its record type.
+ */
 export function analysisRecordDetail(args: {
   imageId: ImageId;
   recordId: string;
@@ -394,7 +448,7 @@ export function analysisRecordDetail(args: {
   return invokeCmd<AnalysisRecordDetail | null>('analysis_record_detail', args);
 }
 
-/** 一次运行的审计(旧版结果没有审计,返回 null)。 */
+/** Audit of a single run. Returns null for legacy results with no audit. */
 export function analysisRunGet(args: {
   imageId: ImageId;
   runId: string;

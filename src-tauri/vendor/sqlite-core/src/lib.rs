@@ -5410,7 +5410,7 @@ mod tests {
         // a matching round-trip validates the decoder against the documented
         // construction (Evidence-Based Rigor tier 2).
         //   'A' U+0041      -> 41 00
-        //   '中' U+4E2D      -> 2D 4E
+        // U+4E2D encodes as 2D 4E in UTF-16LE.
         //   '😀' U+1F600     -> surrogate pair D83D DE00 -> 3D D8 00 DE
         let bytes = [0x41, 0x00, 0x2D, 0x4E, 0x3D, 0xD8, 0x00, 0xDE];
         let out = decode_localstorage_value(&bytes);

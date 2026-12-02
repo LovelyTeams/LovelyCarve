@@ -1,35 +1,37 @@
-//! 全局搜索端到端基准：对真实镜像建一个案件并发布各卷的索引（缓存在
-//! 工作目录，重跑复用），再直接调用 `core::search::global_search::run_global_search`——与
-//! `global_search_start` 命令同一条引擎通路（范围解析 → 工作池扫描 → 命中
-//! 上下文 → 落库 → CalcHash），打印摘要与耗时。
+//! End-to-end global-search benchmark. Create a case for a real image and publish its volume
+//! indexes. Cache the indexes in the working directory for later runs. Call
+//! `core::search::global_search::run_global_search` directly to use the same engine path as
+//! `global_search_start`: resolve the scope, scan in the worker pool, collect hit context, persist
+//! results, and run CalcHash. Print a summary and elapsed times.
 //!
 //! Usage:
 //!
 //! ```text
 //! just run-example-fast bench_global_search <image> <work_dir> [options]
-//!   --keys a,b           关键词（逗号分隔，默认 password）
-//!   --regex R            正则（可重复）
-//!   --codepages A,B      编码页（默认与界面一致：UTF-8,GBK,UTF-16LE,UTF-16BE）
-//!   --match-case         区分大小写
-//!   --per-file-cap N     每文件命中上限（默认 100）
-//!   --global-cap N       全局命中上限（默认 200000）
-//!   --stop-after-first   每文件首命中即停
-//!   --calc-hash          命中源回填 MD5/SHA256
-//!   --no-deleted         不含已删除文件
-//!   --partitions K,L     分区范围（卷键）
-//!   --repeat N           重复次数（默认 1）
+//! --keys a,b           Comma-separated keywords (default: password)
+//! --regex R            Regular expression (repeatable)
+//! --codepages A,B      Encodings (UI defaults: UTF-8, GBK, UTF-16LE, UTF-16BE)
+//! --match-case         Match case
+//! --per-file-cap N     Max hits per file (default: 100)
+//! --global-cap N       Max total hits (default: 200000)
+//! --stop-after-first   Stop after the first hit in each file
+//! --calc-hash          Add MD5 and SHA-256 for sources with hits
+//! --no-deleted         Exclude deleted files
+//! --partitions K,L     Restrict the scan to these volume keys
+//! --repeat N           Number of runs (default: 1)
 //!   --workers N          scan workers (default: one per logical core)
 //!   --readers N          reads to keep in flight (default: the engine's target);
 //!                        equal to --workers, every worker scans all the time
-//!   --rebuild            丢弃已缓存的索引重建
+//! --rebuild            Discard cached indexes and rebuild them
 //!   --explain            time the listing of scannable files and print its first rows
-//!   --check-context      搜索后逐条回读命中区间：重建上下文与扫描时截取的比对，
-//!                        并校验命中字节按其编码解码后确实匹配模式（偏移正确）
-//!   --result-digest      输出全部记录的规范化 SHA-256（忽略调度产生的 hit_seq），
-//!                        用于比较优化前后的命中、编码、上下文与每文件计数
-//!   --verify N           抽样 N 个文件（另加全部 ≥128 MiB 的文件），比对整文件流式读、
-//!                        `read_file_range` 分片读与 `stream_file_range` 奇数分片读的
-//!                        SHA-256，校验随机读路径与流式读逐字节一致
+//! --check-context      Read back each hit after scanning and compare the reconstructed context
+//!                      with the saved context. Decode the hit interval and verify the pattern
+//!                      matches at the recorded byte offset.
+//! --result-digest      Print the canonical SHA-256 of all results, ignoring scheduling-dependent
+//!                      hit_seq. This lets us compare hits, encodings, context, and per-file counts.
+//! --verify N           Sample N files plus every file at least 128 MiB. Compare SHA-256 from
+//!                      full streaming, chunked read_file_range, and odd-sized stream_file_range
+//!                      reads to verify that random and streaming reads produce the same bytes.
 //!                        The in-place reader (`with_range_reader`, reading into a
 //!                        buffer that still holds stale bytes) is compared as a
 //!                        fourth path.
@@ -64,7 +66,8 @@ use lovelycarve_lib::core::search::keyword::keyword_search::MatcherSet;
 use lovelycarve_lib::core::{casework::case_ledger, casework::case_paths};
 use tokio_util::sync::CancellationToken;
 
-/// 基准固定的检材 id，与镜像句柄的运行时 id 无关，重跑可复用索引。
+/// Use a fixed evidence ID independent of the runtime image handle, so repeat runs can reuse
+/// indexes.
 const BENCH_IMAGE_ID: &str = "bench";
 
 struct Args {
@@ -162,7 +165,7 @@ fn parse_args() -> anyhow::Result<Args> {
     Ok(args)
 }
 
-/// 打开（或新建）基准案件并把镜像登记为检材。
+/// Open or create the benchmark case and register the image as evidence.
 fn open_bench_case(case_dir: &Path, image: &EvidenceSession) -> anyhow::Result<CaseState> {
     let mut case = if case_paths::ledger_path(case_dir).is_file() {
         case::open_case(case_dir)?
@@ -431,8 +434,9 @@ fn verify_ranged_reads(
     Ok(())
 }
 
-/// 逐条回读命中区间（前 64 字节起、共 `len + 192` 字节）并解码，校验落库的
-/// 上下文是回读文本的前缀（上下文只按行数截断，截断处必是换行）。
+/// Read back and decode each hit window, starting 64 bytes before the hit and reading `len + 192`
+/// bytes. The stored context should be a prefix of the decoded text. Context is capped by line
+/// count, so truncation ends at a newline.
 fn check_contexts(
     image: &Arc<EvidenceSession>,
     case_dir: &Path,
@@ -475,7 +479,8 @@ fn check_contexts(
             let consistent = decoded.starts_with(&hit.context_full)
                 && (decoded.len() == hit.context_full.len()
                     || decoded[hit.context_full.len()..].starts_with('\n'));
-            // 命中自身的字节：按命中编码解码后应等于关键词（不区分大小写）或整段匹配正则。
+            // Decode the hit bytes using the recorded encoding. They should equal the keyword with
+            // case ignored, or match the regex over the entire interval.
             let matched_start = (hit.file_offset - start) as usize;
             let matched = raw
                 .get(matched_start..matched_start + hit.match_len as usize)
@@ -573,7 +578,8 @@ fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     let case_dir = args.work_dir.join("case");
 
-    // 快照头记录镜像 id，导入时与索引来源校验一致——固定 id 才能跨次复用索引。
+    // The snapshot header stores the image ID and imports verify it against the index source. A
+    // fixed ID lets repeat runs reuse the index.
     let image = Arc::new(EvidenceSession::open_with_id(
         BENCH_IMAGE_ID.to_string(),
         &args.image,

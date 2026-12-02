@@ -148,8 +148,9 @@ pub async fn fs_sqlite_query(
     .map_err(|err| AppError::task_panicked("fs_sqlite_query", err))?
 }
 
-/// Realm 解析需要随机访问完整文件；不做前缀截断解析，避免把上限造成的缺页误判为
-/// 真实库损坏。256 MiB 覆盖常见移动端 App Realm 库，同时避免原类型视图常驻过大内存。
+/// Realm needs random access to the whole file. A prefix could make pages omitted by the read limit
+/// look like actual corruption. A 256 MiB limit covers typical mobile app databases while bounding
+/// memory in the native preview.
 const REALM_READ_CAP: usize = 256 * 1024 * 1024;
 
 fn realm_bytes_cached(
@@ -227,12 +228,13 @@ pub async fn fs_realm_table_rows(
     .map_err(|err| AppError::task_panicked("fs_realm_table_rows", err))?
 }
 
-/// 二进制结构解析的读取上限。头部/导入导出/版本资源都在文件前部，但节区熵需要
-/// 节区原始数据 —— 64 MiB 覆盖绝大多数可执行文件；超出的标记 truncated。
+/// Read limit for binary structure parsing. Headers, imports, exports, and version resources are
+/// near the start, but section entropy needs section bytes. Read up to 64 MiB and mark larger files
+/// as truncated.
 const BINARY_READ_CAP: usize = 64 * 1024 * 1024;
 
-/// 解析镜像内文件的二进制结构（ELF / Mach-O / PE / Unix ar，自动按魔数分派），
-/// 供「原类型视图」渲染。节点须是受支持的二进制，否则返回解释性错误字符串。
+/// Parse an evidence file as ELF, Mach-O, PE, or Unix ar by magic bytes for the native preview.
+/// Return an explanatory error if the node is not a supported binary.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_binary_preview(
     state: State<'_, AppState>,
@@ -255,12 +257,13 @@ pub async fn fs_binary_preview(
     .map_err(|err| AppError::task_panicked("fs_binary_preview", err))?
 }
 
-/// GGUF 解析的读取上限。头部 + 元数据 + 张量信息都在文件前部（即便十万级 token
-/// 词表通常也只占数 MB），权重数据本体不读 —— 64 MiB 远超头区所需。
+/// Read limit for GGUF. The header, metadata, and tensor descriptors are near the start.
+/// Vocabularies with hundreds of thousands of tokens typically occupy only a few MiB, and the
+/// preview does not read tensor weights. A 64 MiB window leaves ample room.
 const GGUF_READ_CAP: usize = 64 * 1024 * 1024;
 
-/// 解析镜像内文件的 GGUF 结构，供「原类型视图」渲染（节点须是 GGUF 文件，
-/// 否则返回解释性错误字符串）。
+/// Parse the evidence file's GGUF structure for the native preview. Return an explanatory error for
+/// another format.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_gguf_preview(
     state: State<'_, AppState>,
@@ -283,11 +286,11 @@ pub async fn fs_gguf_preview(
     .map_err(|err| AppError::task_panicked("fs_gguf_preview", err))?
 }
 
-/// 属性列表整份读取：二进制 plist 的偏移表与尾部在文件末尾。
+/// Read the entire property list. A binary plist's offset table and trailer are at the end.
 const PLIST_READ_CAP: usize = 64 * 1024 * 1024;
 
-/// 解析镜像内的属性列表（二进制 `bplist00` 或 XML），供「原类型视图」按树渲染；
-/// NSKeyedArchiver 归档另给出解档后的对象图。
+/// Parse a binary `bplist00` or XML property list for a native-preview tree. For an NSKeyedArchiver
+/// archive, also return the decoded object graph.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_plist_preview(
     state: State<'_, AppState>,
@@ -321,19 +324,19 @@ pub async fn fs_plist_preview(
     .map_err(|err| AppError::task_panicked("fs_plist_preview", err))?
 }
 
-/// ZIP 结构解析的读取上限。压缩包的中央目录在文件**尾部**，而文件节点的读取原语
-/// 没有按偏移随机读，故须把整包载入内存才能定位中央目录 —— 128 MiB 对齐应用既有
-/// 「整文件读取」上限，覆盖绝大多数取证压缩包；超出的在尾部中央目录不可达时报错。
-/// 成员内容点击复用 `AppState::zip_session` 缓存的这同一段字节，不再整包重读。
+/// ZIP structure read limit. The central directory is at the end, and the file-node read primitive
+/// here cannot seek to an offset, so load the archive to locate it. The 128 MiB whole-file limit
+/// covers typical forensic archives. A truncated read that cannot reach the central directory
+/// returns an error. Member previews reuse the same bytes in `AppState::zip_session`.
 const ZIP_READ_CAP: usize = 128 * 1024 * 1024;
 
-/// 成员内容预览的单次解压上限：文本/十六进制预览只看头部，1 MiB 足够且避免把
-/// 多 GiB 成员整体解压进内存。
+/// Per-member decompression limit. A 1 MiB prefix is enough for a text or hex preview and avoids
+/// inflating multi-GiB entries into memory.
 const ZIP_MEMBER_READ_CAP: usize = 1024 * 1024;
 
-/// 取得（或填充）某个镜像内 ZIP 节点的整包字节，命中单槽缓存则直接复用。返回
-/// `(字节, 是否因超上限被截断)`。仅在 `spawn_blocking` 内、持有 `zip_session`
-/// 锁时调用。
+/// Get or populate the single-entry cache of archive bytes for a ZIP node. Return the bytes and a
+/// flag indicating truncation at the read limit. Call only within `spawn_blocking` while holding
+/// the `zip_session` lock.
 fn zip_bytes_cached(
     image: &Arc<EvidenceSession>,
     cache: &mut Option<crate::state::ZipBytesCache>,
@@ -361,8 +364,8 @@ fn zip_bytes_cached(
     Ok((bytes, truncated))
 }
 
-/// 解析镜像内 ZIP 文件的内部结构（中央目录），供「原类型视图」的目录树渲染。
-/// 节点须是有效 ZIP，否则返回解释性错误字符串。
+/// Read the ZIP central directory for the native-preview file tree. Return an explanatory error if
+/// the node is not a valid ZIP archive.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_zip_preview(
     state: State<'_, AppState>,
@@ -372,7 +375,7 @@ pub async fn fs_zip_preview(
     let image = loaded_image_app_error(&state, &image_id).await?;
     let cache = state.zip_session.clone();
     tokio::task::spawn_blocking(move || -> Result<crate::core::preview::zip_preview::ZipPreview, AppError> {
-        // 只在取字节时持锁，随后释放，避免解析期间阻塞另一格式的预览。
+        // Hold the lock only while getting the bytes, so parsing does not block another preview.
         let (bytes, truncated) = {
             let mut guard = cache.blocking_lock();
             zip_bytes_cached(&image, &mut guard, &image_id, &node_id)?
@@ -393,9 +396,10 @@ pub async fn fs_zip_preview(
     .map_err(|err| AppError::task_panicked("fs_zip_preview", err))?
 }
 
-/// 解压镜像内 ZIP 文件的某一个成员，回传其内容（限 1 MiB）作文本/十六进制预览。
-/// 原始字节经 `crate::host::Response` 回传（前端收 `ArrayBuffer`），避免 JSON 整数
-/// 数组膨胀。目录/符号链接/加密/不支持压缩方法的成员返回解释性错误。
+/// Decompress up to 1 MiB from a ZIP member for its text or hex preview. Return the raw bytes
+/// through `crate::host::Response` as an ArrayBuffer rather than a JSON integer array. Return an
+/// explanatory error for directories, symlinks, encrypted members, and unsupported compression
+/// methods.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_zip_member_read(
     state: State<'_, AppState>,
@@ -423,14 +427,14 @@ pub async fn fs_zip_member_read(
     Ok(crate::host::Response::new(data))
 }
 
-/// CSV / TSV 解析的读取上限。表格视图在内存里全量持有解析结果（含前端排序/
-/// 统计），故读取窗口须有界 —— 16 MiB 覆盖绝大多数日志 / 导出表；超出的标记
-/// truncated。返回行数另有 `csv_table::MAX_ROWS` 上限。
+/// Read limit for CSV and TSV. The table view keeps parsed rows in memory for sorting and
+/// statistics, so cap the input at 16 MiB and mark larger files as truncated. `csv_table::MAX_ROWS`
+/// caps the result rows separately.
 const CSV_READ_CAP: usize = 16 * 1024 * 1024;
 
-/// 解析镜像内文件的 CSV / TSV 结构，供「原类型视图」表格渲染。`delimiter` 为
-/// None / 空 / "auto" 时自动嗅探分隔符，否则按给定分隔符解析（前端切换分隔符时
-/// 重新调用）。解析在后端，前端只负责渲染与搜索/排序交互。
+/// Parse CSV or TSV in evidence for the native-preview table. Detect the delimiter when `delimiter`
+/// is None, empty, or "auto". Otherwise use the supplied delimiter. The frontend calls again when
+/// the delimiter changes and owns rendering, search, and sorting.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_csv_preview(
     state: State<'_, AppState>,

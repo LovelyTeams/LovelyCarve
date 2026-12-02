@@ -60,7 +60,7 @@ fn filter_covers_keyword_name_path_and_kinds() {
     let hit = entry("n1", "Evidence.docx", NodeKind::File, "/case/Evidence.docx");
     let miss_name = entry("n2", "readme.txt", NodeKind::File, "/case/evi-note.md");
     assert!(flat_filter_keeps(&hit, &filter));
-    // 路径命中也算 keyword 命中。
+    // A path match counts as a keyword match.
     assert!(flat_filter_keeps(&miss_name, &filter));
     assert!(!flat_filter_keeps(
         &entry("n3", "other", NodeKind::File, "/x/y"),
@@ -77,7 +77,8 @@ fn filter_covers_keyword_name_path_and_kinds() {
         &filter
     ));
 
-    // 锚定路径:匹配「当前目录相对路径」的前缀;目录行本身从不出现。
+    // An anchored path matches the prefix of the path relative to the current directory. The
+    // directory row itself is never returned.
     filter = FlatFileFilter {
         path_query: Some("/win/sys".into()),
         ..FlatFileFilter::default()
@@ -91,7 +92,7 @@ fn filter_covers_keyword_name_path_and_kinds() {
         &filter
     ));
 
-    // 类型漏斗按中文标签匹配(与前端 kindLabel 一致)。
+    // The type filter matches Chinese labels, as frontend kindLabel does.
     filter = FlatFileFilter {
         kind_query: Some("符号".into()),
         ..FlatFileFilter::default()
@@ -102,7 +103,7 @@ fn filter_covers_keyword_name_path_and_kinds() {
     ));
     assert!(!flat_filter_keeps(&hit, &filter));
 
-    // 目录行永远不进全显结果。
+    // Directories never appear in flat-view results.
     filter = FlatFileFilter::default();
     assert!(!flat_filter_keeps(
         &entry("n8", "dir", NodeKind::Dir, "/dir"),
@@ -165,7 +166,7 @@ fn filter_size_mod_and_deleted() {
     };
     assert!(!flat_filter_keeps(&entry, &filter));
 
-    // divisor = 0 归一化后剔除,不过滤。
+    // Normalization drops divisor = 0, leaving the size filter disabled.
     let filter = FlatFileFilter {
         size_mod: Some(FlatSizeMod {
             divisor: 0,
@@ -189,7 +190,7 @@ fn filter_time_ranges_use_display_semantics() {
         from: Some("2026-03-02 10:20:30".into()),
         to: Some("2026-03-02 10:20:30".into()),
     };
-    // 同秒带毫秒:显示串截断到秒,两端都含 → 命中。
+    // Formatting drops milliseconds, so a matching second falls within the inclusive bounds.
     assert!(time_range_keeps(
         entry.node.timestamps.modified.as_deref(),
         Some(&in_range)
@@ -202,9 +203,9 @@ fn filter_time_ranges_use_display_semantics() {
         entry.node.timestamps.modified.as_deref(),
         Some(&before)
     ));
-    // 缺失时间戳在区间激活时排除。
+    // An active range excludes missing timestamps.
     assert!(!time_range_keeps(None, Some(&before)));
-    // 无法解析的显示串 → None。
+    // An unparseable display value returns None.
     assert_eq!(display_timestamp(Some("not-a-date")), None);
     assert_eq!(
         display_timestamp(Some("2026-03-02T10:20:30Z")),
@@ -219,11 +220,12 @@ fn default_sort_is_kind_then_natural_name() {
     let file2 = entry("b", "file-2", NodeKind::File, "/file-2");
     let dir = entry("c", "a-dir", NodeKind::Dir, "/a-dir");
     let symlink = entry("d", "zzz", NodeKind::Symlink, "/zzz");
-    // 目录 < 文件 < 符号链接(字典序 kind);file-2 自然序先于 file-10。
+    // Type names sort lexicographically: directory, file, then symlink. Natural order puts file-2
+    // before file-10.
     assert_eq!(sort.compare(&dir, &file2), Ordering::Less);
     assert_eq!(sort.compare(&file2, &symlink), Ordering::Less);
     assert_eq!(sort.compare(&file2, &file10), Ordering::Less);
-    // nid 兜底:同键同值时按 id 升序。
+    // Break a tie by nid ascending.
     let x = entry("x", "same", NodeKind::File, "/same");
     let y = entry("y", "same", NodeKind::File, "/same");
     assert_eq!(sort.compare(&x, &y), Ordering::Less);

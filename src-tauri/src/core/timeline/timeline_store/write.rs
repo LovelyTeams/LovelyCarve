@@ -1,10 +1,10 @@
 //! write implementation.
 use super::*;
 
-// ── 投影写入（重建任务 / 插件收尾钩子）──────────────────────────────────
+// ── Projection writes for rebuilds and plugin completion ──
 
-/// 批量插入投影行(单事务)。调用方按批切片以流式落库大检材,批间释放写锁,
-/// 插件收尾钩子可以插进来。
+/// Insert a batch in one transaction. The caller divides large projections into batches so the
+/// write lock is released between batches and completion hooks can get a turn.
 pub fn insert_rows(conn: &Connection, rows: &[TimelineInsertRow]) -> anyhow::Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -15,7 +15,7 @@ pub fn insert_rows(conn: &Connection, rows: &[TimelineInsertRow]) -> anyhow::Res
     Ok(())
 }
 
-/// 在调用方的事务里插入投影行。
+/// Insert projection rows within the caller's transaction.
 pub(super) fn write_rows(conn: &Connection, rows: &[TimelineInsertRow]) -> anyhow::Result<()> {
     let mut statement = conn.prepare_cached(
         "INSERT INTO timeline (
@@ -39,26 +39,27 @@ pub(super) fn write_rows(conn: &Connection, rows: &[TimelineInsertRow]) -> anyho
     Ok(())
 }
 
-/// 清空全部投影(重建的幂等基线;无 WHERE 的 DELETE 走整表截断)。
+/// Clear existing rows before rebuilding to make the operation idempotent. DELETE without a WHERE
+/// clause truncates the table.
 pub fn clear(conn: &Connection) -> anyhow::Result<()> {
     conn.execute("DELETE FROM timeline", [])?;
     Ok(())
 }
 
-/// 删除一个来源任务(run)的投影,返回删除行数。
+/// Delete the projection for one source run and return the count.
 pub(super) fn delete_run(conn: &Connection, tid: &str) -> anyhow::Result<u64> {
     let removed = conn.execute("DELETE FROM timeline WHERE tid = ?1", [tid])?;
     Ok(removed as u64)
 }
 
-/// 插件收尾钩子的整体写入:一个 IMMEDIATE 事务内确认时间线已建且不在重建中
-/// → 按 tid 删掉本运行与被它替换的运行(`replaced`)的旧投影 → 写入新投影 →
-/// 事件源水位推进到 `max(现值, completed_at)`。
+/// Publish a plugin run's projection in one IMMEDIATE transaction. Confirm the timeline is built
+/// and idle, remove rows for this tid and the replaced run, insert the new rows, then set the event
+/// watermark to `max(current, completed_at)`.
 ///
-/// 与重建的 `meta_begin` 由写锁排序:重建先开始则本钩子跳过,本钩子先提交
-/// 则重建删掉并重投影这些行,不会重复。多条任务的钩子乱序提交时水位只前进;
-/// 某个钩子失败时水位停在它之前,状态判为待重建。返回新投影行数,跳过时
-/// 返回 `None`。
+/// The write lock orders this hook against `meta_begin`. If a rebuild starts first, skip the hook.
+/// If the hook commits first, rebuild clears and reprojects its rows without duplicating them. The
+/// watermark never goes backward for out-of-order tasks. A failed hook leaves the watermark behind
+/// and makes the timeline stale. Return the inserted row count, or `None` if skipped.
 pub fn project_run_rows(
     conn: &Connection,
     tid: &str,
@@ -87,8 +88,8 @@ pub fn project_run_rows(
     Ok(Some(rows.len() as u64))
 }
 
-/// 删除若干 run(tid)的投影(任务删除级联),单个事务。时间线未建过时不动,
-/// 交给重建。返回删除行数。
+/// Delete rows for the given tids in one transaction as part of task removal. Skip an unbuilt
+/// timeline and let a later rebuild handle it. Return the deleted row count.
 pub fn delete_runs(conn: &Connection, tids: &[String]) -> anyhow::Result<u64> {
     let tx = evidence_db::write_transaction(conn)?;
     if meta_get(&tx)?.is_none() {
@@ -102,7 +103,7 @@ pub fn delete_runs(conn: &Connection, tids: &[String]) -> anyhow::Result<u64> {
     Ok(removed)
 }
 
-// ── 构建元数据 ──────────────────────────────────────────────────────────
+// ── Timeline build metadata ──
 
 pub fn meta_get(conn: &Connection) -> anyhow::Result<Option<TimelineMetaRow>> {
     conn.query_row(
@@ -127,7 +128,7 @@ pub fn meta_get(conn: &Connection) -> anyhow::Result<Option<TimelineMetaRow>> {
     .map_err(Into::into)
 }
 
-/// 重建开始:状态先行落库(`running`),启动即可见。
+/// Persist `running` before rebuilding so the new state is visible immediately.
 pub fn meta_begin(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO timeline_build (singleton, status, started_ms)
@@ -141,7 +142,7 @@ pub fn meta_begin(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 重建收尾:终态 + 计数 + 源水位(staleness 判定基准)。
+/// Persist the terminal state, counts, and source watermarks used for staleness.
 pub fn meta_finish(
     conn: &Connection,
     meta: &TimelineMetaRow,

@@ -4,7 +4,7 @@
 //! each volume and builds the same index the case path would
 //! (`app::workflows::snapshot::case_snapshot`), but keeps it in
 //! [`crate::state::AppState::session_snapshots`] instead of publishing it into
-//! a case — so browsing / 全显 / child-counts are served from an index even
+//! a case, so browsing, flat view, and child counts can use an index even
 //! with no case, and the directory structure is ready in the background right
 //! after load instead of on first click.
 //!

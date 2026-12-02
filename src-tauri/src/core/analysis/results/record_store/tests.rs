@@ -146,8 +146,10 @@ fn property_layout_survives_stored_result_queries() {
     assert_eq!(result.items[0].values["value"], "evidence-host");
 }
 
-/// 列筛选与去重值统计:文本/数值/布尔列按勾选值过滤,空值匹配 NULL 与空串,
-/// 组合跨列相且;facet 在关键词与其它列筛选下统计、排除自身列、可截断。
+/// Column filters apply checked values to text, numeric, and Boolean columns. Empty values match
+/// NULL or empty strings where applicable, and filters across columns are combined with AND. Count
+/// distinct values under the keyword and other column filters, excluding the counted column's own
+/// filter, and allow the list to be truncated.
 #[test]
 fn column_filters_and_value_facets() {
     let directory = tempfile::tempdir().expect("case");
@@ -184,17 +186,17 @@ fn column_filters_and_value_facets() {
         .expect("page")
     };
 
-    // 文本列:勾选值内匹配。
+    // Text columns match any checked value.
     let names = page_with(&[filter("name", &["root", "alice"])], None);
     assert_eq!(names.total, 2);
-    // 数值列按数值比较;布尔列接受 true/false。
+    // Compare numeric columns numerically. Boolean columns accept true or false.
     assert_eq!(page_with(&[filter("uid", &["0", "1"])], None).total, 2);
     assert_eq!(page_with(&[filter("admin", &["true"])], None).total, 1);
     assert_eq!(page_with(&[filter("admin", &["false"])], None).total, 3);
-    // 数值列的空值只匹配 NULL;文本/时间列连空串一起算。
+    // An empty numeric selection matches only NULL. Text and time columns also match empty strings.
     assert_eq!(page_with(&[filter("uid", &[""])], None).total, 0);
     assert_eq!(page_with(&[filter("login", &[""])], None).total, 2);
-    // 不同列相且,关键词再过滤。
+    // Combine column filters with AND, then apply the keyword filter.
     let combo = page_with(
         &[
             filter("name", &["root", "alice", "bob"]),
@@ -206,10 +208,10 @@ fn column_filters_and_value_facets() {
     assert_eq!(combo.items[0].values["name"], "bob");
     assert_eq!(page_with(&[filter("uid", &["0"])], Some("root")).total, 1);
     assert_eq!(page_with(&[filter("uid", &["0"])], Some("bob")).total, 0);
-    // 未知列与解析不了的数值整体忽略该列条件,而不是报错或选出空集。
+    // Ignore a column's filter when the column is unknown or a numeric value cannot be parsed.
     assert_eq!(page_with(&[filter("nope", &["x"])], None).total, 4);
     assert_eq!(page_with(&[filter("uid", &["abc"])], None).total, 4);
-    // 列表与 JSON 列的单元格是解析后的值,无法按值匹配:不参与筛选。
+    // List and JSON columns hold parsed values and do not participate in value filtering.
     assert_eq!(page_with(&[filter("groups", &["wheel"])], None).total, 4);
 
     let facet = |column: &str, filters: &[ColumnFilter], limit: i64| {
@@ -228,26 +230,26 @@ fn column_filters_and_value_facets() {
         )
         .expect("facet")
     };
-    // 按计数降序,布尔值以 JSON 形式返回。
+    // Sort by count descending and return Boolean values in JSON form.
     let admins = facet("admin", &[], 10);
     assert_eq!(admins.total, 4);
     assert!(!admins.truncated);
     assert_eq!(admins.values[0].value, serde_json::json!(false));
     assert_eq!(admins.values[0].count, 3);
     assert_eq!(admins.values[1].value, serde_json::json!(true));
-    // 其它列的筛选参与统计。
+    // Filters on other columns affect the counts.
     let root_admin = facet("admin", &[filter("uid", &["0"])], 10);
     assert_eq!(root_admin.total, 1);
     assert_eq!(root_admin.values[0].value, serde_json::json!(true));
-    // 自身列的筛选不参与统计(勾选后清单不变)。
+    // The counted column's own filter is excluded, so checking a value leaves its options stable.
     let own = facet("admin", &[filter("admin", &["true"])], 10);
     assert_eq!(own.total, 4);
-    // NULL 归为一组;同计数按值升序。
+    // Group NULLs together. Break count ties by value ascending.
     let logins = facet("login", &[], 10);
     assert_eq!(logins.values[0].value, serde_json::Value::Null);
     assert_eq!(logins.values[0].count, 2);
     assert_eq!(logins.values[1].value, "2026-01-01T08:00:00Z");
-    // 超过上限截断;未知列/未知类型为空。
+    // Truncate at the limit. Unknown columns or types yield an empty list.
     let truncated = facet("name", &[], 2);
     assert!(truncated.truncated);
     assert_eq!(truncated.values.len(), 2);

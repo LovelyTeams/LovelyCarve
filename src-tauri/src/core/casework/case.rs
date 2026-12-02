@@ -84,14 +84,14 @@ impl std::fmt::Debug for CaseState {
     }
 }
 
-/// 默认案件编号 `LC-YYYYMMDD-xxxxxx`。
+/// Default case number, `LC-YYYYMMDD-xxxxxx`.
 fn default_case_number() -> String {
     let date = chrono::Utc::now().format("%Y%m%d");
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     format!("LC-{date}-{}", &suffix[..6])
 }
 
-/// 目录里是否有旧版(`.carve`)案件,用于给出明确的不支持提示。
+/// Detect a legacy `.carve` case to report clearly that it cannot be opened.
 fn has_legacy_case(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
@@ -151,7 +151,8 @@ impl CaseState {
         }
     }
 
-    /// 在一个台账写事务里执行 `change` 并追加审计记录,提交后刷新档案缓存。
+    /// Run `change` and append its audit event in one ledger write transaction. Refresh the cached
+    /// case profile after commit.
     fn journaled<T>(
         &mut self,
         event: Event<'_>,
@@ -192,7 +193,7 @@ impl CaseState {
 
     // ----- profile & settings ----------------------------------------------
 
-    /// 逻辑锁:锁定后拒绝 [`LockedEdit`] 列出的编辑。
+    /// A locked case rejects the edits listed in [`LockedEdit`].
     pub fn set_locked(&mut self, locked: bool) -> anyhow::Result<()> {
         if self.profile.locked == locked {
             return Ok(());
@@ -225,7 +226,8 @@ impl CaseState {
         )
     }
 
-    /// 关闭案件:记审计、checkpoint 台账 WAL,随后释放连接与进程锁。
+    /// Close the case by writing an audit event, checkpointing the ledger WAL, and releasing the
+    /// database connection and process lock.
     pub fn close(mut self) {
         let name = self.profile.name.clone();
         if let Err(error) = self.journaled(
@@ -248,7 +250,8 @@ impl CaseState {
     }
 }
 
-/// 在 `dir` 建一个新案件。目录里已有案件(包括旧版 `.carve` 案件)时拒绝。
+/// Create a case in `dir`. Reject a directory that already contains a case, including a legacy
+/// `.carve` case.
 pub fn create_case(dir: &Path, options: CreateCaseOptions) -> anyhow::Result<CaseState> {
     let name = options.name.trim();
     if name.is_empty() {
@@ -361,14 +364,15 @@ pub fn open_case(dir: &Path) -> anyhow::Result<CaseState> {
     Ok(case)
 }
 
-/// 删除案件:只删除案件自己的文件(台账、锁、检材与暂存目录),目录里的
-/// 其它内容原样保留,目录空了才删除目录本身。案件正被其它进程打开时失败。
+/// Delete case-owned files only: the ledger, lock, evidence directory, and staging directory.
+/// Remove the case directory itself if it is now empty. Fail if another process has the case open.
 pub fn remove_case(dir: &Path) -> anyhow::Result<()> {
     let ledger_path = case_paths::ledger_path(dir);
     if !ledger_path.is_file() {
         anyhow::bail!("no LovelyCarve case (case.db) in {}", dir.display());
     }
-    // 先确认没有进程持有;Windows 上必须先关掉锁句柄才能删除锁文件。
+    // Check that no process holds the lock. Close its handle before deleting the lock file on
+    // Windows.
     drop(CaseLock::acquire(dir)?);
     for directory in [case_paths::evidence_root(dir), case_paths::staging_dir(dir)] {
         case_paths::remove_dir_if_exists(&directory)
@@ -389,16 +393,16 @@ pub fn remove_case(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 读取(不加锁)案件档案,供案件列表展示。
+/// Read an unlocked copy of the case profile for the case list.
 pub fn peek_case(dir: &Path) -> anyhow::Result<CaseProfile> {
     let ledger = case_ledger::open(&case_paths::ledger_path(dir))?;
     case_ledger::load_profile(&ledger)
 }
 
-/// 证据路径的比较键。Windows 文件系统大小写不敏感且两种分隔符等价,
-/// `D:\a.E01` 与 `d:/a.e01` 是同一份证据;所有路径身份判断(`image_load`
-/// 单飞锁、运行时 id 复用、案件检材查找、台账 `path_key`)都必须经过它,
-/// 否则并发加载会造出重复 id。
+/// Comparison key for evidence paths. Windows paths are case-insensitive and accept both
+/// separators, so `D:\a.E01` and `d:/a.e01` identify one source. Use this key for the `image_load`
+/// single-flight lock, runtime ID reuse, case evidence lookup, and ledger `path_key` so concurrent
+/// loads cannot create duplicate IDs.
 pub use crate::core::common::evidence_path::evidence_path_key;
 
 #[path = "case_heal.rs"]

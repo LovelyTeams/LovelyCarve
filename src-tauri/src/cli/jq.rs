@@ -76,7 +76,7 @@ impl FromStr for Filter {
     }
 }
 
-// The messages below follow `--jq <表达式>：` in the usage error.
+// The messages below follow the `--jq <expression>` prefix in the usage error.
 
 /// The first syntax error: what jaq expected, and where.
 fn syntax_error(errors: load::Errors<&str, ()>) -> CliError {

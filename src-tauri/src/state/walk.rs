@@ -5,28 +5,28 @@ use std::{
     sync::Arc,
 };
 
-/// 一条全显实时遍历缓存的用途:整个起点子树的文件行(索引与快照都不可用
-/// 的回退路径),或索引范围内已删除目录子树的实时拼接行(索引从不下探
-/// 已删目录)。
+/// A live flat-view cache entry contains all file rows below the query root when neither an index
+/// nor snapshot is available, or rows stitched in for deleted-directory subtrees that an index does
+/// not descend into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FlatWalkKind {
     Subtree,
     DeletedSplice,
 }
 
-/// 一次实时遍历物化出的文件行(路径相对起点)。`deleted_dirs` 记录拼接行
-/// 对应的已删目录集合,索引侧报出的集合变化时缓存作废重走。
+/// Materialized file rows from a live walk, with paths relative to the starting node. For stitched
+/// rows, `deleted_dirs` tracks the deleted directory set. Invalidate and walk again when that set
+/// changes.
 pub struct FlatWalkRows {
     pub entries: Vec<FsWalkEntry>,
     pub truncated: bool,
     pub deleted_dirs: Vec<(String, String)>,
 }
 
-/// 文件全显实时遍历结果缓存,键 `(image_id, parent_id, 用途)`。全显是分页
-/// 查询,翻页 / 换排序 / 改过滤都会再次请求同一起点;有索引时是 SQL,没有
-/// 索引时若每页重走文件系统就不可用,于是把物化出的文件行缓存起来供同一
-/// 起点复用。一条就可能是整卷的文件行,FIFO 上限 2 条;前端「刷新」显式
-/// 作废对应条目。
+/// Cache live flat-view rows by image ID, parent ID, and purpose. Without an index, paging,
+/// sorting, and filtering from the same root can reuse the rows instead of walking the filesystem
+/// again. Each entry can hold a whole volume, so retain two entries FIFO. Refreshing in the
+/// frontend explicitly invalidates the corresponding entry.
 #[derive(Default)]
 pub struct FlatWalkCache {
     map: HashMap<(String, String, FlatWalkKind), Arc<FlatWalkRows>>,
@@ -65,7 +65,8 @@ impl FlatWalkCache {
         }
     }
 
-    /// 卸载镜像时丢弃它的全部缓存行(一条就可能是整卷文件行)。
+    /// Drop every cached row for an unloaded image. One entry can hold the files of an entire
+    /// volume.
     pub fn purge_image(&mut self, image_id: &str) {
         self.map
             .retain(|(cached_image, _, _), _| cached_image != image_id);
@@ -73,7 +74,7 @@ impl FlatWalkCache {
             .retain(|(cached_image, _, _)| cached_image != image_id);
     }
 
-    /// 作废一个起点的全部缓存(手动刷新)。
+    /// Invalidate all cached walks from one root after a manual refresh.
     pub fn invalidate(&mut self, image_id: &str, parent_id: &str) {
         let stale = |cached_image: &String, cached_parent: &String| {
             cached_image == image_id && cached_parent == parent_id

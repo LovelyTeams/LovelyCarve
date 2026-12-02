@@ -1,5 +1,6 @@
-//! 分析结果浏览 IPC:结果树、分页表格、单条详情与运行审计。
-//! 节点名与列定义来自插件声明;旧案件的结果只读展示。
+//! IPC for browsing analysis results through a tree, paged tables, record details, and run audits.
+//! The plugin declares node names and columns. Legacy case results are available for read-only
+//! browsing.
 
 use crate::core::common::ids::ImageId;
 use crate::host::State;
@@ -17,7 +18,8 @@ use crate::{
     state::AppState,
 };
 
-/// 分析结果树:检材 → 分类 → 分析器运行 → 记录类型。未打开案件返回空树。
+/// Results tree from evidence through category and analyzer run to record type. Return an empty
+/// tree if no case is open.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn analysis_result_tree(
     state: State<'_, AppState>,
@@ -48,7 +50,7 @@ pub async fn analysis_result_tree(
         .map_err(AppError::from)
 }
 
-/// 按选中节点的 runId 分页读取一种记录,翻页期间不切换运行。
+/// Page through a record type using the selected node's runId. Keep the run fixed while paging.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)] // Flat IPC fields also generate the CLI options.
 pub async fn analysis_records_page(
@@ -89,8 +91,8 @@ pub async fn analysis_records_page(
     .map_err(AppError::from)
 }
 
-/// 一列的去重值与计数(筛选清单的选项),按当前关键词与其它列的筛选计算;
-/// 本列自己的筛选不参与。
+/// Return the distinct values and counts for a column's filter menu. Apply the current keyword and
+/// other columns' filters, ignoring the filter on this column.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[allow(clippy::too_many_arguments)] // Flat IPC fields also generate the CLI options.
 pub async fn analysis_record_values(
@@ -131,7 +133,7 @@ pub async fn analysis_record_values(
 /// enough to keep the checklist light.
 const DEFAULT_FACET_LIMIT: i64 = 200;
 
-/// 单条记录详情(表格行 → 右侧预览),带它所属类型的列。
+/// Show details for a selected row in the right-hand preview, with the columns for its record type.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn analysis_record_detail(
     state: State<'_, AppState>,
@@ -147,7 +149,8 @@ pub async fn analysis_record_detail(
     .map_err(AppError::from)
 }
 
-/// 记录里 `blob` 字段的字节(插件解出的媒体,按记录列给出的 MIME 显示)。
+/// Return bytes from a record's `blob` field. The frontend displays plugin-extracted media with the
+/// MIME type declared by the column.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn analysis_record_blob(
     state: State<'_, AppState>,
@@ -180,7 +183,7 @@ pub async fn analysis_record_blob(
     Ok(crate::host::Response::new(bytes))
 }
 
-/// 一次运行的审计:目标、输入、选项、画像事实、告警与合成字节。
+/// Audit a run's target, input, options, profile facts, warnings, and synthesized bytes.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn analysis_run_get(
     state: State<'_, AppState>,
@@ -194,7 +197,7 @@ pub async fn analysis_run_get(
         .map_err(AppError::from)
 }
 
-/// 检材节点展示名:镜像文件名(与案件管理列表一致)。
+/// Display the image file name for the evidence node, as in the case management list.
 fn evidence_label(evidence: &EvidenceRef) -> String {
     evidence
         .path

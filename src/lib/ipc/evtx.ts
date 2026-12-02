@@ -1,9 +1,11 @@
-// Windows 事件日志（EVTX）原类型视图 IPC。类型镜像 src-tauri/src/core/preview/evtx.rs
-// 的 Serialize 输出（snake_case）；查询条件按 camelCase 传入。
+// IPC for the native-format view of Windows Event Logs (EVTX). These types mirror the snake_case
+// serialized output of `src-tauri/src/core/preview/evtx.rs`. Query conditions use camelCase.
 import { invokeCmd } from './client';
 import type { ImageId, NodeId } from './ids';
 
-/** Event Viewer 的级别；安全审核事件按关键字归为审核成功 / 失败。 */
+/**
+ * Event Viewer levels. Keywords classify security audit events as audit success or audit failure.
+ */
 export type EvtxLevelClass =
   | 'critical'
   | 'error'
@@ -41,9 +43,9 @@ export interface EvtxDigest {
   chunks: number;
   next_record_id: number;
   records: number;
-  /** 从块的未分配空间恢复的记录。 */
+  /** Records recovered from unallocated space in a chunk. */
   recovered: number;
-  /** 读不出或渲染失败的记录。 */
+  /** Records that could not be read or rendered. */
   failed: number;
   first_time: string | null;
   last_time: string | null;
@@ -57,10 +59,10 @@ export interface EvtxDigest {
 }
 
 export interface EvtxRow {
-  /** 记录在日志中的固定位置，取详情用。 */
+  /** Stable position of a record in the log, used to fetch its details. */
   index: number;
   record_id: number;
-  /** ISO 8601 UTC，100 ns 精度。 */
+  /** ISO 8601 in UTC with 100 ns precision. */
   time: string | null;
   level: number | null;
   level_class: EvtxLevelClass;
@@ -96,7 +98,10 @@ export interface EvtxEvent {
   xml: string;
 }
 
-/** 筛选条件；空字段不筛选。`eventIds` 用 Event Viewer 的写法：`4624, 4688-4690, -4634`。 */
+/**
+ * Query filters. Empty fields impose no constraint. `eventIds` uses Event Viewer syntax, such as
+ * `4624, 4688-4690, -4634`.
+ */
 export interface EvtxQuery {
   levels?: EvtxLevelClass[];
   eventIds?: string | null;
@@ -105,12 +110,12 @@ export interface EvtxQuery {
   order?: EvtxOrder;
 }
 
-/** 建立（或复用）日志索引并返回概况。 */
+/** Build or reuse the log index and return its summary. */
 export function fsEvtxPreview(args: { imageId: ImageId; nodeId: NodeId }): Promise<EvtxDigest> {
   return invokeCmd<EvtxDigest>('fs_evtx_preview', args);
 }
 
-/** 符合条件的一页记录。 */
+/** One page of matching records. */
 export function fsEvtxRecords(args: {
   imageId: ImageId;
   nodeId: NodeId;
@@ -121,7 +126,7 @@ export function fsEvtxRecords(args: {
   return invokeCmd<EvtxPage>('fs_evtx_records', args);
 }
 
-/** 一条事件的全部字段与 XML。 */
+/** All fields and the XML for one event. */
 export function fsEvtxEvent(args: { imageId: ImageId; nodeId: NodeId; index: number }): Promise<EvtxEvent> {
   return invokeCmd<EvtxEvent>('fs_evtx_event', args);
 }

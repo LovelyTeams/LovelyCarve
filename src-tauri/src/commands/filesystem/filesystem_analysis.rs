@@ -131,8 +131,8 @@ fn digest_file(
     })
 }
 
-/// AI 文件类型识别（Magika）。读盘 + 推理都在阻塞线程里做；模型只在首次
-/// 调用时加载一次。
+/// Identify file types with Magika. Reading and inference both run on a blocking thread. Load the
+/// model once on first use.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_identify_type(
     state: State<'_, AppState>,

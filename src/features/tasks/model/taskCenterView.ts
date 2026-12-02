@@ -68,7 +68,10 @@ export const TASK_STATUS_TONE: Record<SchedTaskStatus, string> = {
   success: 'var(--sev-success-fg)', cancel: 'var(--text-secondary)',
 };
 
-/** 进行中 = running, waiting or paused; 需要处理 = failed or offline; 已结束 = success or cancelled. */
+/**
+ * In progress: running, waiting, or paused. Needs attention: failed or offline. Finished: success
+ * or cancelled.
+ */
 export type TaskSectionKey = 'active' | 'attention' | 'finished';
 
 const SECTION_OF: Record<SchedTaskStatus, TaskSectionKey> = {
