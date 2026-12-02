@@ -58,7 +58,10 @@ export interface RecordColumn {
   kind: RecordFieldKind;
   /** Part of the record's identity. */
   key: boolean;
-  /** Shown only in the record details and omitted from table columns. */
+  /**
+   * Left out of the table by default; the column chooser can show it. Record details always list
+   * it.
+   */
   hidden: boolean;
   /** Role of the timestamp field when projected to the timeline. */
   timeline: string | null;

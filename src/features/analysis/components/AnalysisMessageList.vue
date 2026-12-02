@@ -20,9 +20,8 @@
             <RecordMedia :media="item.media" :mode="item.media.kind === 'image' ? 'thumb' : 'full'" />
           </div>
           <button v-if="item.body || !item.media" class="message-bubble" :class="{ empty: !item.body }" type="button" :data-column="layout.body.id" :title="tr('查看记录详情')" @click="emit('openRecord', item.record.recordId)">{{ item.body || '—' }}</button>
-          <p v-if="item.meta.length || sources(item.record).length" class="message-meta">
+          <p v-if="item.meta.length" class="message-meta">
             <span v-for="entry in item.meta" :key="entry.id" class="meta-entry" :data-column="entry.id"><span class="meta-label">{{ entry.label }}</span> {{ entry.value }}</span>
-            <button v-if="sources(item.record).length" class="ui-btn link sm source-link" :disabled="locating" :title="sourceTitle(item.record)" @click="locate(item.record)"><LocateFixed :size="12" aria-hidden="true" /><span class="mono">{{ sources(item.record)[0]?.label }}</span></button>
           </p>
         </div>
       </article>
@@ -33,15 +32,14 @@
 <script setup lang="ts">
 /** A record type read as a conversation, from the roles its plugin declares
  *  (`MessageLayout`): body, time, sender and direction head each bubble, and
- *  the other visible fields follow it, so nothing the table shows is lost. */
+ *  the other visible fields follow it, so nothing the table shows is lost.
+ *  Sources are in the record menu and the details. */
 import { computed } from 'vue';
-import { LocateFixed, Smartphone, UserRound } from 'lucide-vue-next';
+import { Smartphone, UserRound } from 'lucide-vue-next';
 import { tr } from '../../../composables/useLocale';
 import type { AnalysisRecord, AnalysisResultNode, RecordColumn } from '../../../lib/ipc/analysisResults';
-import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import { useAnalysisLabels } from '../composables/useAnalysisLabels';
 import type { ResolvedMessageLayout } from '../model/analysisPresentation';
-import { analysisSources } from '../model/analysisSource';
 import { isEmptyValue, recordValueText, severityLabel, severityTone } from '../model/analysisValue';
 import { recordMedia } from '../model/recordMedia';
 import RecordMedia from './RecordMedia.vue';
@@ -53,24 +51,17 @@ const props = defineProps<{
   /** The `bool` field marking deleted records. */
   deletedField: string | null;
   selectedRecordId: string | null;
-  locating?: boolean;
   /** The `file` / `blob` field shown as each message's attachment. */
   mediaColumn?: RecordColumn | null;
 }>();
 const emit = defineEmits<{
   openRecord: [id: string];
-  openFile: [target: FileLocationTarget];
   /** A right click on a message; `columnId` is the field under the pointer. */
   recordMenu: [event: MouseEvent, recordId: string, columnId: string | null];
 }>();
 const { nodeLabel, columnLabel, choiceLabel } = useAnalysisLabels();
 const text = (record: AnalysisRecord, column: RecordColumn) =>
   recordValueText(record.values[column.id], column.kind, { detailed: true, choice: id => choiceLabel(props.node, column, id), tr });
-const sources = (record: AnalysisRecord) => analysisSources(record, props.node.imageId);
-const sourceTitle = (record: AnalysisRecord) => {
-  const source = sources(record)[0];
-  return source ? [tr('定位源文件'), source.label, source.note].filter(Boolean).join(' · ') : '';
-};
 
 const items = computed(() => {
   let previousDay = '';
@@ -103,10 +94,6 @@ const items = computed(() => {
   });
 });
 
-function locate(record: AnalysisRecord) {
-  const source = sources(record)[0];
-  if (!props.locating && source) emit('openFile', source.target);
-}
 function onContextMenu(event: MouseEvent, recordId: string) {
   const columnId = (event.target as Element | null)?.closest<HTMLElement>('[data-column]')?.dataset.column ?? null;
   emit('recordMenu', event, recordId, columnId);
@@ -150,9 +137,6 @@ function onContextMenu(event: MouseEvent, recordId: string) {
 .message.outgoing .message-meta { justify-content: flex-end; }
 .meta-entry { overflow-wrap: anywhere; }
 .meta-label { color: var(--text-secondary); opacity: 0.8; }
-.source-link { --ui-btn-h: 20px; max-width: 240px; min-width: 0; color: var(--text-secondary); font-size: 11px; }
-.source-link > span { overflow: hidden; text-overflow: ellipsis; }
-.message:is(:hover, :focus-within, .active) .source-link:not(:disabled) { color: var(--primary-color); }
 
 /*
  * For deleted messages, show the sender and text in red, strike through the sender, and add a

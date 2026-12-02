@@ -29,6 +29,7 @@
           <button v-if="runNode" class="ui-btn ghost" @click="selectNode(runNode)"><ClipboardList :size="14" />{{ tr("运行信息") }}</button>
           <button v-if="exporting && exportCanCancel" class="ui-btn ghost" @click="cancelExport">{{ tr("取消导出") }}</button>
           <button class="ui-btn" :disabled="exporting || treeLoading || !!treeError || recordsLoading || recordsTotal === 0" @click="exportCsv"><Loader2 v-if="exporting" :size="14" class="spin" /><Download v-else :size="14" />{{ exporting ? tr("导出中…") : tr("导出 CSV") }}</button>
+          <button v-if="presentation === 'table' && columns.length" ref="columnsButton" class="ui-icon-btn" type="button" aria-haspopup="dialog" :aria-expanded="columnPickerOpen" :title="tr('显示列')" :aria-label="tr('显示列')" @click="columnPickerOpen = !columnPickerOpen"><Columns3 :size="16" /></button>
         </template>
         <button class="ui-icon-btn" :disabled="treeLoading" :aria-label="tr('刷新分析结果')" :title="tr('刷新')" @click="reload"><Loader2 v-if="treeLoading" :size="16" class="spin" /><RefreshCw v-else :size="16" /></button>
       </div>
@@ -48,32 +49,29 @@
           <div v-if="recordsLoading" class="ui-empty state-box" role="status"><span class="ui-empty-icon accent"><Loader2 :size="22" class="spin" /></span><p class="ui-empty-desc">{{ tr("正在读取记录…") }}</p></div>
           <div v-else-if="recordsError" class="ui-empty state-box error" role="alert"><span class="ui-empty-icon"><CircleAlert :size="22" /></span><p class="ui-empty-desc">{{ tr("记录读取失败：{0}", { 0: recordsError }) }}</p><div class="ui-empty-actions"><button class="ui-btn" @click="retryRecords">{{ tr("重试") }}</button></div></div>
           <div v-else-if="records.length === 0" class="ui-empty state-box" role="status"><span class="ui-empty-icon"><Inbox :size="24" /></span><p class="ui-empty-title">{{ keyword || filtersActive ? tr("没有匹配的记录") : tr("此结果项暂无记录") }}</p><div class="ui-empty-actions"><button v-if="keyword" class="ui-btn" @click="keywordInput = ''; applyKeyword('')">{{ tr("清除搜索") }}</button><button v-if="filtersActive" class="ui-btn" @click="clearFilters">{{ tr("清除筛选") }}</button><button v-if="!keyword && !filtersActive && runNode" class="ui-btn" @click="selectNode(runNode)"><ClipboardList :size="14" />{{ tr("查看运行信息") }}</button></div></div>
-          <AnalysisMessageList v-else-if="presentation === 'messages' && messageLayout" :node="selectedNode" :records="records" :layout="messageLayout" :deleted-field="deletedField" :selected-record-id="selectedRecordId" :locating="locating" :media-column="mediaCol" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
+          <AnalysisMessageList v-else-if="presentation === 'messages' && messageLayout" :node="selectedNode" :records="records" :layout="messageLayout" :deleted-field="deletedField" :selected-record-id="selectedRecordId" :media-column="mediaCol" @open-record="openRecord" @record-menu="onPropertyContextMenu" />
           <AnalysisGallery v-else-if="presentation === 'gallery' && mediaCol" :records="records" :media-column="mediaCol" :caption-column="captionCol" :deleted-field="deletedField" :selected-record-id="selectedRecordId" @open-record="openRecord" @record-menu="onRecordContextMenu" />
-          <AnalysisPropertyList v-else-if="presentation === 'properties'" :node="selectedNode" :records="records" :columns="columns" :properties="propertyLayout" :selected-record-id="selectedRecordId" :locating="locating" @open-record="openRecord" @open-file="target => emit('openFile', target)" @record-menu="onPropertyContextMenu" />
+          <AnalysisPropertyList v-else-if="presentation === 'properties'" :node="selectedNode" :records="records" :columns="columns" :properties="propertyLayout" :selected-record-id="selectedRecordId" @open-record="openRecord" @record-menu="onPropertyContextMenu" />
           <table v-else class="data-table records-table" :style="{ minWidth: `${tableWidth}px` }" :aria-label="nodeLabel(selectedNode)">
             <colgroup>
               <col :style="{ width: `${INDEX_WIDTH}px` }" />
               <col v-if="showTitleColumn" :style="{ width: `${TITLE_WIDTH}px` }" />
               <col v-for="column in tableColumns" :key="column.id" :style="columnStyle(column)" />
-              <col :style="{ width: `${SOURCE_WIDTH}px` }" />
             </colgroup>
-            <thead><tr>
+            <thead @contextmenu="onHeaderContextMenu" @keydown="onHeaderKeydown"><tr>
               <th class="row-number">{{ tr("序号") }}</th>
               <th v-if="showTitleColumn" :aria-sort="ariaSort('title')"><button class="sort-header" type="button" :title="tr('按名称排序')" @click="toggleSort('title')"><span>{{ tr("名称") }}</span><component :is="sortIcon('title')" :size="12" aria-hidden="true" /></button></th>
-              <th v-for="column in tableColumns" :key="column.id" :class="{ numeric: NUMERIC_KINDS.has(column.kind) }" :aria-sort="ariaSort(column.id)">
+              <th v-for="column in tableColumns" :key="column.id" :data-column="column.id" :class="{ numeric: NUMERIC_KINDS.has(column.kind) }" :aria-sort="ariaSort(column.id)">
                 <div class="head-inner">
                   <button class="sort-header" type="button" :title="`${columnLabel(selectedNode, column)} · ${column.id}`" @click="toggleSort(column.id)"><span>{{ columnLabel(selectedNode, column) }}</span><component :is="sortIcon(column.id)" :size="12" aria-hidden="true" /></button>
                   <button v-if="!selectedNode.legacy && !UNFILTERABLE_KINDS.has(column.kind)" class="head-funnel" type="button" :class="{ active: isColumnFiltered(column.id) }" :title="funnelTitle(column)" :aria-label="tr('筛选「{0}」', { 0: columnLabel(selectedNode, column) })" @click.stop="openColumnFilter($event, column)"><Funnel :size="12" /></button>
                 </div>
               </th>
-              <th>{{ tr("源文件") }}</th>
             </tr></thead>
-            <tbody><tr v-for="(record, index) in records" :key="record.recordId" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId, deleted: isDeleted(record) }" :aria-selected="selectedRecordId === record.recordId" tabindex="0" @click="openRecord(record.recordId)" @keydown.enter.prevent="openRecord(record.recordId)" @keydown.down.prevent="moveRow($event, index + 1)" @keydown.up.prevent="moveRow($event, index - 1)" @contextmenu="onRecordContextMenu($event, record)">
+            <tbody><tr v-for="(record, index) in records" :key="record.recordId" :data-record-id="record.recordId" :class="{ active: selectedRecordId === record.recordId, deleted: isDeleted(record) }" :aria-selected="selectedRecordId === record.recordId" tabindex="0" @click="openRecord(record.recordId)" @keydown.enter.prevent="openRecord(record.recordId)" @keydown.down.prevent="moveRow($event, index + 1)" @keydown.up.prevent="moveRow($event, index - 1)" @keydown="onRowKeydown($event, record)" @contextmenu="onRecordContextMenu($event, record)">
               <td class="row-number mono">{{ pageIndex * ANALYSIS_PAGE_SIZE + index + 1 }}</td>
               <td v-if="showTitleColumn" :title="record.title"><span class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ record.title }}</span></span></td>
               <td v-for="(column, columnIndex) in tableColumns" :key="column.id" :data-column="column.id" :class="{ mono: MONO_KINDS.has(column.kind), numeric: NUMERIC_KINDS.has(column.kind), empty: isEmptyValue(record.values[column.id]) }" :title="cellText(record, column, Infinity)"><RecordMedia v-if="isMediaKind(column.kind)" :media="cellMedia(record, column)" mode="thumb" /><span v-else-if="columnIndex === 0 && (record.severity || isDeleted(record))" class="title-cell"><span v-if="isDeleted(record)" class="ui-badge sm danger">{{ tr("已删除") }}</span><span v-if="record.severity" class="ui-badge sm" :class="severityTone(record.severity)">{{ severityLabel(record.severity, tr) }}</span><span class="title-text">{{ cellText(record, column) }}</span></span><template v-else>{{ cellText(record, column) }}</template></td>
-              <td><span class="table-sources"><button class="ui-btn link sm table-source" :aria-label="tr('定位源文件')" :disabled="locating || !sources(record).length" :title="sources(record)[0] ? `${tr('定位源文件')} · ${sources(record)[0]?.label}` : tr('此记录未提供源文件位置')" @click.stop="locateRecord(record)" @keydown.enter.stop><LocateFixed :size="13" aria-hidden="true" /><span class="mono">{{ sources(record)[0]?.label || tr('无来源') }}</span></button><button v-if="sources(record).length > 1" class="ui-btn ghost sm source-more mono" type="button" :title="tr('查看全部来源（{0}）', { 0: sources(record).length })" :aria-label="tr('查看全部来源（{0}）', { 0: sources(record).length })" @click.stop="openRecord(record.recordId)" @keydown.enter.stop>+{{ (sources(record).length - 1).toLocaleString() }}</button></span></td>
             </tr></tbody>
           </table>
         </div>
@@ -139,6 +137,25 @@
       :heading="recordMenu.target?.record.title"
       :subheading="selectedNode ? nodeLabel(selectedNode) : undefined"
     />
+    <UiContextMenu
+      v-model:open="headerMenu.open"
+      :x="headerMenu.x"
+      :y="headerMenu.y"
+      :entries="headerMenuEntries"
+      :label="tr('列操作')"
+      :heading="headerMenu.target ? columnLabel(selectedNode, headerMenu.target) : undefined"
+    />
+    <AnalysisColumnPicker
+      :open="columnPickerOpen"
+      :anchor="columnsButton"
+      :columns="columns"
+      :is-shown="isShown"
+      :label="column => columnLabel(selectedNode, column)"
+      :customized="customized"
+      @close="columnPickerOpen = false"
+      @toggle="setColumnShown"
+      @reset="resetColumns"
+    />
     <AnalysisColumnFilterPopover
       :open="columnFilter.visible"
       :x="columnFilter.x"
@@ -177,15 +194,18 @@ import AnalysisMessageList from './AnalysisMessageList.vue';
 import AnalysisGallery from './AnalysisGallery.vue';
 import RecordMedia from './RecordMedia.vue';
 import AnalysisColumnFilterPopover from './AnalysisColumnFilterPopover.vue';
+import AnalysisColumnPicker from './AnalysisColumnPicker.vue';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Copy, Download, Funnel, Images, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Columns3, Copy, Download, EyeOff, Funnel, Images, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, RotateCcw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
-import { useContextMenu } from '../../../composables/useContextMenu';
+import { isContextMenuKey, useContextMenu } from '../../../composables/useContextMenu';
 import { tsvEscape } from '../../../utils/exportFormat';
+import { compactMenuEntries } from '../../../utils/menuPlacement';
 import { ANALYSIS_PAGE_SIZE, useAnalysisResults } from '../composables/useAnalysisResults';
+import { useAnalysisColumns } from '../composables/useAnalysisColumns';
 import { useAnalysisLabels } from '../composables/useAnalysisLabels';
 import { useAnalysisPresentation } from '../composables/useAnalysisPresentation';
 import { saveTextWithDialog } from '../../../composables/export';
@@ -300,16 +320,17 @@ const MONO_KINDS = new Set<RecordFieldKind>(['int', 'float', 'size', 'duration',
 const NUMERIC_KINDS = new Set<RecordFieldKind>(['int', 'float', 'size', 'duration']);
 /** Lists and JSON reach the table parsed, so their cells cannot be matched back by value. */
 const UNFILTERABLE_KINDS = new Set<RecordFieldKind>(['list', 'json']);
-const tableColumns = computed(() => columns.value.filter(column => !column.hidden));
+// The plugin's declared fields, as the user chose to show them. Sources are not a column: they are
+// in the record menu and the details.
+const { tableColumns, customized, isShown, setColumnShown, resetColumns } = useAnalysisColumns(selectedNode, columns);
 // Schema fields already describe the record; keep a title fallback for results without visible fields.
 const showTitleColumn = computed(() => tableColumns.value.length === 0);
-/** Fixed widths of the row number, the title fallback and the sticky source column. */
+/** Fixed widths of the row number and the title fallback. */
 const INDEX_WIDTH = 56;
 const TITLE_WIDTH = 240;
-const SOURCE_WIDTH = 220;
 /** Fixed columns keep their kind's width and free text shares the rest; below
  *  this width the table scrolls sideways instead of squeezing a column. */
-const tableWidth = computed(() => INDEX_WIDTH + (showTitleColumn.value ? TITLE_WIDTH : 0) + SOURCE_WIDTH
+const tableWidth = computed(() => INDEX_WIDTH + (showTitleColumn.value ? TITLE_WIDTH : 0)
   + tableColumns.value.reduce((sum, column) => sum + (columnWidth(column.kind) ?? FLEXIBLE_COLUMN_WIDTH), 0));
 function columnStyle(column: RecordColumn) {
   const width = columnWidth(column.kind);
@@ -404,10 +425,16 @@ function cellText(record: AnalysisRecord, column: RecordColumn, maxLength = 120)
 
 // ── Record context menu ── The table and property views share actions to inspect, locate, and copy
 // the clicked cell or whole record.
-const { menu: recordMenu, openFromEvent: openRecordMenu } = useContextMenu<{ record: AnalysisRecord; columnId: string | null }>();
+const { menu: recordMenu, openFromEvent: openRecordMenu, openBelow: openRecordMenuBelow } = useContextMenu<{ record: AnalysisRecord; columnId: string | null }>();
 function onRecordContextMenu(event: MouseEvent, record: AnalysisRecord) {
   const columnId = (event.target as Element | null)?.closest<HTMLElement>('[data-column]')?.dataset.column ?? null;
   openRecordMenu(event, { record, columnId });
+}
+/** The ContextMenu key and Shift+F10 open the focused row's menu below it. */
+function onRowKeydown(event: KeyboardEvent, record: AnalysisRecord) {
+  if (!isContextMenuKey(event)) return;
+  event.preventDefault();
+  openRecordMenuBelow(event.currentTarget as Element, { record, columnId: null });
 }
 function onPropertyContextMenu(event: MouseEvent, recordId: string, columnId: string | null) {
   const record = records.value.find(candidate => candidate.recordId === recordId);
@@ -449,6 +476,39 @@ const recordMenuEntries = computed<UiContextMenuEntry[]>(() => {
     entries.push({ id: 'copy-link', label: tr("复制源文件链接"), icon: Link, action: () => void copyPending(caseLink(source.target), tr("链接")) });
   }
   return entries;
+});
+
+// ── Columns ── The toolbar button opens the column chooser; a header's menu hides that column.
+const columnPickerOpen = ref(false);
+const columnsButton = ref<HTMLButtonElement | null>(null);
+watch(() => [selectedNode.value, presentation.value, props.imageId], () => { columnPickerOpen.value = false; });
+onDeactivated(() => { columnPickerOpen.value = false; });
+const { menu: headerMenu, openFromEvent: openHeaderMenu, openBelow: openHeaderMenuBelow } = useContextMenu<RecordColumn | null>();
+/** The column under a header cell; null on the row number and the title fallback. */
+function headerColumn(target: EventTarget | null): RecordColumn | null {
+  const id = target instanceof Element ? target.closest<HTMLElement>('th[data-column]')?.dataset.column : undefined;
+  return tableColumns.value.find(column => column.id === id) ?? null;
+}
+/** A record type without declared fields has no columns to choose. */
+function onHeaderContextMenu(event: MouseEvent) {
+  if (columns.value.length) openHeaderMenu(event, headerColumn(event.target));
+}
+function onHeaderKeydown(event: KeyboardEvent) {
+  const cell = event.target instanceof Element ? event.target.closest('th') : null;
+  if (!cell || !columns.value.length || !isContextMenuKey(event)) return;
+  event.preventDefault();
+  openHeaderMenuBelow(cell, headerColumn(cell));
+}
+const headerMenuEntries = computed<UiContextMenuEntry[]>(() => {
+  const column = headerMenu.target;
+  return compactMenuEntries<UiContextMenuEntry>([
+    ...(column ? [
+      { id: 'hide', label: tr("隐藏此列"), icon: EyeOff, disabled: tableColumns.value.length <= 1, title: tableColumns.value.length <= 1 ? tr("至少保留一列") : undefined, action: () => setColumnShown(column, false) },
+      { kind: 'separator' as const },
+    ] : []),
+    { id: 'columns', label: tr("显示列…"), icon: Columns3, action: () => { columnPickerOpen.value = true; } },
+    { id: 'reset', label: tr("恢复默认列"), icon: RotateCcw, disabled: !customized.value, action: resetColumns },
+  ]);
 });
 
 const selectedCrumb = computed<string[]>(() => {
@@ -599,22 +659,8 @@ async function exportCsv(): Promise<void> {
 .toolbar-title { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 500; }
 
 .records-table { table-layout: fixed; }
-.records-table th:last-child, .records-table td:last-child { position: sticky; right: 0; background: var(--surface-secondary); box-shadow: inset 1px 0 0 color-mix(in srgb, var(--border-color) 70%, transparent); }
-.records-table th:last-child { z-index: 3; background: color-mix(in srgb, var(--surface-tertiary) 60%, var(--surface-secondary)); }
 .records-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .records-table .numeric .sort-header, .records-table .numeric .title-cell { justify-content: flex-end; }
-/*
- * Draw the sticky last cell above the row outline. It supplies the selected row's top, right, and
- * bottom edges, with the bottom border on the same pixel as the row outline. Paint an opaque base
- * under the tint so scrolling columns cannot show through.
- */
-.records-table tr.active td:last-child {
-  border-bottom-color: var(--row-selected-ring);
-  background: linear-gradient(var(--sidebar-active-bg), var(--sidebar-active-bg)), var(--surface-secondary);
-  box-shadow: inset 0 1px 0 var(--row-selected-ring), inset -1px 0 0 var(--row-selected-ring), inset 1px 0 0 color-mix(in srgb, var(--border-color) 70%, transparent);
-}
-/* Match the sticky cell's hover fill to the rest of the row. */
-.records-table tbody tr:hover:not(.active) td:last-child { background: linear-gradient(var(--surface-tertiary), var(--surface-tertiary)), var(--surface-secondary); }
 .records-table td.empty { color: var(--text-secondary); }
 /*
  * Use normal fill, hover, and selection feedback for deleted records. Color the text red and put a
@@ -657,12 +703,6 @@ th[aria-sort='ascending'] .sort-header > svg, th[aria-sort='descending'] .sort-h
 .records-table tr { cursor: pointer; }
 .records-table .row-number { text-align: right; font-variant-numeric: tabular-nums; }
 .records-table td.row-number { color: var(--text-secondary); font-size: 12px; }
-.records-table .ui-btn.link { --ui-btn-h: 24px; padding: 0; }
-.table-source { max-width: 100%; min-width: 0; }
-.table-sources { display: flex; align-items: center; min-width: 0; }
-.table-source { flex-shrink: 1; }
-.table-source > span { overflow: hidden; text-overflow: ellipsis; }
-.source-more { --ui-btn-h: 24px; padding: 0 4px; font-size: 11px; }
 
 .results-body { container: detail-host / inline-size; position: relative; display: flex; flex: 1; min-height: 0; }
 .detail-media { display: flex; flex-direction: column; gap: 12px; }

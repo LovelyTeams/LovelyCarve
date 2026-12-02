@@ -44,6 +44,19 @@ let host: HTMLDivElement;
 const openFile = vi.fn();
 const openRecord = vi.fn();
 const locating = ref(false);
+function mountPanel() {
+  app = createApp(AnalysisResultsPanel, { imageId: 'active-disk', get locating() { return locating.value; }, onOpenFile: openFile });
+  app.mount(host);
+}
+const headers = () => [...host.querySelectorAll('thead th')].map(header => header.textContent?.trim());
+async function rightClick(target: Element) {
+  target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 90 }));
+  await nextTick();
+  await nextTick();
+}
+const menu = (label: string) => document.querySelector<HTMLElement>(`[role=menu][aria-label="${label}"]`);
+const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role^=menuitem]')]
+  .find(item => item.querySelector('.ui-context-menu-text')?.textContent === label)!;
 const column = (id: string, label: string, overrides: Partial<RecordColumn> = {}): RecordColumn =>
   ({ id, label, kind: 'text', key: false, hidden: false, timeline: null, choices: [], ...overrides });
 const record: AnalysisRecord = {
@@ -72,8 +85,7 @@ beforeEach(() => {
     selectNode: vi.fn(), retryAudit: vi.fn(), retryRecords: vi.fn(), closeDetail: vi.fn(), goToPage: vi.fn(), applyKeyword: vi.fn(), reload: vi.fn(),
   };
   host = document.createElement('div'); document.body.append(host);
-  app = createApp(AnalysisResultsPanel, { imageId: 'active-disk', get locating() { return locating.value; }, onOpenFile: openFile });
-  app.mount(host);
+  mountPanel();
 });
 
 describe('analysis UI feedback', () => {
@@ -92,7 +104,7 @@ describe('analysis UI feedback', () => {
 
   it('shows the declared columns by kind and orders by a header', async () => {
     await nextTick();
-    expect([...host.querySelectorAll('thead th')].map(header => header.textContent?.trim())).toEqual(['序号', '用户名', '大小', '源文件']);
+    expect(headers()).toEqual(['序号', '用户名', '大小']);
     expect([...host.querySelectorAll('tbody tr:first-child td')].slice(1, 3).map(cell => cell.textContent)).toEqual(['root', '2.0 KB']);
     host.querySelectorAll<HTMLButtonElement>('thead .sort-header')[0].click();
     expect(state.toggleSort).toHaveBeenCalledWith('username');
@@ -106,12 +118,12 @@ describe('analysis UI feedback', () => {
     (state.results.columns as ReturnType<typeof ref>).value = [column('name', '名称'), column('key', '英文名称'), column('value', '值')];
     (state.results.records as ReturnType<typeof ref>).value = [{ ...record, title: '主机名', values: { name: '主机名', key: 'hostname', value: 'neko-virtual-machine' } }];
     await nextTick();
-    expect([...host.querySelectorAll('thead th')].map(header => header.textContent?.trim())).toEqual(['序号', '名称', '英文名称', '值', '源文件']);
-    expect([...host.querySelectorAll('tbody td')].map(cell => cell.textContent?.trim())).toEqual(['1', '主机名', 'hostname', 'neko-virtual-machine', 'etc/passwd+1']);
-    expect(host.querySelectorAll('col')).toHaveLength(5);
-    // Row number 56 + source 220 + three free-text columns sharing the rest, 200 each at least.
-    expect(host.querySelector<HTMLTableElement>('table')?.style.minWidth).toBe('876px');
-    expect([...host.querySelectorAll<HTMLTableColElement>('col')].map(column => column.style.width)).toEqual(['56px', '', '', '', '220px']);
+    expect(headers()).toEqual(['序号', '名称', '英文名称', '值']);
+    expect([...host.querySelectorAll('tbody td')].map(cell => cell.textContent?.trim())).toEqual(['1', '主机名', 'hostname', 'neko-virtual-machine']);
+    expect(host.querySelectorAll('col')).toHaveLength(4);
+    // Row number 56 + three free-text columns sharing the rest, 200 each at least.
+    expect(host.querySelector<HTMLTableElement>('table')?.style.minWidth).toBe('656px');
+    expect([...host.querySelectorAll<HTMLTableColElement>('col')].map(column => column.style.width)).toEqual(['56px', '', '', '']);
     host.querySelector<HTMLButtonElement>('thead .sort-header')!.click();
     expect(state.toggleSort).toHaveBeenCalledWith('name');
   });
@@ -119,10 +131,14 @@ describe('analysis UI feedback', () => {
   it.each([{ columns: [] }, { columns: [column('extra', '附加信息', { hidden: true })] }])('keeps a sortable title fallback when no fields are visible (%j)', async ({ columns }) => {
     (state.results.columns as ReturnType<typeof ref>).value = columns;
     await nextTick();
-    expect([...host.querySelectorAll('thead th')].map(header => header.textContent?.trim())).toEqual(['序号', '名称', '源文件']);
+    expect(headers()).toEqual(['序号', '名称']);
     expect(host.querySelector('tbody td:nth-child(2)')?.textContent).toBe('用户 root');
     host.querySelector<HTMLButtonElement>('thead .sort-header')!.click();
     expect(state.toggleSort).toHaveBeenCalledWith('title');
+    // Only declared fields can be chosen; a record type without any has no column menu.
+    expect(!!host.querySelector('[aria-label="显示列"]')).toBe(columns.length > 0);
+    await rightClick(host.querySelector('thead th:nth-child(2)')!);
+    expect(!!menu('列操作')).toBe(columns.length > 0);
   });
 
   it('sizes columns by field kind, shows times with their zone and quiets missing values', async () => {
@@ -132,7 +148,7 @@ describe('analysis UI feedback', () => {
       { ...record, recordId: '2', values: { user: 'deploy', uid: 1000, time: null } },
     ];
     await nextTick();
-    expect([...host.querySelectorAll<HTMLTableColElement>('col')].map(column => column.style.width)).toEqual(['56px', '', '112px', '240px', '220px']);
+    expect([...host.querySelectorAll<HTMLTableColElement>('col')].map(column => column.style.width)).toEqual(['56px', '', '112px', '240px']);
     expect([...host.querySelectorAll('tbody td:nth-child(4)')].map(cell => [cell.textContent, cell.classList.contains('empty')]))
       .toEqual([['2024-04-11 00:00:00 UTC+08:00', false], ['—', true]]);
   });
@@ -161,8 +177,9 @@ describe('analysis UI feedback', () => {
     expect([...host.querySelectorAll('.property-value')].map(value => value.textContent)).toEqual(['6.8.0-138-generic', '6.8.0-40-generic']);
     host.querySelector<HTMLButtonElement>('.property-label')!.click();
     expect(openRecord).toHaveBeenCalledWith('1');
-    host.querySelector<HTMLButtonElement>('.property-row .source-link')!.click();
-    expect(openFile).toHaveBeenCalledWith({ imageId: 'source-disk', rootId: 'part:1', path: 'etc/passwd' });
+    // Sources are in the record menu and the details, not on the rows.
+    expect(host.querySelector('.property-row .ui-btn')).toBeNull();
+    expect(host.querySelector('[aria-label="显示列"]')).toBeNull();
     host.querySelectorAll<HTMLButtonElement>('.reading-mode button')[1].click();
     await nextTick();
     expect(host.querySelector('table')).not.toBeNull();
@@ -296,19 +313,27 @@ describe('analysis UI feedback', () => {
 afterEach(() => { app.unmount(); host.remove(); });
 
 describe('analysis source actions', () => {
-  it('emits a source-evidence address from the row and stops row selection', async () => {
+  it('locates the source from the record menu, which the table has no column for', async () => {
     await nextTick();
-    const button = host.querySelector<HTMLButtonElement>('tbody .ui-btn')!;
-    button.click();
+    expect(host.querySelector('tbody .ui-btn')).toBeNull();
+    const rows = host.querySelectorAll<HTMLTableRowElement>('tbody tr');
+    await rightClick(rows[0].querySelector('td[data-column="size"]')!);
+    expect(menu('记录操作')?.querySelector('.ui-context-menu-title')?.textContent).toBe('用户 root');
+    menuItem('定位源文件').click();
     expect(openFile).toHaveBeenCalledWith({ imageId: 'source-disk', rootId: 'part:1', path: 'etc/passwd' });
     expect(openRecord).not.toHaveBeenCalled();
-    expect(host.querySelectorAll<HTMLButtonElement>('tbody .table-source')[1].disabled).toBe(true);
+    await rightClick(rows[1]);
+    expect(menuItem('定位源文件').disabled).toBe(true);
   });
-  it('opens all provenance from the source count instead of locating only the first file', async () => {
+  it('opens the record menu of the focused row from the keyboard', async () => {
     await nextTick();
-    host.querySelector<HTMLButtonElement>('tbody .source-more')!.click();
-    expect(openRecord).toHaveBeenCalledWith('1');
-    expect(openFile).not.toHaveBeenCalled();
+    const row = host.querySelector<HTMLTableRowElement>('tbody tr')!;
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    await nextTick();
+    await nextTick();
+    expect(menu('记录操作')?.querySelector('.ui-context-menu-title')?.textContent).toBe('用户 root');
+    expect(openRecord).not.toHaveBeenCalled();
   });
   it('returns focus to the originating record control when details close', async () => {
     host.querySelectorAll<HTMLButtonElement>('.reading-mode button')[0].click();
@@ -355,6 +380,78 @@ describe('analysis source actions', () => {
     rows[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(rows[1]);
     expect(openRecord).toHaveBeenCalledOnce();
+  });
+});
+
+describe('analysis table columns', () => {
+  const columnsButton = () => host.querySelector<HTMLButtonElement>('.ui-toolbar-actions [aria-label="显示列"]')!;
+  const picker = () => document.body.querySelector<HTMLElement>('.column-picker');
+  const choices = () => [...picker()!.querySelectorAll<HTMLLabelElement>('.column-picker-item')]
+    .map(item => [item.textContent?.trim(), item.querySelector('input')!.checked, item.querySelector('input')!.disabled]);
+  async function choose(label: string, shown: boolean) {
+    const input = [...picker()!.querySelectorAll<HTMLLabelElement>('.column-picker-item')]
+      .find(item => item.textContent?.trim() === label)!.querySelector('input')!;
+    input.checked = shown;
+    input.dispatchEvent(new Event('change'));
+    await nextTick();
+  }
+  const stored = () => JSON.parse(localStorage.getItem('lovelycarve-analysis-columns') ?? '{}');
+
+  it('shows fields the plugin hides by default on request and keeps the choice per record type', async () => {
+    await nextTick();
+    columnsButton().click();
+    await nextTick();
+    expect(columnsButton().getAttribute('aria-expanded')).toBe('true');
+    expect(picker()?.querySelector('.column-picker-count')?.textContent).toBe('2 / 3');
+    expect(choices()).toEqual([['用户名', true, false], ['大小', true, false], ['Shell', false, false]]);
+    await choose('Shell', true);
+    expect(headers()).toEqual(['序号', '用户名', '大小', 'Shell']);
+    expect(host.querySelector('tbody td[data-column="shell"]')?.textContent).toBe('zsh');
+    await choose('用户名', false);
+    await choose('大小', false);
+    expect(headers()).toEqual(['序号', 'Shell']);
+    expect(choices()).toEqual([['用户名', false, false], ['大小', false, false], ['Shell', true, true]]);
+    expect(stored()).toEqual({ 'p::linux.user': { shell: true, username: false, size: false } });
+
+    app.unmount();
+    host.replaceChildren();
+    mountPanel();
+    await nextTick();
+    expect(headers()).toEqual(['序号', 'Shell']);
+    columnsButton().click();
+    await nextTick();
+    picker()!.querySelector<HTMLButtonElement>('.column-picker-foot .ui-btn')!.click();
+    await nextTick();
+    expect(headers()).toEqual(['序号', '用户名', '大小']);
+    expect(stored()).toEqual({});
+    expect(picker()!.querySelector<HTMLButtonElement>('.column-picker-foot .ui-btn')!.disabled).toBe(true);
+
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await nextTick();
+    expect(columnsButton().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('hides a column from its header menu, keeps the last one and leaves the filters alone', async () => {
+    (state.results.filters as ReturnType<typeof ref>).value = { size: ['2048'] };
+    await nextTick();
+    await rightClick(host.querySelector('th[data-column="size"]')!);
+    expect(menu('列操作')?.querySelector('.ui-context-menu-title')?.textContent).toBe('大小');
+    expect(menuItem('恢复默认列').disabled).toBe(true);
+    menuItem('隐藏此列').click();
+    await nextTick();
+    expect(headers()).toEqual(['序号', '用户名']);
+    expect(host.querySelector('.filter-chip')?.textContent).toContain('筛选 1 列');
+    expect(state.results.clearColumnFilter).not.toHaveBeenCalled();
+    await rightClick(host.querySelector('th[data-column="username"]')!);
+    expect(menuItem('隐藏此列').disabled).toBe(true);
+    menuItem('恢复默认列').click();
+    await nextTick();
+    expect(headers()).toEqual(['序号', '用户名', '大小']);
+    await rightClick(host.querySelector('th.row-number')!);
+    expect(menuItem('隐藏此列')).toBeUndefined();
+    menuItem('显示列…').click();
+    await nextTick();
+    expect(columnsButton().getAttribute('aria-expanded')).toBe('true');
   });
 });
 
