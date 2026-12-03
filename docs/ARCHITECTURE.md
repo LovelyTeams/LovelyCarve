@@ -954,7 +954,9 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
 （台账、锁、`evidence/`、`staging/`），目录里的其它内容原样保留，目录空了才删除目录本身；
 `case_list` 读应用数据目录下的本地登记簿（`core::casework::case_registry`）并附台账档案；
 `case_option_query`/`case_option_save` 读写 `setting` 表。`CaseState` 是台账的读缓存（检材与卷记录）
-加上索引文件写不出时留在内存中的索引，台账本身是唯一事实源。
+加上索引文件写不出时留在内存中的索引，台账本身是唯一事实源。登记簿 `case_index.json` 由本机的全部 LovelyCarve
+进程共用：修改时独占旁边的 `case_index.lock`，新文件落盘后整个替换旧文件，读取不加锁。读不出的登记簿报错，
+不当作空列表；无法解析的在下一次修改时改名为 `case_index.damaged-<时间>.json` 保留。
 
 **检材。** `image_load` 与案件打开时把已加载镜像登记为检材（以 image id 幂等；来源已是另一个检材时
 拒绝加载）。首次登记触发自动识别首任务与 `trigger = auto` 的依赖链根任务。移除检材先取消它的全部

@@ -15,7 +15,7 @@
 //! Snapshot orchestration and the `snapshot_*` commands live in
 //! `app::workflows::snapshot::case_snapshot`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::host::{AppHandle, State};
 use serde::{Deserialize, Serialize};
@@ -57,8 +57,21 @@ pub struct CaseOption {
 
 fn registry_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     app.app_data_dir()
-        .map(std::path::Path::to_path_buf)
+        .map(Path::to_path_buf)
         .ok_or_else(|| AppError::new(ErrorCode::Internal, "resolve app data dir: unavailable"))
+}
+
+/// Changes the local case list off the async workers: the change waits for
+/// other processes that are changing it.
+async fn update_registry(
+    app: &AppHandle,
+    change: impl FnOnce(&Path) -> anyhow::Result<()> + Send + 'static,
+) -> Result<(), AppError> {
+    let registry = registry_dir(app)?;
+    tokio::task::spawn_blocking(move || change(&registry))
+        .await
+        .map_err(|err| AppError::task_panicked("update case list", err))?
+        .map_err(AppError::from)
 }
 
 async fn active_case_info(
@@ -146,12 +159,14 @@ async fn activate_case(
         .cancel_kind(crate::task_manager::TaskKind::ImageLoad);
     state.tasks.forget_unowned();
 
-    case_registry::record(
-        &registry_dir(app)?,
-        dir,
-        &case.profile().case_number,
-        &case.profile().name,
-    );
+    let (entry, profile) = (dir.to_string(), case.profile().clone());
+    let registered = update_registry(app, move |registry| {
+        case_registry::record(registry, &entry, &profile.case_number, &profile.name)
+    });
+    // The case opens without its entry too; opening it again adds the entry.
+    if let Err(err) = registered.await {
+        tracing::error!("case {dir} is not in the case list: {}", err.message);
+    }
     let ledger_path = case.ledger_path();
     let case_dir = case.dir.clone();
     {
@@ -260,8 +275,8 @@ pub async fn case_active(state: State<'_, AppState>) -> Result<Option<CaseInfo>,
 /// profile.
 pub async fn case_list(app: AppHandle) -> Result<Vec<CaseListItem>, AppError> {
     let registry = registry_dir(&app)?;
-    tokio::task::spawn_blocking(move || {
-        case_registry::list(&registry)
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<CaseListItem>> {
+        Ok(case_registry::list(&registry)?
             .into_iter()
             .map(|entry| {
                 let dir = PathBuf::from(&entry.dir);
@@ -295,10 +310,11 @@ pub async fn case_list(app: AppHandle) -> Result<Vec<CaseListItem>, AppError> {
                     }
                 }
             })
-            .collect()
+            .collect())
     })
     .await
-    .map_err(|err| AppError::task_panicked("case_list", err))
+    .map_err(|err| AppError::task_panicked("case_list", err))?
+    .map_err(AppError::from)
 }
 
 /// Removes a case: closes it first when it is the active one, deletes only the
@@ -326,8 +342,7 @@ pub async fn case_remove(
             .map_err(|err| AppError::task_panicked("case_remove", err))?
             .map_err(AppError::from)?;
     }
-    case_registry::remove(&registry_dir(&app)?, &dir);
-    Ok(())
+    update_registry(&app, move |registry| case_registry::remove(registry, &dir)).await
 }
 
 /// Lock the active case (logical lock).
@@ -366,7 +381,14 @@ pub async fn case_rename(
         case.rename(&name).map_err(AppError::from)?;
         (case.info(), case.dir.display().to_string())
     };
-    case_registry::rename(&registry_dir(&app)?, &dir, &info.name);
+    let name = info.name.clone();
+    let renamed = update_registry(&app, move |registry| {
+        case_registry::rename(registry, &dir, &name)
+    });
+    // The list shows the name in the ledger; its own copy is for cases without a readable one.
+    if let Err(err) = renamed.await {
+        tracing::warn!("case rename: case list not updated: {}", err.message);
+    }
     Ok(info)
 }
 
