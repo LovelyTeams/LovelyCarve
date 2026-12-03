@@ -14,7 +14,9 @@ name = "case_columns"
 [dependencies]
 crc32fast = "1.5.2"
 memmap2 = "0.9.11"
+rayon = "1.12.0"
 thiserror = "2"
+zstd = { version = "0.14.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"

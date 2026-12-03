@@ -7,6 +7,7 @@ use super::{section, Chunk, HitFields, EMPTY_PREVIEWS, KIND, MAX_ROWS};
 use crate::columns::{uint_section, SparseBuilder, StrDictionary, StringsBuilder};
 use crate::error::ColumnError;
 use crate::file::{self, Section};
+use crate::packed::{pack, BLOCK_BYTES};
 
 /// Collects hits in sequence order.
 #[derive(Default)]
@@ -139,7 +140,7 @@ impl ChunkBuilder {
     }
 
     /// Lays the hits out as a chunk.
-    pub fn finish(self) -> BuiltChunk {
+    pub fn finish(self) -> Result<BuiltChunk, ColumnError> {
         let rows = self.seqs.len();
         let identity: Vec<u32> = (0..rows as u32).collect();
         let mut sections = vec![
@@ -187,15 +188,18 @@ impl ChunkBuilder {
             self.pattern_kinds
                 .into_sections(section::PATTERN_KIND.0, section::PATTERN_KIND.1),
         );
-        sections.extend(
-            self.contexts
-                .into_sections(section::CONTEXT.0, section::CONTEXT.1),
-        );
+        let contexts = &self.contexts;
+        sections.extend(pack(
+            rows,
+            BLOCK_BYTES,
+            |row| contexts.get(row),
+            section::CONTEXT,
+        )?);
         sections.extend(self.previews.into_sections(section::PREVIEW, &identity));
-        BuiltChunk {
+        Ok(BuiltChunk {
             rows: rows as u64,
             sections,
-        }
+        })
     }
 }
 

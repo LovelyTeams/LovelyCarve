@@ -13,6 +13,8 @@
 //! directory (`/`) and an id's volume part (`:`) are dictionary entries, and
 //! each row keeps only the rest. `extra` is empty for most events and stored
 //! only for the rows that have one; deleted rows are listed by row number.
+//! These texts are kept in compressed blocks: a page decodes a few of them,
+//! and a text filter walks all of them on several threads.
 //!
 //! [`Selection`] answers every timeline query over a list of segments: what
 //! a filter keeps, how many, an ordered page, bucket counts, and a walk over
@@ -27,13 +29,12 @@ pub use builder::{BuiltSegment, SegmentBuilder};
 pub use query::{group_counts, time_range, Filter, GroupRule, Selection};
 pub use reader::{Class, Event, Segment, SegmentView};
 
-use crate::columns::{SparseIds, SplitIds};
 use crate::file::Kind;
 
 /// Extension of a timeline segment file, without the dot.
 pub const FILE_EXTENSION: &str = "lct";
 /// Version of the format this crate reads and writes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Most rows one segment holds: row numbers are 32-bit.
 pub const MAX_ROWS: usize = u32::MAX as usize - 1;
 
@@ -58,46 +59,43 @@ pub struct EventFields<'a> {
     pub extra: &'a str,
 }
 
-/// Section ids of format version 1.
+/// Section ids of format version 2.
 pub(crate) mod section {
-    use super::{SparseIds, SplitIds};
+    use crate::packed::PackedIds;
+    use crate::split::{PackedSparseIds, SplitIds};
 
     /// The caller's description of the segment, opaque bytes.
     pub const META: u32 = 1;
-    /// i64 per row, ascending.
-    pub const TIME: u32 = 2;
+    /// The first time, and the distance of every row's time from it
+    /// (ascending).
+    pub const TIME: (u32, u32) = (2, 3);
     /// Class id per row.
-    pub const CLASS: u32 = 3;
-    pub const CLASS_APP_OFFSETS: u32 = 4;
-    pub const CLASS_APP_BYTES: u32 = 5;
+    pub const CLASS: u32 = 4;
+    pub const CLASS_APP_OFFSETS: u32 = 5;
+    pub const CLASS_APP_BYTES: u32 = 6;
     /// i64 per class.
-    pub const CLASS_TYPE: u32 = 6;
-    pub const CLASS_FLAG_OFFSETS: u32 = 7;
-    pub const CLASS_FLAG_BYTES: u32 = 8;
-    pub const CLASS_TASK_OFFSETS: u32 = 9;
-    pub const CLASS_TASK_BYTES: u32 = 10;
+    pub const CLASS_TYPE: u32 = 7;
+    pub const CLASS_FLAG_OFFSETS: u32 = 8;
+    pub const CLASS_FLAG_BYTES: u32 = 9;
+    pub const CLASS_TASK_OFFSETS: u32 = 10;
+    pub const CLASS_TASK_BYTES: u32 = 11;
     /// Rows per class.
-    pub const CLASS_ROWS: u32 = 11;
+    pub const CLASS_ROWS: u32 = 12;
     /// The deleted rows, ascending.
-    pub const DELETED: u32 = 12;
+    pub const DELETED: u32 = 13;
     pub const OID: SplitIds = SplitIds {
-        prefix: 13,
-        prefix_offsets: 14,
-        prefix_bytes: 15,
-        suffix_offsets: 16,
-        suffix_bytes: 17,
+        prefix: 14,
+        prefixes: PackedIds::from(15),
+        suffixes: PackedIds::from(19),
     };
     pub const CONTENT: SplitIds = SplitIds {
-        prefix: 18,
-        prefix_offsets: 19,
-        prefix_bytes: 20,
-        suffix_offsets: 21,
-        suffix_bytes: 22,
+        prefix: 23,
+        prefixes: PackedIds::from(24),
+        suffixes: PackedIds::from(28),
     };
-    pub const EXTRA: SparseIds = SparseIds {
-        rows: 23,
-        offsets: 24,
-        bytes: 25,
+    pub const EXTRA: PackedSparseIds = PackedSparseIds {
+        rows: 32,
+        values: PackedIds::from(33),
     };
 }
 

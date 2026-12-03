@@ -1,11 +1,13 @@
 //! Reading a chunk: opening it, its rows and its full check.
 
+use std::ops::Range;
 use std::path::Path;
 
 use super::{section, Hit, HitFields, Source, SourceText, EMPTY_PREVIEWS, KIND, MAX_ROWS};
 use crate::columns::{Sparse, Strings, Uints};
 use crate::error::ColumnError;
 use crate::file::ColumnFile;
+use crate::packed::{scan_rows, Packed, PackedReader};
 
 /// An opened chunk.
 pub struct Chunk {
@@ -30,7 +32,7 @@ pub struct HitView<'a> {
     pattern: Uints<'a>,
     pattern_texts: Strings<'a>,
     pattern_kinds: Strings<'a>,
-    context: Strings<'a>,
+    context: Packed<'a>,
     preview: Sparse<'a>,
     empty_previews: Uints<'a>,
 }
@@ -101,9 +103,28 @@ impl<'a> HitView<'a> {
         ))
     }
 
-    /// The context of `row`.
-    pub fn context(&self, row: u32) -> Result<&'a str, ColumnError> {
-        self.context.get(row as usize, "hit context")
+    /// A reader of the hits with their context. It keeps the block of
+    /// contexts it decoded last, so reading rows in order decodes each block
+    /// once.
+    pub fn reader(&self) -> HitReader<'a> {
+        HitReader {
+            view: *self,
+            contexts: self.context.reader(),
+        }
+    }
+
+    /// Scans `rows` in ranges, on several threads when there are many, each
+    /// with its own reader, and returns the results in row order.
+    pub fn scan<T: Send, E: Send>(
+        &self,
+        rows: Range<u32>,
+        scan: impl Fn(&mut HitReader<'a>, Range<u32>) -> Result<T, E> + Sync + Send,
+    ) -> Result<Vec<T>, E> {
+        scan_rows(
+            rows.start as usize..rows.end as usize,
+            || self.reader(),
+            |reader, rows| scan(reader, rows.start as u32..rows.end as u32),
+        )
     }
 
     /// The preview stored for `row`; `None` when it is to be derived from
@@ -118,37 +139,53 @@ impl<'a> HitView<'a> {
             .contains_sorted(u64::from(row))
             .then_some(""))
     }
+}
+
+/// Reads hits with their contexts.
+pub struct HitReader<'a> {
+    view: HitView<'a>,
+    contexts: PackedReader<'a>,
+}
+
+impl HitReader<'_> {
+    /// The context of `row`.
+    pub fn context(&mut self, row: u32) -> Result<&str, ColumnError> {
+        self.contexts.text(row as usize, "hit context")
+    }
 
     /// The fields of `row` as they were pushed: what [`ChunkBuilder::push`]
     /// takes, for copying hits into another chunk.
-    pub fn fields(&self, row: u32) -> Result<HitFields<'a>, ColumnError> {
+    ///
+    /// [`ChunkBuilder::push`]: super::ChunkBuilder::push
+    pub fn fields(&mut self, row: u32) -> Result<HitFields<'_>, ColumnError> {
+        let view = self.view;
         let index = row as usize;
         let number = |column: &Uints<'_>| column.get(index).ok_or_else(|| missing(row));
         let id = |column: &Uints<'_>| -> Result<usize, ColumnError> {
             usize::try_from(number(column)?).map_err(|_| missing(row))
         };
-        let source = id(&self.source)?;
-        let pattern = id(&self.pattern)?;
+        let source = id(&view.source)?;
+        let pattern = id(&view.pattern)?;
         let text =
-            |field: SourceText| self.source_strings[field as usize].get(source, "hit source");
+            |field: SourceText| view.source_strings[field as usize].get(source, "hit source");
         Ok(HitFields {
-            seq: number(&self.seq)?,
+            seq: number(&view.seq)?,
             node_id: text(SourceText::NodeId)?,
             volume_key: text(SourceText::VolumeKey)?,
             file_path: text(SourceText::FilePath)?,
             file_name: text(SourceText::FileName)?,
-            file_size: self.source_size.get(source).ok_or_else(|| missing(row))?,
+            file_size: view.source_size.get(source).ok_or_else(|| missing(row))?,
             source_kind: text(SourceText::SourceKind)?,
             md5: text(SourceText::Md5)?,
             sha256: text(SourceText::Sha256)?,
-            file_offset: number(&self.offset)?,
-            match_len: number(&self.match_len)?,
-            match_count: number(&self.match_count)?,
-            encoding: self.encodings.get(id(&self.encoding)?, "encoding")?,
-            pattern: self.pattern_texts.get(pattern, "pattern")?,
-            pattern_kind: self.pattern_kinds.get(pattern, "pattern kind")?,
-            context: self.context.get(index, "hit context")?,
-            preview: self.preview(row)?,
+            file_offset: number(&view.offset)?,
+            match_len: number(&view.match_len)?,
+            match_count: number(&view.match_count)?,
+            encoding: view.encodings.get(id(&view.encoding)?, "encoding")?,
+            pattern: view.pattern_texts.get(pattern, "pattern")?,
+            pattern_kind: view.pattern_kinds.get(pattern, "pattern kind")?,
+            context: self.contexts.text(index, "hit context")?,
+            preview: view.preview(row)?,
         })
     }
 }
@@ -180,7 +217,6 @@ impl Chunk {
             view.match_count.len(),
             view.encoding.len(),
             view.pattern.len(),
-            view.context.len(),
         ];
         if per_row.iter().any(|len| *len != rows) {
             return Err(ColumnError::corrupt("a hit column does not cover the rows"));
@@ -217,7 +253,7 @@ impl Chunk {
             pattern: Uints::of(file.section(section::PATTERN)),
             pattern_texts: Strings::of(file, section::PATTERN_TEXT.0, section::PATTERN_TEXT.1),
             pattern_kinds: Strings::of(file, section::PATTERN_KIND.0, section::PATTERN_KIND.1),
-            context: Strings::of(file, section::CONTEXT.0, section::CONTEXT.1),
+            context: Packed::of(file, section::CONTEXT),
             preview: Sparse::of(file, section::PREVIEW),
             empty_previews: Uints::of(file.section(EMPTY_PREVIEWS)),
         }
@@ -282,20 +318,10 @@ impl Chunk {
         self.view().pattern_of(row)
     }
 
-    /// The context of `row`.
-    pub fn context(&self, row: u32) -> Result<&str, ColumnError> {
-        self.view().context(row)
-    }
-
     /// The preview stored for `row`; `None` when it is to be derived from
     /// the context.
     pub fn preview(&self, row: u32) -> Result<Option<&str>, ColumnError> {
         self.view().preview(row)
-    }
-
-    /// The fields of `row` as they were pushed, borrowed from the chunk.
-    pub fn fields(&self, row: u32) -> Result<HitFields<'_>, ColumnError> {
-        self.view().fields(row)
     }
 
     /// Every source, by id.
@@ -332,7 +358,8 @@ impl Chunk {
     /// The hit of `row`.
     pub fn hit(&self, row: u32) -> Result<Hit, ColumnError> {
         let view = self.view();
-        let fields = view.fields(row)?;
+        let mut reader = view.reader();
+        let fields = reader.fields(row)?;
         Ok(Hit {
             seq: fields.seq,
             source: view.source_of(row)?,

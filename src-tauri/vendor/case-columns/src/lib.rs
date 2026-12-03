@@ -22,6 +22,8 @@ mod columns;
 mod error;
 mod file;
 pub mod hits;
+mod packed;
+mod split;
 mod text;
 pub mod timeline;
 

@@ -2,15 +2,16 @@
 //!
 //! - unsigned integers stored in the narrowest of 1, 2, 4 or 8 bytes that
 //!   holds the largest value (the section's element size says which);
-//! - signed 64-bit integers;
+//! - signed 64-bit integers, and ascending ones as their distance from the
+//!   first;
 //! - strings: an offsets section, one entry more than there are strings,
 //!   and a bytes section;
 //! - dictionaries: each distinct value stored once, rows store its id;
-//! - split strings: the text up to and including the last separator is a
-//!   dictionary entry (a directory, an id prefix), the rest is stored per
-//!   row;
 //! - sparse strings: the rows that have a value, ascending, and their
 //!   values.
+//!
+//! Long texts are kept in compressed blocks instead ([`crate::packed`],
+//! [`crate::split`]).
 
 use std::collections::HashMap;
 
@@ -57,6 +58,12 @@ pub(crate) fn i64_section(id: u32, values: impl ExactSizeIterator<Item = i64>) -
     }
 }
 
+/// The bytes of element `index` of a column of `N`-byte elements.
+fn element<const N: usize>(bytes: &[u8], index: usize) -> Option<[u8; N]> {
+    let start = index.checked_mul(N)?;
+    bytes.get(start..start.checked_add(N)?)?.try_into().ok()
+}
+
 /// Unsigned integers read from a section. A missing section reads as an
 /// empty column.
 #[derive(Clone, Copy)]
@@ -84,11 +91,13 @@ impl<'a> Uints<'a> {
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<u64> {
-        let start = index.checked_mul(self.width)?;
-        let raw = self.bytes.get(start..start + self.width)?;
-        let mut word = [0u8; 8];
-        word[..self.width].copy_from_slice(raw);
-        Some(u64::from_le_bytes(word))
+        // One load per width: copying a varying number of bytes costs a call.
+        Some(match self.width {
+            1 => u64::from(*self.bytes.get(index)?),
+            2 => u64::from(u16::from_le_bytes(element(self.bytes, index)?)),
+            4 => u64::from(u32::from_le_bytes(element(self.bytes, index)?)),
+            _ => u64::from_le_bytes(element(self.bytes, index)?),
+        })
     }
 
     /// The value at `index` as a row or id below 2^32.
@@ -163,9 +172,50 @@ impl<'a> Ints<'a> {
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<i64> {
-        let start = index.checked_mul(8)?;
-        let raw = self.bytes.get(start..start + 8)?;
-        Some(i64::from_le_bytes(raw.try_into().ok()?))
+        element(self.bytes, index).map(i64::from_le_bytes)
+    }
+}
+
+/// Sections of ascending signed integers: the first as it is, every one as
+/// its distance from the first, in the narrowest width.
+pub(crate) fn times_sections(base: u32, offsets: u32, times: &[i64]) -> Vec<Section> {
+    let first = times.first().copied().unwrap_or(0);
+    vec![
+        i64_section(base, times.first().copied().into_iter()),
+        uint_section(
+            offsets,
+            times.iter().map(|time| time.wrapping_sub(first) as u64),
+        ),
+    ]
+}
+
+/// Ascending signed 64-bit integers read from [`times_sections`].
+#[derive(Clone, Copy)]
+pub(crate) struct Times<'a> {
+    first: i64,
+    offsets: Uints<'a>,
+}
+
+impl<'a> Times<'a> {
+    pub(crate) fn of(
+        base: Option<Found<'a>>,
+        offsets: Option<Found<'a>>,
+        what: &str,
+    ) -> Result<Self, ColumnError> {
+        Ok(Self {
+            first: Ints::of(base, what)?.get(0).unwrap_or(0),
+            offsets: Uints::of(offsets),
+        })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.offsets.len()
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<i64> {
+        self.offsets
+            .get(index)
+            .map(|offset| self.first.wrapping_add(offset as i64))
     }
 
     /// The first index in `low..high` whose value fails `before`, for a
@@ -324,115 +374,13 @@ impl StrDictionary {
         Ok(id)
     }
 
+    /// The distinct strings, by id.
+    pub(crate) fn values(&self) -> &StringsBuilder {
+        &self.values
+    }
+
     pub(crate) fn into_sections(self, offsets: u32, bytes: u32) -> [Section; 2] {
         self.values.into_sections(offsets, bytes)
-    }
-}
-
-/// Section ids of a split string column.
-#[derive(Clone, Copy)]
-pub(crate) struct SplitIds {
-    pub prefix: u32,
-    pub prefix_offsets: u32,
-    pub prefix_bytes: u32,
-    pub suffix_offsets: u32,
-    pub suffix_bytes: u32,
-}
-
-/// Builds a split string column in arrival order; [`Self::into_sections`]
-/// writes it in another order.
-pub(crate) struct SplitBuilder {
-    separator: u8,
-    prefixes: StrDictionary,
-    prefix_of: Vec<u32>,
-    suffixes: StringsBuilder,
-}
-
-impl SplitBuilder {
-    pub(crate) fn new(separator: u8) -> Self {
-        Self {
-            separator,
-            prefixes: StrDictionary::default(),
-            prefix_of: Vec::new(),
-            suffixes: StringsBuilder::default(),
-        }
-    }
-
-    pub(crate) fn push(&mut self, text: &str) -> Result<(), ColumnError> {
-        // The separator is ASCII, so both parts stay UTF-8.
-        let cut = text
-            .as_bytes()
-            .iter()
-            .rposition(|&byte| byte == self.separator)
-            .map_or(0, |at| at + 1);
-        let (prefix, suffix) = text.split_at(cut);
-        self.prefix_of.push(self.prefixes.id_of(prefix)?);
-        self.suffixes.push(suffix.as_bytes());
-        Ok(())
-    }
-
-    pub(crate) fn into_sections(self, ids: SplitIds, order: &[u32]) -> Vec<Section> {
-        let prefix = uint_section(
-            ids.prefix,
-            order
-                .iter()
-                .map(|&index| u64::from(self.prefix_of[index as usize])),
-        );
-        let mut sections = vec![prefix];
-        sections.extend(
-            self.prefixes
-                .into_sections(ids.prefix_offsets, ids.prefix_bytes),
-        );
-        sections.extend(
-            self.suffixes
-                .permuted(order)
-                .into_sections(ids.suffix_offsets, ids.suffix_bytes),
-        );
-        sections
-    }
-}
-
-/// A split string column read from a file.
-#[derive(Clone, Copy)]
-pub(crate) struct Split<'a> {
-    pub prefix: Uints<'a>,
-    pub prefixes: Strings<'a>,
-    pub suffixes: Strings<'a>,
-}
-
-impl<'a> Split<'a> {
-    pub(crate) fn of(file: &'a ColumnFile, ids: SplitIds) -> Self {
-        Self {
-            prefix: Uints::of(file.section(ids.prefix)),
-            prefixes: Strings::of(file, ids.prefix_offsets, ids.prefix_bytes),
-            suffixes: Strings::of(file, ids.suffix_offsets, ids.suffix_bytes),
-        }
-    }
-
-    /// The prefix id and the suffix bytes of `row`.
-    pub(crate) fn parts(&self, row: usize) -> Option<(usize, &'a [u8])> {
-        let prefix = usize::try_from(self.prefix.get(row)?).ok()?;
-        Some((prefix, self.suffixes.bytes_of(row)?))
-    }
-
-    pub(crate) fn get(&self, row: usize, what: &str) -> Result<String, ColumnError> {
-        let (prefix, _) = self
-            .parts(row)
-            .ok_or_else(|| ColumnError::corrupt(format!("{what} {row} out of range")))?;
-        let mut text = self.prefixes.get(prefix, what)?.to_owned();
-        text.push_str(self.suffixes.get(row, what)?);
-        Ok(text)
-    }
-
-    pub(crate) fn check(&self, rows: usize, what: &str) -> Result<(), ColumnError> {
-        self.prefixes.check(self.prefixes.len(), what)?;
-        if self.prefix.len() != rows {
-            return Err(ColumnError::corrupt(format!(
-                "{what}: prefix ids do not cover the rows"
-            )));
-        }
-        self.prefix.check_below(self.prefixes.len() as u64, what)?;
-        self.suffixes.check(rows, what)
     }
 }
 
@@ -460,8 +408,14 @@ impl SparseBuilder {
         }
     }
 
-    /// Writes the values for the rows of `rank` (arrival index → row).
-    pub(crate) fn into_sections(self, ids: SparseIds, rank: &[u32]) -> Vec<Section> {
+    /// The values, in arrival order.
+    pub(crate) fn values(&self) -> &StringsBuilder {
+        &self.values
+    }
+
+    /// The row of each value, by `rank` (arrival index → row), ascending,
+    /// with the value's index.
+    pub(crate) fn placed(&self, rank: &[u32]) -> Vec<(u32, u32)> {
         let mut placed: Vec<(u32, u32)> = self
             .arrivals
             .iter()
@@ -469,6 +423,12 @@ impl SparseBuilder {
             .map(|(value, &arrival)| (rank[arrival as usize], value as u32))
             .collect();
         placed.sort_unstable();
+        placed
+    }
+
+    /// Writes the values for the rows of `rank` (arrival index → row).
+    pub(crate) fn into_sections(self, ids: SparseIds, rank: &[u32]) -> Vec<Section> {
+        let placed = self.placed(rank);
         let order: Vec<u32> = placed.iter().map(|&(_, value)| value).collect();
         let mut sections = vec![uint_section(
             ids.rows,
@@ -553,10 +513,6 @@ mod tests {
     #[test]
     fn columns_read_back_what_was_built() {
         let order = [2u32, 0, 1];
-        let mut split = SplitBuilder::new(b'/');
-        for text in ["/a/b.txt", "plain", "/a/c.txt"] {
-            split.push(text).unwrap();
-        }
         let mut sparse = SparseBuilder::default();
         sparse.push(1, "one");
         sparse.push(2, "");
@@ -564,14 +520,7 @@ mod tests {
             uint_section(1, [7u64, 300, 2].into_iter()),
             i64_section(2, [-5i64, 0, 9].into_iter()),
         ];
-        let ids = SplitIds {
-            prefix: 3,
-            prefix_offsets: 4,
-            prefix_bytes: 5,
-            suffix_offsets: 6,
-            suffix_bytes: 7,
-        };
-        sections.extend(split.into_sections(ids, &order));
+        sections.extend(times_sections(11, 12, &[-7, -7, 1 << 33]));
         let sparse_ids = SparseIds {
             rows: 8,
             offsets: 9,
@@ -586,12 +535,13 @@ mod tests {
             (3, Some(300), None)
         );
         let ints = Ints::of(file.section(2), "ints").unwrap();
-        assert_eq!(ints.get(0), Some(-5));
-        assert_eq!(ints.partition_point(0, 3, |value| value < 1), 2);
-        let split = Split::of(&file, ids);
-        split.check(3, "split").unwrap();
-        let texts: Vec<String> = (0..3).map(|row| split.get(row, "split").unwrap()).collect();
-        assert_eq!(texts, ["/a/c.txt", "/a/b.txt", "plain"]);
+        assert_eq!((ints.len(), ints.get(0)), (3, Some(-5)));
+        let times = Times::of(file.section(11), file.section(12), "times").unwrap();
+        assert_eq!(
+            (times.len(), times.get(2), times.get(3)),
+            (3, Some(1 << 33), None)
+        );
+        assert_eq!(times.partition_point(0, 3, |time| time < 0), 2);
         let sparse = Sparse::of(&file, sparse_ids);
         sparse.check(3, "sparse").unwrap();
         // Arrival 1 ("one") lands on row 2; the empty value is not stored.

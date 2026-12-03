@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
-use case_columns::hits::{Chunk, ChunkBuilder, HitFields};
-use case_columns::HitView;
+use case_columns::hits::{Chunk, ChunkBuilder, HitFields, HitReader};
 use rusqlite::{params, Connection};
 
 use super::{from_sqlite, to_sqlite, GlobalSearchHit};
@@ -53,7 +52,7 @@ fn fields(hit: &GlobalSearchHit) -> HitFields<'_> {
 /// Writes `builder` to `staging/`, checks it and moves it into the search
 /// directory. Returns the file name.
 fn write_chunk(case_dir: &Path, image_id: &str, builder: ChunkBuilder) -> anyhow::Result<String> {
-    let built = builder.finish();
+    let built = builder.finish().context("lay out hit chunk")?;
     let token = case_paths::new_token();
     let staging = case_paths::staging_dir(case_dir);
     std::fs::create_dir_all(&staging)
@@ -300,11 +299,11 @@ impl SearchChunks {
 /// The hit at `row` of a chunk, with its source and its stored preview (or
 /// the one its context gives), and the digests stored for the source since.
 pub(super) fn hit_at(
-    view: &HitView<'_>,
+    reader: &mut HitReader<'_>,
     row: u32,
     digests: &Digests,
 ) -> anyhow::Result<GlobalSearchHit> {
-    let hit = with_digests(view.fields(row)?, digests);
+    let hit = with_digests(reader.fields(row)?, digests);
     Ok(GlobalSearchHit {
         hit_seq: hit.seq,
         node_id: hit.node_id.to_owned(),
@@ -347,9 +346,10 @@ pub(super) fn merge(
     let mut builder = ChunkBuilder::new(Vec::new());
     for chunk in &search.chunks {
         let view = chunk.view();
+        let mut reader = view.reader();
         for row in 0..view.row_count() {
             builder
-                .push(&with_digests(view.fields(row)?, &search.digests))
+                .push(&with_digests(reader.fields(row)?, &search.digests))
                 .context("lay out merged hit chunk")?;
         }
     }

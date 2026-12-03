@@ -5,11 +5,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::ControlFlow;
 
-use super::reader::{class_type, Columns};
+use super::reader::class_type;
 use super::Segment;
 use crate::civil::{BucketCounter, BucketUnit};
-use crate::columns::Ints;
+use crate::columns::Times;
 use crate::error::ColumnError;
+use crate::packed::scan_rows;
+use crate::split::Split;
 use crate::text::{MatchState, TextMatcher};
 
 /// Accepts the events of a (`from_app`, `data_type`) pair.
@@ -59,30 +61,26 @@ pub struct Selection<'s> {
     kept: Vec<Kept>,
 }
 
-const UNKNOWN: MatchState = MatchState::MAX - 1;
-
-fn content_matches(
-    columns: &Columns<'_>,
+/// Where a search for `matcher` stands after each directory of `content`, so
+/// that every row only continues over its own name.
+fn prefix_states(
+    content: &Split<'_>,
     matcher: &TextMatcher,
-    prefix_states: &mut [MatchState],
-    row: u32,
-) -> Result<bool, ColumnError> {
-    let (prefix, suffix) = columns
-        .content
-        .parts(row as usize)
-        .ok_or_else(|| ColumnError::corrupt(format!("content {row} out of range")))?;
-    let state = prefix_states
-        .get_mut(prefix)
-        .ok_or_else(|| ColumnError::corrupt(format!("content {row} names no prefix")))?;
-    if *state == UNKNOWN {
-        let bytes = columns
-            .content
-            .prefixes
-            .bytes_of(prefix)
-            .unwrap_or_default();
-        *state = matcher.feed(matcher.start(), bytes);
-    }
-    Ok(TextMatcher::is_found(matcher.feed(*state, suffix)))
+) -> Result<Vec<MatchState>, ColumnError> {
+    let prefixes = content.prefixes;
+    let states = scan_rows(
+        0..prefixes.count()?,
+        || prefixes.reader(),
+        |reader, range| {
+            range
+                .map(|prefix| {
+                    let bytes = reader.bytes(prefix, "content prefix")?;
+                    Ok(matcher.feed(matcher.start(), bytes))
+                })
+                .collect::<Result<Vec<_>, ColumnError>>()
+        },
+    )?;
+    Ok(states.concat())
 }
 
 fn keep(segment: &Segment, filter: &Filter<'_>) -> Result<Kept, ColumnError> {
@@ -117,44 +115,61 @@ fn keep(segment: &Segment, filter: &Filter<'_>) -> Result<Kept, ColumnError> {
     if every_class && !skip_deleted && filter.text.is_none() {
         return Ok(Kept::Range(low as u32, high as u32));
     }
-    let mut prefix_states = match filter.text {
-        Some(_) => vec![UNKNOWN; columns.content.prefixes.len()],
+    let states = match filter.text {
+        Some(matcher) => prefix_states(&columns.content, matcher)?,
         None => Vec::new(),
     };
-    let mut next_deleted = deleted_from;
-    let mut kept = Vec::new();
-    for row in low..high {
-        if skip_deleted {
-            while columns
-                .deleted
-                .get(next_deleted)
-                .is_some_and(|deleted| deleted < row as u64)
-            {
-                next_deleted += 1;
+    let text = filter.text.map(|matcher| (matcher, states.as_slice()));
+    let kept = scan_rows(
+        low..high,
+        || columns.content.suffixes.reader(),
+        |names, rows| {
+            let mut next_deleted = columns.deleted.lower_bound(rows.start as u64);
+            let mut kept = Vec::new();
+            for row in rows {
+                if skip_deleted {
+                    while columns
+                        .deleted
+                        .get(next_deleted)
+                        .is_some_and(|deleted| deleted < row as u64)
+                    {
+                        next_deleted += 1;
+                    }
+                    if columns.deleted.get(next_deleted) == Some(row as u64) {
+                        continue;
+                    }
+                }
+                if let Some(allowed) = &allowed {
+                    let class = columns.class.get(row).unwrap_or(u64::MAX);
+                    if !usize::try_from(class)
+                        .ok()
+                        .and_then(|class| allowed.get(class))
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                }
+                if let Some((matcher, states)) = text {
+                    let directory = columns
+                        .content
+                        .prefix
+                        .get(row)
+                        .and_then(|prefix| states.get(usize::try_from(prefix).ok()?))
+                        .ok_or_else(|| {
+                            ColumnError::corrupt(format!("content {row} names no prefix"))
+                        })?;
+                    let name = names.bytes(row, "content")?;
+                    if !TextMatcher::is_found(matcher.feed(*directory, name)) {
+                        continue;
+                    }
+                }
+                kept.push(row as u32);
             }
-            if columns.deleted.get(next_deleted) == Some(row as u64) {
-                continue;
-            }
-        }
-        if let Some(allowed) = &allowed {
-            let class = columns.class.get(row).unwrap_or(u64::MAX);
-            if !usize::try_from(class)
-                .ok()
-                .and_then(|class| allowed.get(class))
-                .copied()
-                .unwrap_or(false)
-            {
-                continue;
-            }
-        }
-        if let Some(matcher) = filter.text {
-            if !content_matches(&columns, matcher, &mut prefix_states, row as u32)? {
-                continue;
-            }
-        }
-        kept.push(row as u32);
-    }
-    Ok(Kept::Rows(kept))
+            Ok::<_, ColumnError>(kept)
+        },
+    )?;
+    Ok(Kept::Rows(kept.concat()))
 }
 
 impl<'s> Selection<'s> {
@@ -176,7 +191,7 @@ impl<'s> Selection<'s> {
         self.kept.iter().map(|kept| kept.len() as u64).sum()
     }
 
-    fn times(&self) -> Result<Vec<Ints<'s>>, ColumnError> {
+    fn times(&self) -> Result<Vec<Times<'s>>, ColumnError> {
         self.segments
             .iter()
             .map(|&segment| segment.columns().map(|columns| columns.time))
@@ -184,7 +199,7 @@ impl<'s> Selection<'s> {
     }
 
     fn time_of(
-        times: &[Ints<'_>],
+        times: &[Times<'_>],
         kept: &Kept,
         segment: usize,
         index: usize,
@@ -198,7 +213,7 @@ impl<'s> Selection<'s> {
     /// most (`inclusive` true) `time`.
     fn count_before(
         &self,
-        times: &[Ints<'_>],
+        times: &[Times<'_>],
         segment: usize,
         time: i64,
         inclusive: bool,
@@ -224,7 +239,7 @@ impl<'s> Selection<'s> {
 
     /// For each segment, the index of its first kept row at or after
     /// position `start` of the merged order.
-    fn cursors_at(&self, times: &[Ints<'_>], start: u64) -> Result<Vec<usize>, ColumnError> {
+    fn cursors_at(&self, times: &[Times<'_>], start: u64) -> Result<Vec<usize>, ColumnError> {
         if self.kept.len() == 1 {
             return Ok(vec![start as usize]);
         }
@@ -406,11 +421,22 @@ impl<'s> Selection<'s> {
         let times = self.times()?;
         let mut totals = BTreeMap::new();
         for (segment, kept) in self.kept.iter().enumerate() {
-            let mut counter = BucketCounter::new(unit, offset_hours);
-            for index in 0..kept.len() {
-                counter.add(Self::time_of(&times, kept, segment, index)?);
+            let parts = scan_rows(
+                0..kept.len(),
+                || (),
+                |(), rows| {
+                    let mut counter = BucketCounter::new(unit, offset_hours);
+                    for index in rows {
+                        counter.add(Self::time_of(&times, kept, segment, index)?);
+                    }
+                    let mut part = BTreeMap::new();
+                    counter.finish_into(&mut part);
+                    Ok::<_, ColumnError>(part)
+                },
+            )?;
+            for (key, count) in parts.into_iter().flatten() {
+                *totals.entry(key).or_insert(0u64) += count;
             }
-            counter.finish_into(&mut totals);
         }
         Ok(totals.into_iter().collect())
     }

@@ -37,7 +37,7 @@ fn hits_read_back_with_shared_sources() {
         builder.push(&hit(4, "n-2", None)).is_err(),
         "sequence must ascend"
     );
-    let chunk = builder.finish().into_chunk().unwrap();
+    let chunk = builder.finish().unwrap().into_chunk().unwrap();
     chunk.verify().unwrap();
     assert_eq!(chunk.row_count(), 3);
     assert_eq!(chunk.meta(), b"m");
@@ -64,12 +64,40 @@ fn hits_read_back_with_shared_sources() {
 
     // Copying every row into a new chunk reproduces the chunk.
     let mut copy = ChunkBuilder::new(b"m".to_vec());
+    let mut reader = chunk.view().reader();
     for row in 0..chunk.row_count() {
-        copy.push(&chunk.fields(row).unwrap()).unwrap();
+        copy.push(&reader.fields(row).unwrap()).unwrap();
     }
-    let copied = copy.finish().into_chunk().unwrap();
+    let copied = copy.finish().unwrap().into_chunk().unwrap();
     for row in 0..chunk.row_count() {
         assert_eq!(copied.hit(row).unwrap(), chunk.hit(row).unwrap());
     }
     assert_eq!(copied.sources().unwrap(), chunk.sources().unwrap());
+}
+
+#[test]
+fn a_scan_covers_every_row_in_order() {
+    let mut builder = ChunkBuilder::new(Vec::new());
+    for seq in 0..400 {
+        let context: &'static str = Box::leak(format!("context {seq}").into_boxed_str());
+        builder
+            .push(&HitFields {
+                context,
+                ..hit(seq, "n-1", None)
+            })
+            .unwrap();
+    }
+    let chunk = builder.finish().unwrap().into_chunk().unwrap();
+    chunk.verify().unwrap();
+    let parts = chunk
+        .view()
+        .scan(30..400, |reader, rows| {
+            rows.map(|row| reader.context(row).map(str::to_owned))
+                .collect::<Result<Vec<_>, crate::ColumnError>>()
+        })
+        .unwrap();
+    assert!(parts.len() > 1, "the rows were scanned in several ranges");
+    let contexts: Vec<String> = parts.concat();
+    let expected: Vec<String> = (30..400).map(|seq| format!("context {seq}")).collect();
+    assert_eq!(contexts, expected);
 }

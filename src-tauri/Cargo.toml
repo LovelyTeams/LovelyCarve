@@ -400,8 +400,11 @@ opt-level = 3
 [profile.dev.package.volume-index-core]
 opt-level = 3
 # A timeline build sorts every event of an evidence, and the timeline and the
-# search result table scan whole columns per query.
+# search result table scan whole columns per query; their texts are packed
+# with zstd.
 [profile.dev.package.case-columns-core]
+opt-level = 3
+[profile.dev.package.zstd-sys]
 opt-level = 3
 
 [profile.release]

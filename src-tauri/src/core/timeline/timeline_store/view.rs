@@ -178,12 +178,24 @@ impl TimelineView {
             .collect())
     }
 
-    fn row(&self, eid: &str, segment: usize, row: u32) -> anyhow::Result<TimelineRow> {
-        let (_, file) = self
+    /// A view of every segment, which keeps the text blocks it decoded.
+    fn views(&self) -> anyhow::Result<Vec<SegmentView<'_>>> {
+        Ok(self
             .segments
-            .get(segment)
-            .context("timeline segment vanished")?;
-        self.row_of(eid, segment, row, file.event(row)?)
+            .iter()
+            .map(|(_, segment)| segment.view())
+            .collect::<Result<_, _>>()?)
+    }
+
+    fn row(
+        &self,
+        views: &[SegmentView<'_>],
+        eid: &str,
+        segment: usize,
+        row: u32,
+    ) -> anyhow::Result<TimelineRow> {
+        let view = views.get(segment).context("timeline segment vanished")?;
+        self.row_of(eid, segment, row, view.event(row)?)
     }
 
     fn row_of(
@@ -220,10 +232,11 @@ impl TimelineView {
         page_query: &TimelinePageQuery,
     ) -> anyhow::Result<TimelineDataPage> {
         let selection = self.select(&Criteria::of(&page_query.query))?;
+        let views = self.views()?;
         let items = selection
             .page(page_query.skip, page_query.limit, page_query.ascending)?
             .into_iter()
-            .map(|(segment, row)| self.row(eid, segment, row))
+            .map(|(segment, row)| self.row(&views, eid, segment, row))
             .collect::<anyhow::Result<_>>()?;
         Ok(TimelineDataPage {
             items,
@@ -239,19 +252,12 @@ impl TimelineView {
         mut on_row: impl FnMut(&TimelineRow) -> anyhow::Result<()>,
     ) -> anyhow::Result<u64> {
         let selection = self.select(&Criteria::of(query))?;
-        let views: Vec<SegmentView<'_>> = self
-            .segments
-            .iter()
-            .map(|(_, segment)| segment.view())
-            .collect::<Result<_, _>>()?;
+        let views = self.views()?;
         let mut yielded = 0u64;
         let mut failure = None;
         selection.visit(true, &mut |segment, row| {
-            let outcome = views
-                .get(segment)
-                .context("timeline segment vanished")
-                .and_then(|view| Ok(view.event(row)?))
-                .and_then(|event| self.row_of(eid, segment, row, event))
+            let outcome = self
+                .row(&views, eid, segment, row)
                 .and_then(|timeline_row| on_row(&timeline_row));
             match outcome {
                 Ok(()) => {

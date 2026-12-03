@@ -589,7 +589,9 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "memmap2",
+ "rayon",
  "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]

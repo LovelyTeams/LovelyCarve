@@ -11,8 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use case_columns::hits::{Chunk, SourceText};
+use case_columns::hits::{HitReader, SourceText};
 use case_columns::{HitView, TextMatcher};
+use rayon::prelude::*;
 
 use super::chunks::{hit_at, Digests, SearchChunks};
 use super::*;
@@ -24,6 +25,9 @@ struct Keyword {
     needle: String,
     /// The same, for texts that are ASCII; `None` when the keyword is not.
     ascii: Option<TextMatcher>,
+    /// Whether the keyword has a character of the " / " that joins the lines
+    /// of a preview.
+    crosses_lines: bool,
 }
 
 impl Keyword {
@@ -36,7 +40,11 @@ impl Keyword {
             .is_ascii()
             .then(|| TextMatcher::new(&needle))
             .flatten();
-        Some(Self { needle, ascii })
+        Some(Self {
+            crosses_lines: needle.contains([' ', '/']),
+            needle,
+            ascii,
+        })
     }
 
     /// Whether the lowercased `text` contains the keyword. An ASCII text
@@ -49,6 +57,24 @@ impl Keyword {
         } else {
             text.to_lowercase().contains(&self.needle)
         }
+    }
+
+    /// Whether the preview that `context` gives contains the keyword.
+    ///
+    /// The preview is made of cut lines of the context joined by " / ", so a
+    /// context without the keyword gives a preview without it, unless the
+    /// keyword crosses a join. Only other contexts need their preview.
+    fn matches_preview_of(&self, context: &str) -> bool {
+        if context.is_ascii() {
+            let Some(matcher) = &self.ascii else {
+                return false;
+            };
+            let may_cross = self.crosses_lines && context.contains('\n');
+            if !may_cross && !matcher.contains(context.as_bytes()) {
+                return false;
+            }
+        }
+        self.matches(&preview_of(context))
     }
 }
 
@@ -138,6 +164,44 @@ fn source_keys(
         .collect()
 }
 
+/// The rows of a chunk from `start` on whose preview, file name, file path or
+/// pattern contains the keyword.
+fn matching_rows(chunk: &HitView<'_>, start: u32, keyword: &Keyword) -> anyhow::Result<Vec<u32>> {
+    let sources = (0..chunk.source_count())
+        .into_par_iter()
+        .with_min_len(4096)
+        .map(|source| {
+            Ok(
+                keyword.matches(chunk.source_text(source, SourceText::FileName)?)
+                    || keyword.matches(chunk.source_text(source, SourceText::FilePath)?),
+            )
+        })
+        .collect::<anyhow::Result<Vec<bool>>>()?;
+    let patterns = (0..chunk.pattern_count())
+        .map(|pattern| Ok(keyword.matches(chunk.pattern(pattern)?.0)))
+        .collect::<anyhow::Result<Vec<bool>>>()?;
+    let rows = chunk.scan(start..chunk.row_count(), |reader, rows| {
+        let mut matched = Vec::new();
+        for row in rows {
+            let source = chunk.source_of(row)?;
+            let keeps = sources.get(source as usize).copied().unwrap_or(false)
+                || patterns
+                    .get(chunk.pattern_of(row)? as usize)
+                    .copied()
+                    .unwrap_or(false)
+                || match chunk.preview(row)? {
+                    Some(preview) => keyword.matches(preview),
+                    None => keyword.matches_preview_of(reader.context(row)?),
+                };
+            if keeps {
+                matched.push(row);
+            }
+        }
+        Ok::<_, anyhow::Error>(matched)
+    })?;
+    Ok(rows.concat())
+}
+
 fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Result<Kept> {
     let starts = first_rows(search, query.after_seq);
     let keyword = Keyword::of(query.keyword.as_deref());
@@ -147,53 +211,37 @@ fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Resul
     let mut key_ids: HashMap<String, u32> = HashMap::new();
     let mut seen: Vec<bool> = Vec::new();
     let mut kept = Vec::new();
-    for (index, chunk) in search.chunks.iter().map(Chunk::view).enumerate() {
-        let chunk = &chunk;
-        let (source_hit, pattern_hit) = match &keyword {
-            Some(keyword) => {
-                let sources = (0..chunk.source_count())
-                    .map(|source| {
-                        Ok(
-                            keyword.matches(chunk.source_text(source, SourceText::FileName)?)
-                                || keyword
-                                    .matches(chunk.source_text(source, SourceText::FilePath)?),
-                        )
-                    })
-                    .collect::<anyhow::Result<Vec<bool>>>()?;
-                let patterns = (0..chunk.pattern_count())
-                    .map(|pattern| Ok(keyword.matches(chunk.pattern(pattern)?.0)))
-                    .collect::<anyhow::Result<Vec<bool>>>()?;
-                (sources, patterns)
-            }
-            None => (Vec::new(), Vec::new()),
-        };
+    for (index, chunk) in search.chunks.iter().enumerate() {
+        let chunk = chunk.view();
+        let start = starts[index];
         let keys = match query.distinct {
             GlobalSearchDistinct::None => Vec::new(),
-            distinct => source_keys(chunk, distinct, &search.digests, &mut key_ids)?,
+            distinct => source_keys(&chunk, distinct, &search.digests, &mut key_ids)?,
         };
         seen.resize(key_ids.len(), false);
-        for row in starts[index]..chunk.row_count() {
-            let source = chunk.source_of(row)?;
-            if let Some(keyword) = &keyword {
-                let matched = source_hit.get(source as usize).copied().unwrap_or(false)
-                    || pattern_hit
-                        .get(chunk.pattern_of(row)? as usize)
-                        .copied()
-                        .unwrap_or(false)
-                    || match chunk.preview(row)? {
-                        Some(preview) => keyword.matches(preview),
-                        None => keyword.matches(&preview_of(chunk.context(row)?)),
-                    };
-                if !matched {
-                    continue;
-                }
-            }
-            if let Some(&key) = keys.get(source as usize) {
-                if std::mem::replace(&mut seen[key as usize], true) {
-                    continue;
-                }
+        // Deduplication keeps the first hit of a group, so it takes the rows in order.
+        let mut keep = |row: u32| -> anyhow::Result<()> {
+            let key = match keys.is_empty() {
+                true => None,
+                false => keys.get(chunk.source_of(row)? as usize),
+            };
+            if key.is_some_and(|&key| std::mem::replace(&mut seen[key as usize], true)) {
+                return Ok(());
             }
             kept.push((index as u32, row));
+            Ok(())
+        };
+        match &keyword {
+            Some(keyword) => {
+                for row in matching_rows(&chunk, start, keyword)? {
+                    keep(row)?;
+                }
+            }
+            None => {
+                for row in start..chunk.row_count() {
+                    keep(row)?;
+                }
+            }
         }
     }
     Ok(Kept::Rows(kept))
@@ -245,14 +293,25 @@ impl Kept {
     }
 }
 
-/// The hit at (chunk, row), its chunk's view in `views`.
+/// The hit at (chunk, row), its chunk's reader in `readers`.
 fn hit_of(
-    views: &[HitView<'_>],
+    readers: &mut [HitReader<'_>],
     digests: &Digests,
     (chunk, row): (u32, u32),
 ) -> anyhow::Result<GlobalSearchHit> {
-    let view = views.get(chunk as usize).context("hit chunk vanished")?;
-    hit_at(view, row, digests)
+    let reader = readers
+        .get_mut(chunk as usize)
+        .context("hit chunk vanished")?;
+    hit_at(reader, row, digests)
+}
+
+/// A reader of every chunk of a search.
+fn readers(search: &SearchChunks) -> Vec<HitReader<'_>> {
+    search
+        .chunks
+        .iter()
+        .map(|chunk| chunk.view().reader())
+        .collect()
 }
 
 /// The node ids of the files a search hit that have no MD5 yet, once each, in the order of their
@@ -312,11 +371,11 @@ pub fn page(
     let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
     drop(conn);
     let kept = select(&search, query)?;
-    let views: Vec<HitView<'_>> = search.chunks.iter().map(Chunk::view).collect();
+    let mut readers = readers(&search);
     let items = kept
         .window(&search, query.skip, query.limit)
         .into_iter()
-        .map(|position| hit_of(&views, &search.digests, position))
+        .map(|position| hit_of(&mut readers, &search.digests, position))
         .collect::<anyhow::Result<_>>()?;
     Ok(GlobalSearchPage {
         search_id: query.search_id.clone(),
@@ -339,10 +398,10 @@ pub fn export_rows(
     let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
     drop(conn);
     let kept = select(&search, query)?;
-    let views: Vec<HitView<'_>> = search.chunks.iter().map(Chunk::view).collect();
+    let mut readers = readers(&search);
     let mut count = 0u64;
     for position in kept.window(&search, 0, u64::MAX) {
-        sink(hit_of(&views, &search.digests, position)?)?;
+        sink(hit_of(&mut readers, &search.digests, position)?)?;
         count += 1;
     }
     Ok(count)

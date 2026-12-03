@@ -1,11 +1,13 @@
 //! Reading a segment: opening it, its rows and its full check.
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use super::{section, KIND, MAX_ROWS};
-use crate::columns::{Ints, Sparse, Split, Strings, Uints};
+use crate::columns::{Ints, Strings, Times, Uints};
 use crate::error::ColumnError;
 use crate::file::ColumnFile;
+use crate::split::{PackedSparse, PackedSparseReader, Split, SplitReader};
 
 /// An opened segment. Opening checks the header, the section table and the
 /// lengths of the per-row columns; every value read later is bounds-checked,
@@ -41,8 +43,9 @@ pub struct Event {
 }
 
 /// The columns of a segment, borrowed from its bytes.
+#[derive(Clone, Copy)]
 pub(crate) struct Columns<'a> {
-    pub time: Ints<'a>,
+    pub time: Times<'a>,
     pub class: Uints<'a>,
     pub class_apps: Strings<'a>,
     pub class_types: Ints<'a>,
@@ -52,7 +55,7 @@ pub(crate) struct Columns<'a> {
     pub deleted: Uints<'a>,
     pub oid: Split<'a>,
     pub content: Split<'a>,
-    pub extra: Sparse<'a>,
+    pub extra: PackedSparse<'a>,
 }
 
 impl Segment {
@@ -78,9 +81,7 @@ impl Segment {
             ("time", columns.time.len()),
             ("class", columns.class.len()),
             ("oid", columns.oid.prefix.len()),
-            ("oid", columns.oid.suffixes.len()),
             ("content", columns.content.prefix.len()),
-            ("content", columns.content.suffixes.len()),
         ];
         if let Some((what, _)) = per_row.iter().find(|(_, len)| *len != rows) {
             return Err(ColumnError::corrupt(format!(
@@ -105,7 +106,11 @@ impl Segment {
     pub(crate) fn columns(&self) -> Result<Columns<'_>, ColumnError> {
         let file = &self.file;
         Ok(Columns {
-            time: Ints::of(file.section(section::TIME), "time")?,
+            time: Times::of(
+                file.section(section::TIME.0),
+                file.section(section::TIME.1),
+                "time",
+            )?,
             class: Uints::of(file.section(section::CLASS)),
             class_apps: Strings::of(file, section::CLASS_APP_OFFSETS, section::CLASS_APP_BYTES),
             class_types: Ints::of(file.section(section::CLASS_TYPE), "class type")?,
@@ -115,7 +120,7 @@ impl Segment {
             deleted: Uints::of(file.section(section::DELETED)),
             oid: Split::of(file, section::OID),
             content: Split::of(file, section::CONTENT),
-            extra: Sparse::of(file, section::EXTRA),
+            extra: PackedSparse::of(file, section::EXTRA),
         })
     }
 
@@ -153,14 +158,19 @@ impl Segment {
 
     /// The event of `row`.
     pub fn event(&self, row: u32) -> Result<Event, ColumnError> {
-        let columns = self.columns()?;
-        event_at(&columns, row)
+        self.view()?.event(row)
     }
 
     /// The columns of the segment, for reading many rows.
     pub fn view(&self) -> Result<SegmentView<'_>, ColumnError> {
+        let columns = self.columns()?;
         Ok(SegmentView {
-            columns: self.columns()?,
+            columns,
+            texts: RefCell::new(TextReaders {
+                oid: columns.oid.reader(),
+                content: columns.content.reader(),
+                extra: columns.extra.reader(),
+            }),
         })
     }
 
@@ -214,16 +224,25 @@ impl Segment {
     }
 }
 
+/// Readers of the text columns, each keeping the block it decoded last.
+struct TextReaders<'a> {
+    oid: SplitReader<'a>,
+    content: SplitReader<'a>,
+    extra: PackedSparseReader<'a>,
+}
+
 /// The columns of a segment, borrowed from its bytes. Building one locates
-/// every section; a loop over the rows builds it once and reads from it.
+/// every section; a loop over the rows builds it once and reads from it, and
+/// rows read in order decode each text block once.
 pub struct SegmentView<'a> {
     columns: Columns<'a>,
+    texts: RefCell<TextReaders<'a>>,
 }
 
 impl SegmentView<'_> {
     /// The event of `row`.
     pub fn event(&self, row: u32) -> Result<Event, ColumnError> {
-        event_at(&self.columns, row)
+        event_at(&self.columns, &mut self.texts.borrow_mut(), row)
     }
 
     /// The time of `row`.
@@ -253,7 +272,11 @@ pub(crate) fn class_type(columns: &Columns<'_>, class: usize) -> Result<i32, Col
         .ok_or_else(|| ColumnError::corrupt(format!("class {class} has no data type")))
 }
 
-pub(crate) fn event_at(columns: &Columns<'_>, row: u32) -> Result<Event, ColumnError> {
+fn event_at(
+    columns: &Columns<'_>,
+    texts: &mut TextReaders<'_>,
+    row: u32,
+) -> Result<Event, ColumnError> {
     let index = row as usize;
     let missing = || ColumnError::corrupt(format!("row {row} out of range"));
     let time = columns.time.get(index).ok_or_else(missing)?;
@@ -269,8 +292,8 @@ pub(crate) fn event_at(columns: &Columns<'_>, row: u32) -> Result<Event, ColumnE
         tl_flag: columns.class_flags.get(class, "class role")?.to_owned(),
         tid: columns.class_tasks.get(class, "class task")?.to_owned(),
         deleted: columns.deleted.contains_sorted(u64::from(row)),
-        oid: columns.oid.get(index, "source key")?,
-        content: columns.content.get(index, "content")?,
-        extra: columns.extra.get(row, "detail")?.to_owned(),
+        oid: texts.oid.get(index, "source key")?,
+        content: texts.content.get(index, "content")?,
+        extra: texts.extra.get(row, "detail")?.to_owned(),
     })
 }

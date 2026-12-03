@@ -5,21 +5,22 @@
 //! name, size, kind and digests — is stored once per distinct file (a
 //! source) and each hit names its source. Encodings and patterns are
 //! dictionaries. Per hit remain the sequence number, the offset, the match
-//! length and count, and the context text; the context preview is stored
-//! only where the caller could not derive it from the context.
+//! length and count, and the context text, which is kept in compressed
+//! blocks; the context preview is stored only where the caller could not
+//! derive it from the context.
 
 mod builder;
 mod reader;
 
 pub use builder::{BuiltChunk, ChunkBuilder};
-pub use reader::{Chunk, HitView};
+pub use reader::{Chunk, HitReader, HitView};
 
 use crate::file::Kind;
 
 /// Extension of a hit chunk file, without the dot.
 pub const FILE_EXTENSION: &str = "lch";
 /// Version of the format this crate reads and writes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Most hits one chunk holds.
 pub const MAX_ROWS: usize = u32::MAX as usize - 1;
 
@@ -29,8 +30,10 @@ pub(crate) const KIND: Kind = Kind {
     name: "search hit chunk",
 };
 
+/// Section ids of format version 2.
 pub(crate) mod section {
     use crate::columns::SparseIds;
+    use crate::packed::PackedIds;
 
     pub const META: u32 = 1;
     /// Hit sequence number per row, strictly ascending.
@@ -57,11 +60,11 @@ pub(crate) mod section {
     pub const PATTERN: u32 = 25;
     pub const PATTERN_TEXT: (u32, u32) = (26, 27);
     pub const PATTERN_KIND: (u32, u32) = (28, 29);
-    pub const CONTEXT: (u32, u32) = (30, 31);
+    pub const CONTEXT: PackedIds = PackedIds::from(30);
     pub const PREVIEW: SparseIds = SparseIds {
-        rows: 32,
-        offsets: 33,
-        bytes: 34,
+        rows: 34,
+        offsets: 35,
+        bytes: 36,
     };
 }
 
@@ -130,7 +133,7 @@ pub struct Hit {
 
 /// Rows whose preview is explicitly empty (a sparse column does not store
 /// empty values).
-pub(crate) const EMPTY_PREVIEWS: u32 = 35;
+pub(crate) const EMPTY_PREVIEWS: u32 = 37;
 
 #[cfg(test)]
 mod tests;

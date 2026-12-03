@@ -22,17 +22,22 @@ Unsigned columns use the narrowest width that holds their largest value; an
 empty section is left out and reads as empty.
 
 Column encodings (`src/columns.rs`): strings as offsets plus bytes;
-dictionaries (each distinct value once, rows hold its id); split strings (the
-text up to its last separator is a dictionary entry — a directory, an id's
-volume part — and each row keeps the rest); sparse strings (only the rows that
-have a value).
+dictionaries (each distinct value once, rows hold its id); ascending times as
+their distance from the first; sparse strings (only the rows that have a
+value). Long texts are kept in blocks of about 64 KiB that are compressed on
+their own (zstd, `src/packed.rs`): one string decodes one block, a page of
+neighbouring rows a few, and a scan decodes every block it covers once, in row
+ranges on several threads. On top of them, `src/split.rs` has split strings
+(the text up to its last separator is a dictionary entry — a directory, an id's
+volume part — and each row keeps the rest) and sparse strings.
 
 ## Timeline segments
 
 Rows are events sorted by time, ties in arrival order. An event's class —
 source application, data type, time role, source task — is stored once per
 distinct combination; content is split at `/`, the source key at `:`; the
-detail text is sparse; deleted rows are listed by number.
+detail text is sparse; deleted rows are listed by number. All three texts are
+kept in compressed blocks.
 
 `timeline::Selection` answers every timeline query over a list of segments
 read as one timeline in (time, segment, row) order: what a filter keeps (time
@@ -44,22 +49,26 @@ Bucket keys are what SQLite's `strftime(format, t, 'unixepoch', '+N hours')`
 returns, computed with SQLite's own calendar arithmetic (`src/civil.rs`), so
 times outside SQLite's range have no key. The text filter compares like
 SQLite's `LIKE`: ASCII letters ignore case, other bytes must be equal
-(`src/text.rs`); a directory is searched once per query and each row only
-continues over its own name.
+(`src/text.rs`); each directory is searched once per query and each row only
+continues over its own name, in row ranges on several threads.
 
 ## Hit chunks
 
 Rows are hits in ascending sequence order. What belongs to the file a hit was
 found in (node id, volume, path, name, size, kind, digests) is stored once per
 distinct file; encodings and (pattern, kind) pairs are dictionaries; the
-context preview is stored only where the caller could not derive it from the
-context.
+context texts are kept in compressed blocks, and the context preview is stored
+only where the caller could not derive it from the context. `HitReader` reads
+rows in order without decoding a block twice, and `HitView::scan` walks row
+ranges on several threads.
 
 ## Guarantees
 
 - What a builder is given reads back exactly.
 - A file is written once, to a new name (`create_new`), and flushed. It is
   never modified afterwards, which is what makes mapping it sound.
+- Compressing happens while a file is laid out, on several threads; a file
+  holds nothing that depends on how many there were.
 - Opening checks the header, the section table and the lengths of the per-row
   columns, and reads no section data. Every offset followed later is
   bounds-checked, so a damaged file gives `ColumnError::Corrupt`, not a panic.

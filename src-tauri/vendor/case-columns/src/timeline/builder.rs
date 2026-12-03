@@ -5,10 +5,11 @@ use std::path::Path;
 
 use super::{section, EventFields, KIND, MAX_ROWS};
 use crate::columns::{
-    i64_section, ranks, uint_section, SparseBuilder, SplitBuilder, StringsBuilder,
+    i64_section, ranks, times_sections, uint_section, SparseBuilder, StringsBuilder,
 };
 use crate::error::ColumnError;
 use crate::file::{self, Section};
+use crate::split::{sparse_sections, SplitBuilder};
 use crate::timeline::Segment;
 
 /// One distinct (`from_app`, `data_type`, `tl_flag`, `tid`).
@@ -114,16 +115,16 @@ impl SegmentBuilder {
             return Err(ColumnError::Cancelled);
         }
         let rank = ranks(&order);
+        let times: Vec<i64> = order
+            .iter()
+            .map(|&arrival| self.times[arrival as usize])
+            .collect();
         let mut sections = vec![
             Section {
                 id: section::META,
                 element: 1,
                 bytes: self.meta,
             },
-            i64_section(
-                section::TIME,
-                order.iter().map(|&arrival| self.times[arrival as usize]),
-            ),
             uint_section(
                 section::CLASS,
                 order
@@ -131,6 +132,7 @@ impl SegmentBuilder {
                     .map(|&arrival| u64::from(self.class_of[arrival as usize])),
             ),
         ];
+        sections.extend(times_sections(section::TIME.0, section::TIME.1, &times));
         let mut class_rows = vec![0u64; self.classes.len()];
         for &class in &self.class_of {
             class_rows[class as usize] += 1;
@@ -168,9 +170,9 @@ impl SegmentBuilder {
         if cancelled() {
             return Err(ColumnError::Cancelled);
         }
-        sections.extend(self.oids.into_sections(section::OID, &order));
-        sections.extend(self.contents.into_sections(section::CONTENT, &order));
-        sections.extend(self.extras.into_sections(section::EXTRA, &rank));
+        sections.extend(self.oids.into_sections(section::OID, &order)?);
+        sections.extend(self.contents.into_sections(section::CONTENT, &order)?);
+        sections.extend(sparse_sections(&self.extras, section::EXTRA, &rank)?);
         Ok(BuiltSegment {
             rows: rows as u64,
             sections,
