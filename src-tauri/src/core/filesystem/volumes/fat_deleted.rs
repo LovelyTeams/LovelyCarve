@@ -12,7 +12,8 @@
 //!   * [`reassemble`] locates the content of these entries: deleting a file
 //!     clears its cluster chain.
 
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, Result};
 use chrono::NaiveDate;
@@ -407,6 +408,8 @@ pub struct FatTable {
     entries: Vec<u32>,
     is_fat32: bool,
     is_fat12: bool,
+    /// The free clusters, ascending. Filled by [`reassemble`].
+    free: OnceLock<Vec<Range<u32>>>,
 }
 
 impl FatTable {
@@ -466,6 +469,7 @@ impl FatTable {
             entries,
             is_fat32,
             is_fat12,
+            free: OnceLock::new(),
         })
     }
 

@@ -123,7 +123,7 @@ src-tauri/src/
 
 `python/` 是 PyO3 / maturin 的只读 `lovelycarve` 包，直接使用 `DiskImage`、`EvidenceSession` 与文件系统读取接口，不经过命令、`AppState` 或应用初始化。它启用后端 `reader-library` 库配置，排除应用、案件、catalog、分析、预览、搜索、插件和挂载模块；默认 CLI、`desktop` 及后端单元测试仍编译完整模块。Cargo 依赖图暂与后端共用，扩展只链接读取实现。证据路径规范化实现在 `common::evidence_path`，原有 `casework::case::evidence_path_key` 保留同一函数的重导出，使读取器不必依赖案件模块。
 
-Python 的 `Path` 与 CLI 地址用同一套路径解析：`core::filesystem::tree::path_resolution` 的 `PathResolution` 是不自己列目录的状态机，调用方列出它要的目录、把条目交给 `Lookup` 再交回，名称匹配、`case_rule`（哪些卷忽略大小写）与卷内符号链接的跟随都在这里；CLI 用异步的索引分页驱动它，Python 绑定在读取线程上用实时列表驱动它。`FsSession` 的卷句柄不能跨线程移动（ext4 读取器内部用 `Rc`），所以每份 Python 镜像有一组读取线程（`python/src/readers.rs`），每个线程持有一个 `FsSession`，调用交给空闲线程，已打开的卷在调用之间保留；`FsSession::read_range_direct` 返回 `None` 的文件（压缩归档成员、FAT 等）由各自的流线程（`python/src/stream.rs`）用 `stream_file_range` 顺序读出，经短队列交给读取方。严格的读故障策略用 `DiskImage::read_faults_collected` 在交出每块之前检查。Python API、构建与限制见 [Python 读取库](../python/README.md)。
+Python 的 `Path` 与 CLI 地址用同一套路径解析：`core::filesystem::tree::path_resolution` 的 `PathResolution` 是不自己列目录的状态机，调用方列出它要的目录、把条目交给 `Lookup` 再交回，名称匹配、`case_rule`（哪些卷忽略大小写）与卷内符号链接的跟随都在这里；CLI 用异步的索引分页驱动它，Python 绑定在读取线程上用实时列表驱动它。`FsSession` 的卷句柄不能跨线程移动（ext4 读取器内部用 `Rc`），所以每份 Python 镜像有一组读取线程（`python/src/readers.rs`），每个线程持有一个 `FsSession`，调用交给空闲线程，已打开的卷在调用之间保留；`FsSession::read_range_direct` 返回 `None` 的文件（压缩归档成员、HFS+ 等）由各自的流线程（`python/src/stream.rs`）用 `stream_file_range` 顺序读出，经短队列交给读取方。严格的读故障策略用 `DiskImage::read_faults_collected` 在交出每块之前检查。Python API、构建与限制见 [Python 读取库](../python/README.md)。
 
 ### 错误与错误码
 
@@ -463,7 +463,7 @@ CLI 的 `vss ls` / `vss open` 在同一进程（案件后台进程、shell 或 b
 与 `NestedDirectory`（按文件名找同目录的伴随文件），以及路径 `nested://<父检材 ID>/<目录节点>/<文件节点>/<文件名>`：
 节点 ID 十六进制编码，经 `evidence_path_key` 大小写折叠后仍可解析，文件名只用于显示。`core/filesystem/nested_file.rs`
 为每个嵌套容器起一个工作线程，持有父检材会话与一个 `FsSession`：卷句柄在整个容器读取期间复用，会话不缓存的文件系统
-（FAT、HFS+、ZFS 等）按文件缓存 `fs_dispatch` 打开的卷；读取走 `read_range_direct` / `Volume::read_range`，
+（HFS+、ZFS）按文件缓存 `fs_dispatch` 打开的卷；读取走 `read_range_direct` / `Volume::read_range`，
 不支持随机读取的文件系统明确拒绝。每次读取在父检材的读故障收集范围内执行，父检材合成了补零字节时读取失败，
 内层读取器因此只把受影响的范围记为内层镜像自己的 `BadRegion`（RAW 以扇区为单位，EWF 以 chunk 为单位），不解码伪造的字节。
 工作线程持有父会话的强引用，最后一个文件句柄释放时退出；`remove_image_runtime` 先卸载 `nested_origin()` 指向它的子镜像。
@@ -1032,7 +1032,7 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 在批次之间休眠、不占工作；以计算为主（多关键词多编码、正则、读取主要是解压的 E01）时全部在扫。CPU
 时间按整个进程计，同一进程里的其他计算会让它多放行一些 worker。每个 worker 复用一个 1 MiB 的扫描
 窗口（装得进 L2）：文件系统有就地读取器时
-（`FsSession::with_range_reader`：NTFS 含命名流、ext2/3/4、连续
+（`FsSession::with_range_reader`：NTFS 含命名流、ext2/3/4、FAT、连续
 镜像区间），源只打开一次，新字节直接读进窗口里 carry 之后的位置；其余文件系统把数据片经访问器拷进
 同一个窗口。命中上下文直接从扫描窗口截取（carry 至少留「前文 + 最长模式」，后文跨窗口时由下一个
 窗口补齐），不按命中回读文件。纯关键词搜索（以及不含定位断言的正则）不匹配全零窗口。可随机读的源

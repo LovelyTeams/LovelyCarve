@@ -40,8 +40,9 @@ impl<'a> FsSession<'a> {
     /// Children of `parent_id`, identical to [`children_for_image`] but serving
     /// every subtree listing from a cached volume handle. Root listings
     /// (`part:N`, `lvm:N:M`) keep their explicit per-kind augmentation
-    /// (the unallocated-clusters leaf) and open their volume once. Only the deep
-    /// subtree listings, the O(files) hot path, reuse the cache.
+    /// (the unallocated-clusters leaf) and open their volume once. Only FAT
+    /// roots and the deep subtree listings, the O(files) hot path, reuse the
+    /// cache.
     pub fn children(&mut self, parent_id: &str) -> anyhow::Result<Vec<FsNode>> {
         self.children_with_options(
             parent_id,
@@ -88,11 +89,11 @@ impl<'a> FsSession<'a> {
         };
 
         // A subtree node inside a cached volume ("ntfs:…", "ext4:…", "refs:…",
-        // "ufs:…", "xfs:…", "cdfs:…", "squashfs:…", "exfat:…", "apfs:…",
-        // "btrfs:…"). Each of these re-parses expensive on-disk metadata per
-        // open in the generic dispatcher (the MFT + $UpCase, the ReFS block
-        // map, UFS cylinder groups, the SquashFS tables, the exFAT FAT, APFS
-        // OMAP B-trees, the XFS superblock, the btrfs chunk + root trees);
+        // "ufs:…", "xfs:…", "cdfs:…", "squashfs:…", "fat:…", "exfat:…",
+        // "apfs:…", "btrfs:…"). Each of these re-parses expensive on-disk
+        // metadata per open in the generic dispatcher (the MFT + $UpCase, the
+        // ReFS block map, UFS cylinder groups, the SquashFS tables, the FAT,
+        // APFS OMAP B-trees, the XFS superblock, the btrfs chunk + root trees);
         // serve them from one cached open for the whole walk. The adapter
         // carries the NTFS deleted-records snapshot and the exFAT
         // deleted-aware listing. `image` is copied out first so calling the
@@ -100,6 +101,30 @@ impl<'a> FsSession<'a> {
         let image = self.image;
         if let Some(volume) = self.volume(parent_id)? {
             return volume.children(image, parent_id, subtree_options);
+        }
+
+        // A FAT root is the directory with the empty path, listed through the
+        // same volume as the ones below it.
+        let root = format!("fat:{parent_id}:");
+        let filesystem = image.filesystem_session(&root);
+        let fat_partition = parent_id
+            .strip_prefix("part:")
+            .and_then(|part_id| find_partition(filesystem, part_id).ok())
+            .filter(|partition| {
+                matches!(
+                    partition.kind,
+                    PartitionKind::Fat12 | PartitionKind::Fat16 | PartitionKind::Fat32
+                )
+            });
+        if let Some(partition) = fat_partition {
+            if let Some(volume) = self.volume(&root)? {
+                let mut children = volume.children(image, &root, subtree_options)?;
+                if options.include_unallocated_nodes {
+                    children.extend(fat_system_nodes(filesystem, partition));
+                    children.extend(fs_unalloc_nodes(filesystem, partition));
+                }
+                return Ok(children);
+            }
         }
 
         // An LVM logical-volume node whose filesystem is ext4: list its root

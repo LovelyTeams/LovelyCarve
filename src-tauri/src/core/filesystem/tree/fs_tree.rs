@@ -237,12 +237,12 @@ const EXT4_ROOT_INODE: u64 = 2;
 /// cached walker is only its fallback when the loaded DLL predates the
 /// `fsapi_volume_walk_tree` export.) The same per-open tax hits UFS (re-parses
 /// the superblock + every cylinder group, ~30–60 ms), XFS (~5–15 ms), SquashFS
-/// (re-decompresses the inode/dir tables), exFAT (re-reads the whole FAT
+/// (re-decompresses the inode/dir tables), FAT and exFAT (re-read the whole FAT
 /// region) and APFS (checkpoint scan + dual OMAP B-tree lookups). This walker
 /// opens each such volume once and reuses the handle for the whole walk,
-/// avoiding repeated volume initialization during traversal. FAT
-/// (boot-sector-only open) and anything else it does not recognise fall back to
-/// the generic dispatcher, so NTFS (its own fast path) etc. are unaffected.
+/// avoiding repeated volume initialization during traversal. Anything it does
+/// not recognise falls back to the generic dispatcher, so NTFS (its own fast
+/// path) etc. are unaffected.
 ///
 /// The first implementation lived under the `SnapshotWalker` name because
 /// volume snapshots were the first hot path that needed it. Directory export,
@@ -254,7 +254,7 @@ pub struct FsSession<'a> {
     /// [`crate::core::filesystem::fs_dispatch::volume_root_key`]. Replaces the per-kind
     /// `HashMap`s the walker used before P0-10: the registry already knows how
     /// to open every filesystem, so the walker only needs to remember the open
-    /// handle. Filesystems with no fast-path cache (FAT / ZFS / HFS+) return
+    /// handle. Filesystems with no fast-path cache (ZFS / HFS+) return
     /// `None` from `volume_root_key` and fall through to
     /// [`children_for_image`] / [`stream_file_chunks`] unchanged.
     volumes: HashMap<String, Box<dyn crate::core::filesystem::fs_dispatch::Volume + 'a>>,

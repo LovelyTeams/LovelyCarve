@@ -125,8 +125,8 @@ impl ReadService {
 }
 
 /// The worker's open volumes: the session's cache, plus a handle per file of
-/// the filesystems the session does not cache (FAT, HFS+, ZFS…), whose
-/// volumes still read ranges.
+/// the filesystems the session does not cache (HFS+, ZFS…), whose volumes
+/// still read ranges.
 struct Readers<'a> {
     session: FsSession<'a>,
     uncached: HashMap<NodeId, Box<dyn Volume + 'a>>,

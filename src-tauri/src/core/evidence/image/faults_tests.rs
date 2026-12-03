@@ -284,9 +284,8 @@ fn tolerant_fill_zeroes_bad_sector_in_reused_buffer() {
     assert_eq!(buf, expected);
 }
 
-#[test]
-fn a_fault_scope_reports_synthesized_spans_as_soon_as_a_read_returns() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+/// A VMDK of 8 KiB whose second half is missing.
+fn half_a_disk(directory: &tempfile::TempDir) -> DiskImage {
     std::fs::write(directory.path().join("probe.bin"), vec![7u8; 4096]).expect("write extent");
     let path = directory.path().join("probe.vmdk");
     std::fs::write(
@@ -294,7 +293,38 @@ fn a_fault_scope_reports_synthesized_spans_as_soon_as_a_read_returns() {
         "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\nRW 16 FLAT \"probe.bin\" 0\n",
     )
     .expect("write descriptor");
-    let image = DiskImage::open(&path).expect("open VMDK");
+    DiskImage::open(&path).expect("open VMDK")
+}
+
+#[test]
+fn kept_values_report_their_synthesized_spans_on_every_use() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let image = half_a_disk(&directory);
+    let missing = ReadFaultReport::from_regions(vec![BadRegion {
+        offset: 4096,
+        len: 8,
+    }]);
+    let (kept, report) =
+        image.collect_read_faults(|| Traced::read(|| image.read_range(4096, 8)).expect("read"));
+    assert_eq!(report, missing);
+    for _ in 0..2 {
+        let (value, report) = image.collect_read_faults(|| kept.get().clone());
+        assert_eq!((value, report), (vec![0; 8], missing.clone()));
+    }
+    let (failed, report) = image.collect_read_faults(|| {
+        Traced::read(|| -> anyhow::Result<()> {
+            image.read_range(4096, 8)?;
+            anyhow::bail!("not what was looked for")
+        })
+    });
+    assert!(failed.is_err());
+    assert_eq!(report, missing);
+}
+
+#[test]
+fn a_fault_scope_reports_synthesized_spans_as_soon_as_a_read_returns() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let image = half_a_disk(&directory);
     let (seen, report) = image.collect_read_faults(|| {
         image.read_range(0, 1024).expect("readable span");
         let before = image.read_faults_collected();

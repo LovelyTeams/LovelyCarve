@@ -247,8 +247,10 @@ pub(crate) fn dispatch<'a>(
 
 /// The cache key identifying the volume that owns `id`, for the
 /// [`crate::core::filesystem::tree::fs_tree::FsSession`] handle cache. Returns `None` for
-/// node ids whose filesystem keeps no per-walk cache (FAT / ZFS / HFS+ — and
+/// node ids whose filesystem keeps no per-walk cache (ZFS / HFS+ — and
 /// anything unrecognised), so the walker falls back to the per-call open path.
+/// ZFS and HFS+ look a file up again for every range they read, and HFS+
+/// decompresses a compressed one each time: sessions stream these files.
 /// Btrfs joined the cached set: its per-open cost (superblock read + a full
 /// chunk-tree and root-tree iteration to map chunks and enumerate subvolumes)
 /// made the historical open-per-directory walk the dominant cost of any
@@ -402,6 +404,9 @@ pub(crate) fn volume_root_key(id: &str) -> Option<String> {
     if let Some((partition_id, _)) = parse_ubi_id(id) {
         return Some(format!("ubi:part:{partition_id}"));
     }
+    if let Some((source, _)) = parse_fat_id(id) {
+        return Some(format!("fat:part:{}", fat_part_id(&source)));
+    }
     if let Some((source, _)) = parse_exfat_id(id) {
         return Some(format!("exfat:part:{}", exfat_part_id(&source)));
     }
@@ -470,7 +475,7 @@ macro_rules! path_volume_impl {
             path_volume_impl!(@common $vol);
         }
     };
-    ($vol:ident, deleted_range) => {
+    ($vol:ident, deleted_range $(, $with_range_reader:ident)?) => {
         impl Volume for $vol {
             fn children(&self, _image: &Arc<EvidenceSession>, id: &str, opts: ChildrenOptions) -> Result<Vec<FsNode>> {
                 let path = self.path_of(id)?;
@@ -480,6 +485,14 @@ macro_rules! path_volume_impl {
             fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Option<Vec<u8>>> {
                 self.volume.read_file_range(&self.path_of(id)?, offset, length).map(Some)
             }
+            $(fn with_range_reader(
+                &self,
+                id: &str,
+                run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+            ) -> Result<bool> {
+                self.volume.$with_range_reader(&self.path_of(id)?, run)?;
+                Ok(true)
+            })?
             path_volume_impl!(@common $vol);
         }
     };
@@ -920,7 +933,7 @@ path_volume!(
     parse_fat_id,
     open_fat_source
 );
-path_volume_impl!(FatVol, deleted_range);
+path_volume_impl!(FatVol, deleted_range, with_range_reader);
 path_volume!(
     ExfatAdapter,
     ExfatVol,
@@ -986,6 +999,11 @@ fn ufs_part_id(source: &crate::core::filesystem::volumes::ufs::UfsSource) -> u8 
 fn cdfs_part_id(source: &crate::core::filesystem::volumes::cdfs::CdfsSource) -> u8 {
     match source {
         crate::core::filesystem::volumes::cdfs::CdfsSource::Partition(part_id) => *part_id,
+    }
+}
+fn fat_part_id(source: &crate::core::filesystem::volumes::fat::FatSource) -> u8 {
+    match source {
+        crate::core::filesystem::volumes::fat::FatSource::Partition(part_id) => *part_id,
     }
 }
 fn exfat_part_id(source: &crate::core::filesystem::volumes::exfat::ExfatSource) -> u8 {

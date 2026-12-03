@@ -37,7 +37,7 @@ pub fn read_file_limited(
 }
 
 /// Read a bounded logical range from a file without materialising the whole
-/// file. Filesystems implementing `Volume::read_range` (NTFS today) seek
+/// file. Nodes with random access (see [`FsSession::read_range_direct`]) seek
 /// directly; the others still stream and skip the preceding bytes, with memory
 /// bounded and the visitor aborting as soon as the requested range is complete.
 /// Callers scanning many files should hold one `FsSession` and use

@@ -39,7 +39,6 @@ pub fn reassemble(
     directory_cluster: u32,
     mut read: impl FnMut(&[FsDataRun], u64, &mut [u8]) -> Result<usize>,
 ) {
-    let mut free = None;
     let mut probes = MAX_PROBES;
     // Files written one after another lie one behind the other, so the start
     // nearest to the end of the file before is the likeliest.
@@ -52,7 +51,7 @@ pub fn reassemble(
         if entry.is_directory || size == 0 || recorded < 2 {
             continue;
         }
-        let free = free.get_or_insert_with(|| free_ranges(fat));
+        let free = free_ranges(fat);
         let high_half_lost = geom.is_fat32 && recorded >> 16 == 0;
         let step = if high_half_lost { 1 << 16 } else { usize::MAX };
         let mut candidates: Vec<Candidate> = (recorded..fat.entries.len() as u32)
@@ -77,15 +76,17 @@ pub fn reassemble(
 }
 
 /// The free clusters of the volume, ascending.
-fn free_ranges(fat: &FatTable) -> Vec<Range<u32>> {
-    let mut ranges: Vec<Range<u32>> = Vec::new();
-    for cluster in (2..fat.entries.len() as u32).filter(|cluster| fat.is_free(*cluster)) {
-        match ranges.last_mut() {
-            Some(range) if range.end == cluster => range.end += 1,
-            _ => ranges.push(cluster..cluster + 1),
+fn free_ranges(fat: &FatTable) -> &[Range<u32>] {
+    fat.free.get_or_init(|| {
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        for cluster in (2..fat.entries.len() as u32).filter(|cluster| fat.is_free(*cluster)) {
+            match ranges.last_mut() {
+                Some(range) if range.end == cluster => range.end += 1,
+                _ => ranges.push(cluster..cluster + 1),
+            }
         }
-    }
-    ranges
+        ranges
+    })
 }
 
 /// The first free clusters from `start` on that hold `size` bytes. `None` when
@@ -287,6 +288,7 @@ mod tests {
             entries,
             is_fat32: true,
             is_fat12: false,
+            free: Default::default(),
         };
         (geom, fat)
     }

@@ -5,7 +5,7 @@ use std::{io::Write, sync::Arc};
 use super::*;
 use crate::core::evidence::partitions::PartitionKind;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::tree::fs_tree::read_file;
+use crate::core::filesystem::tree::fs_tree::{read_file, FsSession};
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -26,7 +26,7 @@ struct Fixture {
 impl Fixture {
     fn new(format: Format, sector_size: usize) -> Self {
         let (clusters, reserved, fat_sectors, root_sectors) = match format {
-            Format::Fat12 => (128, 1, 1, 1),
+            Format::Fat12 => (400, 1, 2, 1),
             Format::Fat16 => (5000, 1, 20, 1),
             Format::Fat32 => (66_100, 32, 517, 0),
         };
@@ -221,6 +221,61 @@ fn fat_variants_share_full_stream_range_and_metadata() {
             "read-only access must preserve every byte"
         );
     }
+}
+
+#[test]
+fn fat_files_read_alike_on_every_session_path() {
+    let expected = [vec![0x11; 512], vec![0x44; 512], vec![0x33; 76]].concat();
+    for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+        let mut fixture = Fixture::new(format, 512);
+        // In FAT12 the link of cluster 341 lies across two sectors.
+        fixture.set_link(5, 341);
+        fixture.set_link(341, 6);
+        let cluster = fixture.cluster_offset(341);
+        fixture.bytes[cluster..cluster + 512].fill(0x44);
+        let (temporary, _volume) = fixture.open();
+        let image = Arc::new(EvidenceSession::open(temporary.path()).unwrap());
+        let mut session = FsSession::new(&image);
+        let root = session.children("part:0").unwrap();
+        let id = &root[0].id;
+        assert_eq!(session.read_file_limited(id, usize::MAX).unwrap(), expected);
+        let mut streamed = Vec::new();
+        let mut collect = |chunk: &[u8]| {
+            streamed.extend_from_slice(chunk);
+            Ok(())
+        };
+        assert_eq!(session.stream_file(id, 17, &mut collect).unwrap(), 1100);
+        assert_eq!(streamed, expected);
+        for (offset, length) in [(0, 1), (510, 40), (1020, 300), (1100, 8), (2000, 8)] {
+            let start = offset.min(expected.len());
+            let range = &expected[start..(offset + length).min(expected.len()).max(start)];
+            let direct = session.read_range_direct(id, offset as u64, length);
+            assert_eq!(direct.unwrap().unwrap(), range);
+            let mut buffer = vec![0xa5; length];
+            let read = session
+                .with_range_reader(id, |read_at| read_at(offset as u64, &mut buffer).unwrap());
+            assert_eq!(buffer[..read.unwrap().unwrap()], *range);
+            let mut streamed = Vec::new();
+            let collect = |chunk: &[u8]| {
+                streamed.extend_from_slice(chunk);
+                Ok(())
+            };
+            session
+                .stream_file_range(id, offset as u64, length as u64, 17, collect)
+                .unwrap();
+            assert_eq!(streamed, range);
+        }
+    }
+}
+
+#[test]
+fn fat_volumes_keep_a_bounded_number_of_file_layouts() {
+    let (_temporary, volume) = Fixture::new(Format::Fat12, 512).open();
+    for slashes in 0..=read::MAX_LAYOUTS {
+        let path = format!("{}PAYLOAD.BIN", "/".repeat(slashes));
+        assert_eq!(volume.read_file_range(&path, 1090, 20).unwrap(), [0x33; 10]);
+    }
+    assert_eq!(volume.layouts.lock().files.len(), 1);
 }
 
 #[test]

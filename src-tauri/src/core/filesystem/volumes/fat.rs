@@ -2,9 +2,9 @@
 //! vendored `fatfs` crate.
 //!
 //! Each backend operation instantiates a fresh `fatfs::FileSystem` over a
-//! transient cursor against the partition slice (mirrors `core::ntfs_volume`)
-//! — there is no shared mutable state, so the dispatcher can fan out
-//! concurrent listings / reads without per-volume locking.
+//! transient cursor against the partition slice (mirrors `core::ntfs_volume`).
+//! The volume keeps what it would otherwise read again for every directory and
+//! every range of a file: the allocation table and where files lie.
 //!
 //! Node IDs encode the absolute UTF-8 path inside the volume as hex bytes:
 //! `fat:part:{N}:{hex(/path/to/entry)}`. The empty-hex form denotes the
@@ -12,10 +12,11 @@
 //! stands in for the root.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, Result};
 use chrono::NaiveDate;
+use parking_lot::Mutex;
 
 mod read;
 pub use read::{FatFileMetadata, FatVolumeMetadata};
@@ -25,10 +26,11 @@ use fatfs::{Date as FatDate, DateTime as FatDateTime, FsOptions, StdIoWrapper};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
-use crate::core::evidence::image::{DiskImage, Partition};
+use crate::core::evidence::image::{DiskImage, Partition, Traced};
 use crate::core::evidence::partitions::fat::recover_fat32_boot_sector;
 use crate::core::evidence::partitions::PartitionSlice;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
+use crate::core::filesystem::volumes::fat_deleted::{self as recover, FatGeom, FatTable};
 use crate::core::filesystem::{deleted, image_runs};
 
 const BOOT_SECTOR_LEN: usize = 512;
@@ -74,6 +76,9 @@ pub struct FatVolume {
     base_offset: u64,
     length_bytes: u64,
     boot_sector_override: Option<[u8; BOOT_SECTOR_LEN]>,
+    /// See [`Self::allocation()`].
+    allocation: OnceLock<Traced<(FatGeom, FatTable)>>,
+    layouts: Mutex<read::Layouts>,
 }
 
 impl FatVolume {
@@ -104,6 +109,8 @@ impl FatVolume {
             base_offset,
             length_bytes,
             boot_sector_override,
+            allocation: OnceLock::new(),
+            layouts: Mutex::default(),
         };
         // Eager-validate the boot sector so the caller sees parse errors at
         // open time instead of only when listing the root.
@@ -190,18 +197,16 @@ impl FatVolume {
     /// Recovery scans must report missing deletion metadata instead of silently
     /// returning only live entries. Ordinary browsing retains its tolerant fallback.
     pub(crate) fn children_with_deleted_strict(&self, path: &str) -> Result<Vec<FsNode>> {
-        use crate::core::filesystem::volumes::fat_deleted as recover;
         let mut out = self.children(path)?;
-        let geom = recover::open_geom(&self.image, self.base_offset)?;
-        let fat = recover::FatTable::load(&self.image, &geom)?;
-        let cluster = recover::resolve_dir_cluster(&self.image, &geom, &fat, path)?;
-        let directory = recover::read_dir_bytes(&self.image, &geom, &fat, cluster)?;
+        let (geom, fat) = self.allocation()?;
+        let cluster = recover::resolve_dir_cluster(&self.image, geom, fat, path)?;
+        let directory = recover::read_dir_bytes(&self.image, geom, fat, cluster)?;
         let parent_id = self.node_id(path);
-        let mut recovered = recover::scan_dir_deleted(&directory.bytes, &geom);
+        let mut recovered = recover::scan_dir_deleted(&directory.bytes, geom);
         recover::reassemble(
             &mut recovered,
-            &geom,
-            &fat,
+            geom,
+            fat,
             cluster,
             |runs, offset, buffer| image_runs::read_into(&self.image, runs, offset, buffer),
         );
@@ -212,13 +217,27 @@ impl FatVolume {
         Ok(out)
     }
 
+    /// The geometry and the allocation table, read for the first directory that
+    /// is listed with its deleted entries.
+    fn allocation(&self) -> Result<&(FatGeom, FatTable)> {
+        if let Some(allocation) = self.allocation.get() {
+            return Ok(allocation.get());
+        }
+        let allocation = Traced::read(|| {
+            let geom = recover::open_geom(&self.image, self.base_offset)?;
+            let fat = FatTable::load(&self.image, &geom)?;
+            Ok((geom, fat))
+        })?;
+        Ok(self.allocation.get_or_init(|| allocation).get())
+    }
+
     /// Build an `FsNode` for a recovered deleted FAT entry. Its id carries the
     /// image ranges of the content, so reads need neither the volume nor a
     /// cache; directories and files without located content are not readable.
     fn recovered_node(
         &self,
         parent_id: &str,
-        entry: crate::core::filesystem::volumes::fat_deleted::RecoveredEntry,
+        entry: recover::RecoveredEntry,
         entry_offset: u64,
     ) -> FsNode {
         let runs = if entry.is_directory {
@@ -298,6 +317,8 @@ impl FatVolume {
             length_bytes: self.length_bytes,
             boot_sector_override: self.boot_sector_override,
             position: 0,
+            sector: Vec::new(),
+            sector_offset: None,
         };
         let fs = fatfs::FileSystem::new(cursor, FsOptions::new())
             .map_err(|err| anyhow!("FAT open: {err}"))?;
@@ -377,6 +398,10 @@ struct PartitionCursor {
     length_bytes: u64,
     boot_sector_override: Option<[u8; BOOT_SECTOR_LEN]>,
     position: u64,
+    /// The sector read last: the library asks for metadata a few bytes at a
+    /// time.
+    sector: Vec<u8>,
+    sector_offset: Option<u64>,
 }
 
 impl Read for PartitionCursor {
@@ -384,17 +409,22 @@ impl Read for PartitionCursor {
         if self.position >= self.length_bytes || buf.is_empty() {
             return Ok(0);
         }
-        let remaining = self.length_bytes - self.position;
-        let want = (buf.len() as u64).min(remaining) as usize;
-        let bytes = self
-            .image
-            .read_range(self.base_offset + self.position, want)
-            .map_err(|err| io::Error::other(err.to_string()))?;
-        let copied = bytes.len();
-        buf[..copied].copy_from_slice(&bytes);
-        if let Some(boot_sector) = &self.boot_sector_override {
-            overlay_boot_sector(buf, self.position, copied, boot_sector);
+        let skip = self.position % BOOT_SECTOR_LEN as u64;
+        let offset = self.position - skip;
+        if self.sector_offset != Some(offset) {
+            let length = (self.length_bytes - offset).min(BOOT_SECTOR_LEN as u64) as usize;
+            self.sector = self
+                .image
+                .read_range(self.base_offset + offset, length)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            if let (0, Some(boot_sector)) = (offset, &self.boot_sector_override) {
+                self.sector = boot_sector.to_vec();
+            }
+            self.sector_offset = Some(offset);
         }
+        let bytes = self.sector.get(skip as usize..).unwrap_or_default();
+        let copied = bytes.len().min(buf.len());
+        buf[..copied].copy_from_slice(&bytes[..copied]);
         self.position += copied as u64;
         Ok(copied)
     }
@@ -505,25 +535,7 @@ fn is_valid_fat_boot_sector(bytes: &[u8], volume_size: u64) -> bool {
         return false;
     }
     let declared_bytes = u64::from(total_sectors).saturating_mul(u64::from(bytes_per_sector));
-    declared_bytes <= volume_size && super::fat_deleted::FatGeom::parse(bytes, 0).is_ok()
-}
-
-fn overlay_boot_sector(buf: &mut [u8], position: u64, copied: usize, boot_sector: &[u8; 512]) {
-    let read_start = position;
-    let read_end = position.saturating_add(copied as u64);
-    if read_start >= BOOT_SECTOR_LEN as u64 || read_end == 0 {
-        return;
-    }
-    let overlap_start = read_start;
-    let overlap_end = read_end.min(BOOT_SECTOR_LEN as u64);
-    if overlap_start >= overlap_end {
-        return;
-    }
-    let dst_start = (overlap_start - read_start) as usize;
-    let dst_end = dst_start + (overlap_end - overlap_start) as usize;
-    let src_start = overlap_start as usize;
-    let src_end = overlap_end as usize;
-    buf[dst_start..dst_end].copy_from_slice(&boot_sector[src_start..src_end]);
+    declared_bytes <= volume_size && FatGeom::parse(bytes, 0).is_ok()
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {

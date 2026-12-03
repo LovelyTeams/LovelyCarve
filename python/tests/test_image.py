@@ -145,8 +145,8 @@ class ReadFaultTests(ImageTestCase):
         hole = fixtures.FAR_SECTOR * 512
         with lc.open(self.holed(), faults="zero") as image:
             self.assertEqual((image.root / "SUBDIR/NESTED.BIN").read_bytes(), bytes(512))
-            self.assertEqual(image.bad_regions, (lc.BadRegion(hole, 8 * 512),))
-        self.assertEqual(image.bad_regions, (lc.BadRegion(hole, 8 * 512),))
+            self.assertEqual(image.bad_regions, (lc.BadRegion(hole, 512),))
+        self.assertEqual(image.bad_regions, (lc.BadRegion(hole, 512),))
 
     def test_strict_open_refuses_probes_into_missing_bytes(self) -> None:
         path = fixtures.truncated_vmdk(self.directory, fixtures.fat12_volume(), keep=36 * 512)

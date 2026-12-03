@@ -426,6 +426,21 @@ mod tests {
     }
 
     #[test]
+    fn volumes_without_a_system_use_the_only_zone() {
+        let mut candidate = Selection::configured("Asia/Shanghai", "test").unwrap();
+        candidate.volume_key = Some("part:1".into());
+        let detection = Detection {
+            candidates: vec![candidate],
+            ..Detection::default()
+        };
+        // Sessions keep FAT volumes open by a key and HFS+ ones not at all.
+        for node in ["fat:part:2:2f61", "hfsplus:part:2:2f61"] {
+            let selected = detection.select(Some(node), true).unwrap();
+            assert_eq!(selected.zone, "Asia/Shanghai");
+        }
+    }
+
+    #[test]
     fn unresolved_volume_cannot_inherit_another_systems_zone() {
         let mut candidate = Selection::configured("Asia/Shanghai", "test").unwrap();
         candidate.volume_key = Some("part:1".into());

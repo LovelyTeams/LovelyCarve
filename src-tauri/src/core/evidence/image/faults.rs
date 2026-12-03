@@ -123,6 +123,32 @@ pub(super) fn record_collected_read_faults(regions: Vec<BadRegion>) {
     });
 }
 
+/// Something read from an image once and kept. Every use reports the spans that
+/// were synthesized while it was read to the current collection scope, as
+/// reading it again would.
+pub struct Traced<T> {
+    value: T,
+    faults: Vec<BadRegion>,
+}
+
+impl<T> Traced<T> {
+    /// Runs `read` and keeps what it returns.
+    pub fn read(read: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<Self> {
+        let (value, report) = collect_in_scope(read);
+        let faults = report.bad_regions;
+        record_collected_read_faults(faults.clone());
+        Ok(Self {
+            value: value?,
+            faults,
+        })
+    }
+
+    pub fn get(&self) -> &T {
+        record_collected_read_faults(self.faults.clone());
+        &self.value
+    }
+}
+
 pub(super) fn normalize_bad_regions(mut regions: Vec<BadRegion>) -> Vec<BadRegion> {
     regions.retain(|region| region.len > 0);
     regions.sort_by_key(|region| region.offset);
