@@ -1,5 +1,5 @@
 """Helpers shared by the CLI end-to-end tests: one process per command, JSONL
-batches, and an environment that keeps the caller's case, case backends and
+batches, and an environment that keeps the caller's case, application data and
 quiet setting out of the cases under test."""
 import json
 from pathlib import Path
@@ -8,16 +8,22 @@ import subprocess
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 # Variables of the caller's shell that would change what a command works on.
-CALLER_SCOPE = ("LOVELYCARVE_CASE", "LOVELYCARVE_BACKEND_DIR", "LOVELYCARVE_QUIET", "RUST_LOG")
+CALLER_SCOPE = ("LOVELYCARVE_CASE", "LOVELYCARVE_DATA_DIR", "LOVELYCARVE_QUIET", "RUST_LOG")
 
 
 def isolated(environment, root, **extra):
-    """`environment` without the caller's scope, with case backends registered
-    below `root` so that no test sees another's."""
+    """`environment` without the caller's scope, with the application data (the
+    list of cases, case backends, installed plugins) below `root`, so that no
+    test sees another's or changes the user's."""
     clean = {key: value for key, value in environment.items() if key not in CALLER_SCOPE}
-    clean["LOVELYCARVE_BACKEND_DIR"] = str(Path(root) / "backends")
+    clean["LOVELYCARVE_DATA_DIR"] = str(Path(root) / "app-data")
     clean.update(extra)
     return clean
+
+
+def backend_records(root):
+    """The records of the case backends registered below `root`."""
+    return list((Path(root) / "app-data" / "cli-backends").glob("*.json"))
 
 
 def request(identifier, *argv, output=None):

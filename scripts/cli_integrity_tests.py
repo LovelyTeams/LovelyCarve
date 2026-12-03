@@ -8,7 +8,7 @@ import socket
 import struct
 import zipfile
 
-from cli_support import REPOSITORY, request
+from cli_support import REPOSITORY, backend_records, request
 
 PATH = "/dfvfs_ext2/part:0/passwords.txt"
 
@@ -122,8 +122,7 @@ def test_integrity(cli, root):
         assert remote_filter.stdout == filtered.stdout and json.loads(remote_filter.stderr)["warning"] == warning
         for options in ((), ("--offset", "4", "--length", "8")):
             cli.run("-C", case, "cat", PATH, *options, expected=1, binary=True)
-        record = next(value for value in (json.loads(path.read_text(encoding="utf-8"))
-                                          for path in (root / "backends").glob("*.json")))
+        record = json.loads(backend_records(root)[0].read_text(encoding="utf-8"))
         command = cli.json("--dry-run", "cat", PATH)["request"]
         work = {"kind": "run", "command": command, "options": {"tz": None, "yes": False}}
         with socket.create_connection(("127.0.0.1", record["port"]), timeout=30) as connection:

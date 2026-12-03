@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from cli_support import isolated
+
 MODES = [
     ("text-200", []),
     ("json-200", ["--json"]),
@@ -24,10 +26,8 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--baseline", type=Path)
     options = parser.parse_args()
-    environment = dict(os.environ)
-    for key in ("LOVELYCARVE_CASE", "LOVELYCARVE_BACKEND_DIR", "RUST_LOG"):
-        environment.pop(key, None)
     with tempfile.TemporaryDirectory(prefix="lovelycarve-output-") as directory:
+        environment = isolated(os.environ, directory)
         evidence = Path(directory) / "System32"
         evidence.mkdir()
         for index in range(600):

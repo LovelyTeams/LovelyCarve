@@ -33,9 +33,8 @@ fn key(case_dir: &str) -> String {
 }
 
 pub(super) fn directory() -> Result<PathBuf, CliError> {
-    let path = std::env::var_os("LOVELYCARVE_BACKEND_DIR")
-        .map(PathBuf::from)
-        .or_else(|| crate::host::default_app_data_dir().map(|path| path.join("cli-backends")))
+    let path = crate::host::default_app_data_dir()
+        .map(|path| path.join("cli-backends"))
         .ok_or_else(|| CliError::new("noDataDirectory", "找不到案件后台进程的记录目录"))?;
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);

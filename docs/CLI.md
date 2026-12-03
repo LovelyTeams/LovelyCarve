@@ -115,7 +115,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 
 没有后台进程时，每条命令打开案件和检材、执行、等待自己启动的后台任务后退出。只在进程存活期间有意义的命令——`unlock`、`raid assemble`、`carve start`、`vss open`、`mount`——此时以 `needsBackend` 拒绝：先 `case open`，或在 `shell` / `batch` 中一并执行。
 
-后台进程意外结束（崩溃、被结束、主机重启）时，记录它的文件锁随之释放：下一条命令清理残留记录并以 `caseBackendExited` 失败一次，之后的命令各自运行，直到再次 `case open`。解锁、组装、扫描和挂载属于旧进程，需要重新建立。后台进程只监听本机回环地址，用私有随机凭据认证，`case status` 不显示凭据；连接记录与日志在用户数据目录的 `cli-backends/`（测试可用 `LOVELYCARVE_BACKEND_DIR` 隔离）。主机路径在输入命令处解析为绝对路径，再交给后台进程。
+后台进程意外结束（崩溃、被结束、主机重启）时，记录它的文件锁随之释放：下一条命令清理残留记录并以 `caseBackendExited` 失败一次，之后的命令各自运行，直到再次 `case open`。解锁、组装、扫描和挂载属于旧进程，需要重新建立。后台进程只监听本机回环地址，用私有随机凭据认证，`case status` 不显示凭据；连接记录与日志在用户数据目录的 `cli-backends/`。环境变量 `LOVELYCARVE_DATA_DIR` 给 CLI 指定另一个用户数据目录（案件列表、后台进程记录与安装的插件），`just test-cli` 用它避开用户自己的案件列表；桌面端不读取它。主机路径在输入命令处解析为绝对路径，再交给后台进程。
 
 **检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
 

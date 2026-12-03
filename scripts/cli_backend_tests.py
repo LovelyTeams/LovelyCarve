@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from cli_support import REPOSITORY, Cli, says
+from cli_support import REPOSITORY, Cli, backend_records, says
 
 ENCRYPTED = REPOSITORY / "src-tauri/tests/data/encrypted"
 FSCTL_SET_SPARSE = 0x000900C4
@@ -23,7 +23,7 @@ FSCTL_SET_SPARSE = 0x000900C4
 
 def descriptor(root, case):
     """The record of the backend that serves `case`."""
-    for record in (root / "backends").glob("*.json"):
+    for record in backend_records(root):
         value = json.loads(record.read_text(encoding="utf-8"))
         if Path(value["caseDir"]) == Path(case):
             return record, value
@@ -151,8 +151,7 @@ def test_backend(cli, root):
         second = cli.json("-C", other, "case", "open")
         assert second["pid"] != pid
         assert cli.json("-C", other, "evidence", "ls")["items"] == []
-        assert {Path(item["dir"]): item["backend"] for item in cli.json("case", "ls")["items"]
-                if Path(item["dir"]) in (case, other)} == {case: True, other: True}
+        assert {Path(item["dir"]): item["backend"] for item in cli.json("case", "ls")["items"]} == {case: True, other: True}
         # A case with a backend is not removed under it.
         assert says(cli.run("case", "rm", other, "-y", expected=1).stderr, "case close")
 
@@ -196,7 +195,7 @@ def test_backend(cli, root):
                 cli.run("-C", directory, "case", "close")
     interrupted = test_interrupted_client(cli, root)
     test_close_while_busy(cli, root)
-    assert not list((root / "backends").glob("*.json"))
+    assert not backend_records(root)
     print("CLI backend tests passed: shared evidence across clients, shell and batch, streamed reads, unlock and RAID reuse, "
           "isolation, authentication, close and crash recovery" + (", interrupted clients" if interrupted else "")
           + ", closing while busy")

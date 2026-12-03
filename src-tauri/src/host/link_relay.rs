@@ -28,7 +28,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where running desktop processes publish their records.
 pub(crate) fn directory() -> Option<PathBuf> {
-    crate::host::default_app_data_dir().map(|directory| directory.join(RECORD_DIRECTORY))
+    super::desktop_app_data_dir().map(|directory| directory.join(RECORD_DIRECTORY))
 }
 
 /// The link the system started this process with: its only argument.

@@ -809,7 +809,8 @@ def test_cases(cli, root):
         moved.rename(evidence)
     status = cli.json(*scope, "case")
     assert status["case"]["name"] == "CLI smoke test" and status["evidence"][0]["alias"] == "ev", status
-    assert any(item["dir"] == str(case) for item in cli.json("case", "ls")["items"])
+    # The list of cases is this test's own, not the user's.
+    assert [item["dir"] for item in cli.json("case", "ls")["items"]] == [str(case)]
     cli.run("case", "rm", case, "-y")
     assert not (case / "case.db").exists()
     print("CLI case tests passed: indexes, grep scopes, saved searches, find, timeline, offline browsing, status and removal")

@@ -106,10 +106,19 @@ impl AppHandle {
     }
 }
 
-/// The data directory both the desktop app and the CLI use: the platform data
-/// directory joined with the bundle identifier, matching Tauri's
-/// `app_data_dir()` for this application.
+/// The data directory of the CLI: the one `LOVELYCARVE_DATA_DIR` names, else
+/// the desktop app's, so that both programs list the same cases.
 pub fn default_app_data_dir() -> Option<PathBuf> {
+    match std::env::var_os("LOVELYCARVE_DATA_DIR").filter(|directory| !directory.is_empty()) {
+        Some(directory) => std::path::absolute(directory).ok(),
+        None => desktop_app_data_dir(),
+    }
+}
+
+/// The data directory of the desktop app: the platform data directory joined
+/// with the bundle identifier, matching Tauri's `app_data_dir()` for this
+/// application.
+fn desktop_app_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|directory| directory.join(APP_IDENTIFIER))
 }
 
