@@ -18,7 +18,7 @@
 
 use base64::Engine as _;
 use lovelycarve_plugin::schema::RecordSchema;
-use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension, ToSql};
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -408,10 +408,9 @@ pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Re
     for branch in &branches {
         let mut parameters = Vec::new();
         if let Some(source) = branch_source(branch, schema, query, &mut parameters)? {
-            let parameter_refs: Vec<&dyn ToSql> = parameters.iter().map(AsRef::as_ref).collect();
             let count: i64 = connection.query_row(
                 &format!("SELECT COUNT(*) {source}"),
-                parameter_refs.as_slice(),
+                params_from_iter(parameters.iter()),
                 |row| row.get(0),
             )?;
             total += u64::try_from(count).unwrap_or_default();
@@ -419,7 +418,7 @@ pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Re
     }
 
     let direction = if query.descending { "DESC" } else { "ASC" };
-    let mut parameters: Vec<Box<dyn ToSql>> = Vec::new();
+    let mut parameters: Vec<SqlValue> = Vec::new();
     let mut selects = Vec::new();
     for branch in &branches {
         let Some(source) = branch_source(branch, schema, query, &mut parameters)? else {
@@ -456,10 +455,9 @@ pub fn rows(connection: &Connection, query: &RowsQuery<'_>) -> anyhow::Result<Re
             selects.join(" UNION ALL "),
             query.limit + 1
         );
-        let parameter_refs: Vec<&dyn ToSql> = parameters.iter().map(AsRef::as_ref).collect();
         let mut statement = connection.prepare(&statement_text)?;
         let key_column = 5 + schema.fields.len();
-        let mut rows = statement.query(parameter_refs.as_slice())?;
+        let mut rows = statement.query(params_from_iter(parameters.iter()))?;
         while let Some(row) = rows.next()? {
             if items.len() as i64 == query.limit {
                 more = true;
@@ -506,7 +504,7 @@ fn branch_source(
     branch: &Branch<'_>,
     newest: &RecordSchema,
     query: &RowsQuery<'_>,
-    parameters: &mut Vec<Box<dyn ToSql>>,
+    parameters: &mut Vec<SqlValue>,
 ) -> anyhow::Result<Option<String>> {
     let own = &branch.found.stored.schema;
     let mut filters = Vec::new();
@@ -525,8 +523,8 @@ fn branch_source(
         }
     }
     let first = parameters.len() + 1;
-    parameters.push(Box::new(branch.found.run.run_id.clone()));
-    parameters.push(Box::new(branch.found.stored.type_id));
+    parameters.push(SqlValue::Text(branch.found.run.run_id.clone()));
+    parameters.push(SqlValue::Integer(branch.found.stored.type_id));
     let filter = record_filter(
         own,
         &Scope {
@@ -563,10 +561,10 @@ fn keyset(
     key: &str,
     cursor: &Cursor,
     descending: bool,
-    parameters: &mut Vec<Box<dyn ToSql>>,
+    parameters: &mut Vec<SqlValue>,
 ) -> anyhow::Result<String> {
     let id = parameters.len() + 1;
-    parameters.push(Box::new(cursor.id));
+    parameters.push(SqlValue::Integer(cursor.id));
     let last = key_value(&cursor.key)?;
     if last == SqlValue::Null {
         return Ok(if descending {
@@ -576,7 +574,7 @@ fn keyset(
         });
     }
     let value = parameters.len() + 1;
-    parameters.push(Box::new(last));
+    parameters.push(last);
     Ok(if descending {
         format!(
             " AND ({key} < ?{value} OR {key} IS NULL OR ({key} = ?{value} AND r.record_id < ?{id}))"

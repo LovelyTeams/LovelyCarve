@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use lovelycarve_plugin::schema::RecordSchema;
-use rusqlite::{Connection, ToSql};
+use rusqlite::{types::Value as SqlValue, Connection};
 
 use super::{
     models::{AnalysisTreeNode, BcpRecordScope, BcpRowGroup},
@@ -182,7 +182,7 @@ pub(crate) fn append_scope(
     schema: &RecordSchema,
     scope: &BcpRecordScope,
     filter: &mut String,
-    parameters: &mut Vec<Box<dyn ToSql>>,
+    parameters: &mut Vec<SqlValue>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         schema.record_type.starts_with("bcp.")
@@ -192,16 +192,10 @@ pub(crate) fn append_scope(
     let columns = GroupColumns::from_schema(schema);
     let placeholders = vec!["?"; scope.applications.len()].join(", ");
     filter.push_str(&format!(" AND {} IN ({placeholders})", columns.application));
-    parameters.extend(
-        scope
-            .applications
-            .iter()
-            .cloned()
-            .map(|value| Box::new(value) as Box<dyn ToSql>),
-    );
+    parameters.extend(scope.applications.iter().cloned().map(SqlValue::Text));
     if let Some(account) = &scope.account {
         filter.push_str(&format!(" AND {} = ?", columns.account));
-        parameters.push(Box::new(account.clone()));
+        parameters.push(SqlValue::Text(account.clone()));
     }
     Ok(())
 }

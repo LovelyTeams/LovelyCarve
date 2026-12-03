@@ -12,7 +12,10 @@ use lovelycarve_plugin::{
     schema::{self, FieldKind, RecordSchema},
     Value,
 };
-use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{
+    types::{Value as SqlValue, ValueRef},
+    Connection, OptionalExtension,
+};
 
 /// A registered record type and its table.
 pub(crate) struct TypeTable {
@@ -286,9 +289,12 @@ pub(crate) fn column_json(
     row: &rusqlite::Row<'_>,
     column: usize,
 ) -> rusqlite::Result<serde_json::Value> {
-    use rusqlite::types::ValueRef;
-    let value = row.get_ref(column)?;
-    Ok(match (kind, value) {
+    Ok(value_json(kind, row.get_ref(column)?))
+}
+
+/// A stored value of a field of `kind` as the JSON the UI shows.
+pub(crate) fn value_json(kind: FieldKind, value: ValueRef<'_>) -> serde_json::Value {
+    match (kind, value) {
         (_, ValueRef::Null) => serde_json::Value::Null,
         (FieldKind::Bool, ValueRef::Integer(number)) => serde_json::Value::Bool(number != 0),
         (
@@ -307,7 +313,7 @@ pub(crate) fn column_json(
             serde_json::Value::String(String::from_utf8_lossy(text).into_owned())
         }
         (_, ValueRef::Blob(_)) => serde_json::Value::Null,
-    })
+    }
 }
 
 /// A MessagePack value as JSON (validated values only: no binary, finite

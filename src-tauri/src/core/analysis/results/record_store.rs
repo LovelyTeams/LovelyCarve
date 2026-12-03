@@ -44,7 +44,7 @@ mod typed;
 pub use typed::StoredBlob;
 pub(crate) use typed::{
     blob_id, column_json, registered_schema, select_value, sort_column, table_name, value_column,
-    TypeTable,
+    value_json, TypeTable,
 };
 
 /// Where a run's writer finds the bytes its records' `blob` values name

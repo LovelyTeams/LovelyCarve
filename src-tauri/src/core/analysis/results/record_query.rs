@@ -5,16 +5,20 @@
 use std::{collections::BTreeMap, path::Path};
 
 use lovelycarve_plugin::schema::{FieldKind, RecordSchema};
-use rusqlite::{Connection, OptionalExtension, ToSql};
+use rusqlite::{
+    types::{Value as SqlValue, ValueRef},
+    Connection, OptionalExtension,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::core::{
     analysis::results::{
         bcp_groups,
         models::{BcpRecordScope, ColumnChoice, RecordColumn, RecordSource},
+        record_scan::{largest, RecordScan},
         record_store::{
             self, column_json, registered_schema, select_value, sort_column, table_name,
-            value_column, RunInput, RunTarget,
+            value_column, value_json, RunInput, RunTarget,
         },
     },
     casework::evidence_db,
@@ -366,9 +370,10 @@ pub fn records_page(
             items: Vec::new(),
         });
     };
-    let table = table_name(type_id);
-    let mut parameters: Vec<Box<dyn ToSql>> =
-        vec![Box::new(query.run_id.to_owned()), Box::new(type_id)];
+    let mut parameters = vec![
+        SqlValue::Text(query.run_id.to_owned()),
+        SqlValue::Integer(type_id),
+    ];
     let filter = record_filter(
         &schema,
         &Scope {
@@ -381,19 +386,13 @@ pub fn records_page(
         &mut parameters,
     )?;
     let order = match query.sort {
-        Some("title") => "r.title".to_owned(),
+        Some("title") => Some("r.title".to_owned()),
         Some(field) => schema
             .field_index(field)
             .and_then(|index| sort_column(&schema, index))
-            .map_or_else(|| "r.record_id".to_owned(), |column| format!("t.{column}")),
-        None => "r.record_id".to_owned(),
+            .map(|column| format!("t.{column}")),
+        None => None,
     };
-    let direction = if query.descending { "DESC" } else { "ASC" };
-    let source = format!(
-        "FROM record r JOIN {table} t ON t.record_id = r.record_id
-         WHERE r.run_id = ?1 AND r.type_id = ?2{filter}"
-    );
-    let parameter_refs: Vec<&dyn ToSql> = parameters.iter().map(AsRef::as_ref).collect();
     // Without a filter the total is the run's count of the type, kept with every insert; counting
     // would read every record of the run. A superseded run has kept its counts but lost its
     // records, so it is counted.
@@ -409,35 +408,19 @@ pub fn records_page(
     } else {
         None
     };
-    let total: i64 = match kept_count {
-        Some(total) => total,
-        None => connection.query_row(
-            &format!("SELECT COUNT(*) {source}"),
-            parameter_refs.as_slice(),
-            |row| row.get(0),
-        )?,
-    };
-    let limit = query.limit.clamp(1, MAX_PAGE_LIMIT);
-    let skip = query.skip.max(0);
-    let value_columns = (0..schema.fields.len())
-        .map(|index| select_value(&schema, index))
-        .collect::<Vec<_>>();
-    let select = if value_columns.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", value_columns.join(", "))
-    };
-    let mut statement = connection.prepare(&format!(
-        "SELECT r.record_id, r.title, r.severity, r.sources{select} {source}
-         ORDER BY {order} {direction}, r.record_id {direction} LIMIT {limit} OFFSET {skip}"
-    ))?;
-    let items = statement
-        .query_map(parameter_refs.as_slice(), |row| {
-            record_from_row(row, query.run_id, &schema)
-        })?
-        .collect::<Result<_, _>>()?;
+    // The page's record ids come from scans of the columns that select and order them; the records
+    // themselves are read after that.
+    let scan = RecordScan::new(connection, type_id, &filter, parameters)?;
+    let (ids, total) = scan.page(
+        order.as_deref(),
+        query.descending,
+        count(query.skip),
+        count(query.limit.clamp(1, MAX_PAGE_LIMIT)),
+        kept_count.map(count),
+    )?;
+    let items = records_by_id(connection, query.run_id, &schema, type_id, &ids)?;
     Ok(RecordsPage {
-        total: count(total),
+        total,
         columns: columns(&schema),
         properties: schema.properties.clone(),
         messages: schema.messages.clone(),
@@ -490,7 +473,7 @@ pub(super) struct Scope<'a> {
 pub(super) fn record_filter(
     schema: &RecordSchema,
     scope: &Scope<'_>,
-    parameters: &mut Vec<Box<dyn ToSql>>,
+    parameters: &mut Vec<SqlValue>,
 ) -> anyhow::Result<String> {
     let Scope {
         keyword,
@@ -515,7 +498,7 @@ pub(super) fn record_filter(
             }
         }
         filter.push_str(&format!(" AND ({})", alternatives.join(" OR ")));
-        parameters.push(Box::new(format!("%{}%", escape_like(keyword))));
+        parameters.push(SqlValue::Text(format!("%{}%", escape_like(keyword))));
     }
     if let Some(scope) = bcp_scope {
         bcp_groups::append_scope(schema, scope, &mut filter, parameters)?;
@@ -574,7 +557,7 @@ pub fn filterable(kind: FieldKind) -> bool {
 fn column_predicate(
     schema: &RecordSchema,
     filter: &ColumnFilter,
-    parameters: &mut Vec<Box<dyn ToSql>>,
+    parameters: &mut Vec<SqlValue>,
 ) -> Option<String> {
     let index = schema.field_index(&filter.column)?;
     let kind = schema.fields[index].kind;
@@ -582,21 +565,17 @@ fn column_predicate(
         return None;
     }
     let column = value_column(index);
-    let mut values: Vec<Box<dyn ToSql>> = Vec::new();
+    let mut values: Vec<SqlValue> = Vec::new();
     for value in filter.values.iter().filter(|value| !value.is_empty()) {
         let literal = value.trim();
-        let bound: Option<Box<dyn ToSql>> = match kind {
-            FieldKind::Int | FieldKind::Size => literal
-                .parse::<i64>()
-                .ok()
-                .map(|number| Box::new(number) as Box<dyn ToSql>),
-            FieldKind::Float | FieldKind::Duration => literal
-                .parse::<f64>()
-                .ok()
-                .map(|number| Box::new(number) as Box<dyn ToSql>),
+        let bound: Option<SqlValue> = match kind {
+            FieldKind::Int | FieldKind::Size => literal.parse::<i64>().ok().map(SqlValue::Integer),
+            FieldKind::Float | FieldKind::Duration => {
+                literal.parse::<f64>().ok().map(SqlValue::Real)
+            }
             FieldKind::Bool => match literal.to_ascii_lowercase().as_str() {
-                "true" | "1" => Some(Box::new(1_i64)),
-                "false" | "0" => Some(Box::new(0_i64)),
+                "true" | "1" => Some(SqlValue::Integer(1)),
+                "false" | "0" => Some(SqlValue::Integer(0)),
                 _ => None,
             },
             FieldKind::Text
@@ -610,7 +589,7 @@ fn column_predicate(
             | FieldKind::Json
             | FieldKind::Ref
             | FieldKind::File
-            | FieldKind::Geo => Some(Box::new(value.clone())),
+            | FieldKind::Geo => Some(SqlValue::Text(value.clone())),
             FieldKind::Blob => None,
         };
         values.extend(bound);
@@ -690,8 +669,10 @@ pub fn column_values(
     };
     let column = value_column(index);
     let kind = schema.fields[index].kind;
-    let mut parameters: Vec<Box<dyn ToSql>> =
-        vec![Box::new(query.run_id.to_owned()), Box::new(type_id)];
+    let mut parameters = vec![
+        SqlValue::Text(query.run_id.to_owned()),
+        SqlValue::Integer(type_id),
+    ];
     let filter = record_filter(
         &schema,
         &Scope {
@@ -703,40 +684,50 @@ pub fn column_values(
         },
         &mut parameters,
     )?;
-    let source = format!(
-        "FROM record r JOIN {} t ON t.record_id = r.record_id
-         WHERE r.run_id = ?1 AND r.type_id = ?2{filter}",
-        table_name(type_id)
-    );
-    let parameter_refs: Vec<&dyn ToSql> = parameters.iter().map(AsRef::as_ref).collect();
-    let total: i64 = connection.query_row(
-        &format!("SELECT COUNT(*) {source}"),
-        parameter_refs.as_slice(),
-        |row| row.get(0),
-    )?;
+    let groups = RecordScan::new(connection, type_id, &filter, parameters)?
+        .groups(&format!("t.{column}"), "0")?;
+    let total = groups.iter().map(|group| group.count).sum();
     let limit = query.limit.clamp(1, MAX_PAGE_LIMIT);
-    let mut statement = connection.prepare(&format!(
-        "SELECT t.{column}, COUNT(*) {source}
-         GROUP BY t.{column}
-         ORDER BY COUNT(*) DESC, t.{column} ASC
-         LIMIT {}",
-        limit + 1
-    ))?;
-    let mut values = statement
-        .query_map(parameter_refs.as_slice(), |row| {
-            Ok(ColumnValueCount {
-                value: column_json(kind, row, 0)?,
-                count: count(row.get(1)?),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let truncated = values.len() > limit as usize;
-    values.truncate(limit as usize);
+    let (groups, truncated) = largest(groups, usize::try_from(limit)?);
     Ok(ColumnValues {
-        total: count(total),
+        total,
         truncated,
-        values,
+        values: groups
+            .iter()
+            .map(|group| ColumnValueCount {
+                value: value_json(kind, ValueRef::from(&group.value)),
+                count: group.count,
+            })
+            .collect(),
     })
+}
+
+/// The records `ids` of one type, in that order. One removed since its id was read is left out.
+fn records_by_id(
+    connection: &Connection,
+    run_id: &str,
+    schema: &RecordSchema,
+    type_id: i64,
+    ids: &[i64],
+) -> anyhow::Result<Vec<StoredRecord>> {
+    let value_columns = (0..schema.fields.len())
+        .map(|index| format!(", {}", select_value(schema, index)))
+        .collect::<String>();
+    let mut statement = connection.prepare(&format!(
+        "SELECT r.record_id, r.title, r.severity, r.sources{value_columns}
+         FROM record r JOIN {} t ON t.record_id = r.record_id
+         WHERE r.record_id = ?1",
+        table_name(type_id)
+    ))?;
+    let mut records = Vec::with_capacity(ids.len());
+    for id in ids {
+        records.extend(
+            statement
+                .query_row([id], |row| record_from_row(row, run_id, schema))
+                .optional()?,
+        );
+    }
+    Ok(records)
 }
 
 /// One record with its type's columns, by id.
@@ -757,22 +748,11 @@ pub fn record_detail(
     let Some(schema) = registered_schema(connection, type_id)? else {
         return Ok(None);
     };
-    let value_columns = (0..schema.fields.len())
-        .map(|index| format!(", {}", select_value(&schema, index)))
-        .collect::<String>();
-    let record = connection
-        .query_row(
-            &format!(
-                "SELECT r.record_id, r.title, r.severity, r.sources{value_columns}
-                 FROM record r JOIN {} t ON t.record_id = r.record_id
-                 WHERE r.record_id = ?1",
-                table_name(type_id)
-            ),
-            [record_id],
-            |row| record_from_row(row, &run_id, &schema),
-        )
-        .optional()?;
-    Ok(record.map(|record| (record, columns(&schema))))
+    let record = records_by_id(connection, &run_id, &schema, type_id, &[record_id])?;
+    Ok(record
+        .into_iter()
+        .next()
+        .map(|record| (record, columns(&schema))))
 }
 
 fn record_from_row(

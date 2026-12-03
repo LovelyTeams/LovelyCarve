@@ -4,12 +4,16 @@
 //! record and deletion counts.
 
 use lovelycarve_plugin::schema::{FieldKind, RecordSchema};
-use rusqlite::Connection;
+use rusqlite::{
+    types::{Value as SqlValue, ValueRef},
+    Connection,
+};
 
 use super::{
     models::{ResultGroup, ResultGroups},
     record_query::{columns, RunRecordType},
-    record_store::{column_json, table_name, value_column},
+    record_scan::{largest, RecordScan},
+    record_store::{value_column, value_json},
 };
 
 /// Most sub-items listed under one record type.
@@ -25,16 +29,24 @@ pub fn deleted_count(
     let Some(flag) = deleted_column(&record_type.schema) else {
         return Ok(None);
     };
-    let deleted: i64 = connection.query_row(
-        &format!(
-            "SELECT COUNT(*) FROM record r JOIN {} t ON t.record_id = r.record_id
-             WHERE r.run_id = ?1 AND r.type_id = ?2 AND {flag} = 1",
-            table_name(record_type.type_id)
-        ),
-        rusqlite::params![run_id, record_type.type_id],
-        |row| row.get(0),
-    )?;
-    Ok(Some(count(deleted)))
+    let filter = format!(" AND {flag} = 1");
+    Ok(Some(
+        scan(connection, run_id, record_type, &filter)?.count()?,
+    ))
+}
+
+/// The run's records of the type that `filter` keeps.
+fn scan<'a>(
+    connection: &'a Connection,
+    run_id: &str,
+    record_type: &RunRecordType,
+    filter: &str,
+) -> anyhow::Result<RecordScan<'a>> {
+    let parameters = vec![
+        SqlValue::Text(run_id.to_owned()),
+        SqlValue::Integer(record_type.type_id),
+    ];
+    RecordScan::new(connection, record_type.type_id, filter, parameters)
 }
 
 /// The values of one run's record type's group field, most records first;
@@ -76,30 +88,21 @@ pub fn groups(
         | FieldKind::Geo => column,
     };
     let deleted =
-        deleted_column(schema).map_or_else(|| "0".to_owned(), |flag| format!("SUM({flag} = 1)"));
-    let mut statement = connection.prepare(&format!(
-        "SELECT {key} AS grouped, COUNT(*), COALESCE({deleted}, 0)
-         FROM record r JOIN {} t ON t.record_id = r.record_id
-         WHERE r.run_id = ?1 AND r.type_id = ?2
-         GROUP BY grouped
-         ORDER BY COUNT(*) DESC, grouped ASC
-         LIMIT {}",
-        table_name(record_type.type_id),
-        MAX_TREE_GROUPS + 1
-    ))?;
-    let mut values = statement
-        .query_map(rusqlite::params![run_id, record_type.type_id], |row| {
-            let value = column_json(kind, row, 0)?;
-            Ok(ResultGroup {
+        deleted_column(schema).map_or_else(|| "0".to_owned(), |flag| format!("{flag} = 1"));
+    let groups = scan(connection, run_id, record_type, "")?.groups(&key, &deleted)?;
+    let (groups, truncated) = largest(groups, MAX_TREE_GROUPS);
+    let values = groups
+        .iter()
+        .map(|group| {
+            let value = value_json(kind, ValueRef::from(&group.value));
+            ResultGroup {
                 filter: filter_text(&value),
                 value,
-                count: count(row.get(1)?),
-                deleted: count(row.get(2)?),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let truncated = values.len() > MAX_TREE_GROUPS;
-    values.truncate(MAX_TREE_GROUPS);
+                count: group.count,
+                deleted: group.marked,
+            }
+        })
+        .collect();
     let column = columns(schema).into_iter().nth(index).ok_or_else(|| {
         anyhow::anyhow!("group field {index} of {} is missing", schema.record_type)
     })?;
@@ -126,10 +129,6 @@ fn filter_text(value: &serde_json::Value) -> String {
         | serde_json::Value::Array(_)
         | serde_json::Value::Object(_) => value.to_string(),
     }
-}
-
-fn count(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or_default()
 }
 
 #[cfg(test)]
