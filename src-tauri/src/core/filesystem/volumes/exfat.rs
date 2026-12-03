@@ -1,14 +1,9 @@
 //! Read-only exFAT volume adapter built on the vendored `exfat` crate.
 //!
-//! The `exfat::Root` is opened once in [`ExfatVolume::open`] — which loads the
-//! whole FAT region — and reused for every directory listing via the vendored
-//! `Root::items()` borrow plus `Directory::open(&self)`. A whole-volume
-//! snapshot walk would otherwise re-open the root (re-reading the entire FAT)
-//! per directory; caching the `ExfatVolume` in
-//! [`crate::core::filesystem::tree::fs_tree::FsSession`] then keeps it to one FAT load per
-//! walk. File *content* reads still open a fresh root (they need an owned,
-//! seekable `File` and aren't on the walk hot path). All access is `&self`, so
-//! no per-volume lock is needed.
+//! Opening a volume reads its FAT and its root directory, which serve every
+//! listing and read from then on: an
+//! [`crate::core::filesystem::tree::fs_tree::FsSession`] keeps the volume and so
+//! reads the FAT once. All access is `&self`.
 //!
 //! Node IDs encode the absolute UTF-8 path inside the volume as hex bytes:
 //! `exfat:part:{N}:{hex(/path/to/entry)}`. The empty-hex form denotes the
@@ -19,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use chrono::{Duration, NaiveDate, TimeZone, Utc};
+use parking_lot::Mutex;
 
 mod read;
 pub use read::{ExfatFileMetadata, ExfatVolumeMetadata};
@@ -29,9 +25,15 @@ use exfat::{Item, Root};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
-use crate::core::evidence::image::{DiskImage, Partition};
-use crate::core::filesystem::deleted;
+use crate::core::evidence::image::{DiskImage, Partition, Traced};
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
+use crate::core::filesystem::volumes::exfat_recover as recover;
+use crate::core::filesystem::volumes::file_layout::FileLayouts;
+use crate::core::filesystem::{deleted, image_runs};
+
+/// Most bytes of a directory that are scanned for deleted entries, the largest
+/// size exFAT allows.
+const MAX_DIRECTORY_BYTES: u64 = 256 << 20;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ExfatSource {
@@ -72,10 +74,18 @@ pub struct ExfatVolume {
     base_offset: u64,
     length_bytes: u64,
     boot_sector: [u8; 512],
-    /// Root opened once (its FAT loaded once) and reused for every directory
-    /// listing — `children` walks this via `Root::items()` instead of re-
-    /// opening per call. Held by `&self`; no lock needed.
-    root: Root<PartitionPart>,
+    /// The FAT and the root directory.
+    root: Traced<Root<PartitionPart>>,
+    /// The directories from the root down to the one used last, by name.
+    open_directories: Mutex<Vec<(String, Traced<OpenDirectory>)>>,
+    layouts: Mutex<FileLayouts<ExfatFileMetadata>>,
+}
+
+/// A directory below the root: its items and the clusters that hold them, as
+/// partition offset and length.
+struct OpenDirectory {
+    items: Vec<Item<PartitionPart>>,
+    extents: Vec<(u64, u64)>,
 }
 
 impl ExfatVolume {
@@ -92,7 +102,7 @@ impl ExfatVolume {
         base_offset
             .checked_add(length_bytes)
             .ok_or_else(|| anyhow!(Failure::corrupt("exFAT partition end overflow")))?;
-        let boot = super::exfat_recover::read_effective_boot_sector(&image, base_offset)?;
+        let boot = recover::read_effective_boot_sector(&image, base_offset)?;
         if !(9..=12).contains(&boot[108]) {
             anyhow::bail!(Failure::corrupt("exFAT invalid boot sector"));
         }
@@ -109,7 +119,7 @@ impl ExfatVolume {
             length_bytes,
             boot_sector: boot,
         };
-        let root = Root::open(part).map_err(|err| anyhow!("exFAT open: {err:?}"))?;
+        let root = Traced::read(|| Root::open(part).map_err(|err| anyhow!("exFAT open: {err:?}")))?;
         Ok(Self {
             image,
             partition_id: partition.id,
@@ -117,6 +127,8 @@ impl ExfatVolume {
             length_bytes,
             boot_sector: boot,
             root,
+            open_directories: Mutex::default(),
+            layouts: Mutex::default(),
         })
     }
 
@@ -151,45 +163,41 @@ impl ExfatVolume {
     /// Strict recovery listing with the initialized length of each deleted file.
     /// Live entries use their native logical reader and need no override.
     pub(crate) fn recovery_children(&self, path: &str) -> Result<Vec<(FsNode, Option<u64>)>> {
-        use crate::core::filesystem::volumes::exfat_recover as recover;
-        let mut out = self
-            .children(path)?
-            .into_iter()
-            .map(|node| (node, None))
-            .collect::<Vec<_>>();
-        let geom = recover::open_geom(&self.image, self.base_offset)?;
-        let fat = recover::ExfatFat::load(&self.image, &geom)?;
-        let bytes = recover::read_directory_path(&self.image, &geom, &fat, path)?;
+        let geom = recover::ExfatGeom::parse(&self.boot_sector, self.base_offset)?;
+        let fat = self.root.get().fat();
         let parent_id = self.node_id(path);
-        for entry in recover::scan_dir_deleted(&bytes, &geom, Some(&fat)) {
-            let initialized = entry.valid_data_length;
-            out.push((
-                recovered_node(self.partition_id, &parent_id, entry),
-                Some(initialized),
-            ));
-        }
-        Ok(out)
+        self.with_directory(&path_segments(path), |items, extents| {
+            let mut out = self
+                .nodes_from_items(path, items)?
+                .into_iter()
+                .map(|node| (node, None))
+                .collect::<Vec<_>>();
+            for entry in recover::scan_dir_deleted(&self.read_directory(extents)?) {
+                let initialized = entry.valid_data_length;
+                out.push((
+                    recovered_node(self.partition_id, &parent_id, entry, &geom, fat),
+                    Some(initialized),
+                ));
+            }
+            Ok(out)
+        })
     }
 
     /// Lists the direct children of `path` inside the volume. `path` uses
     /// Unix-style separators with a leading `/`, or is empty for the volume
-    /// root. Served from the held root — no FAT reload per directory.
+    /// root.
     pub fn children(&self, path: &str) -> Result<Vec<FsNode>> {
-        let segments = path_segments(path);
-        if segments.is_empty() {
-            self.nodes_from_items(path, self.root.items().iter())
-        } else {
-            let items = self.subdir_items(&segments)?;
-            self.nodes_from_items(path, items.iter())
-        }
+        self.with_directory(&path_segments(path), |items, _| {
+            self.nodes_from_items(path, items)
+        })
     }
 
-    /// Builds the sorted child `FsNode`s for `parent_path` from a borrowed
-    /// sequence of directory items (the held root's, or an opened subdir's).
-    fn nodes_from_items<'i, I>(&self, parent_path: &str, items: I) -> Result<Vec<FsNode>>
-    where
-        I: Iterator<Item = &'i Item<PartitionPart>>,
-    {
+    /// Builds the sorted child `FsNode`s for `parent_path` from its items.
+    fn nodes_from_items(
+        &self,
+        parent_path: &str,
+        items: &[Item<PartitionPart>],
+    ) -> Result<Vec<FsNode>> {
         let parent_id = self.node_id(parent_path);
         let mut out = Vec::new();
         for item in items {
@@ -243,47 +251,61 @@ impl ExfatVolume {
         Ok(out)
     }
 
-    /// Items of the directory named by `segments`, walked from the held root.
-    /// The first level borrows the held root's items (its FAT already loaded);
-    /// each deeper level is the owned `Vec` from `Directory::open` (also
-    /// `&self`), so no listing re-reads the FAT.
-    fn subdir_items(&self, segments: &[&str]) -> Result<Vec<Item<PartitionPart>>> {
-        let (first, rest) = segments
-            .split_first()
-            .ok_or_else(|| anyhow!("exFAT subdir walk needs at least one segment"))?;
-        let dir = self
-            .root
-            .items()
+    /// Runs `op` on the items of the directory named by `segments` and on the
+    /// clusters that hold them. The directories on the way stay open, so reading
+    /// the files of a directory lists it once.
+    fn with_directory<R>(
+        &self,
+        segments: &[&str],
+        op: impl FnOnce(&[Item<PartitionPart>], &[(u64, u64)]) -> Result<R>,
+    ) -> Result<R> {
+        let root = self.root.get();
+        let mut open = std::mem::take(&mut *self.open_directories.lock());
+        let kept = open
             .iter()
-            .find_map(|item| match item {
-                Item::Directory(dir) if dir.name() == *first => Some(dir),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                anyhow!(Failure::not_found(format!(
-                    "exFAT directory not found: {first}"
-                )))
+            .zip(segments)
+            .take_while(|((name, _), segment)| name == *segment)
+            .count();
+        open.truncate(kept);
+        for segment in &segments[kept..] {
+            let directory = Traced::read(|| {
+                let items = match open.last() {
+                    Some((_, parent)) => &parent.get().items,
+                    None => root.items(),
+                };
+                open_directory(items, segment)
             })?;
-        let mut items = dir
-            .open()
-            .map_err(|err| anyhow!("exFAT open dir {first}: {err}"))?;
-        for segment in rest {
-            let dir = items
-                .into_iter()
-                .find_map(|item| match item {
-                    Item::Directory(dir) if dir.name() == *segment => Some(dir),
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    anyhow!(Failure::not_found(format!(
-                        "exFAT directory not found: {segment}"
-                    )))
-                })?;
-            items = dir
-                .open()
-                .map_err(|err| anyhow!("exFAT open dir {segment}: {err}"))?;
+            open.push((segment.to_string(), directory));
         }
-        Ok(items)
+        let result = match open.last() {
+            Some((_, directory)) => {
+                let OpenDirectory { items, extents } = directory.get();
+                op(items, extents)
+            }
+            None => op(root.items(), root.extents()),
+        };
+        *self.open_directories.lock() = open;
+        result
+    }
+
+    /// The bytes of the directory in `extents`, deleted entries included.
+    fn read_directory(&self, extents: &[(u64, u64)]) -> Result<Vec<u8>> {
+        let runs = self.runs(extents.iter().copied())?;
+        if image_runs::total_length(&runs) > MAX_DIRECTORY_BYTES {
+            anyhow::bail!(Failure::resource_limit(
+                "exFAT directory exceeds recovery limit"
+            ));
+        }
+        let mut bytes = Vec::new();
+        for run in runs {
+            let length = run.length as usize;
+            let read = self.image.read_range(run.physical_offset, length)?;
+            if read.len() != length {
+                anyhow::bail!("exFAT directory short read");
+            }
+            bytes.extend_from_slice(&read);
+        }
+        Ok(bytes)
     }
 
     fn node_id(&self, path: &str) -> String {
@@ -297,76 +319,27 @@ impl ExfatVolume {
             )
         }
     }
-
-    fn open_root(&self) -> Result<Root<PartitionPart>> {
-        let partition = PartitionPart {
-            image: Arc::clone(&self.image),
-            base_offset: self.base_offset,
-            length_bytes: self.length_bytes,
-            boot_sector: self.boot_sector,
-        };
-        Root::open(partition).map_err(|err| anyhow!("exFAT open: {err:?}"))
-    }
-
-    /// Resolve `path` (a leading-slash absolute path inside the volume) to an
-    /// `exfat::file::File`. Walks the directory chain by name on each call so
-    /// the file's lifetime is not coupled to a held-open `Root` (the exfat
-    /// crate's directory iterator consumes the parent).
-    fn open_file(&self, path: &str) -> Result<exfat::file::File<PartitionPart>> {
-        let segments = path_segments(path);
-        let (file_name, dir_segments) = segments
-            .split_last()
-            .ok_or_else(|| anyhow!("exFAT path has no leaf: {path}"))?;
-        let file_name = (*file_name).to_string();
-
-        let root = self.open_root()?;
-        let items = if dir_segments.is_empty() {
-            root.into_iter().collect::<Vec<_>>()
-        } else {
-            navigate_to_dir(root, dir_segments)?
-        };
-
-        for item in items {
-            if let Item::File(file) = item {
-                if file.name().eq_ignore_ascii_case(&file_name) {
-                    return Ok(file);
-                }
-            }
-        }
-        Err(anyhow!(Failure::not_found(format!(
-            "exFAT file not found: {path}"
-        ))))
-    }
 }
 
-/// Walks `dir_segments` from a freshly-opened root, returning the items of the
-/// final directory. Each segment lookup consumes the parent's iterator since
-/// `Directory::open` returns an owned `Vec<Item>`.
-fn navigate_to_dir(
-    root: Root<PartitionPart>,
-    dir_segments: &[&str],
-) -> Result<Vec<Item<PartitionPart>>> {
-    let mut items: Vec<Item<PartitionPart>> = root.into_iter().collect();
-    for segment in dir_segments {
-        let mut next = None;
-        for item in items.into_iter() {
-            if let Item::Directory(dir) = item {
-                if dir.name() == *segment {
-                    next = Some(dir);
-                    break;
-                }
-            }
-        }
-        let dir = next.ok_or_else(|| {
+fn open_directory(items: &[Item<PartitionPart>], name: &str) -> Result<OpenDirectory> {
+    let directory = items
+        .iter()
+        .find_map(|item| match item {
+            Item::Directory(directory) if directory.name() == name => Some(directory),
+            _ => None,
+        })
+        .ok_or_else(|| {
             anyhow!(Failure::not_found(format!(
-                "exFAT directory not found: {segment}"
+                "exFAT directory not found: {name}"
             )))
         })?;
-        items = dir
-            .open()
-            .map_err(|err| anyhow!("exFAT open dir {segment}: {err}"))?;
-    }
-    Ok(items)
+    let open = || -> Result<_, exfat::DirectoryError> {
+        Ok(OpenDirectory {
+            items: directory.open()?,
+            extents: directory.extents()?,
+        })
+    };
+    open().map_err(|err| anyhow!("exFAT open dir {name}: {err}"))
 }
 
 fn path_segments(path: &str) -> Vec<&str> {
@@ -379,12 +352,20 @@ fn path_segments(path: &str) -> Vec<&str> {
 fn recovered_node(
     partition_id: u8,
     parent_id: &str,
-    entry: crate::core::filesystem::volumes::exfat_recover::RecoveredEntry,
+    entry: recover::RecoveredEntry,
+    geom: &recover::ExfatGeom,
+    fat: &[u32],
 ) -> FsNode {
     let runs = if entry.is_directory {
-        &[]
+        Vec::new()
     } else {
-        entry.runs.as_slice()
+        recover::data_runs(
+            geom,
+            fat,
+            entry.first_cluster,
+            entry.size,
+            entry.no_fat_chain,
+        )
     };
     FsNode {
         id: deleted::record_id(
@@ -393,7 +374,7 @@ fn recovered_node(
             parent_id,
             entry.slot_offset,
             entry.size,
-            runs,
+            &runs,
         ),
         name: entry.name,
         parent_id: Some(parent_id.to_string()),
@@ -480,9 +461,6 @@ mod tests {
 }
 
 /// `DiskPartition` view onto a partition slice of the underlying `DiskImage`.
-/// Cloning is cheap — only an `Arc` bump — so each operation hands a fresh
-/// instance to `Root::open` without aliasing concerns.
-#[derive(Clone)]
 struct PartitionPart {
     image: Arc<DiskImage>,
     base_offset: u64,

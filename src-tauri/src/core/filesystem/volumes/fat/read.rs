@@ -1,34 +1,15 @@
 //! Validated FAT file layouts shared by full, ranged, streamed and stat reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 
 use super::{entry_timestamps, leaf_name, parent_dir, FatVolume};
 use crate::core::common::error::Failure;
-use crate::core::evidence::image::Traced;
-use crate::core::filesystem::fs_dispatch::{build_stat, RangeRead};
-use crate::core::filesystem::image_runs;
+use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, FsStat, Mactb};
-
-/// Limits of the layouts a volume keeps. A disk image cut to fit FAT32 is
-/// hundreds of files that are read in turn.
-pub(super) const MAX_LAYOUTS: usize = 1024;
-const MAX_LAYOUT_RUNS: usize = 1 << 16;
-
-/// A regular file and where its content lies in the image.
-pub(super) struct FileLayout {
-    metadata: FatFileMetadata,
-    runs: Vec<FsDataRun>,
-}
-
-/// The layouts of the files read so far, by path.
-#[derive(Default)]
-pub(super) struct Layouts {
-    pub(super) files: HashMap<String, Traced<Arc<FileLayout>>>,
-    runs: usize,
-}
+use crate::core::filesystem::volumes::file_layout::{FileLayout, FileLayouts};
 
 /// Source FAT metadata; attributes are FAT flags, not POSIX mode bits.
 #[derive(Debug, Clone)]
@@ -75,25 +56,11 @@ impl FatVolume {
         self.file_layout(path).map(|layout| layout.metadata.clone())
     }
 
-    /// The layout of the file at `path`. Reading it follows the whole cluster
-    /// chain, so it is kept for the next range of the file.
-    fn file_layout(&self, path: &str) -> Result<Arc<FileLayout>> {
-        if let Some(layout) = self.layouts.lock().files.get(path) {
-            return Ok(Arc::clone(layout.get()));
-        }
-        let traced = Traced::read(|| self.read_file_layout(path).map(Arc::new))?;
-        let layout = Arc::clone(traced.get());
-        let runs = layout.runs.len();
-        let mut layouts = self.layouts.lock();
-        if layouts.files.len() == MAX_LAYOUTS || layouts.runs + runs > MAX_LAYOUT_RUNS {
-            *layouts = Layouts::default();
-        }
-        layouts.runs += runs;
-        layouts.files.insert(path.to_string(), traced);
-        Ok(layout)
+    fn file_layout(&self, path: &str) -> Result<Arc<FileLayout<FatFileMetadata>>> {
+        FileLayouts::get_or_read(&self.layouts, path, || self.read_file_layout(path))
     }
 
-    fn read_file_layout(&self, path: &str) -> Result<FileLayout> {
+    fn read_file_layout(&self, path: &str) -> Result<FileLayout<FatFileMetadata>> {
         let relative = path.trim_start_matches('/');
         let leaf = leaf_name(relative)?;
         let parent = parent_dir(relative);
@@ -173,32 +140,16 @@ impl FatVolume {
                         metadata.size
                     )));
                 }
-                return Ok(FileLayout { metadata, runs });
+                return Ok(FileLayout {
+                    entry_offset: metadata.entry_offset,
+                    size: metadata.size,
+                    initialized: metadata.size,
+                    metadata,
+                    runs,
+                });
             }
             bail!(Failure::not_found(format!("FAT file not found: {path}")))
         })
-    }
-
-    /// Fills `buffer` from logical `offset` and returns the bytes read, fewer
-    /// than `buffer.len()` only at the end of the file.
-    fn read_into(&self, layout: &FileLayout, offset: u64, buffer: &mut [u8]) -> Result<usize> {
-        let want = layout
-            .metadata
-            .size
-            .saturating_sub(offset)
-            .min(buffer.len() as u64) as usize;
-        let read = image_runs::read_into(&self.image, &layout.runs, offset, &mut buffer[..want])?;
-        if read != want {
-            bail!("FAT data short read: {read}/{want} bytes");
-        }
-        Ok(read)
-    }
-
-    fn read_range(&self, layout: &FileLayout, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let available = layout.metadata.size.saturating_sub(offset);
-        let mut bytes = vec![0; available.min(length as u64) as usize];
-        self.read_into(layout, offset, &mut bytes)?;
-        Ok(bytes)
     }
 
     pub fn read_file(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
@@ -207,8 +158,8 @@ impl FatVolume {
 
     /// Reads only the requested physical extents; offset beyond EOF returns empty.
     pub fn read_file_range(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let layout = self.file_layout(path)?;
-        self.read_range(&layout, offset, length)
+        self.file_layout(path)?
+            .read_range(&self.image, offset, length)
     }
 
     /// Runs `run` with a positioned reader over the file at `path`.
@@ -218,23 +169,15 @@ impl FatVolume {
         run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
     ) -> Result<()> {
         let layout = self.file_layout(path)?;
-        run(&mut |offset, buffer| self.read_into(&layout, offset, buffer))
+        run(&mut |offset, buffer| layout.read_into(&self.image, offset, buffer))
     }
 
-    pub fn stream_file<F>(&self, path: &str, chunk_size: usize, mut visitor: F) -> Result<u64>
+    pub fn stream_file<F>(&self, path: &str, chunk_size: usize, visitor: F) -> Result<u64>
     where
         F: FnMut(&[u8]) -> Result<()>,
     {
-        let layout = self.file_layout(path)?;
-        let size = layout.metadata.size;
-        let mut buffer = vec![0; chunk_size.max(64 * 1024).min(size as usize)];
-        let mut offset = 0;
-        while offset < size {
-            let read = self.read_into(&layout, offset, &mut buffer)?;
-            visitor(&buffer[..read])?;
-            offset += read as u64;
-        }
-        Ok(size)
+        self.file_layout(path)?
+            .stream(&self.image, chunk_size, visitor)
     }
 
     pub fn data_runs(&self, path: &str) -> Result<Vec<FsDataRun>> {
@@ -245,15 +188,6 @@ impl FatVolume {
     }
 
     pub fn file_stat(&self, path: &str, node_id: &str) -> Result<FsStat> {
-        let layout = self.file_layout(path)?;
-        let sample = self.read_range(&layout, 0, 4096)?;
-        Ok(build_stat(
-            node_id,
-            layout.metadata.size,
-            Some(layout.metadata.entry_offset),
-            None,
-            &sample,
-            layout.runs.clone(),
-        ))
+        self.file_layout(path)?.stat(&self.image, node_id)
     }
 }

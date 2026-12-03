@@ -1,6 +1,5 @@
-//! Raw exFAT deleted-entry, data-run, and lenient-scan recovery — the forensic
-//! depth the vendored `exfat` crate does not provide (it exposes neither raw
-//! directory clusters, the FAT, the allocation bitmap, nor cluster geometry).
+//! Deleted exFAT directory entries and where their content lies, which the
+//! vendored `exfat` crate skips.
 //!
 //! exFAT directory entries come in 32-byte typed slots forming an *entry set*:
 //! a File entry (`0x85`) names a `secondary_count`, followed by one Stream
@@ -10,8 +9,6 @@
 //! `exfatfs_dent.c`). The Stream Extension's `NoFatChain` flag (bit 1) means
 //! the file is contiguous: `first_cluster` + `data_length` give a single run
 //! with no FAT traversal (`exfatfs_meta.c`).
-//!
-//! Everything here parses raw bytes from [`DiskImage::read_range`].
 
 use std::sync::Arc;
 
@@ -28,7 +25,7 @@ const TYPE_STREAM: u8 = 0xC0;
 const TYPE_NAME: u8 = 0xC1;
 const NO_FAT_CHAIN: u8 = 0x02;
 const ATTR_DIRECTORY: u16 = 0x10;
-const MAX_DIR_CLUSTERS: usize = 1 << 20;
+const MAX_CHAIN_CLUSTERS: usize = 1 << 20;
 const BOOT_SECTOR_LEN: usize = 512;
 /// exFAT Backup Boot Region: sectors 12-23 mirror the Main Boot Region (0-11),
 /// so the backup VBR (with the BPB-equivalent fields) sits at sector 12.
@@ -38,14 +35,10 @@ const EXFAT_BACKUP_BOOT_SECTOR: u64 = 12;
 #[derive(Debug, Clone, Copy)]
 pub struct ExfatGeom {
     pub base_offset: u64,
-    pub fat_offset_sectors: u64,
-    pub fat_length_sectors: u64,
     pub cluster_heap_offset_sectors: u64,
     pub cluster_count: u32,
-    pub root_cluster: u32,
     pub bytes_per_sector: u64,
     pub sectors_per_cluster: u64,
-    pub active_fat: u64,
 }
 
 impl ExfatGeom {
@@ -96,14 +89,10 @@ impl ExfatGeom {
             .ok_or_else(|| anyhow!(Failure::corrupt("exFAT volume end overflow")))?;
         Ok(Self {
             base_offset,
-            fat_offset_sectors,
-            fat_length_sectors,
             cluster_heap_offset_sectors,
             cluster_count,
-            root_cluster,
             bytes_per_sector,
             sectors_per_cluster,
-            active_fat: u64::from(boot[106] & 1),
         })
     }
 
@@ -117,15 +106,9 @@ impl ExfatGeom {
             self.cluster_heap_offset_sectors + (cluster as u64 - 2) * self.sectors_per_cluster;
         self.base_offset + sector * self.bytes_per_sector
     }
-
-    fn fat_offset(&self) -> u64 {
-        self.base_offset
-            + (self.fat_offset_sectors + self.active_fat * self.fat_length_sectors)
-                * self.bytes_per_sector
-    }
 }
 
-/// One decoded exFAT directory entry.
+/// One deleted exFAT directory entry.
 #[derive(Debug, Clone)]
 pub struct RecoveredEntry {
     pub slot_offset: u64,
@@ -136,49 +119,14 @@ pub struct RecoveredEntry {
     pub first_cluster: u32,
     pub no_fat_chain: bool,
     pub timestamps: Mactb,
-    pub runs: Vec<FsDataRun>,
-}
-
-/// exFAT FAT (32-bit entries) for chain following / free detection.
-pub struct ExfatFat {
-    entries: Vec<u32>,
-}
-
-impl ExfatFat {
-    pub fn load(image: &Arc<DiskImage>, geom: &ExfatGeom) -> Result<Self> {
-        let len = (geom.fat_length_sectors * geom.bytes_per_sector) as usize;
-        let raw = image.read_range(geom.fat_offset(), len)?;
-        let count = geom.cluster_count as usize + 2;
-        if raw.len() != len || count > raw.len() / 4 {
-            anyhow::bail!(Failure::corrupt("exFAT truncated allocation table"));
-        }
-        let mut entries = Vec::with_capacity(count);
-        for i in 0..count {
-            let off = i * 4;
-            entries.push(u32::from_le_bytes([
-                raw[off],
-                raw[off + 1],
-                raw[off + 2],
-                raw[off + 3],
-            ]));
-        }
-        Ok(Self { entries })
-    }
-
-    fn next_cluster(&self, cluster: u32) -> u32 {
-        self.entries.get(cluster as usize).copied().unwrap_or(0)
-    }
-
-    fn is_end_of_chain(&self, cluster: u32) -> bool {
-        self.next_cluster(cluster) >= 0xFFFF_FFF8
-    }
 }
 
 /// Build the absolute byte data runs for an exFAT file. When `no_fat_chain` is
-/// set the file is contiguous (single run); otherwise the FAT chain is walked.
+/// set the file is contiguous (single run); otherwise its chain is walked in
+/// `fat`, which has an entry per cluster.
 pub fn data_runs(
     geom: &ExfatGeom,
-    fat: Option<&ExfatFat>,
+    fat: &[u32],
     first_cluster: u32,
     size: u64,
     no_fat_chain: bool,
@@ -191,7 +139,7 @@ pub fn data_runs(
         return Vec::new();
     }
     let max_cluster = 2 + geom.cluster_count as u64;
-    if no_fat_chain || fat.is_none() {
+    if no_fat_chain {
         let clusters_needed = size.div_ceil(cluster_size);
         if (first_cluster as u64) >= max_cluster {
             return Vec::new();
@@ -206,9 +154,6 @@ pub fn data_runs(
     }
 
     // Walk the FAT chain, coalescing physically-contiguous clusters into runs.
-    let Some(fat) = fat else {
-        return Vec::new();
-    };
     let mut runs: Vec<FsDataRun> = Vec::new();
     let mut cluster = first_cluster;
     let mut logical = 0u64;
@@ -218,7 +163,7 @@ pub fn data_runs(
     while cluster >= 2
         && (cluster as u64) < max_cluster
         && remaining > 0
-        && guard < MAX_DIR_CLUSTERS
+        && guard < MAX_CHAIN_CLUSTERS
     {
         if !visited.insert(cluster) {
             return Vec::new();
@@ -247,11 +192,8 @@ pub fn data_runs(
         // Account the end-of-chain cluster's bytes before stopping (above),
         // then break — checking EOC at the loop head would truncate the file
         // by one cluster.
-        if fat.is_end_of_chain(cluster) {
-            break;
-        }
-        let next = fat.next_cluster(cluster);
-        if next == cluster || (next as u64) < 2 {
+        let next = fat.get(cluster as usize).copied().unwrap_or(0);
+        if next >= 0xFFFF_FFF8 || next == cluster || next < 2 {
             break;
         }
         cluster = next;
@@ -260,122 +202,24 @@ pub fn data_runs(
     runs
 }
 
-/// Read a directory's raw bytes by following its cluster chain (or treating it
-/// as contiguous if the FAT is unavailable).
-pub fn read_dir_bytes(
-    image: &Arc<DiskImage>,
-    geom: &ExfatGeom,
-    fat: &ExfatFat,
-    first_cluster: u32,
-) -> Result<Vec<u8>> {
-    if first_cluster < 2 {
-        anyhow::bail!(Failure::corrupt("exFAT directory first cluster invalid"));
-    }
-    let mut out = Vec::new();
-    let cluster_size = geom.cluster_size() as usize;
-    let max_cluster = 2 + geom.cluster_count;
-    let mut cluster = first_cluster;
-    let mut guard = 0usize;
-    let mut visited = std::collections::HashSet::new();
-    while cluster >= 2 && cluster < max_cluster && guard < MAX_DIR_CLUSTERS {
-        if !visited.insert(cluster) {
-            anyhow::bail!("exFAT cyclic directory chain");
-        }
-        let bytes = image.read_range(geom.cluster_offset(cluster), cluster_size)?;
-        if bytes.len() != cluster_size {
-            anyhow::bail!("exFAT directory short read");
-        }
-        out.extend_from_slice(&bytes);
-        // Read the end-of-chain cluster before stopping — otherwise a
-        // single-cluster directory (FAT entry already EOC) yields nothing and
-        // every multi-cluster directory drops its last cluster.
-        if fat.is_end_of_chain(cluster) {
-            break;
-        }
-        let next = fat.next_cluster(cluster);
-        if next < 2 || next >= max_cluster {
-            anyhow::bail!(Failure::corrupt("exFAT invalid directory chain"));
-        }
-        cluster = next;
-        guard += 1;
-    }
-    if guard >= MAX_DIR_CLUSTERS {
-        anyhow::bail!(Failure::resource_limit(
-            "exFAT directory exceeds recovery limit"
-        ));
-    }
-    Ok(out)
-}
-
 /// Lenient directory scan recovering **deleted** entry sets. Unlike the
 /// vendored crate this does not stop at the first `0x00` end-marker (deleted
 /// sets survive in slack past it) and never hard-errors on a stray secondary
 /// entry — it resets and continues (TSK `exfatfs_dent.c` lenient mode, P1-8).
-pub fn scan_dir_deleted(
-    dir_bytes: &[u8],
-    geom: &ExfatGeom,
-    fat: Option<&ExfatFat>,
-) -> Vec<RecoveredEntry> {
-    scan_dir(dir_bytes, geom, fat, RecoverMode::DeletedOnly)
-}
-
-/// Same lenient walk for **live** entry sets. Used to resolve paths and locate
-/// file data directly from raw directory entries.
-pub fn scan_dir_live(
-    dir_bytes: &[u8],
-    geom: &ExfatGeom,
-    fat: Option<&ExfatFat>,
-) -> Vec<RecoveredEntry> {
-    scan_dir(dir_bytes, geom, fat, RecoverMode::LiveOnly)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum RecoverMode {
-    DeletedOnly,
-    LiveOnly,
-}
-
-fn scan_dir(
-    dir_bytes: &[u8],
-    geom: &ExfatGeom,
-    fat: Option<&ExfatFat>,
-    mode: RecoverMode,
-) -> Vec<RecoveredEntry> {
+pub fn scan_dir_deleted(dir_bytes: &[u8]) -> Vec<RecoveredEntry> {
     let mut out = Vec::new();
     let slots = dir_bytes.len() / SLOT_LEN;
     let mut i = 0usize;
     while i < slots {
-        let slot = &dir_bytes[i * SLOT_LEN..(i + 1) * SLOT_LEN];
-        let raw_type = slot[0];
-        let base_type = raw_type | IN_USE_BIT; // normalise the in-use bit
-        let in_use = raw_type & IN_USE_BIT != 0;
-
-        if raw_type == 0x00 {
-            // End-of-directory marker. Live scans honour it; deleted-entry
-            // scans continue into slack (lenient).
-            if mode == RecoverMode::LiveOnly {
-                break;
-            }
-            i += 1;
-            continue;
-        }
-
-        if base_type != TYPE_FILE {
-            // Not a primary File entry — a stray secondary or other type.
-            // Skip leniently instead of aborting.
-            i += 1;
-            continue;
-        }
-
-        let want_deleted = mode == RecoverMode::DeletedOnly;
-        if in_use == want_deleted {
-            // Wrong allocation state for this mode; skip this set's primary.
+        // Anything but a deleted File entry is skipped: live entries, end
+        // markers, stray secondaries and other types.
+        if dir_bytes[i * SLOT_LEN] != TYPE_FILE & !IN_USE_BIT {
             i += 1;
             continue;
         }
 
         // Parse the entry set starting at this File entry.
-        match parse_entry_set(dir_bytes, i, geom, fat) {
+        match parse_entry_set(dir_bytes, i) {
             Some((entry, consumed)) => {
                 if !entry.name.is_empty() && entry.name != "." && entry.name != ".." {
                     out.push(entry);
@@ -392,12 +236,7 @@ fn scan_dir(
 
 /// Parse the entry set whose File entry is at slot index `start`. Returns the
 /// recovered entry plus how many 32-byte slots it consumed.
-fn parse_entry_set(
-    dir_bytes: &[u8],
-    start: usize,
-    geom: &ExfatGeom,
-    fat: Option<&ExfatFat>,
-) -> Option<(RecoveredEntry, usize)> {
+fn parse_entry_set(dir_bytes: &[u8], start: usize) -> Option<(RecoveredEntry, usize)> {
     let file_slot = slot_at(dir_bytes, start)?;
     let secondary_count = file_slot[1] as usize;
     let attrs = u16::from_le_bytes([file_slot[4], file_slot[5]]);
@@ -446,8 +285,6 @@ fn parse_entry_set(
         return None;
     }
 
-    let runs = data_runs(geom, fat, first_cluster, size, no_fat_chain);
-
     let consumed = 1 + secondary_count; // file entry + secondaries
     Some((
         RecoveredEntry {
@@ -459,7 +296,6 @@ fn parse_entry_set(
             first_cluster,
             no_fat_chain,
             timestamps,
-            runs,
         },
         consumed,
     ))
@@ -490,18 +326,12 @@ fn file_entry_timestamps(slot: &[u8]) -> Mactb {
     }
 }
 
-/// Read a partition's boot sector and parse exFAT geometry.
+/// A partition's boot sector.
 ///
 /// Like FAT32, exFAT keeps a Backup Boot Region (sector 12 mirrors the main VBR
-/// at sector 0). A wiped or corrupted primary VBR would otherwise make recovery
-/// silently yield nothing, so fall back to the sector-12 backup when the primary
-/// is not a structurally valid exFAT boot sector. Mirrors
-/// `volumes::fat_deleted::open_geom`.
-pub fn open_geom(image: &Arc<DiskImage>, base_offset: u64) -> Result<ExfatGeom> {
-    let boot = read_effective_boot_sector(image, base_offset)?;
-    ExfatGeom::parse(&boot, base_offset)
-}
-
+/// at sector 0). A wiped or corrupted primary VBR would otherwise make the volume
+/// unreadable, so fall back to the sector-12 backup when the primary is not a
+/// structurally valid exFAT boot sector.
 pub(super) fn read_effective_boot_sector(
     image: &Arc<DiskImage>,
     base_offset: u64,
@@ -550,48 +380,6 @@ fn boot_sector_array(bytes: &[u8]) -> Result<[u8; 512]> {
     Ok(out)
 }
 
-/// Resolve an absolute volume path to the directory's first cluster and
-/// `no_fat_chain` flag by walking live entry sets from the root. Returns the
-/// root cluster for the empty/`/` path.
-pub fn read_directory_path(
-    image: &Arc<DiskImage>,
-    geom: &ExfatGeom,
-    fat: &ExfatFat,
-    path: &str,
-) -> Result<Vec<u8>> {
-    let mut dir_bytes = read_dir_bytes(image, geom, fat, geom.root_cluster)?;
-    for segment in path.split('/').filter(|s| !s.is_empty()) {
-        let mut found = None;
-        for entry in scan_dir_live(&dir_bytes, geom, Some(fat)) {
-            if entry.is_directory && entry.name.eq_ignore_ascii_case(segment) {
-                found = Some(entry);
-                break;
-            }
-        }
-        let entry = found.ok_or_else(|| {
-            anyhow!(Failure::not_found(format!(
-                "exFAT directory segment not found: {segment}"
-            )))
-        })?;
-        if entry.size > 64 * 1024 * 1024
-            || entry.runs.iter().map(|run| run.length).sum::<u64>() != entry.size
-        {
-            anyhow::bail!(Failure::corrupt(format!(
-                "exFAT invalid or excessive directory allocation: {segment}"
-            )));
-        }
-        dir_bytes.clear();
-        for run in entry.runs {
-            let bytes = image.read_range(run.physical_offset, usize::try_from(run.length)?)?;
-            if bytes.len() as u64 != run.length {
-                anyhow::bail!("exFAT directory short read: {segment}");
-            }
-            dir_bytes.extend_from_slice(&bytes);
-        }
-    }
-    Ok(dir_bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,14 +421,10 @@ mod tests {
     fn geom() -> ExfatGeom {
         ExfatGeom {
             base_offset: 0,
-            fat_offset_sectors: 8,
-            fat_length_sectors: 8,
             cluster_heap_offset_sectors: 64,
             cluster_count: 1000,
-            root_cluster: 4,
             bytes_per_sector: 512,
             sectors_per_cluster: 1,
-            active_fat: 0,
         }
     }
 
@@ -691,20 +475,20 @@ mod tests {
         buf.extend_from_slice(&file);
         buf.extend_from_slice(&stream);
         buf.extend_from_slice(&nm);
-        let rec = scan_dir_deleted(&buf, &g, None);
+        let rec = scan_dir_deleted(&buf);
         assert_eq!(rec.len(), 1);
         assert_eq!(rec[0].name, "secret.bin");
         assert_eq!(rec[0].size, 5000);
         assert!(rec[0].no_fat_chain);
-        assert_eq!(rec[0].runs.len(), 1);
+        let runs = data_runs(&g, &[], rec[0].first_cluster, rec[0].size, true);
+        assert_eq!(runs.len(), 1);
         // 5000 bytes over 512-byte clusters but length clamped to size.
-        assert_eq!(rec[0].runs[0].length, 5000);
-        assert_eq!(rec[0].runs[0].physical_offset, g.cluster_offset(10));
+        assert_eq!(runs[0].length, 5000);
+        assert_eq!(runs[0].physical_offset, g.cluster_offset(10));
     }
 
     #[test]
     fn lenient_scan_continues_past_end_marker() {
-        let g = geom();
         let name: Vec<u16> = "after.txt".encode_utf16().collect();
         let mut buf = Vec::new();
         buf.extend_from_slice(&[0u8; 32]); // 0x00 end marker
@@ -717,24 +501,19 @@ mod tests {
         buf.extend_from_slice(&file);
         buf.extend_from_slice(&stream);
         buf.extend_from_slice(&nm);
-        let rec = scan_dir_deleted(&buf, &g, None);
+        let rec = scan_dir_deleted(&buf);
         assert_eq!(rec.len(), 1);
         assert_eq!(rec[0].name, "after.txt");
     }
 
     #[test]
-    fn live_scan_skips_deleted_and_honours_end_marker() {
-        let g = geom();
+    fn deleted_scan_skips_live_entries() {
         let name: Vec<u16> = "live.dat".encode_utf16().collect();
         let mut buf = Vec::new();
-        // live set
         buf.extend_from_slice(&file_entry(2, 0x20));
         buf.extend_from_slice(&stream_entry(name.len() as u8, 20, 64, true));
         buf.extend_from_slice(&name_entry(&name));
-        buf.extend_from_slice(&[0u8; 32]); // end marker
-        let rec = scan_dir_live(&buf, &g, None);
-        assert_eq!(rec.len(), 1);
-        assert_eq!(rec[0].name, "live.dat");
+        assert!(scan_dir_deleted(&buf).is_empty());
     }
 
     #[test]
@@ -753,7 +532,6 @@ mod tests {
         let g = ExfatGeom::parse(&boot, 2048).unwrap();
         assert_eq!(g.bytes_per_sector, 512);
         assert_eq!(g.sectors_per_cluster, 8);
-        assert_eq!(g.root_cluster, 5);
         assert_eq!(g.cluster_count, 100000);
     }
 }

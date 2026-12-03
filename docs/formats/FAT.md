@@ -67,9 +67,9 @@ fsfatinfo 的卷信息与文件层级对应镜像信息页、文件树和 CLI；
 
 ## 实现与边界
 
-`volumes/fat/read.rs` 维护经过校验的 extent 计划，供完整、流式、范围读取和 stat 使用；`volumes/exfat/read.rs` 使用 vendor 的实际分配图。`vendor/fatfs` 补充了目录项偏移、短名匹配、有限 extent 迭代与目录重复簇检查；`vendor/exfat` 处理逻辑大小、初始化尾部、严格簇链、时间与 UTF-16，并提供原生 extent 和属性。`fat_deleted` / `exfat_recover` 统一了活动 FAT、时间、同名记录身份与恢复目录读取。
+`volumes/fat/read.rs` 与 `volumes/exfat/read.rs` 从目录项和簇链得出文件在镜像中的 extent 并校验，`volumes/file_layout.rs` 据此提供完整、流式、范围、就地读取和 stat。`vendor/fatfs` 补充了目录项偏移、短名匹配、有限 extent 迭代与目录重复簇检查；`vendor/exfat` 处理逻辑大小、初始化尾部、严格簇链、时间与 UTF-16，并提供原生 extent 和属性。`fat_deleted` / `exfat_recover` 统一了活动 FAT、时间、同名记录身份与恢复目录读取。
 
-范围读取只读所需的**正文**。FAT 文件第一次读取时解析路径并走完簇链，结果留在打开的卷中，之后的读取直接定位；列出删除项所需的整张 FAT 和空闲簇也只读取、统计一次。`FsSession` 在整个会话中复用同一个卷。exFAT 每次打开正文都重新加载 FAT；目录快照遍历复用 Root。
+范围读取只读所需的**正文**。文件第一次读取时解析路径并走完簇链，结果留在打开的卷中，之后的读取直接定位。`FsSession` 在整个会话中复用同一个卷：FAT 列出删除项所需的整张 FAT 和空闲簇只读取、统计一次；exFAT 打开卷时读一次 FAT，列目录、扫描删除项和读文件都用它，从根到最近用过的目录也保持打开，读同一目录的文件只列一次目录。这些元数据里的坏扇区在每次用到它们的操作中都会上报。
 
 FAT 本地时间和 OffsetValid 未设置的 exFAT 时间输出为 `YYYY-MM-DDTHH:mm:ss.SSS`，不附加虚构的 `Z`；只有已知 offset 的 exFAT 时间才归一化为 UTC RFC 3339。时间线只投影带时区的时间，不猜测检材所在时区。
 
@@ -102,8 +102,8 @@ just test-vendor exfat
 | 测试 | 覆盖 |
 | --- | --- |
 | `volumes/fat/tests.rs` | 三种 FAT、碎片范围与 EOF、会话内完整 / 流式 / 范围读取一致、错误链、活动 FAT32、大逻辑扇区、属性与偏移、非零分区基址与不连续目录簇的删除项地址、夹着现存文件的删除正文、10ms 时间、同名删除项、证据字节不变 |
-| `volumes/exfat/fixture_tests.rs` | 碎片 / 连续、VDL 0 / 700 / 1100、跨初始化边界、尾部零、跨槽位代理对、UTC-5、属性与偏移、坏链、备份 BPB、连续子目录删除项、碎片 / 连续删除文件的导出 |
+| `volumes/exfat/fixture_tests.rs` | 碎片 / 连续、VDL 0 / 700 / 1100、会话内完整 / 流式 / 范围 / 就地读取一致、FAT 与目录中的坏扇区每次读取都上报、交替列出不同目录、挂载列表不含删除项、跨初始化边界、尾部零、跨槽位代理对、UTC-5、属性与偏移、坏链、备份 BPB、连续子目录删除项、碎片 / 连续删除文件的导出 |
 | `fat_deleted` / `exfat_recover` 测试 | 删除短名 / LFN / entry-set、目录 slack、最后 EOC 簇、备份选择；簇重组：跳过现存文件、起始簇高 16 位、改名残留、段数与读取上限 |
-| vendor/exfat 时间测试 | 未知 / 正 / 负 offset、10ms 上限与非法值 |
+| vendor/exfat 测试 | 碎片与连续簇链的读取和定位、循环 / 坏簇 / 越界 / 过短的簇链、时间的未知 / 正 / 负 offset、10ms 上限与非法值 |
 
 验证依据是固定源码审计、独立构造的镜像和本地测试；尚未与当前 libfsfat 二进制做逐文件差分，也未在 Windows 上验证真实挂载，不宣称格式完全兼容。fatfs / exfat 原有许可证与来源保留在各自的 vendor 目录。

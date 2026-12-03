@@ -23,7 +23,7 @@ impl<D> File<D> {
     pub(crate) fn new(
         disk: &Arc<D>,
         params: &Arc<Params>,
-        fat: &Fat,
+        fat: &Arc<Fat>,
         name: String,
         stream: StreamEntry,
         timestamps: Timestamps,

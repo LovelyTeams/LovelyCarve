@@ -60,20 +60,27 @@ impl<D> Directory<D> {
 }
 
 impl<D: DiskPartition> Directory<D> {
-    pub fn open(&self) -> Result<Vec<Item<D>>, DirectoryError> {
-        // Create an entries reader.
+    fn clusters(&self) -> Result<ClustersReader<&Arc<D>, &Arc<Params>>, DirectoryError> {
         let alloc = self.stream.allocation();
-        let mut reader = match ClustersReader::new(
+        ClustersReader::new(
             &self.disk,
             &self.params,
             &self.fat,
             alloc.first_cluster(),
             Some(alloc.data_length()),
             Some(self.stream.no_fat_chain()),
-        ) {
-            Ok(v) => EntriesReader::new(v),
-            Err(e) => return Err(DirectoryError::CreateClustersReaderFailed(alloc.clone(), e)),
-        };
+        )
+        .map_err(|e| DirectoryError::CreateClustersReaderFailed(alloc.clone(), e))
+    }
+
+    /// The clusters of the directory as partition offset and length.
+    pub fn extents(&self) -> Result<Vec<(u64, u64)>, DirectoryError> {
+        Ok(self.clusters()?.extents().collect())
+    }
+
+    pub fn open(&self) -> Result<Vec<Item<D>>, DirectoryError> {
+        // Create an entries reader.
+        let mut reader = EntriesReader::new(self.clusters()?);
 
         // Read file entries.
         let mut items: Vec<Item<D>> = Vec::new();

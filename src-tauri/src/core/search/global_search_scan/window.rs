@@ -5,8 +5,8 @@
 //! `[carry | newly read]`, and every window is matched once:
 //!
 //! - **In-place reads.** Where the filesystem has a positioned reader (NTFS,
-//!   ext2/3/4, FAT, APFS, HFS+, ZFS, contiguous image spans), the source is
-//!   opened once and new bytes are read straight into the window behind the
+//!   ext2/3/4, FAT/exFAT, APFS, HFS+, ZFS, contiguous image spans), the source
+//!   is opened once and new bytes are read straight into the window behind the
 //!   carry: no buffer on the filesystem side and no second copy. Bytes in the
 //!   page cache are copied once on their way out of the kernel.
 //! - **Streamed reads.** Every other filesystem hands its slabs to a visitor,

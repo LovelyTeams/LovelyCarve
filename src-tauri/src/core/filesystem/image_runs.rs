@@ -11,6 +11,7 @@ use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
 use crate::core::filesystem::deleted::parse_run_id;
 use crate::core::filesystem::fs_dispatch::build_stat;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, FsStat};
 use crate::core::filesystem::unalloc::parse_virtual_unalloc_id;
 
@@ -72,16 +73,9 @@ pub fn read_range(
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
     // Ids come from outside: never allocate more than the image can fill.
-    let available = total_length(runs).saturating_sub(offset).min(image.len());
-    let mut bytes = vec![
-        0;
-        usize::try_from(available)
-            .unwrap_or(usize::MAX)
-            .min(max_bytes)
-    ];
-    let filled = read_into(image, runs, offset, &mut bytes)?;
-    bytes.truncate(filled);
-    Ok(bytes)
+    let length = usize::try_from(image.len()).map_or(max_bytes, |size| size.min(max_bytes));
+    let mut read_at = |offset: u64, buffer: &mut [u8]| read_into(image, runs, offset, buffer);
+    range_read::read_range(&mut read_at, total_length(runs), offset, length)
 }
 
 /// Hands the whole file to `visitor` in slabs of `chunk_size` and returns the
@@ -92,17 +86,14 @@ pub fn stream(
     chunk_size: usize,
     mut visitor: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u64> {
-    let length = usize::try_from(total_length(runs)).unwrap_or(usize::MAX);
-    let mut buffer = vec![0; chunk_size.min(length).max(1)];
-    let mut offset = 0;
-    loop {
-        let read = read_into(image, runs, offset, &mut buffer)?;
-        if read == 0 {
-            return Ok(offset);
-        }
-        visitor(&buffer[..read])?;
-        offset += read as u64;
-    }
+    let mut read_at = |offset: u64, buffer: &mut [u8]| read_into(image, runs, offset, buffer);
+    range_read::stream(
+        &mut read_at,
+        0,
+        total_length(runs),
+        chunk_size,
+        &mut visitor,
+    )
 }
 
 /// Metadata of the file in `runs`. Its type and entropy come from the leading

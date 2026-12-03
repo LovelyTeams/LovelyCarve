@@ -95,6 +95,7 @@ pub(crate) fn assert_reads_alike(
         (0, 1),
         (0, size + 1),
         (size / 3, size / 2),
+        (size / 2, size),
         (65_530, 10),
         (65_536, 65_536),
         (size - 5, 100),

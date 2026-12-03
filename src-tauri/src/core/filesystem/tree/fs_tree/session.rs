@@ -40,9 +40,9 @@ impl<'a> FsSession<'a> {
     /// Children of `parent_id`, identical to [`children_for_image`] but serving
     /// every subtree listing from a cached volume handle. Root listings
     /// (`part:N`, `lvm:N:M`) keep their explicit per-kind augmentation
-    /// (the unallocated-clusters leaf) and open their volume once. Only FAT
-    /// roots and the deep subtree listings, the O(files) hot path, reuse the
-    /// cache.
+    /// (the unallocated-clusters leaf) and open their volume once. Only FAT and
+    /// exFAT roots and the deep subtree listings, the O(files) hot path, reuse
+    /// the cache.
     pub fn children(&mut self, parent_id: &str) -> anyhow::Result<Vec<FsNode>> {
         self.children_with_options(
             parent_id,
@@ -104,20 +104,20 @@ impl<'a> FsSession<'a> {
             return volume.children(image, parent_id, subtree_options);
         }
 
-        // A FAT root is the directory with the empty path, listed through the
-        // same volume as the ones below it.
-        let root = format!("fat:{parent_id}:");
-        let filesystem = image.filesystem_session(&root);
-        let fat_partition = parent_id
+        // A FAT or exFAT root is the directory with the empty path, listed
+        // through the same volume as the ones below it.
+        let filesystem = image.filesystem_session(&format!("fat:{parent_id}:"));
+        let fat_root = parent_id
             .strip_prefix("part:")
             .and_then(|part_id| find_partition(filesystem, part_id).ok())
-            .filter(|partition| {
-                matches!(
-                    partition.kind,
-                    PartitionKind::Fat12 | PartitionKind::Fat16 | PartitionKind::Fat32
-                )
+            .and_then(|partition| match partition.kind {
+                PartitionKind::Fat12 | PartitionKind::Fat16 | PartitionKind::Fat32 => {
+                    Some((partition, format!("fat:{parent_id}:")))
+                }
+                PartitionKind::ExFat => Some((partition, format!("exfat:{parent_id}:"))),
+                _ => None,
             });
-        if let Some(partition) = fat_partition {
+        if let Some((partition, root)) = fat_root {
             if let Some(volume) = self.volume(&root)? {
                 let mut children = volume.children(image, &root, subtree_options)?;
                 if options.include_unallocated_nodes {
@@ -416,10 +416,6 @@ impl<'a> FsSession<'a> {
                     PartitionKind::Squashfs => Some(
                         open_squashfs_source(self.image, SquashfsSource::Partition(pid))?
                             .root_children(),
-                    ),
-                    PartitionKind::ExFat => Some(
-                        open_exfat_source(self.image, ExfatSource::Partition(pid))?
-                            .children_with_deleted(""),
                     ),
                     PartitionKind::ApfsContainer => Some(apfs_browse_nodes(
                         self.image,

@@ -31,6 +31,7 @@ use crate::core::evidence::partitions::fat::recover_fat32_boot_sector;
 use crate::core::evidence::partitions::PartitionSlice;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 use crate::core::filesystem::volumes::fat_deleted::{self as recover, FatGeom, FatTable};
+use crate::core::filesystem::volumes::file_layout::FileLayouts;
 use crate::core::filesystem::{deleted, image_runs};
 
 const BOOT_SECTOR_LEN: usize = 512;
@@ -78,7 +79,7 @@ pub struct FatVolume {
     boot_sector_override: Option<[u8; BOOT_SECTOR_LEN]>,
     /// See [`Self::allocation()`].
     allocation: OnceLock<Traced<(FatGeom, FatTable)>>,
-    layouts: Mutex<read::Layouts>,
+    layouts: Mutex<FileLayouts<FatFileMetadata>>,
 }
 
 impl FatVolume {

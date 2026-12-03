@@ -1,9 +1,13 @@
 use std::{io::Write, sync::Arc};
 
 use super::*;
+use crate::core::evidence::image::BadRegion;
 use crate::core::evidence::partitions::PartitionKind;
+use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::fs_tree::FsSession;
+use crate::core::filesystem::volumes::file_layout::tests::assert_session_reads;
 
-const NAME: &str = "ABCDEFGHIJKLMN馃榾.bin";
+const NAME: &str = "ABCDEFGHIJKLMN\u{1f600}.bin";
 const HEAP: usize = 26;
 
 fn fixture(contiguous: bool, valid_length: u64) -> Vec<u8> {
@@ -77,6 +81,21 @@ fn fixture(contiguous: bool, valid_length: u64) -> Vec<u8> {
         bytes[(HEAP + cluster - 2) * 512..(HEAP + cluster - 1) * 512].fill(value);
     }
     bytes
+}
+
+/// The entries of a directory or file in adjacent clusters.
+fn entry_set(name: &str, attributes: u8, cluster: u32, length: u64) -> Vec<u8> {
+    let mut set = vec![0; 96];
+    set[..5].copy_from_slice(&[0x85, 2, 0, 0, attributes]);
+    set[32..36].copy_from_slice(&[0xc0, 3, 0, name.len() as u8]);
+    set[40..48].copy_from_slice(&length.to_le_bytes());
+    set[52..56].copy_from_slice(&cluster.to_le_bytes());
+    set[56..64].copy_from_slice(&length.to_le_bytes());
+    set[64] = 0xc1;
+    for (index, character) in name.bytes().enumerate() {
+        set[66 + index * 2] = character;
+    }
+    set
 }
 
 fn open(bytes: &[u8]) -> (tempfile::NamedTempFile, Result<ExfatVolume>) {
@@ -169,6 +188,90 @@ fn exfat_fragmented_contiguous_and_uninitialized_reads_match() {
 }
 
 #[test]
+fn exfat_files_read_alike_on_every_session_path() {
+    for contiguous in [false, true] {
+        for valid_length in [0, 700, 1100] {
+            let mut expected = [vec![0x11; 512], vec![0x22; 512], vec![0x33; 76]].concat();
+            expected[valid_length as usize..].fill(0);
+            let (temporary, _volume) = open(&fixture(contiguous, valid_length));
+            assert_session_reads(temporary.path(), &expected);
+        }
+    }
+}
+
+#[test]
+fn exfat_reads_report_damaged_metadata_every_time() {
+    let mut bytes = fixture(false, 1100);
+    let root = HEAP * 512 + 224;
+    bytes[root..root + 96].copy_from_slice(&entry_set("A", 0x10, 12, 1024));
+    // Five files and an unused entry fill the first cluster of /A.
+    let files = ["0", "1", "2", "3", "4"].map(|name| entry_set(name, 0x20, 5, 4));
+    let mut listing = files.concat();
+    listing.resize(512, 1);
+    bytes[(HEAP + 10) * 512..(HEAP + 11) * 512].copy_from_slice(&listing);
+    // The links of the last two clusters, then the end of /A, cannot be read.
+    for (missing, used) in [(25, 8), (HEAP + 11, 32)] {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("disk.bin"), &bytes).unwrap();
+        std::fs::write(directory.path().join("missing.bin"), []).unwrap();
+        let behind = missing + 1;
+        let descriptor = format!(
+            "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\n\
+             RW {missing} FLAT \"disk.bin\" 0\nRW 1 FLAT \"missing.bin\" 0\n\
+             RW {} FLAT \"disk.bin\" {behind}\n",
+            HEAP + 128 - behind
+        );
+        let path = directory.path().join("disk.vmdk");
+        std::fs::write(&path, descriptor).unwrap();
+        let image = Arc::new(EvidenceSession::open(&path).unwrap());
+        let mut session = FsSession::new(&image);
+        for name in ["0", "1", "0", "4"] {
+            let id = format!("exfat:part:0:{}", hex::encode(format!("/A/{name}")));
+            let (read, report) =
+                image.collect_read_faults(|| session.read_range_direct(&id, 2, 9).unwrap());
+            assert_eq!(read.unwrap(), [0x11; 2]);
+            let damaged = BadRegion {
+                offset: missing as u64 * 512,
+                len: used,
+            };
+            assert_eq!(report.bad_regions, [damaged]);
+        }
+    }
+}
+
+#[test]
+fn exfat_directories_stay_apart_while_one_after_the_other_is_listed() {
+    let directory = |name, cluster| entry_set(name, 0x10, cluster, 512);
+    let file = |name| entry_set(name, 0x20, 0, 0);
+    let mut bytes = fixture(true, 1100);
+    for (offset, sets) in [
+        (224, [directory("A", 12), directory("B", 14)]),
+        (10 * 512, [directory("AA", 13), file("a")]),
+        (11 * 512, [file("aa"), file("aaa")]),
+        (12 * 512, [file("b"), file("bb")]),
+    ] {
+        let offset = HEAP * 512 + offset;
+        bytes[offset..offset + 192].copy_from_slice(&sets.concat());
+    }
+    let (_temporary, volume) = open(&bytes);
+    let volume = volume.unwrap();
+    for _ in 0..2 {
+        for (path, expected) in [
+            ("/A", ["AA", "a"]),
+            ("/A/AA", ["aa", "aaa"]),
+            ("/B", ["b", "bb"]),
+            ("/A/AA", ["aa", "aaa"]),
+            ("/A", ["AA", "a"]),
+        ] {
+            let nodes = volume.children_with_deleted(path).unwrap();
+            let names: Vec<_> = nodes.into_iter().map(|node| node.name).collect();
+            assert_eq!(names, expected);
+            assert!(volume.children("/A/missing").is_err());
+        }
+    }
+}
+
+#[test]
 fn exfat_rejects_cyclic_bad_short_and_out_of_bounds_chains() {
     for next in [5, 0xffffffffu32, 0xfffffff7, 0, 5000] {
         let mut bytes = fixture(false, 1100);
@@ -192,11 +295,14 @@ fn exfat_deleted_records_keep_live_names_and_timestamp_precision() {
     }
     bytes[start + 224..start + 352].copy_from_slice(&deleted);
     bytes[start + 352..start + 480].copy_from_slice(&deleted);
-    let (_temporary, volume) = open(&bytes);
+    let (temporary, volume) = open(&bytes);
     let volume = volume.unwrap();
     let children = volume.children_with_deleted("").unwrap();
     assert_eq!(children.len(), 3);
     assert!(children[1].deleted && children[2].deleted);
+    let image = Arc::new(EvidenceSession::open(temporary.path()).unwrap());
+    let mounted = FsSession::new(&image).children_for_mount("part:0").unwrap();
+    assert!(mounted.len() == 1 && !mounted[0].deleted);
     assert_eq!(
         children[0].timestamps.created,
         children[1].timestamps.created
@@ -247,10 +353,7 @@ fn exfat_no_fat_chain_directory_keeps_deleted_children() {
 
 #[test]
 fn recovery_exfat_deleted_files_export_logical_bytes() {
-    use crate::core::filesystem::{
-        evidence_session::EvidenceSession,
-        recovery::{self, RecoveryOptions, SectorRange},
-    };
+    use crate::core::filesystem::recovery::{self, RecoveryOptions, SectorRange};
     use tokio_util::sync::CancellationToken;
     for (contiguous, valid_length) in [
         (true, 0),

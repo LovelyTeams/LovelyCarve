@@ -29,6 +29,8 @@ extern crate alloc;
 pub struct Root<P: DiskPartition> {
     volume_label: Option<String>,
     items: Vec<Item<P>>,
+    extents: Vec<(u64, u64)>,
+    fat: Arc<Fat>,
 }
 
 impl<P: DiskPartition> Root<P> {
@@ -121,10 +123,12 @@ impl<P: DiskPartition> Root<P> {
         // Create a entries reader for the root directory.
         let disk = Arc::new(partition);
         let root_cluster = params.first_cluster_of_root_directory;
-        let mut reader = match ClustersReader::new(&disk, &params, &fat, root_cluster, None, None) {
-            Ok(v) => EntriesReader::new(v),
+        let reader = match ClustersReader::new(&disk, &params, &fat, root_cluster, None, None) {
+            Ok(v) => v,
             Err(e) => return Err(RootError::CreateClustersReaderFailed(e)),
         };
+        let extents = reader.extents().collect();
+        let mut reader = EntriesReader::new(reader);
 
         // Load root directory.
         let mut allocation_bitmaps: [Option<ClusterAllocation>; 2] = [None, None];
@@ -289,6 +293,8 @@ impl<P: DiskPartition> Root<P> {
         Ok(Self {
             volume_label,
             items,
+            extents,
+            fat,
         })
     }
 
@@ -307,6 +313,16 @@ impl<P: DiskPartition> Root<P> {
     /// [`IntoIterator`] impl is retained for existing callers.
     pub fn items(&self) -> &[Item<P>] {
         &self.items
+    }
+
+    /// The clusters of the root directory as partition offset and length.
+    pub fn extents(&self) -> &[(u64, u64)] {
+        &self.extents
+    }
+
+    /// The active FAT: one entry per cluster, from cluster 0 on.
+    pub fn fat(&self) -> &[u32] {
+        self.fat.entries()
     }
 }
 

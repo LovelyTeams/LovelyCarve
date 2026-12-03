@@ -5,7 +5,8 @@ use std::{io::Write, sync::Arc};
 use super::*;
 use crate::core::evidence::partitions::PartitionKind;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::tree::fs_tree::{read_file, FsSession};
+use crate::core::filesystem::tree::fs_tree::read_file;
+use crate::core::filesystem::volumes::file_layout::{tests::assert_session_reads, MAX_LAYOUTS};
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -234,44 +235,14 @@ fn fat_files_read_alike_on_every_session_path() {
         let cluster = fixture.cluster_offset(341);
         fixture.bytes[cluster..cluster + 512].fill(0x44);
         let (temporary, _volume) = fixture.open();
-        let image = Arc::new(EvidenceSession::open(temporary.path()).unwrap());
-        let mut session = FsSession::new(&image);
-        let root = session.children("part:0").unwrap();
-        let id = &root[0].id;
-        assert_eq!(session.read_file_limited(id, usize::MAX).unwrap(), expected);
-        let mut streamed = Vec::new();
-        let mut collect = |chunk: &[u8]| {
-            streamed.extend_from_slice(chunk);
-            Ok(())
-        };
-        assert_eq!(session.stream_file(id, 17, &mut collect).unwrap(), 1100);
-        assert_eq!(streamed, expected);
-        for (offset, length) in [(0, 1), (510, 40), (1020, 300), (1100, 8), (2000, 8)] {
-            let start = offset.min(expected.len());
-            let range = &expected[start..(offset + length).min(expected.len()).max(start)];
-            let direct = session.read_range_direct(id, offset as u64, length);
-            assert_eq!(direct.unwrap().unwrap(), range);
-            let mut buffer = vec![0xa5; length];
-            let read = session
-                .with_range_reader(id, |read_at| read_at(offset as u64, &mut buffer).unwrap());
-            assert_eq!(buffer[..read.unwrap().unwrap()], *range);
-            let mut streamed = Vec::new();
-            let collect = |chunk: &[u8]| {
-                streamed.extend_from_slice(chunk);
-                Ok(())
-            };
-            session
-                .stream_file_range(id, offset as u64, length as u64, 17, collect)
-                .unwrap();
-            assert_eq!(streamed, range);
-        }
+        assert_session_reads(temporary.path(), &expected);
     }
 }
 
 #[test]
 fn fat_volumes_keep_a_bounded_number_of_file_layouts() {
     let (_temporary, volume) = Fixture::new(Format::Fat12, 512).open();
-    for slashes in 0..=read::MAX_LAYOUTS {
+    for slashes in 0..=MAX_LAYOUTS {
         let path = format!("{}PAYLOAD.BIN", "/".repeat(slashes));
         assert_eq!(volume.read_file_range(&path, 1090, 20).unwrap(), [0x33; 10]);
     }

@@ -950,7 +950,7 @@ path_volume!(
     parse_exfat_id,
     open_exfat_source
 );
-path_volume_impl!(ExfatVol, deleted_range);
+path_volume_impl!(ExfatVol, deleted_range, with_range_reader);
 
 // ---- shared helpers -----------------------------------------------------
 

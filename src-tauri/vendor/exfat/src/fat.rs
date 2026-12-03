@@ -1,3 +1,4 @@
+use crate::cluster::NewError;
 use crate::disk::DiskPartition;
 use crate::param::Params;
 use byteorder::{ByteOrder, LE};
@@ -50,24 +51,30 @@ impl Fat {
         Ok(Self { entries })
     }
 
-    pub fn cluster_chain(&self, first: usize) -> Result<Vec<usize>, crate::cluster::NewError> {
-        let mut chain = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        let mut cluster = first;
-        loop {
-            if cluster < 2 || cluster >= self.entries.len() || !visited.insert(cluster) {
-                return Err(crate::cluster::NewError::InvalidClusterChain);
-            }
-            let next = self.entries[cluster];
-            if next == 0 || next == 1 || next == 0xfffffff7 {
-                return Err(crate::cluster::NewError::InvalidClusterChain);
-            }
-            chain.push(cluster);
-            if next >= 0xfffffff8 {
-                return Ok(chain);
-            }
-            cluster = next as usize;
+    pub fn entries(&self) -> &[u32] {
+        &self.entries
+    }
+
+    /// The cluster behind `cluster` in its chain, `None` at the end of the chain.
+    pub fn next(&self, cluster: usize) -> Result<Option<usize>, NewError> {
+        match self.entries.get(cluster) {
+            None | Some(0 | 1 | 0xfffffff7) => Err(NewError::InvalidClusterChain),
+            Some(0xfffffff8..) => Ok(None),
+            Some(next) => Ok(Some(*next as usize)),
         }
+    }
+
+    /// The number of clusters in the chain at `first`. A chain with more of
+    /// them than the volume has is a cycle.
+    pub fn chain_length(&self, first: usize) -> Result<usize, NewError> {
+        let mut cluster = first;
+        for length in 1..self.entries.len() {
+            match self.next(cluster)? {
+                Some(next) => cluster = next,
+                None => return Ok(length),
+            }
+        }
+        Err(NewError::InvalidClusterChain)
     }
 }
 
