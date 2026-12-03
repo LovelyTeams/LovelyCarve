@@ -254,9 +254,8 @@ pub struct FsSession<'a> {
     /// [`crate::core::filesystem::fs_dispatch::volume_root_key`]. Replaces the per-kind
     /// `HashMap`s the walker used before P0-10: the registry already knows how
     /// to open every filesystem, so the walker only needs to remember the open
-    /// handle. Filesystems with no fast-path cache (ZFS / HFS+) return
-    /// `None` from `volume_root_key` and fall through to
-    /// [`children_for_image`] / [`stream_file_chunks`] unchanged.
+    /// handle. Nodes outside a filesystem volume have no key and fall through
+    /// to [`children_for_image`] / [`stream_file_chunks`] unchanged.
     volumes: HashMap<String, Box<dyn crate::core::filesystem::fs_dispatch::Volume + 'a>>,
 }
 

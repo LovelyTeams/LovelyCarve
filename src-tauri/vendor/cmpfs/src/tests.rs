@@ -3,7 +3,8 @@
 use super::*;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use std::io::Write;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 fn header(compression_type: u32, size: u64) -> Vec<u8> {
     let mut v = MAGIC.to_le_bytes().to_vec();
@@ -454,4 +455,112 @@ fn oversized_declared_output_is_rejected_before_allocation() {
     attribute.extend_from_slice(&11u32.to_le_bytes());
     attribute.extend_from_slice(&u64::MAX.to_le_bytes());
     assert!(decompress(&attribute, None).is_err());
+}
+
+/// A resource fork that notes which of its bytes are read.
+struct Noted {
+    fork: Cursor<Vec<u8>>,
+    reads: Vec<Range<usize>>,
+}
+
+impl Read for &mut Noted {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let start = self.fork.position() as usize;
+        let read = self.fork.read(buffer)?;
+        self.reads.push(start..start + read);
+        Ok(read)
+    }
+}
+
+impl Seek for &mut Noted {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.fork.seek(position)
+    }
+}
+
+#[test]
+fn ranges_of_every_resource_fork_type_agree_with_the_whole_file() {
+    let data: Vec<u8> = (0..3 * BLOCK_SIZE + 1000)
+        .map(|i| (i % 249) as u8)
+        .collect();
+    let stored = |marker: u8, chunk: &[u8]| [&[marker], chunk].concat();
+    let blocks = |encode: &dyn Fn(&[u8]) -> Vec<u8>| -> Vec<Vec<u8>> {
+        data.chunks(BLOCK_SIZE).map(encode).collect()
+    };
+    let lzfse = |chunk: &[u8]| {
+        let mut out = Vec::new();
+        lzfse_rust::encode_bytes(chunk, &mut out).unwrap();
+        out
+    };
+    for (kind, fork) in [
+        (4, zlib_fork(&blocks(&zlib))),
+        (8, offset_fork(&blocks(&|chunk| stored(0x06, chunk)))),
+        (10, offset_fork(&blocks(&|chunk| stored(0xcc, chunk)))),
+        (12, offset_fork(&blocks(&lzfse))),
+    ] {
+        let attribute = header(kind, data.len() as u64);
+        assert_eq!(decompress(&attribute, Some(&fork)).unwrap(), data);
+        // One reader goes back and forth, so it meets blocks it has decoded.
+        let mut reader = Reader::open(&attribute, Some(Cursor::new(fork))).unwrap();
+        for (offset, length) in [
+            (0, 1),
+            (BLOCK_SIZE - 1, 2),
+            (5, data.len()),
+            (2 * BLOCK_SIZE, BLOCK_SIZE),
+            (2 * BLOCK_SIZE, BLOCK_SIZE + 1),
+            (10, 2 * BLOCK_SIZE),
+            (data.len() - 5, 100),
+            (data.len(), 1),
+            (data.len() + 9, 1),
+            (0, 0),
+        ] {
+            let start = offset.min(data.len());
+            let mut buffer = vec![0xa5; length];
+            reader.seek(SeekFrom::Start(offset as u64)).unwrap();
+            let read = reader.read(&mut buffer).unwrap();
+            let end = (start + length).min(data.len());
+            assert_eq!(buffer[..read], data[start..end], "type {kind} at {offset}");
+        }
+    }
+}
+
+#[test]
+fn a_read_fetches_and_decodes_only_the_blocks_it_covers() {
+    let data: Vec<u8> = (0..4 * BLOCK_SIZE).map(|i| (i % 247) as u8).collect();
+    let attribute = header(4, data.len() as u64);
+    let mut blocks: Vec<Vec<u8>> = data.chunks(BLOCK_SIZE).map(zlib).collect();
+    let damaged = blocks[1].len() - 1;
+    blocks[1][damaged] ^= 0xff;
+    let mut fork = Noted {
+        fork: Cursor::new(zlib_fork(&blocks)),
+        reads: Vec::new(),
+    };
+    let mut reader = Reader::open(&attribute, Some(&mut fork)).unwrap();
+    let mut buffer = vec![0; BLOCK_SIZE];
+    for offset in [2 * BLOCK_SIZE + 7, 0, 2 * BLOCK_SIZE] {
+        reader.seek(SeekFrom::Start(offset as u64)).unwrap();
+        let length = if offset == 0 { BLOCK_SIZE } else { 100 };
+        assert_eq!(reader.read(&mut buffer[..length]).unwrap(), length);
+        assert_eq!(buffer[..length], data[offset..offset + length]);
+    }
+    // The damaged block fails, with the error that fails the whole file.
+    reader.seek(SeekFrom::Start(BLOCK_SIZE as u64)).unwrap();
+    let error = reader.read(&mut buffer).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let whole = decompress(&attribute, Some(&zlib_fork(&blocks))).unwrap_err();
+    assert!(matches!(whole, CmpfsError::Decompression(_)));
+    assert_eq!(error.to_string(), whole.to_string());
+    drop(reader);
+
+    let first = 256 + 4 + 4 + blocks.len() * 8;
+    let range = |block: usize| {
+        let start = first + blocks[..block].iter().map(Vec::len).sum::<usize>();
+        start..start + blocks[block].len()
+    };
+    let content: Vec<Range<usize>> = fork
+        .reads
+        .into_iter()
+        .filter(|read| read.start >= first)
+        .collect();
+    assert_eq!(content, [range(2), range(0), range(2), range(1)]);
 }

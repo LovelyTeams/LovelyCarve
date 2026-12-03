@@ -19,34 +19,36 @@
 //! Lifetime knot: unlike `rufs::Ufs` (a single owned struct off which the
 //! whole API hangs), `zfs-rs` threads borrows through
 //! `ZfsDrive → ZfsMetaObjectSet → ZfsDslDir → ZfsDslDataset →
-//! ZfsZPLObjectSet → ZfsZPLDir`. We therefore do not factor the chain into a
-//! `with_zpl<F>` closure (HRTB on the `Z` parameter is awkward); each public
-//! method materialises the chain inline and produces owned `Vec<FsNode>` /
-//! `Vec<u8>` before any borrow goes out of scope.
+//! ZfsZPLObjectSet → ZfsZPLDir`. Listings materialise the chain inline and
+//! produce owned `FsNode`s before any borrow goes out of scope; reads find
+//! their file in a closure and keep only its data map (`ZfsFileContent`).
 
 mod directory;
 use directory::*;
 mod read;
 use read::*;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
 use zfs_rs::dmu::OsType;
 use zfs_rs::pool::Pool;
 use zfs_rs::zap::{ToByteSlice, ZapString};
 use zfs_rs::zpl::{DirEntryType, SAValue};
 use zfs_rs::{
-    ZfsDirEntry, ZfsDrive, ZfsDslDir, ZfsMetaObjectSet, ZfsZPLDir, ZfsZPLFile, ZfsZPLObjectSet,
+    ZfsDirEntry, ZfsDrive, ZfsDslDir, ZfsFileContent, ZfsMetaObjectSet, ZfsZPLDir, ZfsZPLFile,
+    ZfsZPLObjectSet,
 };
 
 use crate::core::evidence::image::find_partition;
-use crate::core::evidence::image::{DiskImage, Partition};
+use crate::core::evidence::image::{DiskImage, Partition, Traced};
 use crate::core::evidence::partitions::zfs::PartitionSource;
-use crate::core::filesystem::tree::fs_tree::{
-    detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
-};
+use crate::core::filesystem::fs_dispatch::{build_stat, RangeRead};
+use crate::core::filesystem::range_read;
+use crate::core::filesystem::tree::fs_tree::{FsNode, FsStat, Mactb, NodeKind};
 
 /// Streaming chunk floor; `stream_file` will use at least this many bytes
 /// per pull from the ZFS reader to amortise LZ4 decompression cost over
@@ -140,34 +142,40 @@ pub fn open_zfs_source(image: &Arc<DiskImage>, source: ZfsSource) -> Result<ZfsV
 
 pub struct ZfsVolume {
     partition_id: u8,
-    drive: ZfsDrive<PoolDrive>,
+    drive: Traced<ZfsDrive<PoolDrive>>,
+    /// Where the files read so far lie, by dataset and path.
+    files: Mutex<HashMap<String, Traced<Arc<ZfsFileContent>>>>,
 }
 
 type PoolDrive = Pool<PartitionSource>;
 
 impl ZfsVolume {
     pub fn open(image: Arc<DiskImage>, partition: &Partition) -> Result<Self> {
-        let source = PartitionSource::new(&image, partition)?;
-        let label = source.label()?;
-        let pool_guid = label.identity.pool_guid;
-        let mut members = vec![(source, label)];
-        for candidate in image
-            .partitions
-            .iter()
-            .filter(|part| part.id != partition.id && part.kind == partition.kind)
-        {
-            let Ok(source) = PartitionSource::new(&image, candidate) else {
-                continue;
-            };
-            let Ok(label) = source.label() else { continue };
-            if label.identity.pool_guid == pool_guid {
-                members.push((source, label));
+        let drive = Traced::read(|| {
+            let source = PartitionSource::new(&image, partition)?;
+            let label = source.label()?;
+            let pool_guid = label.identity.pool_guid;
+            let mut members = vec![(source, label)];
+            for candidate in image
+                .partitions
+                .iter()
+                .filter(|part| part.id != partition.id && part.kind == partition.kind)
+            {
+                let Ok(source) = PartitionSource::new(&image, candidate) else {
+                    continue;
+                };
+                let Ok(label) = source.label() else { continue };
+                if label.identity.pool_guid == pool_guid {
+                    members.push((source, label));
+                }
             }
-        }
-        let (pool, label) = Pool::from_members(members)?;
+            let (pool, label) = Pool::from_members(members)?;
+            Ok(ZfsDrive::new_with_label(pool, label))
+        })?;
         Ok(Self {
             partition_id: partition.id,
-            drive: ZfsDrive::new_with_label(pool, label),
+            drive,
+            files: Mutex::default(),
         })
     }
 

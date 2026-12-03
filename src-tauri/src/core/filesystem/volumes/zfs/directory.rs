@@ -12,6 +12,7 @@ impl ZfsVolume {
         let parent_id = self.dsl_id(dataset_path);
         let mos = self
             .drive
+            .get()
             .get_most_recent_mos()
             .map_err(|err| anyhow!("ZFS get_most_recent_mos: {err}"))?;
         let dsl_dir = walk_dsl_dir(&mos, dataset_path)
@@ -61,6 +62,7 @@ impl ZfsVolume {
         let parent_id = self.zpl_id(dataset_path, file_path);
         let mos = self
             .drive
+            .get()
             .get_most_recent_mos()
             .map_err(|err| anyhow!("ZFS get_most_recent_mos: {err}"))?;
         let dsl_dir = walk_dsl_dir(&mos, dataset_path)

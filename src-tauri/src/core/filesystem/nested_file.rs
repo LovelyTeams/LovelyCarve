@@ -8,8 +8,6 @@
 //! handle of the container is dropped; unloading the parent unloads its nested
 //! images first.
 
-use std::collections::hash_map::Entry;
-use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, OnceLock};
@@ -22,7 +20,6 @@ use crate::core::common::ids::{ImageId, NodeId};
 use crate::core::evidence::image::{DiskImage, OpenObserver};
 use crate::core::evidence::nested::{NestedContainer, NestedDirectory, NestedFile, NestedOrigin};
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::fs_dispatch::{self, Volume};
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, NodeKind};
 
 /// Stack of the worker: filesystem readers recurse as deep as on the
@@ -124,86 +121,45 @@ impl ReadService {
     }
 }
 
-/// The worker's open volumes: the session's cache, plus a handle per file of
-/// the filesystems the session does not cache (HFS+, ZFS…), whose volumes
-/// still read ranges.
-struct Readers<'a> {
-    session: FsSession<'a>,
-    uncached: HashMap<NodeId, Box<dyn Volume + 'a>>,
-}
-
-impl<'a> Readers<'a> {
-    fn new(parent: &'a Arc<EvidenceSession>) -> Self {
-        Self {
-            session: FsSession::new(parent),
-            uncached: HashMap::new(),
-        }
-    }
-
-    fn read_range(
-        &mut self,
-        parent: &'a Arc<EvidenceSession>,
-        node: &NodeId,
-        offset: u64,
-        length: usize,
-    ) -> anyhow::Result<Option<Vec<u8>>> {
-        if let Some(bytes) = self.session.read_range_direct(node, offset, length)? {
-            return Ok(Some(bytes));
-        }
-        let volume = match self.uncached.entry(node.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => match fs_dispatch::dispatch(parent, node)? {
-                Some(volume) => entry.insert(volume),
-                None => return Ok(None),
-            },
-        };
-        volume.read_range(node, offset, length)
-    }
-}
-
 fn serve(parent: &Arc<EvidenceSession>, receiver: &Receiver<Request>) {
-    let mut readers = Readers::new(parent);
+    let mut session = FsSession::new(parent);
     while let Ok(request) = receiver.recv() {
         // A panicking request drops its reply sender, which its caller sees
         // as a failed read; start over with fresh volume handles.
-        if catch_unwind(AssertUnwindSafe(|| handle(&mut readers, parent, request))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| handle(&mut session, request))).is_err() {
             tracing::warn!("nested evidence reader recovered from a panic");
-            readers = Readers::new(parent);
+            session = FsSession::new(parent);
         }
     }
 }
 
-fn handle<'a>(readers: &mut Readers<'a>, parent: &'a Arc<EvidenceSession>, request: Request) {
+fn handle(session: &mut FsSession<'_>, request: Request) {
     match request {
         Request::Read {
             node,
             offset,
             length,
             reply,
-        } => deliver(reply, read(readers, parent, &node, offset, length)),
+        } => deliver(reply, read(session, &node, offset, length)),
         Request::Size { node, reply } => {
-            deliver(
-                reply,
-                readers.session.file_stat(&node).map(|stat| stat.size),
-            );
+            deliver(reply, session.file_stat(&node).map(|stat| stat.size));
         }
         Request::Children { directory, reply } => {
-            deliver(reply, readers.session.children_for_mount(&directory));
+            deliver(reply, session.children_for_mount(&directory));
         }
     }
 }
 
 /// One ranged read of `node`, failing where the parent synthesized bytes.
-fn read<'a>(
-    readers: &mut Readers<'a>,
-    parent: &'a Arc<EvidenceSession>,
+fn read(
+    session: &mut FsSession<'_>,
     node: &NodeId,
     offset: u64,
     length: usize,
 ) -> anyhow::Result<Vec<u8>> {
-    let (bytes, faults) = parent
-        .disk_image()
-        .collect_read_faults(|| readers.read_range(parent, node, offset, length));
+    let (bytes, faults) = session
+        .image()
+        .collect_read_faults(|| session.read_range_direct(node, offset, length));
     let bytes = bytes?.with_context(|| {
         Failure::unsupported("the filesystem holding this file has no random access")
     })?;

@@ -264,6 +264,13 @@ fn test_decmpfs_resource_fork_is_decompressed() {
 
     let mut vol = HfsVolume::open(Cursor::new(image)).unwrap();
     assert_eq!(vol.read_file("/big.bin").unwrap(), content);
+
+    use std::io::{Read, Seek, SeekFrom};
+    let mut reader = vol.open_file("/big.bin").unwrap();
+    reader.seek(SeekFrom::Start(65_000)).unwrap();
+    let mut range = [0; 1000];
+    reader.read_exact(&mut range).unwrap();
+    assert_eq!(range, content[65_000..66_000]);
 }
 
 #[test]

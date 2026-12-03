@@ -132,7 +132,7 @@
 
 - 传统 HFS 由[独立读取器](CLASSIC_HFS.md)支持。Unicode 2.1 旧卷、日志重放和删除记录恢复尚未实现。
 - HFS 包裹卷的分配块起点以 512 字节扇区为单位。只在 MDB 指定的内嵌范围内读取 HFS+ 或 HFSX，备用卷头也以该范围的末尾为准。普通文件的 data runs 指回原始镜像中的绝对字节位置。测试覆盖裸卷、APM、MBR、主卷头损坏以及越界的包裹区间。[Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html)
-- LZBitmap 13/14 与 dataless 内容明确报错。压缩文件暂时整文件解码后 seek：解码输出及压缩 resource fork各限制 512 MiB，fork xattr 值限制 16 MiB；超过预算明确失败。zlib / LZFSE 解码输出按期望长度加一限界，不让畸形流无限膨胀。
+- LZBitmap 13/14 与 dataless 内容明确报错。压缩文件按 64 KiB 块解码，读取只解码范围覆盖的块。解码后的文件与压缩 resource fork 各限制 512 MiB，fork xattr 值限制 16 MiB；超过限制明确失败。zlib / LZFSE 解码输出按期望长度加一限界，不让畸形流无限膨胀。
 - metadata forks 通过 overflow tree 重建；如果 Extents B-tree 自己的下一条记录位于尚未可访问的 fragment，明确失败，没有猜测或全盘扫描 bootstrap。
 - FileVault 派生视图的 FsStat 不发布伪装成原盘密文地址的 HFS data runs；普通未加密 HFS 卷可以返回真实图像地址。FileVault 的逻辑卷 segment 映射另由 CoreStorage 读者保留。
 - 本次验证了 41 个 HFS 单元/合成图测试、共享 cmpfs 28 测试，及公开 dfvfs FileVault 卷解密后的真实 HFS catalog / walk / full / stream / seek 一致性。没有运行原生 libfshfs DLL 的逐字段对拍，也没有完成 macOS / Linux 桌面或 Dokan 实挂验证，不能声称所有真实卷都已验证。

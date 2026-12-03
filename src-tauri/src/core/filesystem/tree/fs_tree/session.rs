@@ -90,14 +90,15 @@ impl<'a> FsSession<'a> {
 
         // A subtree node inside a cached volume ("ntfs:…", "ext4:…", "refs:…",
         // "ufs:…", "xfs:…", "cdfs:…", "squashfs:…", "fat:…", "exfat:…",
-        // "apfs:…", "btrfs:…"). Each of these re-parses expensive on-disk
-        // metadata per open in the generic dispatcher (the MFT + $UpCase, the
-        // ReFS block map, UFS cylinder groups, the SquashFS tables, the FAT,
-        // APFS OMAP B-trees, the XFS superblock, the btrfs chunk + root trees);
-        // serve them from one cached open for the whole walk. The adapter
-        // carries the NTFS deleted-records snapshot and the exFAT
-        // deleted-aware listing. `image` is copied out first so calling the
-        // borrowed volume doesn't conflict with the `&mut self` cache borrow.
+        // "apfs:…", "btrfs:…", "zfs:…", "hfsplus:…"). Most of these re-parse
+        // expensive on-disk metadata per open in the generic dispatcher (the
+        // MFT + $UpCase, the ReFS block map, UFS cylinder groups, the SquashFS
+        // tables, the FAT, APFS OMAP B-trees, the XFS superblock, the btrfs
+        // chunk + root trees, the labels of a ZFS pool); serve them from one
+        // cached open for the whole walk. The adapter carries the NTFS
+        // deleted-records snapshot and the exFAT deleted-aware listing. `image`
+        // is copied out first so calling the borrowed volume doesn't conflict
+        // with the `&mut self` cache borrow.
         let image = self.image;
         if let Some(volume) = self.volume(parent_id)? {
             return volume.children(image, parent_id, subtree_options);

@@ -111,7 +111,14 @@ def attr(name, data, stream=False):
     return suffix, value
 
 
-def catalog(hashed, label='plain.bin', xid=10, first_data_block=12, second_data_block=13):
+def key_order(pair):
+    record = pair[0]
+    kind = record[7] >> 4
+    # Attributes are ordered by name; the other keys compare their fields in order.
+    return struct.unpack('<Q', record[:8])[0] & 0x0fffffffffffffff, kind, record[10 if kind == 4 else 8:]
+
+
+def catalog(hashed, label='plain.bin', xid=10, first_data_block=12, second_data_block=13, added=()):
     names = [(label, 20, 8), ('clone.bin', 21, 8), ('compressed.txt', 22, 8), ('link', 23, 10), ('hole.bin', 24, 8)]
     records = [(key(2, 3), inode(2, 0, 0o040755))]
     for name, oid, kind in names:
@@ -128,7 +135,8 @@ def catalog(hashed, label='plain.bin', xid=10, first_data_block=12, second_data_
         records.append((key(oid, 4, suffix), value))
     for oid, logical, size, physical in [(70, 0, BLOCK, first_data_block), (70, BLOCK, BLOCK, second_data_block), (74, 0, 8192, 0), (80, 0, BLOCK, 14)]:
         records.append((key(oid, 8, struct.pack('<Q', logical)), struct.pack('<QQQ', size, physical, 0)))
-    records.sort(key=lambda pair: (struct.unpack('<Q', pair[0][:8])[0] & 0x0fffffffffffffff, pair[0][7] >> 4, pair[0][8:]))
+    records += added
+    records.sort(key=key_order)
     return tree(200, records, xid=xid)
 
 
@@ -153,6 +161,48 @@ def generate(hashed):
     blocks[16] = checksum(historical)
     blocks[17] = bytearray(b'P' * BLOCK)
     return b''.join(blocks)
+
+
+def lzvn_run(byte, length):
+    '''An LZVN block of one repeated byte: a literal, then matches one byte back.'''
+    stream = bytearray([0x40, 1, byte])  # one literal and three matched bytes
+    length -= 4
+    while length >= 16:
+        count = min(length, 271)
+        stream += bytes([0xf0, count - 16])
+        length -= count
+    if length:
+        stream.append(0xf0 | length)
+    return bytes(stream) + b'\x06' + bytes(7)
+
+
+def generate_compressed():
+    '''basic.apfs with a file of three blocks compressed into a resource fork.'''
+    data = generate(True)
+    blocks = [bytearray(data[i*BLOCK:(i+1)*BLOCK]) for i in range(COUNT)]
+    runs = [(b'A', 65536), (b'B', 65536), (b'C', 5000)]
+    payload = [lzvn_run(byte[0], length) for byte, length in runs]
+    offsets = [4 * (len(payload) + 1)]
+    for block in payload:
+        offsets.append(offsets[-1] + len(block))
+    fork = struct.pack(f'<{len(offsets)}I', *offsets) + b''.join(payload)
+    name = b'forked.bin\0'
+    records = [
+        (key(2, 9, struct.pack('<I', len(name)) + name), struct.pack('<QqH', 25, 987654321, 8)),
+        (key(25, 3), inode(75, 0, compressed=True)),
+        (key(85, 8, struct.pack('<Q', 0)), struct.pack('<QQQ', BLOCK, COUNT, 0)),
+    ]
+    size = sum(length for _, length in runs)
+    for attribute, value, stream in [
+            ('com.apple.decmpfs', struct.pack('<IIQ', 0x636d7066, 8, size), False),
+            ('com.apple.ResourceFork', struct.pack('<QQQQQQ', 85, len(fork), BLOCK, 0, 0, 0), True)]:
+        suffix, record = attr(attribute, value, stream)
+        records.append((key(25, 4, suffix), record))
+    for index in (0, 1):
+        put(blocks[index], 40, 'Q', COUNT + 1)
+        checksum(blocks[index])
+    blocks[10] = catalog(True, added=records)
+    return b''.join(blocks) + fork.ljust(BLOCK, b'\0')
 
 
 def generate_fusion():
@@ -204,6 +254,7 @@ if __name__ == '__main__':
     directory = Path(__file__).resolve().parent
     for hashed, name in [(True, 'basic.apfs'), (False, 'case-sensitive.apfs')]:
         (directory / name).write_bytes(generate(hashed))
+    (directory / 'compressed.apfs').write_bytes(generate_compressed())
     main, tier2 = generate_fusion()
     (directory / 'fusion-main.apfs').write_bytes(main)
     (directory / 'fusion-tier2.apfs').write_bytes(tier2)

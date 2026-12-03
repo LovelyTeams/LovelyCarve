@@ -137,7 +137,7 @@ impl PartParser for ZfsParser {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::core::evidence::partitions::{detect_partitions, test_support::BufSource};
 
@@ -154,10 +154,11 @@ mod tests {
         });
     }
 
-    fn sign(bytes: &mut [u8], offset: usize, big: bool) {
+    pub(crate) fn sign(bytes: &mut [u8], offset: usize, big: bool) {
         let tail = bytes.len() - 40;
         put_word(&mut bytes[tail..tail + 8], ECK, big);
         put_word(&mut bytes[tail + 8..tail + 16], offset as u64, big);
+        bytes[tail + 16..].fill(0);
         let digest = Sha256::digest(&*bytes);
         for (stored, input) in bytes[tail + 8..]
             .chunks_exact_mut(8)
@@ -172,7 +173,13 @@ mod tests {
     }
 
     /// One verified label of leaf `leaf` in pool `pool`, without a vdev tree.
-    fn build_zfs_leaf(base: usize, stride: usize, big: bool, pool: u64, leaf: u64) -> Vec<u8> {
+    pub(crate) fn build_zfs_leaf(
+        base: usize,
+        stride: usize,
+        big: bool,
+        pool: u64,
+        leaf: u64,
+    ) -> Vec<u8> {
         let mut buf = vec![0; 4 * LABEL_SIZE];
         const CONFIG: usize = 16 * 1024;
         let config = &mut buf[base + CONFIG..base + UBERBLOCK_OFFSET];

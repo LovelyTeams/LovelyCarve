@@ -318,6 +318,8 @@ tauri-build = { version = "2.7.2", features = [], optional = true }
 [dev-dependencies]
 # The AD1 tests build images with the reader's independent fixture encoder.
 ad1 = { package = "ad1-core", path = "vendor/ad1", features = ["testfix"] }
+# The HFS+ tests build images with the reader's image builder.
+hfsplus = { path = "vendor/hfsplus", features = ["testutil"] }
 # ReFS replacement candidates are probe-only until real-image parity is demonstrated.
 librefs-rust = { package = "librefs", version = "=0.1.0", default-features = false, features = ["std", "sha2"] }
 # Independent MD5 oracle for tests and filesystem probes.

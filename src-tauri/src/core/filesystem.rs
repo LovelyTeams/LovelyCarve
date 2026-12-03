@@ -10,6 +10,7 @@ pub mod fs_source_location;
 pub mod image_runs;
 pub mod meta_addr;
 pub mod nested_file;
+pub(crate) mod range_read;
 pub mod recovery;
 pub mod tree;
 pub mod unalloc;

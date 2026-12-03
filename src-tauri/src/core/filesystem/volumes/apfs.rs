@@ -15,6 +15,7 @@
 //! `apfs:part:{N}:{volume_index}:{hex(/path/to/entry)}`. The empty-hex form is
 //! the selected volume root. Historical sources append @<XID> to the slot.
 
+use std::io::{Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
@@ -26,6 +27,8 @@ use crate::core::evidence::image::find_partition;
 use crate::core::evidence::image::{DiskImage, Partition, PartitionKind};
 use crate::core::evidence::partitions::apfs::{open_members, PartitionCursor};
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -510,26 +513,12 @@ impl ApfsVolume {
     }
 
     pub fn read_file(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
-        if path.is_empty() {
-            anyhow::bail!("cannot read APFS volume root as a file");
-        }
-        let owned = path.to_string();
-        self.with_volume(move |vol| {
-            let mut file = vol
-                .open_file(&owned)
-                .map_err(|err| anyhow!("APFS open_file {owned}: {err}"))?;
-            let mut out = Vec::new();
-            let mut buf = vec![0u8; STREAM_FLOOR];
-            while out.len() < max_bytes {
-                let want = (max_bytes - out.len()).min(buf.len());
-                let read = std::io::Read::read(&mut file, &mut buf[..want])
-                    .map_err(|err| anyhow!("APFS read {owned}: {err}"))?;
-                if read == 0 {
-                    break;
-                }
-                out.extend_from_slice(&buf[..read]);
-            }
-            Ok(out)
+        self.read_file_range(path, 0, max_bytes)
+    }
+
+    pub fn read_file_range(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
+        self.with_file(path, |size, read_at| {
+            range_read::read_range(read_at, size, offset, length)
         })
     }
 
@@ -537,37 +526,40 @@ impl ApfsVolume {
     where
         F: FnMut(&[u8]) -> Result<()>,
     {
-        if path.is_empty() {
-            anyhow::bail!("cannot stream APFS volume root as a file");
-        }
-        let owned = path.to_string();
-        self.with_volume(move |vol| {
-            let mut file = vol
-                .open_file(&owned)
-                .map_err(|err| anyhow!("APFS open_file {owned}: {err}"))?;
-            let mut buf = vec![0u8; chunk_size.max(STREAM_FLOOR)];
-            let mut total = 0u64;
-            loop {
-                let read = std::io::Read::read(&mut file, &mut buf)
-                    .map_err(|err| anyhow!("APFS stream {owned}: {err}"))?;
-                if read == 0 {
-                    break;
-                }
-                visitor(&buf[..read])?;
-                total += read as u64;
-            }
-            Ok(total)
+        let chunk_size = chunk_size.max(STREAM_FLOOR);
+        self.with_file(path, |size, read_at| {
+            range_read::stream(read_at, 0, size, chunk_size, &mut visitor)
         })
     }
 
-    pub fn read_file_range(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
+    /// Runs `run` with a positioned reader over the file at `path`.
+    pub fn with_range_reader(
+        &self,
+        path: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.with_file(path, |_, read_at| run(read_at))
+    }
+
+    /// Opens the file at `path` and runs `run` with its size and a positioned
+    /// reader over it.
+    fn with_file<T>(
+        &self,
+        path: &str,
+        run: impl FnOnce(u64, RangeRead<'_>) -> Result<T>,
+    ) -> Result<T> {
         if path.is_empty() {
             anyhow::bail!("cannot read APFS volume root as a file");
         }
         self.with_volume(|volume| {
-            volume
-                .read_file_range(path, offset, length)
-                .map_err(|error| anyhow!("APFS range {path} at {offset}: {error}"))
+            let mut file = volume
+                .open_file(path)
+                .map_err(|err| anyhow!("APFS open_file {path}: {err}"))?;
+            let size = file.seek(SeekFrom::End(0))?;
+            run(size, &mut |offset, buffer| {
+                range_read::read_stream_at(&mut file, offset, buffer)
+                    .map_err(|err| anyhow!("APFS read {path}: {err}"))
+            })
         })
     }
 
@@ -933,6 +925,24 @@ mod tests {
         );
     }
     use crate::core::evidence::image::{DiskImage, PartitionKind};
+
+    #[test]
+    fn apfs_files_read_alike_on_every_session_path() {
+        use crate::core::filesystem::tree::fs_tree::FsSession;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor/apfs/tests/data/compressed.apfs");
+        let image = Arc::new(EvidenceSession::open(path).unwrap());
+        let mut session = FsSession::new(&image);
+        let forked = [vec![b'A'; 65_536], vec![b'B'; 65_536], vec![b'C'; 5000]];
+        for (name, content) in [
+            ("forked.bin", forked.concat()),
+            ("plain.bin", [vec![b'A'; 4096], vec![b'B'; 904]].concat()),
+            ("hole.bin", vec![0; 8192]),
+        ] {
+            let id = apfs_node_id(0, 0, &format!("/{name}"));
+            range_read::assert_reads_alike(&mut session, &id, &content);
+        }
+    }
 
     #[test]
     fn parse_apfs_id_with_volume_index() {

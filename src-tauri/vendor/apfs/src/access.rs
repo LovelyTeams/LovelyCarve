@@ -147,7 +147,7 @@ impl<R: Read + Seek> ApfsVolume<R> {
             }
             catalog::INODE_FILE_TYPE => {
                 if let Some(header) = self.compression(oid)? {
-                    return Ok(Box::new(Cursor::new(self.read_compressed(oid, &header)?)));
+                    return Ok(Box::new(self.open_compressed(oid, &header)?));
                 }
             }
             catalog::INODE_SYMLINK_TYPE => {
@@ -238,6 +238,14 @@ impl<R: Read + Seek> ApfsVolume<R> {
             self.block_size,
             path,
         )?;
+        self.open_xattr_by_id(oid, name)
+    }
+
+    pub(super) fn open_xattr_by_id(
+        &mut self,
+        oid: u64,
+        name: &str,
+    ) -> Result<Option<Box<dyn ReadSeek + '_>>> {
         let value = catalog::lookup_xattr_value(
             &mut self.reader,
             self.catalog_root_block,

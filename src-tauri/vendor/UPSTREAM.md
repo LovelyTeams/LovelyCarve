@@ -22,7 +22,7 @@
 | `bitlocker` | `0.3.5` | [e6674dcda241](https://github.com/SecurityRonin/bitlocker-forensic/commit/e6674dcda2413b1a02a915f2255af8fda787a154) | 2026-10-13 对照 libbde 补六种 AES、变长扇区、Vista/EOW、BEK/clear/VMK/FVEK 和 metadata 查询；验证边界见 [BITLOCKER](../../docs/formats/BITLOCKER.md)。2026-11-30 读取改为经 `ReadAt` 按偏移、成段读入并原地解密，见 LOVELYCARVE.md。 |
 | `btrfs-diskformat` | `0.5.1` | [bb84745422ed](https://github.com/GodTamIt/btrfs-diskformat/commit/bb84745422ed2c2aa99b3b151f6247a3b51638f4) | 已最新；保留 zerocopy Immutable 兼容补丁。 |
 | `cdfs` | `0.2.3` | [8cc434a31983](https://git.sr.ht/~az1/iso9660-rs/commit/8cc434a319832ae43d1c7685477809d75f313990) | 发布版本及核心解析器已最新；保留现有独立 crate 布局。 |
-| `cmpfs` | `0.1.0` | [3a73ee28fdab](https://github.com/Dil4rd/dpp/commit/3a73ee28fdab192fcdfbe8edcad7b520867f2417) | 共享 Apple decmpfs 解码器；libfsapfs 对照补 LZFSE stored marker、RAW 标记与资源偏移表边界，供 APFS/HFS+ 使用。 |
+| `cmpfs` | `0.1.0` | [3a73ee28fdab](https://github.com/Dil4rd/dpp/commit/3a73ee28fdab192fcdfbe8edcad7b520867f2417) | 共享 Apple decmpfs 解码器；libfsapfs 对照补 LZFSE stored marker、RAW 标记与资源偏移表边界，供 APFS/HFS+ 使用；压缩文件按块解码，可从任意偏移读取。 |
 | `elephant-diffuser` | `0.1.2` | crates.io 包，[de038b9fa8f6](https://github.com/SecurityRonin/elephant-diffuser/commit/de038b9fa8f641589667d279299c4fbff24fb003) | 2026-11-30 带入，供 BitLocker 0x8000 / 0x8001 使用：真实扇区长度的解密改为一次转换成字、只在首尾五个字取模、四字一组按常数轮换，更新及其顺序不变；其他长度与 `encrypt` 保持上游实现。见 LOVELYCARVE.md。 |
 | `ewf` | `0.4.10` | [c456f993f683](https://github.com/SecurityRonin/ewf-forensic/commit/c456f993f68385f3438b3ff16ba5ab6fd0850fb4) | 来源记录与上游最新提交一致，保留现有本地补丁。 |
 | `exfat` | `0.1.0` | [b930023e0636](https://github.com/obhq/exfat/commit/b930023e06363371b1f26df1f45e17eaa0c7a290) | 保留删除项修复；本地 VDL 尾部、严格簇链、原始属性/extent、UTF-16 与时间补丁见 [FAT](../../docs/formats/FAT.md)。 |
@@ -53,7 +53,7 @@
 | `vsc` | `0.2.2` | [0af70bed6910](https://github.com/SecurityRonin/vsc-forensic/commit/0af70bed6910fef542224ecd94928b4bc0ae920b) | 2026-10-13 对照 libvshadow 全部 48 个 API；补块/区间枚举、seek/read、严格 catalog/存储头与 NTFS 尺寸校验；真实双副本验证及限制见 [VSS](../../docs/formats/VSS.md)。 |
 | `xfs-fuse` | `0.6.0` | [2ea4e250db00](https://github.com/KhaledEmaraDev/xfuse/commit/2ea4e250db00d3f0f845499c8a83f85b9a77b7f8) | 合入上游 v1 inode / real-time 标记；本地 XFS 1–5、目录、属性、checked extent/范围读取、纳秒时间与 meta UUID 补丁见 [XFS](../../docs/formats/XFS.md)。无独立 real-time 设备时拒绝正文。未引入上游 FUSE 服务或 libfsxfs C 实现。 |
 | `xts-mode` | `0.5.1` | crates.io 包，[0f8aca7a340a](https://github.com/pheki/xts-mode/commit/0f8aca7a340af8a33ea3bc149303812370e84f6e) | 2026-11-30 带入，BitLocker、LUKS、FileVault 与 APFS 共用：扇区内的整块每批 32 块交给 AES 后端并行处理，tweak 序列、密文窃取与接口不变；发布包不含上游的 OpenSSL 样本，改用 Python `cryptography`（OpenSSL）生成的独立向量。见 LOVELYCARVE.md。 |
-| `zfs` | `0.1.0` | [原来源](https://github.com/Hopffenn/zfs-rs) | 原来源不可访问。现有稳定 Rust 移植已加入四份标签校验、可变 uberblock 槽、大 dnode 和系统属性 spill。磁盘格式参照 [OpenZFS](https://github.com/openzfs/zfs)。 |
+| `zfs` | `0.1.0` | [原来源](https://github.com/Hopffenn/zfs-rs) | 原来源不可访问。现有稳定 Rust 移植已加入四份标签校验、可变 uberblock 槽、大 dnode 和系统属性 spill，文件的数据位置可脱离对象集保存，LZ4 块按块指针记录的逻辑大小解码。磁盘格式参照 [OpenZFS](https://github.com/openzfs/zfs)。 |
 
 `leveldb-rs-binding` 是已移除 LevelDB/MMKV 功能后遗留的空目录，没有被 Git 跟踪的源码或 Cargo 依赖，不属于待更新库。
 

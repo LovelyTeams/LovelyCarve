@@ -3,6 +3,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 const BASIC: &[u8] = include_bytes!("../tests/data/basic.apfs");
 const CASE_SENSITIVE: &[u8] = include_bytes!("../tests/data/case-sensitive.apfs");
+const COMPRESSED: &[u8] = include_bytes!("../tests/data/compressed.apfs");
 const FUSION_MAIN: &[u8] = include_bytes!("../tests/data/fusion-main.apfs");
 const FUSION_TIER2: &[u8] = include_bytes!("../tests/data/fusion-tier2.apfs");
 
@@ -340,6 +341,22 @@ fn full_streamed_and_seekable_reads_agree_for_clones_sparse_and_compressed_files
     );
     assert_eq!(stat.create_time, -1);
     assert!(volume.open_file("/").is_err());
+}
+
+#[test]
+fn files_compressed_into_a_resource_fork_read_alike_from_any_offset() {
+    let mut volume = ApfsVolume::open(Cursor::new(COMPRESSED)).unwrap();
+    let path = "/forked.bin";
+    let content = [vec![b'A'; 65_536], vec![b'B'; 65_536], vec![b'C'; 5000]].concat();
+    assert_eq!(volume.stat(path).unwrap().size, content.len() as u64);
+    assert_eq!(volume.read_file(path).unwrap(), content);
+    for offset in [0, 65_530, 65_536, 131_070, 136_070, 136_072, 200_000] {
+        let expected = content.get(offset..).unwrap_or_default();
+        assert_eq!(
+            volume.read_file_range(path, offset as u64, 20).unwrap(),
+            expected[..expected.len().min(20)]
+        );
+    }
 }
 
 #[test]

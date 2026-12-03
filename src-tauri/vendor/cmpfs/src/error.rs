@@ -25,6 +25,9 @@ pub enum CmpfsError {
 
     #[error("decompression failed: {0}")]
     Decompression(String),
+
+    #[error("resource fork: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, CmpfsError>;

@@ -11,7 +11,7 @@
 //! volume root and is never emitted directly — the partition node itself
 //! stands in for the root.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -25,6 +25,8 @@ use crate::core::evidence::partitions::hfsplus::{
     WrappedHfsPlus, HFS_MDB_SIZE, HFS_VOLUME_HEADER_OFFSET,
 };
 use crate::core::evidence::partitions::partition_cursor::PartitionCursor;
+use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -182,36 +184,12 @@ impl HfsPlusVolume {
     }
 
     pub fn read_file(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
-        if path.is_empty() {
-            anyhow::bail!("cannot read HFS+ volume root as a file");
-        }
-        let owned = path.to_string();
-        self.with_volume(move |vol| {
-            let mut file = vol
-                .open_file(&owned)
-                .map_err(|err| anyhow!("HFS+ open_file {owned}: {err}"))?;
-            let mut out = Vec::new();
-            let mut buf = vec![0u8; STREAM_FLOOR];
-            while out.len() < max_bytes {
-                let want = (max_bytes - out.len()).min(buf.len());
-                let read = std::io::Read::read(&mut file, &mut buf[..want])
-                    .map_err(|err| anyhow!("HFS+ read {owned}: {err}"))?;
-                if read == 0 {
-                    break;
-                }
-                out.extend_from_slice(&buf[..read]);
-            }
-            Ok(out)
-        })
+        self.read_file_range(path, 0, max_bytes)
     }
 
     pub fn read_file_range(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
-        self.with_volume(|volume| {
-            let mut file = volume.open_file(path)?;
-            file.seek(SeekFrom::Start(offset))?;
-            let mut output = Vec::new();
-            file.take(length as u64).read_to_end(&mut output)?;
-            Ok(output)
+        self.with_file(path, |size, read_at| {
+            range_read::read_range(read_at, size, offset, length)
         })
     }
 
@@ -219,26 +197,40 @@ impl HfsPlusVolume {
     where
         F: FnMut(&[u8]) -> Result<()>,
     {
+        let chunk_size = chunk_size.max(STREAM_FLOOR);
+        self.with_file(path, |size, read_at| {
+            range_read::stream(read_at, 0, size, chunk_size, &mut visitor)
+        })
+    }
+
+    /// Runs `run` with a positioned reader over the file at `path`.
+    pub fn with_range_reader(
+        &self,
+        path: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.with_file(path, |_, read_at| run(read_at))
+    }
+
+    /// Opens the file at `path` and runs `run` with its size and a positioned
+    /// reader over it.
+    fn with_file<T>(
+        &self,
+        path: &str,
+        run: impl FnOnce(u64, RangeRead<'_>) -> Result<T>,
+    ) -> Result<T> {
         if path.is_empty() {
-            anyhow::bail!("cannot stream HFS+ volume root as a file");
+            anyhow::bail!("cannot read HFS+ volume root as a file");
         }
-        let owned = path.to_string();
-        self.with_volume(move |vol| {
-            let mut file = vol
-                .open_file(&owned)
-                .map_err(|err| anyhow!("HFS+ open_file {owned}: {err}"))?;
-            let mut buf = vec![0u8; chunk_size.max(STREAM_FLOOR)];
-            let mut total = 0u64;
-            loop {
-                let read = std::io::Read::read(&mut file, &mut buf)
-                    .map_err(|err| anyhow!("HFS+ stream {owned}: {err}"))?;
-                if read == 0 {
-                    break;
-                }
-                visitor(&buf[..read])?;
-                total += read as u64;
-            }
-            Ok(total)
+        self.with_volume(|volume| {
+            let mut file = volume
+                .open_file(path)
+                .map_err(|err| anyhow!("HFS+ open_file {path}: {err}"))?;
+            let size = file.seek(SeekFrom::End(0))?;
+            run(size, &mut |offset, buffer| {
+                range_read::read_stream_at(&mut file, offset, buffer)
+                    .map_err(|err| anyhow!("HFS+ read {path}: {err}"))
+            })
         })
     }
 
@@ -409,8 +401,9 @@ mod tests {
     use crate::core::evidence::image::PartitionKind;
     use crate::core::filesystem::evidence_session::EvidenceSession;
     use crate::core::filesystem::tree::fs_tree::{self, FsSession};
-    use flate2::read::ZlibDecoder;
+    use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
     use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
 
     const HFSPLUS_WRAPPED: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -544,6 +537,50 @@ mod tests {
                     session.read_file_limited(&lower.id, 100).unwrap(),
                     b"case-sensitive\n"
                 );
+            }
+        }
+    }
+
+    /// A `com.apple.decmpfs` attribute and the resource fork of its zlib blocks.
+    fn compressed(content: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut attribute = 0x636d_7066u32.to_le_bytes().to_vec();
+        attribute.extend(4u32.to_le_bytes());
+        attribute.extend((content.len() as u64).to_le_bytes());
+        let blocks: Vec<Vec<u8>> = content
+            .chunks(0x1_0000)
+            .map(|block| {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+                encoder.write_all(block).unwrap();
+                encoder.finish().unwrap()
+            })
+            .collect();
+        let mut fork = 256u32.to_be_bytes().to_vec();
+        fork.resize(260, 0);
+        fork.extend((blocks.len() as u32).to_le_bytes());
+        let mut offset = 4 + blocks.len() * 8;
+        for block in &blocks {
+            fork.extend((offset as u32).to_le_bytes());
+            fork.extend((block.len() as u32).to_le_bytes());
+            offset += block.len();
+        }
+        fork.extend(blocks.concat());
+        (attribute, fork)
+    }
+
+    #[test]
+    fn hfsplus_files_read_alike_on_every_session_path() {
+        let content: Vec<u8> = (0..400_000).map(|index| (index % 251) as u8).collect();
+        let (attribute, fork) = compressed(&content);
+        let mut builder = ::hfsplus::testutil::HfsPlusImageBuilder::new();
+        let attributes = [("com.apple.decmpfs", attribute.as_slice())];
+        builder.add_file_with_xattrs("compressed.bin", b"", 0o644, &attributes, &fork);
+        builder.add_file("plain.bin", &content, 0o644);
+        let (_directory, disk) = evidence(&builder.build());
+        let mut session = FsSession::new(&disk);
+        for node in session.children("part:0").unwrap() {
+            if node.kind == NodeKind::File && node.id.starts_with("hfsplus:") {
+                assert_eq!(node.size, content.len() as u64);
+                range_read::assert_reads_alike(&mut session, &node.id, &content);
             }
         }
     }

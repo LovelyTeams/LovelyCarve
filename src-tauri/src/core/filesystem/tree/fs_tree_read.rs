@@ -13,6 +13,7 @@ use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::image_runs;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{open_ntfs_for_source, FsSession, FsStat};
 use crate::core::filesystem::volumes::ad1 as ad1_volume;
 use crate::core::filesystem::volumes::docker as docker_volume;
@@ -276,10 +277,11 @@ impl FsSession<'_> {
 
     /// Stream the logical bytes `[offset, offset + length)` of `node_id` in
     /// `chunk_size` slabs (end-of-file truncated) and return how many bytes
-    /// were delivered. Seekable nodes (see [`Self::read_range_direct`]) read
-    /// only the range; the rest stream from the file start and skip the prefix,
-    /// which costs O(offset). A visitor error stops the stream and is returned
-    /// unchanged.
+    /// were delivered. Nodes with an in-place reader (see
+    /// [`Self::with_range_reader`]) are opened once; other seekable nodes (see
+    /// [`Self::read_range_direct`]) read slab by slab. The rest stream from the
+    /// file start and skip the prefix, which costs O(offset). A visitor error
+    /// stops the stream and is returned unchanged.
     pub fn stream_file_range<F>(
         &mut self,
         node_id: &str,
@@ -298,6 +300,12 @@ impl FsSession<'_> {
         if let Some(id) = host_docker::parse_host_docker_id(node_id) {
             let source_id = host_docker::source_file_id(self.image(), &id)?;
             return self.stream_file_range(&source_id, offset, length, chunk_size, visitor);
+        }
+        let streamed = self.with_range_reader(node_id, |read_at| {
+            range_read::stream(read_at, offset, end, chunk_size, &mut visitor)
+        })?;
+        if let Some(delivered) = streamed {
+            return delivered;
         }
         let slab = u64::try_from(chunk_size.max(1))?;
         let mut position = offset;

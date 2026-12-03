@@ -1,5 +1,10 @@
 use super::*;
 use crate::core::evidence::image::PartitionKind;
+use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::fs_tree::FsSession;
+
+mod pool;
+use pool::Record;
 
 #[test]
 fn parse_dsl_id() {
@@ -58,6 +63,40 @@ fn split_path_examples() {
     assert_eq!(split_path("/COPYRIGHT"), ("", "COPYRIGHT"));
     assert_eq!(split_path("/etc/rc.conf"), ("/etc", "rc.conf"));
     assert_eq!(split_path("/a/b/c"), ("/a/b", "c"));
+}
+
+#[test]
+fn zfs_files_read_alike_on_every_session_path() {
+    let pattern = |seed: usize| (0..16_384).map(|i| ((i + seed) % 251) as u8).collect();
+    let files = [
+        pool::File {
+            name: "packed.bin",
+            records: (b'A'..=b'J').map(Record::Packed).collect(),
+            size: 150_000,
+        },
+        pool::File {
+            name: "sparse.bin",
+            records: (0..9)
+                .map(|index| match index % 3 {
+                    1 => Record::Hole,
+                    _ => Record::Plain(pattern(index)),
+                })
+                .collect(),
+            size: 147_000,
+        },
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pool.img");
+    std::fs::write(&path, pool::image(&files)).unwrap();
+    let image = Arc::new(EvidenceSession::open(&path).unwrap());
+    let mut session = FsSession::new(&image);
+    let root = session.children("part:0").unwrap();
+    for file in &files {
+        let node = root.iter().find(|node| node.name == file.name).unwrap();
+        assert_eq!(node.size, file.size as u64);
+        assert_eq!(session.file_stat(&node.id).unwrap().mode, Some(0o100644));
+        range_read::assert_reads_alike(&mut session, &node.id, &file.content());
+    }
 }
 
 /// Drive the adapter against the FreeBSD test image when the path is

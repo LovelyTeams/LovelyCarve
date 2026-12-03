@@ -128,6 +128,48 @@ fn an_ewf_set_on_a_fat_volume_reads_in_place() {
 }
 
 #[test]
+fn an_image_on_an_hfsplus_volume_reads_in_place() {
+    let content: Vec<u8> = (0..300_000u32).map(|index| (index % 251) as u8).collect();
+    let mut builder = ::hfsplus::testutil::HfsPlusImageBuilder::new();
+    builder.add_file("disk.raw", &content, 0o644);
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let volume = temporary.path().join("volume.raw");
+    std::fs::write(&volume, builder.build()).expect("write volume");
+    let parent = Arc::new(EvidenceSession::open(&volume).expect("open HFS+ volume"));
+    let root = format!(
+        "part:{}",
+        parent.partitions.first().expect("HFS+ partition").id
+    );
+    let file = listed(
+        &FsSession::new(&parent).children(&root).expect("list root"),
+        "disk.raw",
+    )
+    .clone();
+
+    let origin = NestedOrigin {
+        parent_image_id: parent.id.clone(),
+        node_id: NodeId::new(file.id),
+        directory_id: Some(NodeId::new(root)),
+        name: file.name,
+    };
+    let image = open_image(
+        ImageId::new("nested"),
+        &parent,
+        origin,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .expect("open nested RAW");
+    assert_eq!(image.len(), content.len() as u64);
+    for (offset, length) in [(0, content.len()), (299_000, 1000), (65_530, 10)] {
+        let bytes = image
+            .read_range(offset as u64, length)
+            .expect("nested read");
+        assert!(bytes == content[offset..offset + length], "at {offset}");
+    }
+}
+
+#[test]
 fn directories_and_unknown_nodes_do_not_open_as_containers() {
     let temporary = tempfile::tempdir().expect("tempdir");
     let volume = temporary.path().join("volume.raw");

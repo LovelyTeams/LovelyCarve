@@ -63,6 +63,22 @@ impl Volume for ZfsVol {
                 .map(Some),
         }
     }
+    fn with_range_reader(
+        &self,
+        id: &str,
+        run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+    ) -> Result<bool> {
+        match reparse_zfs(id)? {
+            ZfsPath::Dsl { .. } => anyhow::bail!("ZFS DSL directory is not a regular file"),
+            ZfsPath::Zpl {
+                dataset_path,
+                file_path,
+            } => self
+                .volume
+                .with_range_reader(&dataset_path, &file_path, run)?,
+        }
+        Ok(true)
+    }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat> {
         match reparse_zfs(id)? {
             ZfsPath::Dsl { .. } => anyhow::bail!("ZFS DSL directory has no file_stat"),

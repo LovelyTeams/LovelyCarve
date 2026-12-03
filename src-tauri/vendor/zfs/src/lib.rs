@@ -256,6 +256,7 @@ pub trait SPA {
                 let mut error = ZfsError::from(ZfsErrorKind::Invalid);
                 let sectors = u32::from(ptr.physical_size) + 1;
                 let byte_size = sectors as usize * 512;
+                let logical_size = (usize::from(ptr.logical_size) + 1) * 512;
                 for dva in ptrdata.addresses.iter().filter(|dva| dva.asize != 0) {
                     for copy in 0..self.copies(dva.vdev) {
                         let attempt = self.read_copy(*dva, sectors, copy).and_then(|block| {
@@ -267,7 +268,7 @@ pub trait SPA {
                             Ok(match ptr.compression_type {
                                 CompressionType::Off => block,
                                 CompressionType::LZ4 | CompressionType::On => {
-                                    RawOrNah::Nah(decompress_lz4(data)?.1)
+                                    RawOrNah::Nah(decompress_lz4(data, logical_size)?.1)
                                 }
                                 _ => Err(ZfsErrorKind::UnsupportedFeature)?,
                             })
@@ -288,7 +289,10 @@ pub trait SPA {
                 embedded_type: _,
             } => Ok(RawOrNah::Nah(match ptr.compression_type {
                 CompressionType::Off => block.clone(),
-                CompressionType::LZ4 | CompressionType::On => decompress_lz4(block)?.1,
+                // LZ4 makes at most 255 bytes of one.
+                CompressionType::LZ4 | CompressionType::On => {
+                    decompress_lz4(block, block.len() * 255)?.1
+                }
                 _ => Err(ZfsErrorKind::UnsupportedFeature)?,
             })),
         }
@@ -1070,8 +1074,25 @@ impl<'drive, 'fs, Z: ZAP + SPA> ZfsZPLFile<'drive, 'fs, Z> {
         }
         Ok(attrs)
     }
-    pub fn reader<'file>(&'file self) -> Result<ZfsZPLFileReader<'drive, 'fs, 'file, Z>, ZfsError> {
-        ZfsZPLFileReader::new(self)
+    pub fn content(&self) -> Result<ZfsFileContent, ZfsError> {
+        let attr_name = ZapString::from_byte_slice(b"ZPL_SIZE").unwrap();
+        let size = match self
+            .list_attributes()?
+            .into_iter()
+            .find(|(a, _v)| &*a.name == &*attr_name)
+            .ok_or(ZfsErrorKind::NotFound)?
+            .1
+        {
+            SAValue::U64(a) if a.len() == 1 => Ok(a[0]),
+            _ => Err(ZfsErrorKind::Invalid),
+        }?;
+        Ok(ZfsFileContent {
+            dnode: self.file.clone(),
+            size,
+        })
+    }
+    pub fn reader(&self) -> Result<ZfsZPLFileReader<'drive, Z>, ZfsError> {
+        Ok(self.content()?.reader(self.fs.os.drive))
     }
 }
 
@@ -1085,58 +1106,59 @@ impl<'drive, 'fs, B: AsRef<[u8]>, Z: DMU<Block = B>> ZfsZPLFile<'drive, 'fs, Z> 
     }
 }
 
-#[derive(Debug)]
-pub struct ZfsZPLFileReader<'drive, 'fs, 'file, Z> {
-    file: &'file ZfsZPLFile<'drive, 'fs, Z>,
-    buf: Vec<u8>,
-    cached_block: Option<u64>,
-    position: u64,
-    file_size: u64,
+/// Where a regular file's data lies, independent of the object set the file
+/// was found in.
+#[derive(Debug, Clone)]
+pub struct ZfsFileContent {
+    dnode: DNodePhys,
+    size: u64,
 }
 
-impl<'drive, 'fs, 'file, Z: ZAP + SPA> ZfsZPLFileReader<'drive, 'fs, 'file, Z> {
-    pub fn new(file: &'file ZfsZPLFile<'drive, 'fs, Z>) -> Result<Self, ZfsError> {
-        let attr_name = ZapString::from_byte_slice(b"ZPL_SIZE").unwrap();
-        let file_size = match file
-            .list_attributes()?
-            .into_iter()
-            .find(|(a, _v)| &*a.name == &*attr_name)
-            .ok_or(ZfsErrorKind::NotFound)?
-            .1
-        {
-            SAValue::U64(a) if a.len() == 1 => Ok(a[0]),
-            _ => Err(ZfsErrorKind::Invalid),
-        }?;
-        Ok(Self {
-            file,
+impl ZfsFileContent {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn reader<'drive, Z>(&self, drive: &'drive ZfsDrive<Z>) -> ZfsZPLFileReader<'drive, Z> {
+        ZfsZPLFileReader {
+            drive,
+            file: self.clone(),
             buf: Vec::new(),
             cached_block: None,
             position: 0,
-            file_size,
-        })
+        }
     }
 }
 
-impl<'drive, 'fs, 'file, Z: DMU> std::io::Read for ZfsZPLFileReader<'drive, 'fs, 'file, Z> {
+#[derive(Debug)]
+pub struct ZfsZPLFileReader<'drive, Z> {
+    drive: &'drive ZfsDrive<Z>,
+    file: ZfsFileContent,
+    buf: Vec<u8>,
+    cached_block: Option<u64>,
+    position: u64,
+}
+impl<Z: DMU> std::io::Read for ZfsZPLFileReader<'_, Z> {
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-        if buf.is_empty() || self.position >= self.file_size {
+        if buf.is_empty() || self.position >= self.file.size {
             return Ok(0);
         }
-        let block_size = u64::from(self.file.file.header.datablkszsec) * 512;
+        let block_size = u64::from(self.file.dnode.header.datablkszsec) * 512;
         if block_size == 0 {
             return Err(IoErrorKind::InvalidData.into());
         }
         let block_num = self.position / block_size;
         if self.cached_block != Some(block_num) {
             let start = block_num * block_size;
-            let len = (self.file_size - start).min(block_size) as usize;
-            if block_num > self.file.file.header.max_block_id {
+            let len = (self.file.size - start).min(block_size) as usize;
+            if block_num > self.file.dnode.header.max_block_id {
                 self.buf.clear();
                 self.buf.resize(len, 0);
             } else {
                 let block = self
-                    .file
-                    .read_block(block_num)
+                    .drive
+                    .inner
+                    .read_block(&self.file.dnode, block_num)
                     .map_err(Into::<IoError>::into)?;
                 let data = block
                     .as_ref()
@@ -1155,12 +1177,12 @@ impl<'drive, 'fs, 'file, Z: DMU> std::io::Read for ZfsZPLFileReader<'drive, 'fs,
     }
 }
 
-impl<Z> Seek for ZfsZPLFileReader<'_, '_, '_, Z> {
+impl<Z> Seek for ZfsZPLFileReader<'_, Z> {
     fn seek(&mut self, from: SeekFrom) -> IoResult<u64> {
         self.position = match from {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
-            SeekFrom::End(offset) => self.file_size.checked_add_signed(offset),
+            SeekFrom::End(offset) => self.file.size.checked_add_signed(offset),
         }
         .ok_or(IoErrorKind::InvalidInput)?;
         Ok(self.position)

@@ -2,12 +2,9 @@
 //!
 //! On-disk ZFS LZ4 blocks are framed as: `BE u32 compressed_size` followed by
 //! exactly `compressed_size` bytes of raw LZ4 block data. The uncompressed
-//! size is *not* in the header — the SPA/DMU layers recover it from the
-//! `BlockPtr.logical_size` field, but `decompress_lz4` is called without that
-//! context. We therefore pass `lz4_flex::block::decompress` a generous upper
-//! bound (16 MiB matches ZFS's largest supported recordsize) and let it grow
-//! the output buffer as needed; allocations stop the moment the LZ4 stream
-//! signals end-of-block.
+//! size is *not* in the header: it is the logical size in the block pointer,
+//! which the caller passes. Like OpenZFS, a block that decodes to more is
+//! damaged.
 //!
 //! Replaces the upstream dependency on the unmaintained `lz4-compression`
 //! crate, whose `decompress::decompress` happened to expose a
@@ -18,10 +15,25 @@ use nom::multi::length_data;
 use nom::number::complete::be_u32;
 use nom::IResult;
 
-const ZFS_LZ4_MAX_OUTPUT: usize = 16 * 1024 * 1024;
-
-pub fn decompress_lz4(input: &[u8]) -> IResult<&[u8], Vec<u8>> {
+pub fn decompress_lz4(input: &[u8], logical_size: usize) -> IResult<&[u8], Vec<u8>> {
     map_res(length_data(be_u32), |compressed: &[u8]| {
-        lz4_flex::block::decompress(compressed, ZFS_LZ4_MAX_OUTPUT)
+        lz4_flex::block::decompress(compressed, logical_size)
     })(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decompress_lz4;
+
+    #[test]
+    fn a_block_decodes_to_its_logical_size_at_most() {
+        // One literal, 250 copies of it and the five literals a block ends with,
+        // then the padding up to the sector.
+        let mut block = vec![0, 0, 0, 11, 0x1f, 7, 1, 0, 231, 0x50, 7, 7, 7, 7, 7];
+        block.resize(512, 0);
+
+        assert_eq!(decompress_lz4(&block, 256).unwrap().1, [7; 256]);
+        assert_eq!(decompress_lz4(&block, 512).unwrap().1, [7; 256]);
+        assert!(decompress_lz4(&block, 255).is_err());
+    }
 }

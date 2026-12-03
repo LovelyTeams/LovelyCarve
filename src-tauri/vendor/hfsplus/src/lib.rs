@@ -384,20 +384,17 @@ impl<R: Read + Seek> HfsVolume<R> {
         Ok(compression)
     }
 
-    /// Decompress a transparently compressed file.
-    ///
-    /// Whole-file, unlike the extent path: compression blocks are addressed
-    /// relative to the decompressed output, so nothing can be emitted before
-    /// the block covering it has been decoded.
+    /// Open a transparently compressed file, whose blocks decode as they are
+    /// read.
     ///
     /// The resource fork here is the file's real fork from the catalog record,
     /// not an extended attribute — HFS+ has one, so it does not need the
     /// `com.apple.ResourceFork` attribute APFS uses.
-    fn read_compressed(
+    fn open_compressed(
         &mut self,
         file_record: &catalog::CatalogFile,
         header: &CompressionHeader,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<cmpfs::Reader<extents::ForkReader<'_, R>>> {
         if header.uncompressed_size > 512 * 1024 * 1024
             || file_record.resource_fork.logical_size > 512 * 1024 * 1024
         {
@@ -421,22 +418,46 @@ impl<R: Read + Seek> HfsVolume<R> {
                     file_record.file_id
                 )));
             }
-            let mut data = Vec::new();
-            extents::read_fork_data_typed(
-                &mut self.reader,
-                &self.header,
-                &self.extents_btree_header,
+            Some(self.open_fork(
                 &file_record.resource_fork,
                 file_record.file_id,
                 extents::FORK_TYPE_RESOURCE,
-                &mut data,
-            )?;
-            Some(data)
+            )?)
         } else {
             None
         };
 
-        Ok(cmpfs::decompress(&attr, resource_fork.as_deref())?)
+        Ok(cmpfs::Reader::open(&attr, resource_fork)?)
+    }
+
+    /// A stream over one fork of a file, through its complete allocation map.
+    fn open_fork(
+        &mut self,
+        fork: &volume::ForkData,
+        file_id: u32,
+        fork_type: u8,
+    ) -> Result<extents::ForkReader<'_, R>> {
+        let map = extents::collect_extents(
+            &mut self.reader,
+            &self.header,
+            &self.extents_btree_header,
+            fork,
+            file_id,
+            fork_type,
+        )?;
+        extents::ForkReader::from_extents(&mut self.reader, fork, self.header.block_size, &map)
+    }
+
+    /// The logical bytes of a catalog file, decompressed where necessary.
+    fn open_record(&mut self, file: &catalog::CatalogFile) -> Result<access::FileReader<'_, R>> {
+        Ok(match self.file_compression(file)? {
+            Some(header) => access::FileReader::Compressed(self.open_compressed(file, &header)?),
+            None => access::FileReader::Fork(self.open_fork(
+                &file.data_fork,
+                file.file_id,
+                extents::FORK_TYPE_DATA,
+            )?),
+        })
     }
 
     /// Read a complete logical file. Compression and overflow use the same path as streaming.
@@ -448,28 +469,10 @@ impl<R: Read + Seek> HfsVolume<R> {
     }
 
     /// Open a logical Read + Seek stream, including compressed files and overflow extents.
-    /// Compressed content is currently decoded into memory before seeking.
+    /// A read of compressed content decodes the 64 KiB blocks it covers.
     pub fn open_file(&mut self, path: &str) -> Result<access::FileReader<'_, R>> {
         let file = self.resolve_path_to_file(path)?;
-        if let Some(header) = self.file_compression(&file)? {
-            return Ok(access::FileReader::Decoded(std::io::Cursor::new(
-                self.read_compressed(&file, &header)?,
-            )));
-        }
-        let map = extents::collect_extents(
-            &mut self.reader,
-            &self.header,
-            &self.extents_btree_header,
-            &file.data_fork,
-            file.file_id,
-            extents::FORK_TYPE_DATA,
-        )?;
-        Ok(access::FileReader::Fork(extents::ForkReader::from_extents(
-            &mut self.reader,
-            &file.data_fork,
-            self.header.block_size,
-            &map,
-        )?))
+        self.open_record(&file)
     }
 
     /// Stream complete logical file bytes, failing on missing mappings or truncated evidence.
@@ -480,19 +483,10 @@ impl<R: Read + Seek> HfsVolume<R> {
     /// Open the original resource fork, independently of transparent decompression.
     pub fn open_resource_fork(&mut self, path: &str) -> Result<extents::ForkReader<'_, R>> {
         let file = self.resolve_path_to_file(path)?;
-        let map = extents::collect_extents(
-            &mut self.reader,
-            &self.header,
-            &self.extents_btree_header,
+        self.open_fork(
             &file.resource_fork,
             file.file_id,
             extents::FORK_TYPE_RESOURCE,
-        )?;
-        extents::ForkReader::from_extents(
-            &mut self.reader,
-            &file.resource_fork,
-            self.header.block_size,
-            &map,
         )
     }
 

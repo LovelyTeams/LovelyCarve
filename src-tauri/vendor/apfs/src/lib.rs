@@ -650,19 +650,20 @@ impl<R: Read + Seek> ApfsVolume<R> {
         Ok(Some(CompressionHeader::parse(&attr)?))
     }
 
-    /// Decompress a transparently compressed file.
-    ///
-    /// Whole-file, unlike the extent path: compression blocks are addressed
-    /// relative to the decompressed output, so nothing can be emitted before
-    /// the block covering it has been decoded.
-    fn read_compressed(&mut self, oid: u64, header: &CompressionHeader) -> Result<Vec<u8>> {
+    /// Open a transparently compressed file, whose blocks decode as they are
+    /// read.
+    fn open_compressed(
+        &mut self,
+        oid: u64,
+        header: &CompressionHeader,
+    ) -> Result<cmpfs::Reader<Box<dyn ReadSeek + '_>>> {
         let attr = self.read_xattr(oid, cmpfs::XATTR_NAME)?.ok_or_else(|| {
             ApfsError::CorruptedData(format!("inode {oid} lost its decmpfs attribute"))
         })?;
 
         let resource_fork = match header.storage() {
             CompressionStorage::ResourceFork => Some(
-                self.read_xattr(oid, cmpfs::RESOURCE_FORK_XATTR_NAME)?
+                self.open_xattr_by_id(oid, cmpfs::RESOURCE_FORK_XATTR_NAME)?
                     .ok_or_else(|| {
                         ApfsError::CorruptedData(format!(
                             "inode {oid} is compressed into its resource fork, but has none"
@@ -672,7 +673,7 @@ impl<R: Read + Seek> ApfsVolume<R> {
             _ => None,
         };
 
-        Ok(cmpfs::decompress(&attr, resource_fork.as_deref())?)
+        Ok(cmpfs::Reader::open(&attr, resource_fork)?)
     }
 
     /// Stream a file to a writer
@@ -693,9 +694,9 @@ impl<R: Read + Seek> ApfsVolume<R> {
         Ok(std::io::copy(&mut file, writer)?)
     }
 
-    /// Open a seekable logical stream. Compressed files currently decode in full
-    /// into memory; block-wise resource-fork seeking is not implemented here.
-    /// Uncompressed streams seek directly through the validated extent map.
+    /// Open a seekable logical stream. A read of a compressed file decodes the
+    /// 64 KiB blocks it covers; uncompressed streams seek directly through the
+    /// validated extent map.
     pub fn open_file(&mut self, path: &str) -> Result<Box<dyn ReadSeek + '_>> {
         let (oid, inode) = catalog::resolve_path(
             &mut self.reader,

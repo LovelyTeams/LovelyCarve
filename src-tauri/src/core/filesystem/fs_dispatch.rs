@@ -247,10 +247,8 @@ pub(crate) fn dispatch<'a>(
 
 /// The cache key identifying the volume that owns `id`, for the
 /// [`crate::core::filesystem::tree::fs_tree::FsSession`] handle cache. Returns `None` for
-/// node ids whose filesystem keeps no per-walk cache (ZFS / HFS+ — and
-/// anything unrecognised), so the walker falls back to the per-call open path.
-/// ZFS and HFS+ look a file up again for every range they read, and HFS+
-/// decompresses a compressed one each time: sessions stream these files.
+/// node ids outside a filesystem volume (archives, folders, partition roots),
+/// so the walker falls back to the per-call open path. Every adapter has a key.
 /// Btrfs joined the cached set: its per-open cost (superblock read + a full
 /// chunk-tree and root-tree iteration to map chunks and enumerate subvolumes)
 /// made the historical open-per-directory walk the dominant cost of any
@@ -413,6 +411,12 @@ pub(crate) fn volume_root_key(id: &str) -> Option<String> {
     if let Some((source, _)) = parse_apfs_id(id) {
         return Some(source.cache_key());
     }
+    if let Some((source, _)) = parse_hfsplus_id(id) {
+        return Some(format!("hfsplus:part:{}", hfsplus_part_id(&source)));
+    }
+    if let Some((source, _)) = parse_zfs_id(id) {
+        return Some(format!("zfs:part:{}", zfs_part_id(&source)));
+    }
     None
 }
 
@@ -464,7 +468,7 @@ macro_rules! path_volume {
 }
 
 macro_rules! path_volume_impl {
-    ($vol:ident, plain_range) => {
+    ($vol:ident, plain_range $(, $with_range_reader:ident)?) => {
         impl Volume for $vol {
             fn children(&self, _image: &Arc<EvidenceSession>, id: &str, _opts: ChildrenOptions) -> Result<Vec<FsNode>> {
                 self.volume.children(&self.path_of(id)?)
@@ -472,6 +476,7 @@ macro_rules! path_volume_impl {
             fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Option<Vec<u8>>> {
                 self.volume.read_file_range(&self.path_of(id)?, offset, length).map(Some)
             }
+            $(path_volume_impl!(@in_place $with_range_reader);)?
             path_volume_impl!(@common $vol);
         }
     };
@@ -485,14 +490,7 @@ macro_rules! path_volume_impl {
             fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Option<Vec<u8>>> {
                 self.volume.read_file_range(&self.path_of(id)?, offset, length).map(Some)
             }
-            $(fn with_range_reader(
-                &self,
-                id: &str,
-                run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
-            ) -> Result<bool> {
-                self.volume.$with_range_reader(&self.path_of(id)?, run)?;
-                Ok(true)
-            })?
+            $(path_volume_impl!(@in_place $with_range_reader);)?
             path_volume_impl!(@common $vol);
         }
     };
@@ -507,6 +505,16 @@ macro_rules! path_volume_impl {
                 }
             }
             path_volume_impl!(@common $vol);
+        }
+    };
+    (@in_place $with_range_reader:ident) => {
+        fn with_range_reader(
+            &self,
+            id: &str,
+            run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
+        ) -> Result<bool> {
+            self.volume.$with_range_reader(&self.path_of(id)?, run)?;
+            Ok(true)
         }
     };
     (@common $vol:ident) => {
@@ -896,7 +904,7 @@ path_volume!(
     parse_apfs_id,
     open_apfs_source
 );
-path_volume_impl!(ApfsVol, plain_range);
+path_volume_impl!(ApfsVol, plain_range, with_range_reader);
 path_volume!(
     HfsPlusAdapter,
     HfsPlusVol,
@@ -905,7 +913,7 @@ path_volume!(
     parse_hfsplus_id,
     open_hfsplus_source
 );
-path_volume_impl!(HfsPlusVol, plain_range);
+path_volume_impl!(HfsPlusVol, plain_range, with_range_reader);
 path_volume!(
     UfsAdapter,
     UfsVol,
@@ -1009,6 +1017,16 @@ fn fat_part_id(source: &crate::core::filesystem::volumes::fat::FatSource) -> u8 
 fn exfat_part_id(source: &crate::core::filesystem::volumes::exfat::ExfatSource) -> u8 {
     match source {
         crate::core::filesystem::volumes::exfat::ExfatSource::Partition(part_id) => *part_id,
+    }
+}
+fn hfsplus_part_id(source: &crate::core::filesystem::volumes::hfsplus::HfsPlusSource) -> u8 {
+    match source {
+        crate::core::filesystem::volumes::hfsplus::HfsPlusSource::Partition(part_id) => *part_id,
+    }
+}
+fn zfs_part_id(source: &crate::core::filesystem::volumes::zfs::ZfsSource) -> u8 {
+    match source {
+        crate::core::filesystem::volumes::zfs::ZfsSource::Partition(part_id) => *part_id,
     }
 }
 fn xfs_root_key(source: &crate::core::filesystem::volumes::xfs::XfsSource) -> String {

@@ -33,7 +33,7 @@ LovelyCarve 使用 MIT 的 vendored `apfs` 0.4.1、共享 `cmpfs` 和纯 Rust �
 | sealed / encryption rolling / incomplete restore | 未承诺完整支持 | 明确拒绝 sealed、未完成还原及活动加密转换。允许已经完成的加密转换 |
 | 容器识别 | signature / fsapfsinfo | 独立 APFS 分区镜像、Fusion 成员、GPT/APM/MBR 细化和[签名恢复](README.md#缺失分区表)进入原生读者。Fusion 组装验证两个成员，单设备签名恢复另行核对候选起点的相对物理对象映射 |
 | 取证工具/挂载 | fsapfsinfo / fsapfsmount、Python/C API | 复用 LovelyCarve 浏览、目录索引、哈希、导出与 CLI；Dokan 缓存未命中可使用直接范围读；此次未做真实 Dokan 挂载验证 |
-| 取消、资源与生命周期 | abort、C error/free | Rust `Result` / Drop；宿主任务取消和快照 PartialOutput；库目录 visitor 可停止；压缩文件仍整文件解码到内存，取消不保证能打断单次解码 |
+| 取消、资源与生命周期 | abort、C error/free | Rust `Result` / Drop；宿主任务取消和快照 PartialOutput；库目录 visitor 可停止；压缩文件按 64 KiB 块解码，读取只解码范围覆盖的块 |
 
 ## 本次修正与新增
 
@@ -93,7 +93,7 @@ LovelyCarve 使用 MIT 的 vendored `apfs` 0.4.1、共享 `cmpfs` 和纯 Rust �
 | `libfsapfs_error_backtrace_sprint` | 不同接口 | `ApfsError` / `Result` / error source / Drop；无 C error buffer 或同格式 backtrace |
 | `libfsapfs_container_initialize` | 不同接口 | Rust 所有权 / Drop / reader 借用生命周期，无显式 free |
 | `libfsapfs_container_free` | 不同接口 | Rust 所有权 / Drop / reader 借用生命周期，无显式 free |
-| `libfsapfs_container_signal_abort` | 部分 | catalog visitor 与宿主任务取消；单次解压/OMAP preload 不能即时打断 |
+| `libfsapfs_container_signal_abort` | 部分 | catalog visitor 与宿主任务取消；OMAP preload 不能即时打断 |
 | `libfsapfs_container_open` | 等价 | `ApfsVolume::open`，generic `Read + Seek`（路径由宿主打开） |
 | `libfsapfs_container_open_wide` | 等价 | `ApfsVolume::open`，generic `Read + Seek`（路径由宿主打开） |
 | `libfsapfs_container_open_file_io_handle` | 等价 | `ApfsVolume::open`，generic `Read + Seek`（路径由宿主打开） |

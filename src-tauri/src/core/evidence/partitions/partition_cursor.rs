@@ -50,14 +50,12 @@ impl Read for PartitionCursor {
         if want == 0 {
             return Ok(0);
         }
-        let bytes = self
+        let read = self
             .image
-            .read_range(self.base_offset + self.position, want)
+            .read_into(self.base_offset + self.position, &mut buf[..want])
             .map_err(io::Error::other)?;
-        let copied = bytes.len();
-        buf[..copied].copy_from_slice(&bytes);
-        self.position += copied as u64;
-        Ok(copied)
+        self.position += read as u64;
+        Ok(read)
     }
 }
 

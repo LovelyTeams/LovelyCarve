@@ -433,8 +433,11 @@ mod tests {
             candidates: vec![candidate],
             ..Detection::default()
         };
-        // Sessions keep FAT volumes open by a key and HFS+ ones not at all.
-        for node in ["fat:part:2:2f61", "hfsplus:part:2:2f61"] {
+        for node in [
+            "fat:part:2:2f61",
+            "hfsplus:part:2:2f61",
+            "zfs:part:2:zpl::2f61",
+        ] {
             let selected = detection.select(Some(node), true).unwrap();
             assert_eq!(selected.zone, "Asia/Shanghai");
         }

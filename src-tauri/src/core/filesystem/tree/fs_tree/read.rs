@@ -148,10 +148,10 @@ impl<'a> FsSession<'a> {
 
     /// Stream `node_id`'s logical bytes in `chunk_size` slabs, identical to the
     /// free [`stream_file_chunks`] but served from this walker's cached volume
-    /// handles. For the cached filesystem kinds the volume is opened/parsed once
-    /// for the whole walk instead of per file — turning an O(files) pile of
-    /// volume reopens into O(volumes). Kinds without a cache (ZFS, HFS+,
-    /// Docker, folder) fall back to the per-call open path.
+    /// handles. A filesystem volume is opened/parsed once for the whole walk
+    /// instead of per file — turning an O(files) pile of volume reopens into
+    /// O(volumes). Nodes outside one (Docker, folder, archives) fall back to
+    /// the per-call open path.
     pub fn stream_file<F>(
         &mut self,
         node_id: &str,
@@ -174,8 +174,8 @@ impl<'a> FsSession<'a> {
         if let Some(volume) = self.volume(node_id)? {
             return volume.stream_file(node_id, chunk_size, &mut visitor);
         }
-        // ZFS / HFS+ / Docker / folder: no per-walk cache, open per call
-        // exactly like the standalone path.
+        // Docker / folder / archive: no volume to keep open, read exactly like
+        // the standalone path.
         stream_file_chunks(image, node_id, chunk_size, visitor)
     }
 

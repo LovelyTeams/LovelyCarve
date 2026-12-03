@@ -1,17 +1,17 @@
-//! Seekable logical files share a validated extent stream or decoded compression bytes.
+//! Seekable logical files read a validated extent stream, decompressed where necessary.
 use crate::extents::ForkReader;
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// A logical file stream; compressed content has the same seek and read contract.
 pub enum FileReader<'a, R: Read + Seek> {
     Fork(ForkReader<'a, R>),
-    Decoded(io::Cursor<Vec<u8>>),
+    Compressed(cmpfs::Reader<ForkReader<'a, R>>),
 }
 impl<R: Read + Seek> Read for FileReader<'_, R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Fork(reader) => reader.read(output),
-            Self::Decoded(reader) => reader.read(output),
+            Self::Compressed(reader) => reader.read(output),
         }
     }
 }
@@ -19,7 +19,7 @@ impl<R: Read + Seek> Seek for FileReader<'_, R> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         match self {
             Self::Fork(reader) => reader.seek(position),
-            Self::Decoded(reader) => reader.seek(position),
+            Self::Compressed(reader) => reader.seek(position),
         }
     }
 }
@@ -76,25 +76,7 @@ impl<R: Read + Seek> crate::HfsVolume<R> {
                 "CNID {identifier} is not a file"
             )));
         };
-        if let Some(header) = self.file_compression(&file)? {
-            return Ok(FileReader::Decoded(io::Cursor::new(
-                self.read_compressed(&file, &header)?,
-            )));
-        }
-        let map = crate::extents::collect_extents(
-            &mut self.reader,
-            &self.header,
-            &self.extents_btree_header,
-            &file.data_fork,
-            file.file_id,
-            crate::extents::FORK_TYPE_DATA,
-        )?;
-        Ok(FileReader::Fork(ForkReader::from_extents(
-            &mut self.reader,
-            &file.data_fork,
-            self.header.block_size,
-            &map,
-        )?))
+        self.open_record(&file)
     }
     /// Extended attributes expose the same seek contract as files.
     pub fn open_xattr(

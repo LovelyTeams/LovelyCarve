@@ -14,6 +14,7 @@ geometry and direct reads.
 | --- | --- |
 | basic.apfs | 01d3c854682f34ca4faf7061403e9a6ef3afa06f75f108213752dfaee2043d15 |
 | case-sensitive.apfs | 71317b389a7237c6eac64ed1510d5d8b3fba7b06666d4fba7a111d86437b4e70 |
+| compressed.apfs | 79da9b72877d45420bae5e8f999bd2f6eafd57626fe0a7a63f11d27e4687b8e0 |
 | fusion-main.apfs | adf97aa284fec5813c2968f61fffb5d0eadf765874fa628bb5b4fd760ebc79a9 |
 | fusion-tier2.apfs | 744183789d750106e0305be14c54e065b853b627cab204968082ba0507b61b98 |
 
@@ -37,6 +38,9 @@ Rust tests also mutate copies for tombstones, malformed extent/table/geometry,
 8 KiB NXSB checksums and invalid checkpoint UUIDs. Host tests wrap the fixture
 in an MBR partition to verify evidence-relative runs and compare live metadata
 against a directory snapshot, including cancellation cleanup.
+
+`compressed.apfs` is `basic.apfs` with one more file, whose three LZVN blocks
+(decmpfs type 8) lie in a resource-fork attribute stream.
 
 The Fusion pair holds a tagged container OMAP and file data on tier 2. The
 second file extent has different bytes on its two devices and a committed
