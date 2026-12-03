@@ -21,7 +21,7 @@
               <span class="task-meta">{{ formatScanTime(task, locale) }} · {{ methodLabel(task) }} · {{ statusLabel(task.status, tr) }}<template v-if="task.truncated || task.filesystem?.truncated"> {{ tr("· 不完整") }}</template></span>
               <span v-if="!isFinished(task)" class="task-progress"><span :style="{ width: `${scanPercent(task)}%` }"></span></span>
             </button>
-            <button class="task-delete" :aria-label="tr('删除扫描记录 {0}', { 0: task.scope_label })" :title="isFinished(task) ? tr('删除扫描记录（不删除已恢复文件）') : tr('请先停止扫描')" :disabled="!isFinished(task) || recovering || deletingScanId !== null" @click.stop="emit('delete', task)"><Loader2 v-if="deletingScanId === task.scan_id" :size="12" class="spin" /><Trash2 v-else :size="12" /></button>
+            <button class="task-delete" :class="{ deleting: deletingScanId === task.scan_id }" :aria-label="tr('删除扫描记录 {0}', { 0: task.scope_label })" :title="deleteTitle(task)" :disabled="!isFinished(task) || recovering || deletingScanId !== null" @click.stop="emit('delete', task)"><Loader2 v-if="deletingScanId === task.scan_id" :size="12" class="spin" /><Trash2 v-else :size="12" /></button>
           </li>
         </ul>
       </div>
@@ -34,9 +34,17 @@ import { tr, useLocale } from '../../../composables/useLocale';
 import { X, Loader2, SearchX, CheckCircle2, Pause, CircleSlash, CircleAlert, Trash2 } from 'lucide-vue-next';
 import type { CarveScanSnapshot } from '../../../lib/ipc/carve';
 import { isFinished, scanPercent, statusLabel, formatScanTime, foundFiles, methodLabel as scanMethodLabel } from '../model/carveView';
-defineProps<{ scans: CarveScanSnapshot[]; loadingHistory: boolean; historyError: string; scan: CarveScanSnapshot | null; recovering: boolean; deletingScanId: string | null }>();
+const props = defineProps<{ scans: CarveScanSnapshot[]; loadingHistory: boolean; historyError: string; scan: CarveScanSnapshot | null; recovering: boolean; deletingScanId: string | null }>();
 const emit = defineEmits<{ close: []; select: [scan: CarveScanSnapshot]; delete: [scan: CarveScanSnapshot] }>();
 function methodLabel(task: CarveScanSnapshot) { return scanMethodLabel(task, tr); }
+/** What the delete button of `task` does, or why it is disabled. */
+function deleteTitle(task: CarveScanSnapshot) {
+  if (props.deletingScanId === task.scan_id) return tr('正在删除…');
+  if (!isFinished(task)) return tr('请先停止扫描');
+  if (props.recovering) return tr('恢复文件完成后可删除');
+  if (props.deletingScanId !== null) return tr('请等待当前删除完成');
+  return tr('删除扫描记录（不删除已恢复文件）');
+}
 </script>
 <style scoped src="../../../styles/analysis-workspace.css"></style>
 <style scoped src="../styles/carve-workspace.css"></style>

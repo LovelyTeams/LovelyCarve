@@ -220,8 +220,11 @@
   transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
 
+/* The spinner of a running deletion stays visible: the pointer is usually on
+   the confirmation dialog, not on this row. */
 .task-list li:hover .task-delete,
-.task-delete:focus-visible {
+.task-delete:focus-visible,
+.task-delete.deleting {
   opacity: 1;
 }
 

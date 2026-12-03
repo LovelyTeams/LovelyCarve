@@ -65,7 +65,7 @@ export function useCarveHistory(options: CarveHistoryOptions) {
     if (!isFinished(task) || deletingScanId.value || options.recovering()) return;
     const imageId = options.imageId();
     const captured = generation;
-    if (!await confirm({ title: tr("删除扫描记录"), message: tr("删除本次扫描及内存中的结果，已恢复到磁盘的文件不受影响。"), confirmText: tr("删除"), danger: true })) return;
+    if (!await confirm({ title: tr("删除扫描记录"), message: tr("删除本次扫描及内存中的结果，已恢复到磁盘的文件不受影响。"), confirmText: tr("删除扫描记录"), danger: true })) return;
     if (disposed || captured !== generation || options.recovering()) return;
     deletingScanId.value = task.scan_id;
     try {

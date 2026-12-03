@@ -108,7 +108,7 @@ export function useSearchHistory(options: { imageId: () => ImageId }) {
     const confirmed = await confirm({
       title: tr("删除整次搜索"),
       message: tr("将删除「{0}」任务及其全部命中记录，且不可恢复。", { 0: taskDisplayTitle(task.keywords, task.regexes, tr) }),
-      confirmText: tr("删除"), danger: true
+      confirmText: tr("删除搜索"), danger: true
     });
     if (!confirmed || !current(context) || deletingTaskId.value !== null) return;
     const operation = ++deleteGeneration;

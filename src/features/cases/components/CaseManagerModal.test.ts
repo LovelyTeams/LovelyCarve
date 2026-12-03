@@ -2,7 +2,9 @@
 import { createApp, h, nextTick, ref, shallowRef, type App } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CaseManagerModal from './CaseManagerModal.vue';
-import type { CaseInfo, SnapshotProgress } from '../../../lib/ipc/cases';
+import ConfirmDialogHost from '../../../components/feedback/ConfirmDialogHost.vue';
+import { useConfirmHost } from '../../../composables/useConfirm';
+import type { CaseInfo, CaseListItem, SnapshotProgress } from '../../../lib/ipc/cases';
 import type { ImageInfo } from '../../../lib/ipc/image';
 
 const mocked = vi.hoisted(() => ({ session: vi.fn() }));
@@ -14,11 +16,14 @@ let app: App;
 let host: HTMLElement;
 let session: ReturnType<typeof makeSession>;
 function makeSession() {
-  return { activeCase: shallowRef<CaseInfo | null>(caseInfo), cases: ref([]), snapshots: ref([]), buildProgress: ref(new Map<string, SnapshotProgress>()), busy: ref(false), registryLoading: ref(false), registryError: ref(''), pickDirectory: vi.fn(), createCase: vi.fn(), openCase: vi.fn(), closeCase: vi.fn(), setLocked: vi.fn(), removeCase: vi.fn(), buildSnapshot: vi.fn(), cancelBuild: vi.fn(), removeEvidence: vi.fn(), refreshActive: vi.fn().mockResolvedValue(undefined), refreshCases: vi.fn().mockResolvedValue(undefined) };
+  return { activeCase: shallowRef<CaseInfo | null>(caseInfo), cases: ref<CaseListItem[]>([]), snapshots: ref([]), buildProgress: ref(new Map<string, SnapshotProgress>()), busy: ref(false), registryLoading: ref(false), registryError: ref(''), pickDirectory: vi.fn(), createCase: vi.fn(), openCase: vi.fn(), closeCase: vi.fn(), setLocked: vi.fn(), removeCase: vi.fn(), buildSnapshot: vi.fn(), cancelBuild: vi.fn(), removeEvidence: vi.fn(), refreshActive: vi.fn().mockResolvedValue(undefined), refreshCases: vi.fn().mockResolvedValue(undefined) };
 }
 async function settle() { for (let index = 0; index < 6; index++) await nextTick(); }
 beforeEach(() => { session = makeSession(); mocked.session.mockReturnValue(session); host = document.createElement('div'); document.body.append(host); });
-afterEach(() => { app?.unmount(); host.remove(); });
+afterEach(() => {
+  useConfirmHost().onCancel(); app?.unmount(); host.remove();
+  document.querySelectorAll('.confirm-overlay').forEach(overlay => overlay.remove());
+});
 function button(label: string) { return [...host.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === label)!; }
 async function mount(onClose = vi.fn()) { app = createApp(CaseManagerModal, { visible: true, imageId: 'image', imageInfo, onClose }); app.mount(host); await settle(); }
 
@@ -72,5 +77,38 @@ describe('case manager feedback and focus', () => {
     app.mount(host); await settle(); button('构建').click(); await settle();
     imageId.value = 'other'; await settle(); expect(button('构建').disabled).toBe(false);
     fail(new Error('旧检材不可用')); await settle(); expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe('case deletion', () => {
+  const listed: CaseListItem = { dir: 'D:\\cases\\demo', id: 'case', case_number: 'CASE-001', name: '示例案件', examiner: '', locked: false, created_at: '', updated_at: '', opened_at: '', missing: false };
+  async function mountList(item: CaseListItem) {
+    session.activeCase.value = null; session.cases.value = [item];
+    app = createApp({ render: () => [h(CaseManagerModal, { visible: true, imageId: '', imageInfo: null }), h(ConfirmDialogHost)] });
+    app.mount(host); await settle();
+  }
+  /** The open confirmation; a closed one may still be leaving through its transition. */
+  function confirmation() { return [...document.querySelectorAll<HTMLElement>('.confirm-modal')].at(-1)!; }
+  function dialogButton(label: string) { return [...confirmation().querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent === label)!; }
+
+  it('deletes a case only after its case number is typed', async () => {
+    await mountList(listed);
+    host.querySelector<HTMLButtonElement>('[aria-label="删除案件 示例案件"]')!.click(); await settle();
+    const field = confirmation().querySelector<HTMLInputElement>('input')!;
+    expect(dialogButton('删除案件').disabled).toBe(true);
+    dialogButton('删除案件').click(); await settle();
+    expect(session.removeCase).not.toHaveBeenCalled();
+    field.value = 'case-001'; field.dispatchEvent(new Event('input')); await settle();
+    dialogButton('删除案件').click(); await settle();
+    expect(session.removeCase).toHaveBeenCalledWith('D:\\cases\\demo');
+  });
+
+  it('removes only the record of a missing case, without a typed confirmation', async () => {
+    await mountList({ ...listed, missing: true });
+    host.querySelector<HTMLButtonElement>('[aria-label="移除记录 示例案件"]')!.click(); await settle();
+    expect(confirmation().querySelector('.confirm-title')?.textContent).toBe('移除案件记录');
+    expect(confirmation().querySelector('input')).toBeNull();
+    dialogButton('移除记录').click(); await settle();
+    expect(session.removeCase).toHaveBeenCalledWith('D:\\cases\\demo');
   });
 });

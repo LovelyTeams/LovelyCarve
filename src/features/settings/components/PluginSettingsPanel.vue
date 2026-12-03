@@ -196,7 +196,7 @@ async function uninstallPackage(item: PluginPackageInfo) {
   const ok = await confirm({
     title: tr("卸载插件包"),
     message: tr("卸载 {0}？已发布的分析结果保留在案件里。", { 0: packageName(item) }),
-    confirmText: tr("卸载"),
+    confirmText: tr("卸载插件包"),
     danger: true,
   });
   if (!ok || disposed) return;

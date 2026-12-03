@@ -4,19 +4,40 @@
       <div
         v-if="active"
         class="ui-modal-overlay confirm-overlay"
-        role="dialog"
-        aria-modal="true"
         @click.self="onCancel"
-        @keydown.esc="onCancel"
       >
-        <div class="ui-modal confirm-modal" :class="{ danger: active.danger }">
+        <div
+          ref="dialogRef"
+          class="ui-modal confirm-modal"
+          :class="{ danger: active.danger }"
+          :role="active.danger ? 'alertdialog' : 'dialog'"
+          aria-modal="true"
+          :aria-labelledby="titleId"
+          :aria-describedby="messageId"
+          tabindex="-1"
+          @keydown="onDialogKeydown"
+        >
           <div class="confirm-body">
-            <span class="ui-modal-icon" :class="{ danger: active.danger }">
+            <span class="ui-modal-icon" :class="{ danger: active.danger }" aria-hidden="true">
               <component :is="active.danger ? AlertTriangle : HelpCircle" :size="18" />
             </span>
             <div class="confirm-copy">
-              <h2 class="confirm-title">{{ active.title }}</h2>
-              <p class="confirm-message">{{ active.message }}</p>
+              <h2 :id="titleId" class="confirm-title">{{ active.title }}</h2>
+              <p :id="messageId" class="confirm-message">{{ active.message }}</p>
+              <div v-if="active.typeToConfirm" class="ui-field confirm-typed">
+                <label class="ui-field-label" :for="typedId">{{ tr("输入「{0}」以确认", { 0: active.typeToConfirm }) }}</label>
+                <input
+                  :id="typedId"
+                  ref="typedRef"
+                  class="ui-input"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :value="active.typedText"
+                  @input="onTypedInput"
+                  @keydown.enter="onTypedEnter"
+                />
+              </div>
               <label v-if="active.checkbox" class="ui-check confirm-option">
                 <input
                   type="checkbox"
@@ -29,15 +50,17 @@
           </div>
           <footer class="ui-modal-footer">
             <button
+              ref="cancelRef"
               type="button"
               class="ui-btn"
               @click="onCancel"
             >{{ active.cancelText }}</button>
             <button
-              ref="confirmBtnRef"
+              ref="confirmRef"
               type="button"
               class="ui-btn"
               :class="active.danger ? 'danger' : 'primary'"
+              :disabled="!ready"
               @click="onConfirm"
             >{{ active.confirmText }}</button>
           </footer>
@@ -48,45 +71,100 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { AlertTriangle, HelpCircle } from 'lucide-vue-next';
 import { useConfirmHost } from '../../composables/useConfirm';
+import { tr } from '../../composables/useLocale';
 
-const { active, onConfirm, onCancel, setCheckboxChecked } = useConfirmHost();
-const confirmBtnRef = ref<HTMLButtonElement | null>(null);
+const { active, confirmReady, onConfirm, onCancel, setCheckboxChecked, setTypedText } = useConfirmHost();
+const dialogRef = ref<HTMLElement | null>(null);
+const cancelRef = ref<HTMLButtonElement | null>(null);
+const confirmRef = ref<HTMLButtonElement | null>(null);
+const typedRef = ref<HTMLInputElement | null>(null);
+const titleId = useId();
+const messageId = useId();
+const typedId = useId();
+const ready = computed(() => confirmReady());
 
-// Auto-focus the confirm button on open so Enter submits and Esc
-// cancels via the global keydown — keyboard parity with `window.confirm`.
-watch(active, async (val) => {
-  if (val) {
-    await nextTick();
-    confirmBtnRef.value?.focus();
+// Focus starts where Enter is safe: on Cancel for a destructive question, so a second or held
+// Enter can never confirm it, in the field of a typed confirmation, and on the confirm button
+// otherwise (keyboard parity with `window.confirm`).
+function initialFocus(): HTMLElement | null {
+  if (!active.value) return null;
+  if (active.value.typeToConfirm) return typedRef.value;
+  return active.value.danger ? cancelRef.value : confirmRef.value;
+}
+
+// The element focused before the first of a run of confirmations opened. A replacing confirmation
+// keeps it, and closing the last one gives focus back to it.
+let opener: HTMLElement | null = null;
+
+// Callers that mark their action pending before they ask keep the opener disabled until their
+// `await` continues, which is after this flush: try again then, unless something else took focus.
+async function returnFocus(target: HTMLElement, closing: HTMLElement | null) {
+  target.focus();
+  if (document.activeElement === target) return;
+  await new Promise(resolve => setTimeout(resolve));
+  const focused = document.activeElement;
+  if (!active.value && (focused === document.body || closing?.contains(focused))) target.focus();
+}
+
+watch(active, async (current, previous) => {
+  if (!current) {
+    const target = opener;
+    opener = null;
+    if (target) await returnFocus(target, dialogRef.value);
+    return;
   }
+  if (!previous) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  await nextTick();
+  if (active.value === current) initialFocus()?.focus();
 });
 
 function onCheckboxChange(event: Event) {
   setCheckboxChecked((event.target as HTMLInputElement).checked);
 }
 
-// Global Esc to cancel (the @keydown.esc on overlay only fires if the
-// overlay has focus, which it doesn't by default).
-function onKeydown(e: KeyboardEvent) {
-  if (!active.value) return;
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    onCancel();
-  } else if (e.key === 'Enter') {
-    // Only catch Enter outside textareas / inputs so the user's typing
-    // never accidentally confirms.
-    const target = e.target as HTMLElement | null;
-    if (target && /^(TEXTAREA|INPUT)$/.test(target.tagName)) return;
-    e.preventDefault();
-    onConfirm();
-  }
+function onTypedInput(event: Event) {
+  setTypedText((event.target as HTMLInputElement).value);
 }
-import { onBeforeUnmount, onMounted } from 'vue';
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+
+// Enter in the typed field confirms once the text matches. Enter that commits an IME composition,
+// or one repeated by a held key, is not a decision.
+function onTypedEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.repeat) return;
+  event.preventDefault();
+  if (ready.value) onConfirm();
+}
+
+// Enter activates only the focused button, like any button: nothing here turns it into a
+// confirmation. A held Enter is swallowed so it cannot press the button focus just moved to.
+// Tab and Shift+Tab cycle through the dialog's controls instead of reaching the page behind.
+function onDialogKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && event.repeat) {
+    event.preventDefault();
+    return;
+  }
+  if (event.key !== 'Tab' || !dialogRef.value) return;
+  const controls = [...dialogRef.value.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')]
+    .filter(control => !control.disabled);
+  if (!controls.length) return;
+  event.preventDefault();
+  const index = controls.indexOf(document.activeElement as HTMLButtonElement | HTMLInputElement);
+  const next = event.shiftKey
+    ? controls[index <= 0 ? controls.length - 1 : index - 1]
+    : controls[(index + 1) % controls.length];
+  next.focus();
+}
+
+// Esc cancels wherever focus is; the overlay itself never holds focus.
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!active.value || event.key !== 'Escape' || event.isComposing) return;
+  event.preventDefault();
+  onCancel();
+}
+onMounted(() => window.addEventListener('keydown', onWindowKeydown));
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
 </script>
 
 <style scoped>
@@ -127,6 +205,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.confirm-typed {
+  margin-top: 12px;
+}
+
+.confirm-typed .ui-field-label {
+  overflow-wrap: anywhere;
 }
 
 .confirm-option {

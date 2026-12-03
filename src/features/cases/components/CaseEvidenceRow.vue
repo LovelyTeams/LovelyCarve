@@ -25,7 +25,7 @@
         <template v-else><dt>{{ tr("位置") }}</dt><dd class="file-path">{{ evidence.path }}</dd></template>
         <dt>{{ tr("添加时间") }}</dt><dd>{{ addedAt }}</dd>
       </dl>
-      <button class="ui-btn sm danger-soft" :disabled="busy || locked" @click="emit('remove', evidence)"><Trash2 :size="13" /> {{ tr("从案件移除") }}</button>
+      <button class="ui-btn sm danger-soft" :disabled="busy || locked" :title="locked ? tr('解锁案件后可移除') : undefined" @click="emit('remove', evidence)"><Trash2 :size="13" /> {{ tr("从案件移除") }}</button>
     </div></UiTransition>
   </article>
 </template>

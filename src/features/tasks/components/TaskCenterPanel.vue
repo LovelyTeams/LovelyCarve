@@ -460,7 +460,7 @@ async function runTaskAction(entry: TaskEntry, action: RowAction | 'remove') {
     if (action === 'remove' || action === 'restart') {
       const ok = await confirm({ title: action === 'remove' ? tr("删除任务") : tr("重新分析"),
         message: action === 'remove' ? tr("将删除该任务及其分析结果，是否继续？") : tr("重新分析成功后，新结果会替换之前的结果，是否继续？"),
-        confirmText: action === 'remove' ? tr("删除") : tr("重新分析"), danger: true });
+        confirmText: action === 'remove' ? tr("删除任务") : tr("重新分析"), danger: true });
       if (!ok || disposed) return;
     }
     await ({ cancel, pause, resume, start, restart, remove })[action](id);

@@ -421,17 +421,25 @@ async function onOpenListed(item: CaseListItem) {
 
 /** Delete a case's own files (ledger, evidence directories with their
  *  indexes, analysis data and snapshots); other files in the directory stay.
- *  Always confirms — this is irreversible. */
+ *  Always confirms — this is irreversible, so the examiner types the case
+ *  number (the name when it has none) first. A missing case only loses its
+ *  list record. */
 async function onRemoveCase(item: CaseListItem) {
   if (actionBusy.value) return;
-  const result = await confirmWithResult({
-    title: tr("删除案件"),
-    message: item.missing
-      ? tr("「{0}」的案件目录已不可读，是否从案件列表中移除？", { 0: item.name })
-      : tr("确定删除案件「{0}」（{1}）吗？将删除目录 {2} 中的案件数据，包括案件台账、索引、标签、分析结果与快照；目录里的其他文件和原始检材均不受影响。此操作不可恢复。", { 0: item.name, 1: item.case_number, 2: item.dir }),
-    confirmText: item.missing ? tr("移除") : tr("删除"),
-    danger: true,
-  });
+  const result = await confirmWithResult(item.missing
+    ? {
+        title: tr("移除案件记录"),
+        message: tr("「{0}」的案件目录已不可读，是否从案件列表中移除？", { 0: item.name }),
+        confirmText: tr("移除记录"),
+        danger: true,
+      }
+    : {
+        title: tr("删除案件"),
+        message: tr("确定删除案件「{0}」（{1}）吗？将删除目录 {2} 中的案件数据，包括案件台账、索引、标签、分析结果与快照；目录里的其他文件和原始检材均不受影响。此操作不可恢复。", { 0: item.name, 1: item.case_number, 2: item.dir }),
+        confirmText: tr("删除案件"),
+        danger: true,
+        typeToConfirm: item.case_number.trim() || item.name,
+      });
   if (!result.confirmed || actionBusy.value || !props.visible) return;
   pendingAction.value = item.missing ? tr("正在移除记录…") : tr("正在删除案件…");
   operationError.value = '';
@@ -494,7 +502,7 @@ async function onRemoveEvidence(ev: EvidenceRef) {
       message: nested.length > 0
         ? tr("确定从案件移除「{0}」及在其中打开的 {1} 个检材吗？这些检材在案件内的快照会一并删除，已打开的检材标签页也会关闭。原始检材不受影响。", { 0: baseName(ev.path), 1: nested.length })
         : tr("确定从案件移除「{0}」吗？该检材在案件内的快照会一并删除，已打开的检材标签页也会关闭。原始检材不受影响。", { 0: baseName(ev.path) }),
-      confirmText: tr("移除"),
+      confirmText: tr("移除检材"),
       danger: true,
       checkbox: {
         get label() { return tr("后续不再提醒"); },

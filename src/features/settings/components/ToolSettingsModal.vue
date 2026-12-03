@@ -59,6 +59,16 @@
               </div>
             </div>
 
+            <div class="setting-row">
+              <h3 class="setting-label">{{ tr("操作确认") }}</h3>
+              <div class="setting-control">
+                <label class="switch-row">
+                  <strong>{{ tr("移除检材前确认") }}</strong>
+                  <input v-model="confirmEvidenceRemoval" type="checkbox" role="switch" class="ui-switch" />
+                </label>
+              </div>
+            </div>
+
             <div v-if="mountSupported" class="setting-row mount-setting">
               <h3 class="setting-label" :id="mountLabelId">{{ tr("分区挂载") }}</h3>
               <div class="setting-control">
@@ -105,7 +115,7 @@ import { tr } from '../../../composables/useLocale';
 import { useLocale, DEFAULT_LOCALE, type Locale } from '../../../composables/useLocale';
 
 import { vContentMotion } from '../../../composables/uiMotionDirectives';
-import { markRaw, ref, useId, watch, type Component } from 'vue';
+import { computed, markRaw, ref, useId, watch, type Component } from 'vue';
 import {
   FolderOpen, HardDrive, Info, Loader2, Moon, Palette, Puzzle, Settings, Store, Sun, Terminal, X,
 } from 'lucide-vue-next';
@@ -171,7 +181,12 @@ const mountRootId = useId();
 const pickingDirectory = ref(false);
 const directoryError = ref('');
 
-const { motionPreference, mountTarget, mountFolderRoot, autoMountCaseEvidence } = useUiPreferences();
+const { motionPreference, mountTarget, mountFolderRoot, autoMountCaseEvidence, skipCaseEvidenceRemoveConfirm } = useUiPreferences();
+// The removal dialog's "Do not remind me again" turns this off; the switch is the way back.
+const confirmEvidenceRemoval = computed({
+  get: () => !skipCaseEvidenceRemoveConfirm.value,
+  set: (confirmRemoval: boolean) => { skipCaseEvidenceRemoveConfirm.value = !confirmRemoval; },
+});
 const mountSupported = useReadonlyMountSupport();
 const { currentTheme, setTheme, themes } = useTheme();
 const themeIcons: Record<ThemeName, Component> = { light: Sun, dark: Moon };
@@ -211,6 +226,7 @@ function resetCurrentSection() {
     mountTarget.value = 'drive';
     mountFolderRoot.value = '';
     autoMountCaseEvidence.value = false;
+    skipCaseEvidenceRemoveConfirm.value = false;
   }
 }
 </script>
@@ -230,8 +246,12 @@ function resetCurrentSection() {
 .mount-options > .setting-label { font-size: 12px; }
 .path-row { display: flex; align-items: center; gap: 8px; }
 .path-input { flex: 1; min-width: 0; }
-.auto-mount-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 12px; cursor: pointer; }
-.auto-mount-row strong { font-size: 12px; font-weight: 500; }
+.auto-mount-row,
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.auto-mount-row { padding-top: 12px; }
+.auto-mount-row strong,
+.switch-row strong { font-size: 12px; font-weight: 500; }
+.switch-row { padding-top: 4px; }
 @container settings (max-width: 520px) {
   .setting-row { grid-template-columns: 1fr; gap: 8px; }
   .settings-content { padding: 16px; }

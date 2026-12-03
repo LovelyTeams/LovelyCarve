@@ -60,7 +60,8 @@ const autoMountCaseEvidence = usePersistedRef<boolean>(MOUNT_AUTO_CASE_KEY, fals
 
 /**
  * When `true`, skip the confirmation dialog for removing evidence from a case. Set it only when
- * the user confirms removal and checks "Don't ask again."
+ * the user confirms removal and checks "Don't ask again"; the Settings switch "Confirm before
+ * removing evidence" and "Restore page defaults" turn the confirmation back on.
  */
 const SKIP_CASE_EVIDENCE_REMOVE_CONFIRM_KEY = 'lovelycarve-skip-case-evidence-remove-confirm';
 const skipCaseEvidenceRemoveConfirm = usePersistedRef<boolean>(SKIP_CASE_EVIDENCE_REMOVE_CONFIRM_KEY, false);

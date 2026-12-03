@@ -49,8 +49,9 @@
             </button>
             <button
               class="task-delete"
+              :class="{ deleting: deletingTaskId === task.search_id }"
               type="button"
-              :title="tr('删除整次搜索（含命中）')"
+              :title="deleteTitle(task)"
               :aria-label="tr('删除搜索 {0}', { 0: taskDisplayTitle(task.keywords, task.regexes, tr) })"
               :disabled="deletingTaskId !== null"
               @click.stop="emit('delete', task)"
@@ -80,5 +81,10 @@ const emit = defineEmits<{
 }>();
 const runningInfoOf = (task: GlobalSearchHistoryEntry) => props.progress.get(task.search_id) ?? null;
 const progressPercentOf = (task: GlobalSearchHistoryEntry) => task.status === 'running' ? searchProgressPercent(runningInfoOf(task)) : null;
+/** What the delete button of `task` does, or why it is disabled. */
+function deleteTitle(task: GlobalSearchHistoryEntry) {
+  if (props.deletingTaskId === null) return tr('删除整次搜索（含命中）');
+  return props.deletingTaskId === task.search_id ? tr('正在删除…') : tr('请等待当前删除完成');
+}
 </script>
 <style scoped src="../../../styles/analysis-workspace.css"></style>

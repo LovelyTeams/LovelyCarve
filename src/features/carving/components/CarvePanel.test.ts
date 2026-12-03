@@ -194,6 +194,17 @@ describe('scan history', () => {
     expect(document.querySelector('.result-summary')?.textContent).toContain('分区 1');
   });
 
+  it('keeps the spinner of a running deletion visible and says why the other records wait', async () => {
+    let finish!: () => void;
+    ipc.remove.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+    ipc.list.mockResolvedValue([scan, { ...scan, scan_id: 'scan-b', scope_label: '分区 1' }]); await mount();
+    const deleteButtons = () => [...document.querySelectorAll<HTMLButtonElement>('.task-delete')];
+    deleteButtons()[0].click(); await settle();
+    expect(deleteButtons().map(element => [element.classList.contains('deleting'), element.title])).toEqual([[true, '正在删除…'], [false, '请等待当前删除完成']]);
+    finish(); await settle();
+    expect(deleteButtons().map(element => [element.classList.contains('deleting'), element.title])).toEqual([[false, '删除扫描记录（不删除已恢复文件）'], [false, '删除扫描记录（不删除已恢复文件）']]);
+  });
+
   it('automatically opens the first scan arriving through progress events', async () => {
     await mount();
     expect((document.querySelector('.task-pane') as HTMLElement).style.display).toBe('none');

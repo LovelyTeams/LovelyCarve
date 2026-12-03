@@ -29,6 +29,7 @@ beforeEach(() => {
   preferences.mountTarget.value = 'drive';
   preferences.mountFolderRoot.value = '';
   preferences.autoMountCaseEvidence.value = false;
+  preferences.skipCaseEvidenceRemoveConfirm.value = false;
   host = document.createElement('div'); document.body.append(host);
 });
 afterEach(() => { app?.unmount(); host.remove(); setLocale('zh-CN'); });
@@ -94,11 +95,22 @@ describe('settings entry and preferences', () => {
     preferences.mountTarget.value = 'folder';
     preferences.mountFolderRoot.value = 'D:\\挂载';
     preferences.autoMountCaseEvidence.value = true;
+    preferences.skipCaseEvidenceRemoveConfirm.value = true;
     await settle();
     button('恢复本页默认设置').click();
     await settle();
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect([preferences.motionPreference.value, preferences.mountTarget.value, preferences.mountFolderRoot.value, preferences.autoMountCaseEvidence.value]).toEqual(['system', 'drive', '', false]);
+    expect([preferences.motionPreference.value, preferences.mountTarget.value, preferences.mountFolderRoot.value, preferences.autoMountCaseEvidence.value, preferences.skipCaseEvidenceRemoveConfirm.value]).toEqual(['system', 'drive', '', false, false]);
+  });
+
+  it('turns the evidence removal confirmation back on after "do not remind me again"', async () => {
+    preferences.skipCaseEvidenceRemoveConfirm.value = true;
+    app = createApp(ToolSettingsModal, { visible: true }); app.mount(host); await settle();
+    const toggle = [...host.querySelectorAll<HTMLLabelElement>('.switch-row')].find(row => row.textContent?.trim() === '移除检材前确认')!.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    expect(toggle.checked).toBe(false);
+    toggle.click(); await settle();
+    expect(preferences.skipCaseEvidenceRemoveConfirm.value).toBe(false);
+    expect(localStorage.getItem('lovelycarve-skip-case-evidence-remove-confirm')).toBe('false');
   });
 
   it('supports opening plugin settings and switching back to interface settings', async () => {
