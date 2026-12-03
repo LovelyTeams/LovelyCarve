@@ -1,13 +1,13 @@
 /* Shared search and carving workspace: history rail, toolbar, hit table,
-   status footer, the row that hosts the right-hand detail dock, and task
-   dialog. The pages carry no title bar: the toolbar (ui-toolbar) holds filters
-   and actions and the footer (ui-footbar) holds the task context and counts.
-   This sheet only lays the workspace out. */
-.hits-table { min-width: 760px; table-layout: fixed; }
+   status footer, the body that hosts the detail dock (below the table for
+   search, beside it for carving), and task dialog. The pages carry no title
+   bar: the toolbar (ui-toolbar) holds filters and actions and the footer
+   (ui-footbar) holds the task context and counts. This sheet only lays the
+   workspace out. */
+.hits-table { min-width: 680px; table-layout: fixed; }
 .path-column { width: 28%; }
 .path-cell { color: var(--text-secondary); }
 .path-cell .mono { font-size: 12px; }
-.hits-table .locate-link { vertical-align: middle; }
 .source-badge { margin-right: 6px; }
 .global-search-panel {
   position: relative;
@@ -246,7 +246,8 @@
 /*
  * Below the toolbar, the status strip, table, and footer sit on the left. The selected record's
  * detail dock (`DetailDock`) opens on the right and runs from the toolbar to the bottom, matching
- * the file list's preview pane.
+ * the file list's preview pane. With `dock-bottom` the dock opens below the table instead and the
+ * footer stays at the foot of the page.
  */
 .result-body {
   position: relative;
@@ -254,6 +255,15 @@
   min-height: 0;
   display: flex;
   container: detail-host / inline-size;
+}
+
+.result-body.dock-bottom {
+  flex-direction: column;
+}
+
+/* The table keeps this much room however tall the dock below it gets. */
+.result-body.dock-bottom > .result-main {
+  min-height: 120px;
 }
 
 .result-main {
@@ -437,8 +447,6 @@
 
 .context-column { width: auto; }
 .name-column { width: 24%; }
-.action-column { width: 84px; }
-.action-heading { font-weight: 500; }
 
 .context-cell {
   font-size: 12px;
@@ -473,11 +481,49 @@
   font-weight: 500;
 }
 
+/*
+ * The hit context keeps its match in the middle of the cell: the two sides share the rest of the
+ * width equally and each is cut at its outer end. The leading side is laid out right to left so it
+ * shows the text next to the match and puts its ellipsis on the left; its run stays isolated
+ * left-to-right, so the text itself reads in order.
+ */
 .context-preview {
+  display: flex;
+  min-width: 0;
   overflow: hidden;
   font-size: 12px;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.context-side {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
+}
+
+.context-side.before {
+  direction: rtl;
+}
+
+.context-run {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* A left-to-right mark after the run keeps its trailing spaces beside the match: the bidi algorithm
+   would move whitespace at the end of a right-to-left line to its far side. */
+.context-run::after {
+  content: '\200E';
+}
+
+.context-anchor {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .virtual-spacer td {
@@ -672,17 +718,26 @@ tr:focus-visible {
 }
 
 /*
- * When the results pane narrows, including when the details dock opens, the footer hides secondary
- * counts and the toolbar action group wraps onto its own row.
+ * When the results pane narrows, including when a details dock opens beside the table, the footer
+ * hides secondary counts and the toolbar action group wraps onto its own row. A footer below a
+ * bottom dock sits outside `result-main` and follows the whole pane.
  */
 @container result-main (max-width: 900px) {
   .footer-elapsed { display: none; }
+}
+
+@container result-pane (max-width: 900px) {
+  .result-footer .footer-elapsed { display: none; }
 }
 
 @container result-main (max-width: 700px) {
   .result-footer .ui-footbar-stat:not(.footer-checked) { display: none; }
   .banner-progress { min-width: 60px; }
   .status-banner { flex-wrap: wrap; }
+}
+
+@container result-pane (max-width: 700px) {
+  .result-footer .ui-footbar-stat:not(.footer-checked) { display: none; }
 }
 
 @container result-pane (max-width: 700px) {

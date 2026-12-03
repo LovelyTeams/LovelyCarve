@@ -64,4 +64,8 @@ async function copyValue(field: FileDetailField, index: number) {
 .field-value { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
 .field-row dd.mono { font: 12px/1.8 var(--font-mono); }
 .field-row dd.warning { color: var(--sev-warn-fg); }
+/* `detail-section` exists only in a dock below the table (FileDetailSection). */
+@container detail-section (min-width: 640px) {
+  .file-detail-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); align-items: start; column-gap: 24px; }
+}
 </style>

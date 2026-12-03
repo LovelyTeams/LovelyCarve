@@ -1,7 +1,7 @@
 
 import { tr } from '../../../composables/useLocale';
 import { onScopeDispose, reactive } from 'vue';
-import { fsDigestLoadNodes, fsDigestPersist, fsFtypeLoadNodes, fsFtypePersist, type FsTypeIdent, type StoredDigest } from '../../../lib/ipc/fs/derived';
+import { fsDigestLoadNodes, fsDigestPersist, fsFtypeLoadNodes, fsFtypePersist, type FsTypeIdent, type HashAlgo, type StoredDigest } from '../../../lib/ipc/fs/derived';
 import { notifyError } from '../../../composables/useToast';
 import type { DiskFsNode as FsNode } from '../model/model';
 import { ALL_HASH_ALGOS, chunkNodeIds, fileNodeIdsForDerivedHydration } from '../model/derivedData';
@@ -45,7 +45,13 @@ export function useFileDerivedData(options: {
     clearHydration();
   }
 
-  async function hydrateDigests(nodes: FsNode[], loadGen: number) {
+  /** Read saved digests again on the next hydration: another page may have saved some since. */
+  function forgetDigestHydration() {
+    digestHydratedNodeIds.clear();
+  }
+
+  /** Load saved digests for `nodes`; `onFilled` hears which algorithms gained values the cache lacked. */
+  async function hydrateDigests(nodes: FsNode[], loadGen: number, onFilled?: (algos: HashAlgo[]) => void) {
     const hashGen = hashGeneration;
     const hydrationGen = hydrationGeneration;
     const imageId = options.imageId();
@@ -56,24 +62,22 @@ export function useFileDerivedData(options: {
         const stored = await fsDigestLoadNodes({ imageId, nodeIds: chunk });
         if (disposed || hashGen !== hashGeneration || hydrationGen !== hydrationGeneration || loadGen !== options.queryGeneration()) return;
         for (const nodeId of chunk) digestHydratedNodeIds.add(nodeId);
+        const gained = new Set<HashAlgo>();
         for (const [nodeId, digest] of Object.entries(stored)) {
-          const cached = digestCache.get(nodeId);
-          if (!cached) {
-            digestCache.set(nodeId, digest);
-            continue;
-          }
           // Fill missing algorithms from saved digests without replacing values freshly calculated
           // this session. Previously saved SHA-256 can still be restored after calculating MD5.
+          const cached = digestCache.get(nodeId);
           const merged: StoredDigest = { ...cached };
-          let filled = false;
           for (const a of ALL_HASH_ALGOS) {
             if (!merged[a] && digest[a]) {
               merged[a] = digest[a];
-              filled = true;
+              gained.add(a);
             }
           }
-          if (filled) digestCache.set(nodeId, merged);
+          if (!cached) digestCache.set(nodeId, digest);
+          else if (ALL_HASH_ALGOS.some(a => merged[a] !== cached[a])) digestCache.set(nodeId, merged);
         }
+        if (gained.size) onFilled?.([...gained]);
       }
     } catch (err) {
       // If the saved digest store cannot be read, browsing continues with empty cells and the user
@@ -119,5 +123,5 @@ export function useFileDerivedData(options: {
     trackWrite(fsFtypePersist({ imageId, entries }), tr("保存类型识别结果失败"));
   }
 
-  return { digestCache, ftypeCache, hydrateDigests, hydrateFtypes, persistDigests, persistFtypes, clearHydration, reset, generation: () => hashGeneration };
+  return { digestCache, ftypeCache, hydrateDigests, hydrateFtypes, persistDigests, persistFtypes, clearHydration, forgetDigestHydration, reset, generation: () => hashGeneration };
 }

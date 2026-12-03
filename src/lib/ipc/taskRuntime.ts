@@ -31,6 +31,7 @@ export type BackendTaskKind =
   | 'mediaMaterialization'
   | 'ocrScan'
   | 'qrScan'
+  | 'searchHash'
   | 'sessionSnapshot'
   | 'shadowCopyOpen'
   | 'timelineBuild'

@@ -11,9 +11,10 @@ const ipc = vi.hoisted(() => ({
 vi.mock('../../../lib/ipc/search', () => ({
   globalSearchHistoryList: ipc.history, globalSearchHitsPage: ipc.hits, globalSearchStart: ipc.start,
   onGlobalSearchProgress: ipc.progress, globalSearchExport: vi.fn(), globalSearchHistoryDelete: vi.fn(),
+  globalSearchHash: vi.fn(), globalSearchHashTaskId: (searchId: string) => `search-hash:${searchId}`,
 }));
 vi.mock('../../../lib/ipc/fs/query', () => ({ fsChildren: vi.fn(async () => []) }));
-vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn() }));
+vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn(), onTaskProgress: async () => () => {} }));
 vi.mock('../../../composables/useToast', () => ({ notifyError: ipc.notify, notifyInfo: vi.fn(), notifyExportSuccess: vi.fn() }));
 
 const runningTask: GlobalSearchHistoryEntry = {

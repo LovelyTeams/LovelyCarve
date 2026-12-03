@@ -29,4 +29,10 @@ defineProps<{ title: string; monoTitle?: boolean }>();
 @container file-detail (min-width: 640px) {
   .file-detail-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 }
+/* A dock below the table is short and wide: tighter padding, and three columns once there is room. */
+.detail-dock.bottom .file-detail-layout { padding: 14px 16px 18px; }
+.detail-dock.bottom .file-detail-sections { margin-top: 14px; }
+@container file-detail (min-width: 960px) {
+  .detail-dock.bottom .file-detail-sections { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 </style>

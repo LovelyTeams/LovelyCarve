@@ -3,4 +3,7 @@
 .detail-block.prose { font: 12px/1.8 var(--font-ui); }
 .detail-block mark { padding: 0 2px; border-radius: var(--radius-sm); background: var(--sev-warn-tag-bg); color: var(--sev-warn-tag-fg); font-weight: 600; }
 .detail-note { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.8; }
+/* A source link names the whole path, wrapping instead of cutting it. */
+.detail-source { max-width: 100%; height: auto; margin-bottom: 2px; text-align: left; }
+.detail-source span { overflow-wrap: anywhere; white-space: normal; }
 .detail-alert { margin: 10px 0 0; }

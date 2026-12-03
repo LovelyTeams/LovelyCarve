@@ -26,8 +26,9 @@ impl TaskKind {
     /// Whether the case journal records the start and settlement of this
     /// kind's tasks on case evidence. Left out are preview helpers that serve
     /// the interface and touch no examination result, and the digests and
-    /// content types of single files, which the file list computes over whole
-    /// selections and keeps in the evidence's own stores.
+    /// content types of files, which the file list computes over whole
+    /// selections, and a search hashes over its hit files, and keeps in the
+    /// evidence's own stores.
     pub fn journaled(self) -> bool {
         match self {
             Self::FileHash
@@ -35,6 +36,7 @@ impl TaskKind {
             | Self::MediaMaterialization
             | Self::OcrScan
             | Self::QrScan
+            | Self::SearchHash
             | Self::TypeIdentify => false,
             Self::AutoDetect
             | Self::BcpImport
@@ -70,6 +72,7 @@ impl TaskKind {
             | Self::ImageExport
             | Self::ImageHash
             | Self::ImageLoad
+            | Self::SearchHash
             | Self::SessionSnapshot
             | Self::VolumeSnapshot => TaskListing::Session,
             Self::CarveScan | Self::GlobalSearch | Self::TimelineBuild => TaskListing::Domain,

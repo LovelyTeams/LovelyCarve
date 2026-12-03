@@ -241,7 +241,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
             .map(|(chunk, index)| &chunk.sources[*index])
             .collect();
         let hash_workers = workers.min(MAX_HASH_WORKERS);
-        fill_source_hashes(params, &matched, reopen_path, hash_workers, &mut writer)?;
+        fill_source_hashes(params, &matched, hash_workers, &mut writer)?;
     }
 
     let files_scanned = pool.files_scanned.load(Ordering::Relaxed);

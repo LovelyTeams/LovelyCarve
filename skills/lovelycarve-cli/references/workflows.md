@@ -274,10 +274,13 @@ lovelycarve-cli -C "<case-dir>" tz set Asia/Shanghai /nas
 - Matching is case-sensitive and includes deleted files unless `-i` or `--no-deleted` is given; `-E` makes the pattern a regular expression; `--encoding UTF-8,GBK` limits the encodings, which are otherwise all supported ones.
 - The result lists `items` (each with `path`, `offset`, `context`, `searchId`), `total`, `truncated` and `summary`. `--limit` (default 1000) caps the hits returned now; read the rest with `search hits <searchId> --offset <n> --limit <n>`. `summary.readErrors` or `summary.truncated` make the result incomplete (exit 2): paging saved hits does not repair unreadable files.
 - `search ls` lists saved searches; `search export <id> -o <new.csv>` writes the hits as CSV; `search rm <id> -y` deletes one.
+- `--distinct file` keeps one hit per file. To keep one hit per identical file, run `search hash <id>` first: it computes the MD5 of the hit files that have none (unallocated space and partition gaps excluded), reuses the MD5 the file list already holds and saves the new ones there too; then `search hits <id> --distinct md5` groups by it. Files that could not be read, or read zero-filled bad sectors, get no MD5 and stay one group each; `failed` or `readFaults` make the result incomplete (exit 2).
 
 ```text
 lovelycarve-cli -C "<case-dir>" grep password /nas/part:0 -i --limit 50
 lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --offset 50 --limit 50
+lovelycarve-cli -C "<case-dir>" search hash "<returned-search-id>"
+lovelycarve-cli -C "<case-dir>" search hits "<returned-search-id>" --distinct md5
 ```
 
 ## RAID, LVM and assembled volumes

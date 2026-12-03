@@ -47,6 +47,8 @@ pub enum TaskKind {
     MediaMaterialization,
     OcrScan,
     QrScan,
+    /// Hashing the files a finished global search hit, for hash deduplication.
+    SearchHash,
     SessionSnapshot,
     ShadowCopyOpen,
     TimelineBuild,

@@ -41,9 +41,11 @@ export function useSearchHits(options: SearchHitsOptions) {
     } catch (error) { if (current(captured)) { hitsError.value = String(error); failedRead = 'incremental'; } }
     finally { if (fetchingGeneration === captured) fetchingGeneration = null; }
   }
-  async function loadHitsFirstPage() {
+  /** Reload from the first page. `keepSelection` keeps the selected hit when the new page still holds it. */
+  async function loadHitsFirstPage(keepSelection = false) {
     if (disposed) return;
     const captured = ++generation;
+    const kept = keepSelection ? selectedHitSeq.value : null;
     lastLoadedSeq = -1;
     hits.value = []; hitsTotal.value = 0; selectedHitSeq.value = null;
     hitsError.value = ''; failedRead = null;
@@ -60,6 +62,7 @@ export function useSearchHits(options: SearchHitsOptions) {
         if (!current(captured)) return;
         hits.value = page.items; hitsTotal.value = page.total;
         lastLoadedSeq = page.items.length ? page.items[page.items.length - 1].hit_seq : -1;
+        if (kept !== null && page.items.some(hit => hit.hit_seq === kept)) selectedHitSeq.value = kept;
       }
     } catch (error) { if (current(captured)) { hitsError.value = String(error); failedRead = 'first'; } }
     finally { if (current(captured)) loadingHits.value = false; }

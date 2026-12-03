@@ -6,8 +6,11 @@
 //! `global_search_hits_page` and polls for new hits using `after_seq`. Report progress through both
 //! `global-search-progress` and `task-progress`. On cancellation, retain persisted hits and mark
 //! the row `cancelled`. Export uses the same filters and deduplication as the table.
+//! `global_search_hash` runs the MD5 pass of hash deduplication on a finished search as its own
+//! `TaskKind::SearchHash` task.
 
 use crate::core::common::ids::ImageId;
+use crate::core::filesystem::evidence_session::EvidenceSession;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
@@ -19,7 +22,8 @@ use serde::Serialize;
 
 use crate::app::error::AppError;
 use crate::core::search::global_search::{
-    self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchSummary,
+    self, GlobalSearchOptions, GlobalSearchParams, GlobalSearchSummary, HitHashParams,
+    HitHashSummary,
 };
 use crate::core::search::global_search_store::{
     self, GlobalSearchDistinct, GlobalSearchMeta, GlobalSearchPage, GlobalSearchPageQuery,
@@ -369,6 +373,118 @@ pub async fn global_search_hits_page(
         .await
         .map_err(|err| AppError::task_panicked("global_search_hits_page", err))?
         .map_err(|err| AppError::from(err.context("读取搜索命中失败")))
+}
+
+/// Task id of a search's MD5 pass; one pass per search runs at a time.
+pub fn hash_task_id(search_id: &str) -> String {
+    format!("search-hash:{search_id}")
+}
+
+/// Compute the MD5 of every file a finished search hit that has none yet, so its hits can be
+/// deduplicated by hash (`distinct=md5`). An MD5 the file list already holds is reused; new ones
+/// are stored on the hits and in the evidence's digest store, where the file list shows them. A
+/// read that met unreadable sectors filled with zeroes stores no digest. Runs as task
+/// `search-hash:<search id>` (cancel it with `task_cancel`) and reports files done and in all on
+/// `task-progress`. Refused while the search runs or the same pass already runs. A cancelled pass
+/// keeps what it stored and returns `status=cancelled`.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn global_search_hash(
+    state: State<'_, AppState>,
+    image_id: ImageId,
+    search_id: String,
+) -> Result<HitHashSummary, AppError> {
+    if state.global_searches.lock().contains_key(&search_id) {
+        return Err(AppError::invalid_input("搜索尚未结束"));
+    }
+    let task_id = hash_task_id(&search_id);
+    let Some(task) = state.tasks.register_if_absent(
+        task_id.clone(),
+        TaskKind::SearchHash,
+        Some(image_id.clone()),
+    ) else {
+        return Err(AppError::invalid_input("正在计算这次搜索的命中文件哈希"));
+    };
+    let (image, case_dir, meta) = match prepare_hash(&state, &image_id, &search_id).await {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            task.finish(TaskOutcome::of(&Err::<(), _>(error.clone())));
+            return Err(error);
+        }
+    };
+    task.update(|view| {
+        view.subject = meta.keywords.iter().chain(&meta.regexes).cloned().collect();
+    });
+    let resource_permit = state.tasks.acquire_resources(&task).await?;
+    let tasks = state.tasks.clone();
+    let started = Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<HitHashSummary, AppError> {
+        let _resource_permit = resource_permit;
+        let token = task.token();
+        let on_progress = |done: u64, total: u64| {
+            tasks.emit_progress(&task_id, TaskProgressUnit::Entries, done, Some(total), None);
+        };
+        let result = global_search::hash_hit_files(&HitHashParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: &image_id,
+            search_id: &search_id,
+            cancel: &token,
+            on_progress: &on_progress,
+        })
+        .map_err(|err| AppError::from(err.context("计算命中文件哈希失败")));
+        match &result {
+            Ok(summary) if summary.status == "cancelled" => task.finish(TaskOutcome::Cancelled),
+            Ok(_) => task.finish(TaskOutcome::Succeeded),
+            Err(_) => task.finish_with(&result),
+        }
+        result
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("global_search_hash", err))?;
+    if let Ok(summary) = &outcome {
+        tracing::info!(
+            "global_search_hash done search={} status={} elapsed={:.3?} files={} reused={} hashed={} failed={} read_faults={}",
+            summary.search_id,
+            summary.status,
+            started.elapsed(),
+            summary.files,
+            summary.reused,
+            summary.hashed,
+            summary.failed,
+            summary.read_faults
+        );
+    }
+    outcome
+}
+
+/// The evidence, case directory and stored search the MD5 pass works on.
+async fn prepare_hash(
+    state: &State<'_, AppState>,
+    image_id: &ImageId,
+    search_id: &str,
+) -> Result<(Arc<EvidenceSession>, PathBuf, GlobalSearchMeta), AppError> {
+    let image = loaded_image_app_error(state, image_id).await?;
+    let case_dir = {
+        let active = state.active_case.lock().await;
+        let case = active
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_input("全局搜索需要先打开案件"))?;
+        if !case.has_evidence(image_id) {
+            return Err(AppError::invalid_input("检材不在当前案件中"));
+        }
+        case.dir.clone()
+    };
+    let lookup_dir = case_dir.clone();
+    let lookup_image = image_id.clone();
+    let lookup_search = search_id.to_string();
+    let meta = tokio::task::spawn_blocking(move || {
+        global_search_store::history_get(&lookup_dir, &lookup_image, &lookup_search)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("global_search_hash", err))?
+    .map_err(|err| AppError::from(err.context("读取搜索任务失败")))?
+    .ok_or_else(|| AppError::not_found(format!("找不到搜索：{search_id}")))?;
+    Ok((image, case_dir, meta))
 }
 
 /// List tasks including active searches. Repair orphaned running rows as failed. The panel polls

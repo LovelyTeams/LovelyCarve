@@ -23,4 +23,6 @@ defineProps<{ title: string; collapsible?: boolean; wide?: boolean }>();
 .section-title { margin: 0; padding-bottom: 9px; border-bottom: 1px solid var(--border-color); color: var(--text-secondary); font-size: 11px; font-weight: 600; line-height: 18px; }
 summary.section-title:hover { color: var(--text-primary); }
 .section-content { padding-top: 8px; }
+/* Below the table a wide section is wide enough for its fields to flow into columns. */
+.detail-dock.bottom .section-content { container: detail-section / inline-size; }
 </style>

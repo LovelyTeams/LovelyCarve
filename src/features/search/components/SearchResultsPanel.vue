@@ -45,7 +45,7 @@
             :disabled="selectedRunning || loadingHits"
             :title="tr('去重显示（不影响已存结果）')"
             :aria-label="tr('结果去重方式')"
-            @change="applyFilters"
+            @change="changeDistinct"
           />
           <div class="ui-toolbar-actions">
             <button
@@ -74,27 +74,27 @@
         </form>
 
         <!--
-          Keep the table and status bar on the left. Show hit details to the right after selecting
-          a row.
+          Status strips and the table fill the page; the selected hit's details open below the
+          table, and the status bar stays at the foot of the page.
         -->
-        <div class="result-body">
+        <div class="result-body dock-bottom">
           <div class="result-main">
             <div v-if="hitsError" class="ui-alert danger result-read-error" role="alert">
               <CircleAlert :size="14" /><span>{{ tr("读取搜索结果失败：{0}", { 0: hitsError }) }}</span>
               <button class="ui-btn sm" @click="retryHits">{{ tr("重试") }}</button>
             </div>
             <SearchTaskFeedback :selected-task="selectedTask" :selected-running="selectedRunning" :progress-percent="progressPercent"
-              :files-done-label="filesDoneLabel" :files-total-label="filesTotalLabel" :total-matches-label="totalMatchesLabel" />
-            <SearchHitTable :hits="hits" :hits-total="hitsTotal" :loading-hits="loadingHits" :selected-running="selectedRunning"
+              :files-done-label="filesDoneLabel" :files-total-label="filesTotalLabel" :total-matches-label="totalMatchesLabel"
+              :hash-run="hashRun" :hash-outcome="distinctMode === 'md5' ? hashOutcome : null" @cancel-hash="cancelHash" />
+            <SearchHitTable ref="hitTable" :hits="hits" :hits-total="hitsTotal" :loading-hits="loadingHits" :selected-running="selectedRunning"
               :filter-keyword="filterKeyword" :read-error="hitsError" :selected-hit-seq="selectedHitSeq" :locating="locating" :context-key="`${imageId}:${selectedSearchId}`"
               @select="selectedHitSeq = $event" @open="openHit" @copy-link="copyHitLink" @load-through="ensureHitsThrough" @clear-filter="clearResultFilter" />
-
-            <SearchResultsFooter :selected-task="selectedTask" :selected-patterns="selectedPatterns" :search-status-tone="searchStatusTone"
-              :scanned-label="scannedLabel" :matched-file-count-label="matchedFileCountLabel" :total-matches-label="totalMatchesLabel"
-              :loading-hits="loadingHits" :hits-total="hitsTotal" />
           </div>
-          <UiTransition kind="dock"><SearchHitDetail v-if="selectedHit" :hit="selectedHit" :locating="locating" @open="openHit" @close="selectedHitSeq = null" /></UiTransition>
+          <UiTransition kind="collapse" @after-enter="hitTable?.revealSelected()"><SearchHitDetail v-if="selectedHit" :hit="selectedHit" :locating="locating" @open="openHit" @close="selectedHitSeq = null" /></UiTransition>
         </div>
+        <SearchResultsFooter :selected-task="selectedTask" :selected-patterns="selectedPatterns" :search-status-tone="searchStatusTone"
+          :scanned-label="scannedLabel" :matched-file-count-label="matchedFileCountLabel" :total-matches-label="totalMatchesLabel"
+          :loading-hits="loadingHits" :hits-total="hitsTotal" />
       </template>
 
       <WorkspaceStartState v-else :icon="Search" :loading="loadingTasks"
@@ -115,7 +115,7 @@
 <script setup lang="ts">
 import { tr } from '../../../composables/useLocale';
 
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { CircleAlert, RefreshCw, PanelLeft, Filter, Download, Loader2, Plus, Search, X } from 'lucide-vue-next';
 import UiSelect from '../../../components/ui/UiSelect.vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
@@ -131,6 +131,7 @@ import { useSearchHistory } from '../composables/useSearchHistory';
 import { useSearchHits } from '../composables/useSearchHits';
 import { useSearchExecution } from '../composables/useSearchExecution';
 import { useSearchExport } from '../composables/useSearchExport';
+import { useSearchHashes } from '../composables/useSearchHashes';
 import { copyPending } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
 import type { GlobalSearchHit } from '../../../lib/ipc/search';
@@ -146,11 +147,31 @@ const { historyVisible, tasks, loadingTasks, historyError, selectedSearchId, del
 const query = useSearchHits({ imageId: () => props.imageId, searchId: () => selectedSearchId.value, running: () => selectedRunning.value });
 const { hits, hitsTotal, loadingHits, hitsError, retryHits, selectedHitSeq, selectedHit, filterKeywordDraft, filterKeyword,
   distinctMode, clearResultFilter, applyFilters, ensureHitsThrough } = query;
-const distinctOptions = computed(() => [
+const distinctOptions = [
   { value: 'none' as const, get label() { return tr("全部记录"); } },
   { value: 'file' as const, get label() { return tr("按文件去重"); } },
-  { value: 'sha256' as const, get label() { return tr("按哈希去重"); }, disabled: !selectedTask.value?.calc_hash },
-]);
+  { value: 'md5' as const, get label() { return tr("按哈希去重"); } },
+];
+const hitTable = ref<InstanceType<typeof SearchHitTable> | null>(null);
+// Hash deduplication first fills in the MD5 of the hit files that have none (the file list keeps
+// them too), then reloads the page grouped by it.
+const hashes = useSearchHashes({
+  finished: (searchId, summary) => {
+    if (searchId !== selectedSearchId.value || distinctMode.value !== 'md5') return;
+    if (summary && summary.reused + summary.hashed > 0) void query.loadHitsFirstPage(true);
+  },
+});
+const hashRun = computed(() => (selectedSearchId.value ? hashes.runs.get(selectedSearchId.value) : undefined) ?? null);
+const hashOutcome = computed(() => (selectedSearchId.value ? hashes.outcomes.get(selectedSearchId.value) : undefined) ?? null);
+function changeDistinct() {
+  applyFilters();
+  const searchId = selectedSearchId.value;
+  if (distinctMode.value === 'md5' && searchId && !selectedRunning.value) hashes.hash(props.imageId, searchId);
+}
+function cancelHash() {
+  const searchId = selectedSearchId.value;
+  if (searchId) void hashes.cancel(searchId);
+}
 const { startSearch } = useSearchExecution({
   imageId: () => props.imageId, selectedSearchId: () => selectedSearchId.value,
   refreshTasks: history.refreshTasks, acceptProgress: history.acceptProgress,

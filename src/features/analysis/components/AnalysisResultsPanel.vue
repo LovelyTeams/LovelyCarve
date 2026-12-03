@@ -75,22 +75,9 @@
             </tr></tbody>
           </table>
         </div>
-        <footer class="ui-footbar table-footer">
-          <span class="footer-crumb" :title="crumbLabel"><Table2 :size="12" /><span>{{ crumbLabel }}</span></span>
-          <span class="ui-footbar-stat"><strong :key="recordsTotal" class="ui-bump">{{ recordsTotal.toLocaleString() }}</strong> {{ keyword || filtersActive ? tr("条匹配记录") : tr("条记录") }}</span>
-          <span v-if="completedLabel" class="ui-footbar-stat footer-completed">{{ tr("完成于（本地）") }} <strong>{{ completedLabel }}</strong></span>
-          <span class="ui-footbar-spacer"></span>
-          <div class="pager">
-            <button v-if="pageCount > 2" class="ui-icon-btn sm" :disabled="pageIndex === 0 || recordsLoading" :aria-label="tr('第一页')" :title="tr('第一页')" @click="goToPage(0)"><ChevronsLeft :size="16" /></button>
-            <button class="ui-icon-btn sm" :disabled="pageIndex === 0 || recordsLoading" :aria-label="tr('上一页')" :title="tr('上一页')" @click="goToPage(pageIndex - 1)"><ChevronLeft :size="16" /></button>
-            <span class="mono">{{ pageIndex + 1 }} / {{ pageCount }}</span>
-            <button class="ui-icon-btn sm" :disabled="pageIndex >= pageCount - 1 || recordsLoading" :aria-label="tr('下一页')" :title="tr('下一页')" @click="goToPage(pageIndex + 1)"><ChevronRight :size="16" /></button>
-            <button v-if="pageCount > 2" class="ui-icon-btn sm" :disabled="pageIndex >= pageCount - 1 || recordsLoading" :aria-label="tr('最后一页')" :title="tr('最后一页')" @click="goToPage(pageCount - 1)"><ChevronsRight :size="16" /></button>
-          </div>
-        </footer>
       </div>
-      <UiTransition kind="dock">
-        <DetailDock v-if="selectedRecordId" :label="tr('记录详情')" :close-label="tr('关闭详情')" :title="detail?.title || tr('记录详情')" :content-key="selectedRecordId" @close="closeDetail">
+      <UiTransition kind="collapse" @after-enter="revealOpenRecord">
+        <DetailDock v-if="selectedRecordId" placement="bottom" :label="tr('记录详情')" :close-label="tr('关闭详情')" :title="detail?.title || tr('记录详情')" :content-key="selectedRecordId" @close="closeDetail">
           <template #actions>
             <button class="ui-icon-btn" type="button" :disabled="detailIndex <= 0" :title="tr('上一条记录')" :aria-label="tr('上一条记录')" @click="openSibling(-1)"><ChevronUp :size="16" /></button>
             <button class="ui-icon-btn" type="button" :disabled="detailIndex < 0 || detailIndex >= records.length - 1" :title="tr('下一条记录')" :aria-label="tr('下一条记录')" @click="openSibling(1)"><ChevronDown :size="16" /></button>
@@ -127,6 +114,19 @@
           </FileDetailLayout>
         </DetailDock>
       </UiTransition>
+      <footer class="ui-footbar table-footer">
+        <span class="footer-crumb" :title="crumbLabel"><Table2 :size="12" /><span>{{ crumbLabel }}</span></span>
+        <span class="ui-footbar-stat"><strong :key="recordsTotal" class="ui-bump">{{ recordsTotal.toLocaleString() }}</strong> {{ keyword || filtersActive ? tr("条匹配记录") : tr("条记录") }}</span>
+        <span v-if="completedLabel" class="ui-footbar-stat footer-completed">{{ tr("完成于（本地）") }} <strong>{{ completedLabel }}</strong></span>
+        <span class="ui-footbar-spacer"></span>
+        <div class="pager">
+          <button v-if="pageCount > 2" class="ui-icon-btn sm" :disabled="pageIndex === 0 || recordsLoading" :aria-label="tr('第一页')" :title="tr('第一页')" @click="goToPage(0)"><ChevronsLeft :size="16" /></button>
+          <button class="ui-icon-btn sm" :disabled="pageIndex === 0 || recordsLoading" :aria-label="tr('上一页')" :title="tr('上一页')" @click="goToPage(pageIndex - 1)"><ChevronLeft :size="16" /></button>
+          <span class="mono">{{ pageIndex + 1 }} / {{ pageCount }}</span>
+          <button class="ui-icon-btn sm" :disabled="pageIndex >= pageCount - 1 || recordsLoading" :aria-label="tr('下一页')" :title="tr('下一页')" @click="goToPage(pageIndex + 1)"><ChevronRight :size="16" /></button>
+          <button v-if="pageCount > 2" class="ui-icon-btn sm" :disabled="pageIndex >= pageCount - 1 || recordsLoading" :aria-label="tr('最后一页')" :title="tr('最后一页')" @click="goToPage(pageCount - 1)"><ChevronsRight :size="16" /></button>
+        </div>
+      </footer>
     </div>
     <UiContextMenu
       v-model:open="recordMenu.open"
@@ -197,7 +197,7 @@ import AnalysisColumnFilterPopover from './AnalysisColumnFilterPopover.vue';
 import AnalysisColumnPicker from './AnalysisColumnPicker.vue';
 import PluginIcon from '../../../components/display/PluginIcon.vue';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Columns3, Copy, Download, EyeOff, Funnel, Images, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelRightOpen, RefreshCw, RotateCcw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, CircleAlert, ClipboardList, Columns3, Copy, Download, EyeOff, Funnel, Images, Inbox, Link, List, Loader2, LocateFixed, MessagesSquare, PanelBottomOpen, RefreshCw, RotateCcw, ScanSearch, Search, Table2, X, Zap } from 'lucide-vue-next';
 import UiContextMenu, { type UiContextMenuEntry } from '../../../components/ui/UiContextMenu.vue';
 import { copyPending, copyText } from '../../../composables/clipboard';
 import { caseLink } from '../../../lib/ipc/cases';
@@ -281,6 +281,12 @@ function closeDetail() {
     const target = row ? (row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('button')) : origin;
     if (target?.isConnected) target.focus();
   });
+}
+/** The dock opens below the table: bring the record it shows back into view once it has. */
+function revealOpenRecord() {
+  const recordId = selectedRecordId.value;
+  const holder = [...(panel.value?.querySelectorAll<HTMLElement>('.table-scroll [data-record-id]') ?? [])].find(element => element.dataset.recordId === recordId);
+  holder?.scrollIntoView({ block: 'nearest' });
 }
 /** Position of the open record on this page (the dock steps through it). */
 const detailIndex = computed(() => records.value.findIndex(record => record.recordId === selectedRecordId.value));
@@ -459,7 +465,7 @@ const recordMenuEntries = computed<UiContextMenuEntry[]>(() => {
   const column = columns.value.find(candidate => candidate.id === target.columnId) ?? null;
   const recordSources = sources(record);
   const entries: UiContextMenuEntry[] = [
-    { id: 'detail', label: tr("查看详情"), icon: PanelRightOpen, hint: 'Enter', action: () => void openRecord(record.recordId) },
+    { id: 'detail', label: tr("查看详情"), icon: PanelBottomOpen, hint: 'Enter', action: () => void openRecord(record.recordId) },
     {
       id: 'locate', label: tr("定位源文件"), icon: LocateFixed, disabled: props.locating || !recordSources.length,
       title: recordSources[0]?.label ?? tr("此记录未提供源文件位置"), action: () => locateRecord(record),
@@ -704,9 +710,11 @@ th[aria-sort='ascending'] .sort-header > svg, th[aria-sort='descending'] .sort-h
 .records-table .row-number { text-align: right; font-variant-numeric: tabular-nums; }
 .records-table td.row-number { color: var(--text-secondary); font-size: 12px; }
 
-.results-body { container: detail-host / inline-size; position: relative; display: flex; flex: 1; min-height: 0; }
+/* The records fill the page; the open record's details sit below them and the status bar at the
+   foot. The table keeps at least 120px however tall the dock gets. */
+.results-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .detail-media { display: flex; flex-direction: column; gap: 12px; }
-.result-table { flex: 1; min-width: 0; display: flex; flex-direction: column; container: analysis-records / inline-size; }
+.result-table { flex: 1; min-width: 0; min-height: 120px; display: flex; flex-direction: column; container: analysis-records / inline-size; }
 .table-scroll { flex: 1; min-height: 0; overflow: auto; }
 .table-scroll.sheet { background: var(--surface-primary); }
 .state-box { flex: 1; min-height: 180px; overflow-wrap: anywhere; }

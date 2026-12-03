@@ -360,6 +360,7 @@ pub fn meta_of(path: &str) -> Meta {
         }
         "evidence rm" => Meta::destructive("这会从案件中移除该检材及其卷索引、搜索与分析结果。"),
         "search rm" => Meta::destructive("这会删除这次搜索及其全部命中。"),
+        "search hash" => Meta::ACTION.incomplete(&["failed", "readFaults"]),
         "carve rm" => Meta::destructive("这会删除这次扫描及其结果记录。"),
         "plugin rm" => Meta::destructive("这会卸载该插件包。"),
         "plugin install" => Meta::destructive(

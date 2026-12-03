@@ -750,6 +750,17 @@ def test_cases(cli, root):
     assert rows["hits"]["total"] == 2 and len(rows["hits"]["items"]) == 2, rows["hits"]
     assert [item["path"] for item in rows["find"]["items"]] == ["/ev/folder:/nested/report.txt"], rows["find"]
     assert len(rows["saved"]["items"]) >= 4, rows["saved"]
+    # Hash deduplication: search hash gives the hit file an MD5, after which the
+    # file's two hits are one group; a second pass has nothing left to read.
+    rows = cli.results([
+        request("hash", "search", "hash", scoped["items"][0]["searchId"]),
+        request("again", "search", "hash", {"$ref": "hash#/searchId"}),
+        request("md5", "search", "hits", {"$ref": "hash#/searchId"}, "--distinct", "md5"),
+    ], *scope)
+    hashed = rows["hash"]
+    assert (hashed["status"], hashed["files"], hashed["hashed"], hashed["failed"], hashed["readFaults"]) == ("success", 1, 1, 0, 0), hashed
+    assert rows["again"]["files"] == 0, rows["again"]
+    assert rows["md5"]["total"] == 1 and len(rows["md5"]["items"][0]["md5"]) == 32, rows["md5"]
     # grep needs a case to keep its results in.
     assert says(cli.run("--image", evidence, "grep", "password", expected=1).stderr, "案件")
 

@@ -154,10 +154,13 @@ Each entry is a command's synopsis and its description. Positional arguments com
 
 - `search ls [--evidence <别名>] [--limit <limit>]`
   列出案件中保存的搜索（默认）
-- `search hits <搜索ID> [--evidence <别名>] [--offset <offset>] [--limit <limit>] [--keyword <文本>] [--distinct <file|sha256>]`
+- `search hits <搜索ID> [--evidence <别名>] [--offset <offset>] [--limit <limit>] [--keyword <文本>] [--distinct <file|md5|sha256>]`
   分页读取一次搜索的命中
-- `search export <搜索ID> -o|--output <文件> [--evidence <别名>] [--keyword <文本>] [--distinct <file|sha256>]`
+- `search export <搜索ID> -o|--output <文件> [--evidence <别名>] [--keyword <文本>] [--distinct <file|md5|sha256>]`
   把命中导出为 CSV
+- `search hash <搜索ID> [--evidence <别名>]`
+  计算命中文件的 MD5，供 --distinct md5 去重
+  (exit 2 when set: failed, readFaults)
 - `search rm <搜索ID> [--evidence <别名>]`
   删除一次搜索及其命中
   (asks first; `-y` in scripts)

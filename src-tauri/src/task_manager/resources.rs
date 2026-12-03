@@ -148,7 +148,8 @@ impl TaskKind {
             Self::GlobalSearch
             | Self::IosBackupAudit
             | Self::IosBackupUnlock
-            | Self::FilevaultInspect => TaskResourceProfile::background_random_io_cpu(),
+            | Self::FilevaultInspect
+            | Self::SearchHash => TaskResourceProfile::background_random_io_cpu(),
             Self::QrScan => TaskResourceProfile::background_random_io_cpu(),
             Self::OcrScan => ocr_resource_profile(loaded_ocr_execution()),
         }

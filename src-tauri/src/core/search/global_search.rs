@@ -23,6 +23,10 @@
 //!   nodes and attribute hits to the container nodes.
 //! - **CalcHash.** After scanning, use workers to stream matching sources a second time and add MD5
 //!   and SHA-256 digests.
+//! - **Hash deduplication.** On a finished search, [`hash_hit_files`] adds the MD5 of every hit
+//!   file that has none, reusing the evidence's digest store. Both passes keep the digests of files
+//!   in that store too, where the file list shows them, and store none for a read that met
+//!   unreadable sectors filled with zeroes.
 //! - **Scan mechanics.** See [`crate::core::search::global_search_scan`]. Workers claim units
 //!   dynamically, use positioned reads on segments of large sources when available, and capture
 //!   context while scanning. Give each worker its own wrapped-image handle (EWF, VMDK, VHD, VHDX,
@@ -36,6 +40,8 @@ pub use scan::run_global_search;
 use scan::*;
 mod hash;
 use hash::*;
+mod backfill;
+pub use backfill::{hash_hit_files, HitHashParams, HitHashSummary};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -47,7 +53,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::Deserialize;
-use sha2::Digest as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::casework::case_ledger_volumes::{indexed_volumes, IndexedVolume};

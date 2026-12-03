@@ -82,6 +82,11 @@ describe('native task status lines', () => {
     const search = builtin('globalSearch', { progress: { unit: 'entries', done: 2, total: 10 }, view: view({ counts: { hits: 5, matchedFiles: 1 } }) });
     expect(builtinMessage(search)).toBe('已扫描 2 / 10 个文件 · 5 处命中');
     expect(builtinMessage({ ...search, status: 'success' })).toBe('1 个命中文件 · 5 处命中');
+    const hashing = builtin('searchHash', { progress: { unit: 'entries', done: 3, total: 8 }, view: view({ subject: ['pass', 'token'] }) });
+    expect([builtinTaskTitle('searchHash'), builtinSubject(hashing), builtinMessage(hashing)]).toEqual(['命中文件哈希', 'pass、token', '已计算 3 / 8 个文件的 MD5']);
+    expect(builtinMessage({ ...hashing, progress: null })).toBe('正在读取命中文件');
+    expect(builtinMessage({ ...hashing, status: 'success', progress: { unit: 'entries', done: 8, total: 8 } })).toBe('已处理 8 个命中文件');
+    expect(taskEntryResultPanel(hashing)).toBe('search-results');
     const carve = builtin('carveScan', { progress: { unit: 'bytes', done: 256, total: 1024 }, view: view({ stage: 'signature', counts: { found: 3 } }) });
     expect(builtinMessage(carve)).toBe('已扫描 256 B / 1.0 KB · 发现 3 个文件');
     expect(builtinMessage({ ...carve, status: 'success', view: view({ stage: 'filesystem', counts: { found: 4 }, flags: ['truncated'] }) }))

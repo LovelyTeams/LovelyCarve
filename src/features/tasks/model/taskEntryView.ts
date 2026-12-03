@@ -31,6 +31,7 @@ export function builtinTaskTitle(kind: BackendTaskKind, tr: Translator = sourceT
     case 'volumeSnapshot':
     case 'sessionSnapshot': return tr("文件系统加载");
     case 'globalSearch': return tr("全局搜索");
+    case 'searchHash': return tr("命中文件哈希");
     case 'timelineBuild': return tr("时间线重建");
     case 'carveScan': return tr("文件恢复");
     case 'carveRecovery': return tr("导出恢复文件");
@@ -64,6 +65,7 @@ export function builtinSubject(entry: BuiltinTaskEntry, tr: Translator = sourceT
     }
     case 'globalSearch':
     case 'imageHash':
+    case 'searchHash':
       return joinList(subject, tr);
     default:
       return subject.join(' · ');
@@ -146,6 +148,9 @@ export function builtinMessage(entry: BuiltinTaskEntry, tr: Translator = sourceT
     case 'globalSearch':
       if (active) return tr("已扫描 {0} / {1} 个文件 · {2} 处命中", { 0: done.toLocaleString(), 1: total.toLocaleString(), 2: number('hits') });
       return tr("{0} 个命中文件 · {1} 处命中", { 0: number('matchedFiles'), 1: number('hits') });
+    case 'searchHash':
+      if (active) return total ? tr("已计算 {0} / {1} 个文件的 MD5", { 0: done.toLocaleString(), 1: total.toLocaleString() }) : tr("正在读取命中文件");
+      return status === 'success' ? tr("已处理 {0} 个命中文件", { 0: done.toLocaleString() }) : '';
     case 'timelineBuild':
       if (active) {
         return tr("已处理 {0}{1} 项 · {2} 条时间线", { 0: done.toLocaleString(), 1: total > 0 ? ` / ${total.toLocaleString()}` : '', 2: number('rows') });
@@ -202,7 +207,7 @@ export function taskEntryElapsedSecs(entry: TaskEntry, now: number): number | nu
 }
 
 const BUILTIN_PANEL: Partial<Record<BackendTaskKind, TaskResultPanel>> = {
-  globalSearch: 'search-results', timelineBuild: 'timeline', carveScan: 'carve', carveRecovery: 'carve',
+  globalSearch: 'search-results', searchHash: 'search-results', timelineBuild: 'timeline', carveScan: 'carve', carveRecovery: 'carve',
   dockerPrepare: 'files', volumeSnapshot: 'files', sessionSnapshot: 'files',
   autoDetect: 'dashboard', encryptedVolumeUnlock: 'dashboard', imageHash: 'dashboard',
 };

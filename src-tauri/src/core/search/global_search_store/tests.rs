@@ -128,6 +128,87 @@ fn distinct_file_and_sha256() {
 }
 
 #[test]
+fn distinct_md5_groups_hashed_files_and_keeps_unhashed_ones_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_running(dir.path(), &sample_meta("search-1", "running")).expect("create");
+    append_hits(
+        dir.path(),
+        "image-1",
+        "search-1",
+        &[
+            sample_hit(0, "a.txt", "x"),
+            sample_hit(1, "b.txt", "y"),
+            sample_hit(2, "c.txt", "z"),
+            sample_hit(3, "d.txt", "w"),
+            sample_hit(4, "a.txt", "x"),
+        ],
+    )
+    .expect("append");
+    set_source_hashes(dir.path(), "image-1", "search-1", "a.txt", "m1", "").expect("hash a");
+    set_source_hashes(dir.path(), "image-1", "search-1", "b.txt", "m1", "").expect("hash b");
+
+    let mut query = page_query("search-1");
+    query.distinct = GlobalSearchDistinct::Md5;
+    let by_md5 = page(dir.path(), "image-1", &query).expect("page");
+    let kept: Vec<u64> = by_md5.items.iter().map(|hit| hit.hit_seq).collect();
+    assert_eq!((kept, by_md5.total), (vec![0, 2, 3], 3));
+    assert_eq!(
+        unhashed_file_sources(dir.path(), "image-1", "search-1").expect("unhashed"),
+        ["c.txt", "d.txt"].map(String::from)
+    );
+}
+
+#[test]
+fn an_empty_digest_keeps_the_stored_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    append_hits(
+        dir.path(),
+        "image-1",
+        "search-1",
+        &[sample_hit(0, "a.txt", "x")],
+    )
+    .expect("append");
+    set_source_hashes(dir.path(), "image-1", "search-1", "a.txt", "m1", "s1").expect("calc hash");
+    set_source_hashes(dir.path(), "image-1", "search-1", "a.txt", "m2", "").expect("md5 pass");
+
+    let stored = page(dir.path(), "image-1", &page_query("search-1")).expect("page");
+    let digests: Vec<(&str, &str)> = stored
+        .items
+        .iter()
+        .map(|hit| (hit.md5.as_str(), hit.sha256.as_str()))
+        .collect();
+    assert_eq!(digests, vec![("m2", "s1")]);
+}
+
+#[test]
+fn unhashed_sources_skip_regions_and_missing_stores() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        unhashed_file_sources(dir.path(), "image-1", "search-1").expect("no store"),
+        Vec::<String>::new()
+    );
+    let region = GlobalSearchHit {
+        source_kind: "unallocated".to_string(),
+        ..sample_hit(1, "unalloc:part:0", "x")
+    };
+    append_hits(
+        dir.path(),
+        "image-1",
+        "search-1",
+        &[sample_hit(0, "a.txt", "x"), region],
+    )
+    .expect("append");
+    assert_eq!(
+        unhashed_file_sources(dir.path(), "image-1", "search-1").expect("unhashed"),
+        vec!["a.txt".to_string()]
+    );
+    assert_eq!(
+        unhashed_file_sources(dir.path(), "image-1", "other").expect("other search"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn delete_removes_task_and_hits() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_running(dir.path(), &sample_meta("search-1", "running")).expect("create");
@@ -471,8 +552,12 @@ fn distinct_parse_rejects_unknown() {
         GlobalSearchDistinct::File
     );
     assert_eq!(
+        GlobalSearchDistinct::parse(Some("md5")).expect("md5"),
+        GlobalSearchDistinct::Md5
+    );
+    assert_eq!(
         GlobalSearchDistinct::parse(Some("sha256")).expect("sha"),
         GlobalSearchDistinct::Sha256
     );
-    assert!(GlobalSearchDistinct::parse(Some("md5")).is_err());
+    assert!(GlobalSearchDistinct::parse(Some("sha1")).is_err());
 }

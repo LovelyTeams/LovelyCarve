@@ -223,9 +223,12 @@ lovelycarve-cli -C "D:\cases\nas" find "auth*.log.*" --under /nas/part:0/var/log
 | 命令 | 作用 |
 | --- | --- |
 | `search ls [--evidence 别名]` | 案件中保存的搜索 |
-| `search hits <搜索ID> [--offset N] [--limit N] [--keyword 文本] [--distinct file\|sha256]` | 分页读取一次搜索的全部命中 |
+| `search hits <搜索ID> [--offset N] [--limit N] [--keyword 文本] [--distinct file\|md5\|sha256]` | 分页读取一次搜索的全部命中 |
+| `search hash <搜索ID>` | 计算命中文件中还没有 MD5 的那些，供 `--distinct md5` 去重 |
 | `search export <搜索ID> -o <新 CSV>` | 把命中导出为 CSV |
 | `search rm <搜索ID>` | 删除一次搜索及其命中 |
+
+`--distinct md5` / `sha256` 按命中文件的摘要去重，还没有摘要的文件按文件去重。`search hash` 读取已结束的搜索中没有 MD5 的命中文件（未分配空间与分区间隙不计），文件列表已算过的 MD5 直接沿用，新算出的同时保存到文件列表；结果为 `files`、`reused`、`hashed`、`failed` 与 `readFaults`，有读取失败或读到坏扇区补零的文件时以状态 2 退出，这些文件不保存 MD5。
 
 `journal <卷或卷中的文件> [--limit N] [--cursor 游标]` 分页读取 NTFS USN 日志或 ext4 jbd2 日志块。
 

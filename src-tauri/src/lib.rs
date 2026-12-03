@@ -94,6 +94,7 @@ fn application_builder() -> tauri::Builder<tauri::Wry> {
             commands::search::global_search::global_search_history_list,
             commands::search::global_search::global_search_history_delete,
             commands::search::global_search::global_search_export,
+            commands::search::global_search::global_search_hash,
             commands::timeline::timeline::timeline_status,
             commands::timeline::timeline::timeline_start,
             commands::timeline::timeline::timeline_types,

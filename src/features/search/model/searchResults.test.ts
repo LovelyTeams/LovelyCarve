@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { translate } from '../../../i18n/translate';
 import type { GlobalSearchHit } from '../../../lib/ipc/search';
 import {
-  buildSearchContextPreview,
+  centerSearchContext,
   formatHitOffset,
   formatSearchFileSize,
   highlightSearchPattern,
+  hitContextAnchor,
   parseSearchPatterns,
   sourceKindLabel,
   taskDisplayTitle,
@@ -64,16 +65,32 @@ describe('global search presentation helpers', () => {
     ]);
   });
 
-  it('centers a long context excerpt around the matching pattern', () => {
-    const preview = buildSearchContextPreview(
-      `${'a'.repeat(80)}password${'b'.repeat(80)}`,
-      'password',
-      40,
-    );
-    expect(preview).toContain('password');
-    expect(preview.startsWith('…')).toBe(true);
-    expect(preview.endsWith('…')).toBe(true);
-    expect(buildSearchContextPreview('short password', 'password', 40)).toBe('short password');
+  it('anchors a hit where the backend cut its context', () => {
+    expect(hitContextAnchor(hit)).toBe(64);
+    expect(hitContextAnchor({ ...hit, file_offset: 10 })).toBe(10);
+    expect(hitContextAnchor({ ...hit, encoding: 'UTF-16LE' })).toBe(32);
+  });
+
+  it('centers the match nearest the hit and keeps the others highlighted', () => {
+    const text = `password ${'a'.repeat(54)}PASSWORD tail`;
+    expect(centerSearchContext(text, 'password', 64)).toEqual({
+      before: [{ text: 'password', matched: true }, { text: ` ${'a'.repeat(54)}`, matched: false }],
+      match: 'PASSWORD',
+      after: [{ text: ' tail', matched: false }],
+    });
+    expect(centerSearchContext('short password', 'password', 0)).toEqual({
+      before: [{ text: 'short ', matched: false }],
+      match: 'password',
+      after: [{ text: '', matched: false }],
+    });
+  });
+
+  it('splits at the hit when the pattern text does not occur', () => {
+    expect(centerSearchContext('id=1234;', '\\d{4}', 3)).toEqual({
+      before: [{ text: 'id=', matched: false }],
+      match: '',
+      after: [{ text: '1234;', matched: false }],
+    });
   });
 
   it('highlights every pattern match without changing its original casing', () => {

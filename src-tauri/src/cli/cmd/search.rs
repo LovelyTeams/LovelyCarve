@@ -31,6 +31,9 @@ pub enum SearchCommand {
     /// Export hits to CSV.
     #[command(about = "把命中导出为 CSV")]
     Export(SearchExport),
+    /// Compute the MD5 of the hit files that have none, for `--distinct md5`.
+    #[command(about = "计算命中文件的 MD5，供 --distinct md5 去重")]
+    Hash(SearchId),
     /// Delete a search and all its hits.
     #[command(about = "删除一次搜索及其命中")]
     Rm(SearchId),
@@ -40,6 +43,7 @@ pub enum SearchCommand {
 #[serde(rename_all = "kebab-case")]
 pub enum Distinct {
     File,
+    Md5,
     Sha256,
 }
 
@@ -47,6 +51,7 @@ impl Distinct {
     fn as_str(self) -> &'static str {
         match self {
             Self::File => "file",
+            Self::Md5 => "md5",
             Self::Sha256 => "sha256",
         }
     }
@@ -88,8 +93,8 @@ pub struct SearchHits {
     #[arg(help = "只看路径或上下文包含此文本的命中")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// Deduplicate by file or SHA-256.
-    #[arg(help = "按文件或按 SHA-256 去重")]
+    /// Deduplicate by file, MD5 or SHA-256.
+    #[arg(help = "按文件、MD5 或 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
 }
@@ -113,8 +118,8 @@ pub struct SearchExport {
     #[arg(help = "只导出路径或上下文包含此文本的命中")]
     #[arg(long, value_name = "文本")]
     pub keyword: Option<String>,
-    /// Deduplicate by file or SHA-256.
-    #[arg(help = "按文件或按 SHA-256 去重")]
+    /// Deduplicate by file, MD5 or SHA-256.
+    #[arg(help = "按文件、MD5 或 SHA-256 去重")]
     #[arg(long, value_enum)]
     pub distinct: Option<Distinct>,
 }
@@ -137,6 +142,7 @@ pub fn path(args: &SearchArgs) -> &'static str {
         None | Some(SearchCommand::Ls(_)) => "search ls",
         Some(SearchCommand::Hits(_)) => "search hits",
         Some(SearchCommand::Export(_)) => "search export",
+        Some(SearchCommand::Hash(_)) => "search hash",
         Some(SearchCommand::Rm(_)) => "search rm",
     }
 }
@@ -242,6 +248,19 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                 .await
                 .map_err(operation("global_search_export"))?,
             )
+        }
+        SearchCommand::Hash(id) => {
+            let evidence = exec.resolve_default(id.evidence.as_deref()).await?;
+            let summary = crate::commands::search::global_search::global_search_hash(
+                exec.state(),
+                evidence.image_id,
+                id.search_id,
+            )
+            .await
+            .map_err(operation("global_search_hash"))?;
+            Ok(Output::json(serde_json::to_value(
+                crate::cli::wire::Camel(summary),
+            )?))
         }
         SearchCommand::Rm(id) => {
             let evidence = exec.resolve_default(id.evidence.as_deref()).await?;

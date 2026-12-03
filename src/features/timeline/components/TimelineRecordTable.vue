@@ -69,11 +69,10 @@ watch(() => props.revision, () => {
 });
 onScopeDispose(() => { generation++; });
 
-// Right-clicking selects the event and shows its details on the right. The context menu acts on
-// that event.
+// Right-clicking opens the menu of the event under the pointer; it leaves the selection and the
+// detail dock as they are.
 const { menu: rowMenu, openFromEvent } = useContextMenu<TimelineRow>();
 function onRowContextMenu(event: MouseEvent, row: TimelineRow) {
-  emit('select', row.id);
   openFromEvent(event, row);
 }
 const rowMenuEntries = computed<UiContextMenuEntry[]>(() => {

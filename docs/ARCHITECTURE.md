@@ -573,8 +573,8 @@ CLI `cat` 在一次性命令、batch 与案件后台进程中都拒绝把有读�
 快照构建会先取得全局后台任务 permit；需要顺序读取镜像的任务还会取得按镜像的
 semaphore，默认同一镜像最多一个顺序 I/O 后台任务。任务快照的 `resourceClasses` 会标明
 `globalBackground`、`imageSequentialIo`、`imageRandomIo`、`cpu` 或 `gpu` 资源类别；
-媒体物化和快照构建归入随机 I/O，二维码归入随机 I/O + CPU，OCR 在 CUDA 构建下归入随机 I/O +
-GPU，否则归入随机 I/O + CPU。资源获取按全局、镜像 I/O、CPU/GPU 的固定顺序执行，避免排队任务
+媒体物化和快照构建归入随机 I/O，二维码与全局搜索的命中文件哈希（`searchHash`）归入随机 I/O + CPU，OCR 在
+CUDA 构建下归入随机 I/O + GPU，否则归入随机 I/O + CPU。资源获取按全局、镜像 I/O、CPU/GPU 的固定顺序执行，避免排队任务
 提前占住同镜像 I/O permit。`fs_children`、`fs_flat_page`、`fs_stat` 等交互式读取不进入该后台队列；
 自动识别平台（`autoDetect`）是有界的短探测，同样不取任何 permit，登记后立即运行，不排在快照构建之后。
 单个文件的哈希、类型识别与导出（`fs_digest` / `fs_identify_type` / `fs_export`，任务种类 `fileHash` /
@@ -901,7 +901,7 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
   状态、打标签）；读-改-写一律 `BEGIN IMMEDIATE` 开局取写锁，事务里不做文件 I/O。台账写者之间只有
   短暂排队，忙等上限 10 s 足够。
 - 与文件数量同阶的数据落在检材目录下，每个库只有一类写者：`facts.db` 由哈希/类型识别命令批量
-  upsert，`records.db` 由插件运行写（暂存运行的记录按批写入，发布与替换各是一个 IMMEDIATE 事务；
+  upsert（全局搜索的哈希回填也按批 upsert 进来），`records.db` 由插件运行写（暂存运行的记录按批写入，发布与替换各是一个 IMMEDIATE 事务；
   记录按记录类型存在 `rec_<类型>` 类型化表中，结构随结果保存），`timeline.db` 由重建任务与插件发布投影写，
   `search.db` 只由运行中的搜索写。不同检材的写入互不排队。旧版本写下的 `analysis.db` 只读，不迁移。
 - 最大的一份数据——百万行的卷索引——不在任何库里：遍历结果在内存中排布成列，写进 `staging/` 里一个
@@ -969,8 +969,8 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 **全局搜索。** 每次搜索是检材 `search.db` 里的一行任务（`global_search_history`）加逐条命中
 （`global_search_hits`，`core::search::global_search_store`）。任务行在搜索启动时即以 `running` 落库——任务即
 历史，删除任务 = 删除整次搜索（含命中）；命中带递增 `hit_seq`，表格经 `global_search_hits_page` 服务端
-分页（关键词过滤命中内容/文件名/路径/模式的小写列 LIKE；按文件 `node_id` / 按 `sha256` 窗口函数去重；
-`after_seq` 支持增量轮询）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
+分页（关键词过滤命中内容/文件名/路径/模式的小写列 LIKE；按文件 `node_id` / 按 `md5` / 按 `sha256` 窗口函数
+去重，没有摘要的命中留在所在文件的组里；`after_seq` 支持增量轮询）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
 标签/树节点或卷内路径）解析可扫对象——分区按卷键选索引，分区索引包含其中的逻辑卷；树节点在所在卷的索引里
 定位，目录（含逻辑卷的根）就是索引里它名下的那段子树——可选已删除文件、
 未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
@@ -1005,7 +1005,13 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 （扫描总时间、读取、匹配、记录构建，全部 worker 之和，以及同期进程的用户态 CPU 时间；扫描总时间
 除以墙钟即平均在扫的 worker 数）。
 宿主 Docker 容器文件在范围解析时一次性映射到底层卷上的文件节点，worker 按底层节点读取、命中仍记在容器
-节点上；CalcHash 多 worker 并行，回填在单连接上分批提交。单个文件读不出来计入 `read_errors`
+节点上；CalcHash 多 worker 并行，回填在单连接上分批提交。按哈希去重前，`global_search_hash`（任务种类
+`searchHash`，任务 id `search-hash:<搜索 id>`，同一搜索同时只跑一个）为已结束的搜索补算命中文件中没有 MD5 的
+那些（`core::search::global_search::hash_hit_files`；未分配空间与分区间隙不算）：`facts.db` 里已有的 MD5 直接
+写到命中上，其余多 worker 读一遍，进度按文件数报到 `task-progress`。两条哈希路径共用一个 worker 池
+（`global_search/hash.rs`）：每个源的读取在 `collect_read_faults` 里进行，遇到合成补零字节的源不产出摘要；
+摘要按批写到命中（空摘要不覆盖已有值），文件的摘要同时合并进 `facts.db`，写入前核对源检材未变。文件列表在
+重新激活时重读可见行的摘要，补出新值的哈希列随之显示。单个文件读不出来计入 `read_errors`
 （界面显示「N 个对象读取失败已跳过」）并记 warn 日志；没有数据流的文件（`fs_dispatch::MissingDataStream`：
 `$Secure` 等只有命名流或索引的 NTFS 元文件，以及镜像摄于系统更新中途、只剩 `$FILE_NAME` 的记录）按空
 文件处理，不算读取失败，只记 debug 日志。每个检材最多保留 20 个任务，滚动删除；扫描失败同样落 `failed` 终态。重启或收尾落库失败残留的 `running` 行由任务列表查询改判 `failed`
@@ -1200,7 +1206,7 @@ offset。当前普通目录已提供 `fs_children_page`，优先由卷索引返�
 
 全局搜索、时间线、文件恢复和分析结果的初始页共用 `WorkspaceStartState.vue`：居中显示图标、标题与主按钮，读取失败时附上原因，历史记录或刷新放在左上角插槽。加载期间禁用主按钮；时间线创建前隐藏筛选、空表格和计数，读取失败可在初始页重试，开始构建后进入工作区。
 
-全局搜索和文件恢复通过 `analysis-workspace.css` 共用记录侧栏、工具栏、筛选条、状态条与新建弹窗样式；选中记录的详情由 `DetailDock` 从右侧展开（正文使用共享 `FileDetailLayout` 模板，与时间线事件详情共用）。初次读取已有记录或出现新记录时自动展开侧栏，普通进度刷新保留用户手动收起状态。恢复页通过 `carve_scan_list` 列出当前检材在本进程中保留的会话（沿用最近三个会话的回收策略，活动扫描不会回收），切换记录时隔离迟到的结果请求；`carve_scan_remove` 仅删除当前检材已结束扫描的内存记录，不删除已恢复文件，也不清除任务中心的执行历史。重启应用后不会保留这些内存记录。
+全局搜索和文件恢复通过 `analysis-workspace.css` 共用记录侧栏、工具栏、筛选条、状态条与新建弹窗样式；选中记录的详情由 `DetailDock` 展开，搜索在表格下方、文件恢复在右侧（正文使用共享 `FileDetailLayout` 模板，与时间线事件详情共用）。初次读取已有记录或出现新记录时自动展开侧栏，普通进度刷新保留用户手动收起状态。恢复页通过 `carve_scan_list` 列出当前检材在本进程中保留的会话（沿用最近三个会话的回收策略，活动扫描不会回收），切换记录时隔离迟到的结果请求；`carve_scan_remove` 仅删除当前检材已结束扫描的内存记录，不删除已恢复文件，也不清除任务中心的执行历史。重启应用后不会保留这些内存记录。
 
 一次扫描是一个 `CarveScanSession`，按 `phase` 依次运行两个可选阶段：`filesystems` 选中任一文件系统族时先做文件系统恢复（见下文），`signatures` 为真时再做签名雕刻。两个阶段共用任务 ID、取消令牌、资源许可与暂停状态（`carve_session::wait_while_paused`）；快照的 `filesystem` 摘要报告阶段进度、卷/目录/文件数、截断与读取故障，阶段失败时记录错误，后面仍有雕刻阶段则继续，否则整个会话失败。扫描范围由 `carve_start` 的 `scope` 解析为字节区域（整盘、分区、分区间隙或 `range` 指定的扇区段），文件系统阶段使用其中的整扇区（`carve_filesystem::sector_ranges`）。
 
@@ -1391,18 +1397,18 @@ CLI 的 `mount` / `umount` 调用同一组命令（取消共享经 `rpc`），�
 - 右侧预览默认关闭，单击文件或点击「右侧预览」按钮时打开；目录树可收起并保留展开状态。搜索范围为当前目录及子目录，筛选条的导出作用于勾选的文件或目录，未勾选时作用于光标行；其他取证操作在右键菜单。
 - 左键单击整行（含名称）只移动光标，双击或 Enter 打开；Ctrl+单击 / Shift+单击经 `useFileSelection` 的 `toggleChecked` / `checkRange` 勾选，不弹出预览；鼠标侧键「后退」返回上级。右键菜单都建在共享的 `UiContextMenu` 上：行（`DiskRowContextMenu`）、表格空白处（`FileListBackgroundMenu`）、表头（`FileColumnMenu`），目录树有自己的菜单。行菜单的作用对象由 `useFileRowMenu` 在打开时定下（`scope`）：右键的是勾选行时为全部可见勾选行，否则只有这一行，`useFileActions` 的复制、导出、哈希、识别与打标都按它取目标。
 - 选中目录后主动打开「右侧预览」会显示该目录并允许拆分；预览已经打开或拆分时，点击目录行同步目录属性。预览关闭时，单击目录仍只选中，不自动展开预览。
-- 打开右侧预览时主窗口保持当前大小，预览在窗口内分配宽度（见「右侧详情栏与固定窗口大小」）。预览左边缘可拖动调整宽度（支持方向键）并记住宽度，拖动只在窗口内与列表分配宽度。窄窗口以右侧浮层展示，关闭即可继续浏览。
+- 打开右侧预览时主窗口保持当前大小，预览在窗口内分配宽度（见「详情栏与固定窗口大小」）。预览左边缘可拖动调整宽度（支持方向键）并记住宽度，拖动只在窗口内与列表分配宽度。窄窗口以右侧浮层展示，关闭即可继续浏览。
 - 拖动预览标题栏超过 48px 后松开，或点击拆分按钮，打开独立 Tauri 窗口；只有创建成功才收起停靠栏。独立窗口接管该列表的预览，随后点击文件、从目录树打开文件或从搜索结果定位时都在同一窗口切换，主界面不再展开停靠栏；切换检材后明确打开的新文件也会同步。工具栏按钮在拆分后用于聚焦独立窗口。
 - `lib/ipc/previewDock.ts` 的选择事件携带 owner / preview 标识、递增 revision，以及文件节点、检材、完整路径、识别结果、哈希和字节定位目标。窗口先订阅再请求最新选择，避免开窗期间的切换丢失；接收端忽略迟到的旧 revision。不同 owner / preview 的窗口互不跟随。
 - 独立窗口「停靠到右侧」通过 `lib/ipc/previewDock.ts` 请求原列表，携带 owner / preview / request 标识。原列表保存最新同步的节点与完整路径，确认当前检材仍匹配后恢复预览并切回文件面板；窗口收到确认后才关闭。原列表关闭、切换检材但尚未选择新文件或通信超时时保留独立窗口并提示原因。直接关闭独立窗口会结束拆分模式，主预览保持关闭，下一次打开文件恢复内嵌预览。
 - `usePreviewDock` 管理窗口归属、拆分状态和订阅生命周期；识别类型、哈希与主题继续使用原有跨窗口同步。拆分与收回会重新挂载内容，视图标签、滚动位置和搜索条件不随窗口迁移。
 
-### 右侧详情栏与固定窗口大小
+### 详情栏与固定窗口大小
 
-文件列表预览、全局搜索命中、时间线事件、文件恢复结果与分析结果记录的详情都在右侧展开，由 `<UiTransition kind="dock">` 包裹。搜索、时间线、雕刻与分析共用 `DetailDock.vue`（标题栏、可拖动宽度，共用 `lovelycarve-detail-width`）。文件列表的详细信息页（含独立窗口）及上述结果详情统一使用 `FileDetailLayout.vue`（完整名称、状态、操作区）、`FileDetailSection.vue`（分组与可选折叠）和 `FileDetailFields.vue`（标签/值、长内容换行、复制反馈）。常用信息默认展开，技术标识默认折叠；可用正文宽度达到 640px 时分组可并列，哈希、上下文等宽分组仍占整行。`analysis-detail.css` 仅承载上下文与复核提示样式。
+时间线事件与文件恢复结果的详情在右侧展开，由 `<UiTransition kind="dock">` 包裹；全局搜索命中与分析结果记录的详情在表格下方展开（`DetailDock` 的 `placement="bottom"`，由 `<UiTransition kind="collapse">` 包裹），页脚留在页面最底部。搜索、时间线、雕刻与分析共用 `DetailDock.vue`（标题栏、可拖动的宽度或高度，右侧共用 `lovelycarve-detail-width`，下方共用 `lovelycarve-detail-height`）。文件列表的详细信息页（含独立窗口）及上述结果详情统一使用 `FileDetailLayout.vue`（完整名称、状态、操作区）、`FileDetailSection.vue`（分组与可选折叠）和 `FileDetailFields.vue`（标签/值、长内容换行、复制反馈）。常用信息默认展开，技术标识默认折叠；可用正文宽度达到 640px 时分组可并列，下方详情达到 960px 时分三栏，哈希、上下文等宽分组仍占整行，下方详情里的宽分组把字段分栏排列。`analysis-detail.css` 仅承载上下文、源文件链接与复核提示样式。
 
 - 主窗口大小和位置由用户控制。切换页面（含 KeepAlive 激活/停用）、打开/关闭详情、卸载详情组件都不调用原生窗口缩放或移动接口。
-- 详情在当前窗口内以横向过渡展开/收起；足够宽时与表格并列，窄区域以右侧浮层展示。拖动详情分隔条只调整面板宽度并记住选择。
+- 详情在当前窗口内展开/收起：右侧详情足够宽时与表格并列，窄区域以右侧浮层展示；下方详情与表格分高度，表格至少保留 120px，展开后把选中行滚回可见范围。拖动详情分隔条只调整面板宽度或高度并记住选择。
 - 首次挂载或切回缓存页面时保留详情的选中记录与面板宽度。各页面详情开合状态不同，也不改变主窗口尺寸；动画关闭时立即完成布局切换。
 - `lib/ipc/windows.ts` 只负责独立预览窗口的创建与主窗口聚焦；详情生命周期不管理主窗口几何尺寸。
 - 独立预览经桌面专用的内联 Tauri 插件 `preview-window` 创建，适配器位于 `host/preview_window.rs`，在 `lib.rs` 注册并由 capability 授权；只接受预览标签与本地预览页面，不进入取证命令注册表或 CLI。Windows 在 UI 线程复用主窗口的 WebView2 environment，保持原有同源存储与跨窗口同步，原生创建请求按应用串行执行。前端合并同一标签的在途请求，创建前订阅销毁事件，失败时释放订阅。预览窗口可通过标题栏图钉切换原生置顶状态，不持久化到其他窗口。
@@ -1553,7 +1559,7 @@ RAID 成员、当前检材卷快照和案件详情默认折叠，切换与锁定
 | 数据浏览 | 数据库预览与 BCP 分析结果导入 | `fs_sqlite*`、`fs_realm*`、`bcp_import` |
 | 回源定位 | 搜索、时间线与分析结果的定位 | `fs_node_locate`、`fs_source_locate` |
 | 链接 | 右键「复制链接」、主壳接收 `lovelycarve://` | `case_link`；桌面专用的 `plugin:evidence-links\|take`、`evidence-link-received` |
-| 全局搜索 | `SearchResultsPanel.vue` | `global_search_*`、`global-search-progress` |
+| 全局搜索 | `SearchResultsPanel.vue` | `global_search_*`（按哈希去重的 `global_search_hash` 以 `task-progress` 报进度）、`global-search-progress` |
 | 时间线 | `TimelinePanel.vue` | `timeline_*`、`timeline-progress` |
 | 文件恢复 | `CarvePanel.vue` | `carve_*`（含 `carve_filesystem_results`）、`carve-scan-progress`、`task-progress` |
 | 加密与历史卷 | 解锁弹窗、卷影副本 | `encrypted_volume_unlock`、`bitlocker_scan_memory`、`filevault_inspect`、`shadow_copy_*`、`bitlocker-scan-progress` |

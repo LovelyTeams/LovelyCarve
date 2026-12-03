@@ -1087,9 +1087,13 @@ async function onReturnToOriginalDir() {
 // while it is active so Escape in another panel cannot close file details or uncheck rows here.
 onActivated(() => {
   void refreshReadonlyMounts();
+  // Digests saved while another page was shown, such as the MD5 values hash deduplication in
+  // global search fills in, reach the rows listed again.
+  derivedData.forgetDigestHydration();
   // If deactivation left flat view, reload the current directory in directory mode next time it
   // becomes active.
   if (browseMode.consumeReload()) loadCurrent();
+  else void hydrateDigests(entries.value, loadGeneration, algos => { for (const algo of algos) columnVisible[algo] = true; });
 });
 
 onDeactivated(() => {

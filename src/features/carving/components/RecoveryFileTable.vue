@@ -95,9 +95,10 @@ function onRowClick(event: MouseEvent, item: RecoveryEntry) {
   else emit('select', item);
 }
 
+// Right-clicking opens the menu of the row under the pointer; it leaves the selection and the
+// detail dock as they are.
 const { menu: rowMenu, openFromEvent } = useContextMenu<RecoveryEntry>();
 function onRowContextMenu(event: MouseEvent, item: RecoveryEntry) {
-  emit('select', item);
   openFromEvent(event, item);
 }
 const rowMenuEntries = computed<UiContextMenuEntry[]>(() => {

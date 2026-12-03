@@ -53,29 +53,53 @@ export function taskDisplayTitle(keywords: string[], regexes: string[], tr: Tran
   return parts.join(' + ') || tr("（空）");
 }
 
+/** A hit's context split around the match the table cell centers. */
+export interface CenteredContext {
+  /** Text before the centered match, with its own pattern matches highlighted. */
+  before: HighlightSegment[];
+  /** The centered match; empty when the pattern text does not occur (a regular expression). */
+  match: string;
+  after: HighlightSegment[];
+}
+
+/** Bytes of context the backend keeps before a hit (`CONTEXT_BEFORE` in `global_search_scan/window.rs`). */
+const CONTEXT_BYTES_BEFORE = 64;
+
 /**
- * Trim the context preview around the first pattern. Leave the full context in the tooltip.
+ * Where a hit begins in its context preview, in characters. The backend cuts the context 64 bytes
+ * before the hit (fewer at the start of the source) and decodes it with the hit's encoding, so this
+ * is exact for single-byte text; multi-byte characters and line breaks folded into " / " move it a
+ * little, which is why the nearest match wins.
  */
-export function buildSearchContextPreview(
-  text: string,
-  pattern: string,
-  maxCharacters = 96,
-): string {
-  const limit = Math.max(16, Math.floor(maxCharacters));
-  if (text.length <= limit) return text;
+export function hitContextAnchor(hit: Pick<GlobalSearchHit, 'file_offset' | 'encoding'>): number {
+  const leading = Math.min(Math.max(0, hit.file_offset), CONTEXT_BYTES_BEFORE);
+  return Math.floor(leading / (hit.encoding.startsWith('UTF-16') ? 2 : 1));
+}
 
-  const matchIndex = pattern
-    ? text.toLocaleLowerCase().indexOf(pattern.toLocaleLowerCase())
-    : -1;
-  if (matchIndex < 0) return `${text.slice(0, limit - 1)}…`;
-
-  const matchLength = Math.max(1, pattern.length);
-  const contentBudget = Math.max(matchLength, limit - 2);
-  let start = Math.max(0, matchIndex - Math.floor((contentBudget - matchLength) / 2));
-  const end = Math.min(text.length, start + contentBudget);
-  start = Math.max(0, end - contentBudget);
-
-  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+/**
+ * Split a context at the pattern match nearest to `anchor` so the cell can center it; other matches
+ * stay highlighted on either side. Without a literal match the split falls at `anchor` itself.
+ */
+export function centerSearchContext(text: string, pattern: string, anchor: number): CenteredContext {
+  const normalizedText = text.toLocaleLowerCase();
+  const normalizedPattern = pattern.toLocaleLowerCase();
+  let start = -1;
+  if (normalizedPattern) {
+    for (let found = normalizedText.indexOf(normalizedPattern); found >= 0; found = normalizedText.indexOf(normalizedPattern, found + 1)) {
+      if (start < 0 || Math.abs(found - anchor) < Math.abs(start - anchor)) start = found;
+      if (found > anchor) break;
+    }
+  }
+  if (start < 0) {
+    const at = Math.max(0, Math.min(text.length, Math.round(anchor)));
+    return { before: highlightSearchPattern(text.slice(0, at), pattern), match: '', after: highlightSearchPattern(text.slice(at), pattern) };
+  }
+  const end = start + pattern.length;
+  return {
+    before: highlightSearchPattern(text.slice(0, start), pattern),
+    match: text.slice(start, end),
+    after: highlightSearchPattern(text.slice(end), pattern),
+  };
 }
 
 /** Split context into case-insensitive highlighted spans for rendering with `<mark>`. */

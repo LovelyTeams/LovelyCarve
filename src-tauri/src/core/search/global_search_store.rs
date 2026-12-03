@@ -8,8 +8,11 @@
 //!   at completion. Deleting the task deletes the search and its hits.
 //! - **Server paging.** Fetch hits through LIMIT/OFFSET and use a matching COUNT to compute
 //!   `total`. SQL applies lowercase LIKE filters to hit content, file name, path, and pattern.
-//!   Deduplicate by file node_id or sha256 with a window function that selects the first hit in
-//!   each group.
+//!   Deduplicate by file node_id, MD5 or SHA-256 with a window function that selects the first hit
+//!   in each group.
+//! - **Hit file digests.** CalcHash fills MD5 and SHA-256 after the scan; the MD5 pass of hash
+//!   deduplication fills the MD5 of the hit files that have none yet
+//!   ([`unhashed_file_sources`]).
 //! - **Incremental updates.** `after_seq` selects hits after that cursor. The frontend polls and
 //!   appends them while scanning.
 //!
@@ -27,7 +30,7 @@ pub use lifecycle::{
     append_hits, create_running, delete, finish, history_get, history_list, set_source_hashes,
 };
 mod query;
-pub use query::{export_rows, page};
+pub use query::{export_rows, page, unhashed_file_sources};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -179,7 +182,9 @@ pub enum GlobalSearchDistinct {
     None,
     /// Keep the first hit per file `node_id`.
     File,
-    /// Keep the first hit per digest and fall back to file-based deduplication for unhashed rows.
+    /// Keep the first hit per MD5 and fall back to file-based deduplication for unhashed rows.
+    Md5,
+    /// Keep the first hit per SHA-256 and fall back to file-based deduplication for unhashed rows.
     Sha256,
 }
 
@@ -188,6 +193,7 @@ impl GlobalSearchDistinct {
         match self {
             Self::None => "none",
             Self::File => "file",
+            Self::Md5 => "md5",
             Self::Sha256 => "sha256",
         }
     }
@@ -196,6 +202,7 @@ impl GlobalSearchDistinct {
         match value.unwrap_or("none") {
             "none" | "" => Ok(Self::None),
             "file" => Ok(Self::File),
+            "md5" => Ok(Self::Md5),
             "sha256" => Ok(Self::Sha256),
             other => anyhow::bail!(Failure::invalid_input(format!("未知去重模式：{other}"))),
         }
@@ -321,9 +328,10 @@ impl HitWriter {
         Ok(())
     }
 
-    /// Add CalcHash MD5 and SHA-256 values to every hit from each source in one transaction. Each
-    /// tuple is `(node_id, md5, sha256)`. Roll back the whole batch on failure. Retrying the
-    /// updates by source is idempotent.
+    /// Add MD5 and SHA-256 values to every hit from each source in one transaction. Each tuple is
+    /// `(node_id, md5, sha256)`; an empty digest leaves the stored one, so the MD5 pass keeps a
+    /// SHA-256 that CalcHash stored. Roll back the whole batch on failure. Retrying the updates by
+    /// source is idempotent.
     pub fn set_source_hashes(&mut self, hashes: &[(String, String, String)]) -> anyhow::Result<()> {
         if hashes.is_empty() {
             return Ok(());
@@ -331,7 +339,9 @@ impl HitWriter {
         let tx = evidence_db::write_transaction(&self.conn)?;
         {
             let mut stmt = tx.prepare_cached(
-                "UPDATE global_search_hits SET md5 = ?3, sha256 = ?4
+                "UPDATE global_search_hits
+                 SET md5 = CASE WHEN ?3 = '' THEN md5 ELSE ?3 END,
+                     sha256 = CASE WHEN ?4 = '' THEN sha256 ELSE ?4 END
                  WHERE search_id = ?1 AND node_id = ?2",
             )?;
             for (node_id, md5, sha256) in hashes {

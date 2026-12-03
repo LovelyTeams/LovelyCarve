@@ -43,15 +43,36 @@ pub(super) fn build_where(
     (clause, binds)
 }
 
-/// PARTITION BY expression for the deduplication group.
+/// PARTITION BY expression for the deduplication group. A hit without the digest stays in its
+/// file's group; node ids never start with a digest prefix.
 pub(super) fn distinct_partition(distinct: GlobalSearchDistinct) -> &'static str {
     match distinct {
-        GlobalSearchDistinct::None => "node_id",
-        GlobalSearchDistinct::File => "node_id",
+        GlobalSearchDistinct::None | GlobalSearchDistinct::File => "node_id",
+        GlobalSearchDistinct::Md5 => "CASE WHEN md5 = '' THEN node_id ELSE 'md5:' || md5 END",
         GlobalSearchDistinct::Sha256 => {
             "CASE WHEN sha256 = '' THEN node_id ELSE 'sha:' || sha256 END"
         }
     }
+}
+
+/// The node ids of the files a search hit that have no MD5 yet, once each, in the order of their
+/// first hit. Unallocated space and partition gaps are left out: they are regions, not files, and
+/// can be far larger than any file. Returns nothing when the evidence was never searched.
+pub fn unhashed_file_sources(
+    case_dir: &Path,
+    image_id: &str,
+    search_id: &str,
+) -> anyhow::Result<Vec<String>> {
+    let Some(conn) = open_reader(case_dir, image_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT node_id FROM global_search_hits
+         WHERE search_id = ?1 AND md5 = '' AND source_kind = 'file'
+         GROUP BY node_id ORDER BY MIN(hit_seq)",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![search_id], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 /// Read one hit page and the count under the same criteria.
@@ -113,14 +134,13 @@ pub fn page(
         GlobalSearchDistinct::None => {
             format!("SELECT COUNT(*) FROM global_search_hits WHERE {where_clause}")
         }
-        GlobalSearchDistinct::File => format!(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT node_id FROM global_search_hits WHERE {where_clause})"
-        ),
-        GlobalSearchDistinct::Sha256 => format!(
-            "SELECT COUNT(*) FROM (
-                 SELECT DISTINCT CASE WHEN sha256 = '' THEN node_id ELSE 'sha:' || sha256 END
-                 FROM global_search_hits WHERE {where_clause})"
-        ),
+        GlobalSearchDistinct::File | GlobalSearchDistinct::Md5 | GlobalSearchDistinct::Sha256 => {
+            format!(
+                "SELECT COUNT(*) FROM (
+                     SELECT DISTINCT {} FROM global_search_hits WHERE {where_clause})",
+                distinct_partition(query.distinct)
+            )
+        }
     };
     let total: i64 = conn.query_row(&total_sql, refs.as_slice(), |row| row.get(0))?;
 

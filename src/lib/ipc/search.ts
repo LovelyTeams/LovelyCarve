@@ -6,7 +6,8 @@
 // task row immediately. Hits are persisted as the scan runs. The frontend pages through them with
 // `globalSearchHitsPage`, polling incrementally with `afterSeq`. Progress arrives on
 // `global-search-progress`. The task list is also the search history and includes running searches.
-// Deleting a task deletes the whole search.
+// Deleting a task deletes the whole search. `globalSearchHash` fills in the MD5 of the hit files of a
+// finished search for hash deduplication and stores it for the file list too.
 import { invokeCmd } from './client';
 import { onEvent, type UnlistenFn } from './events';
 import type { ImageId, NodeId, VolumeKey } from './ids';
@@ -111,8 +112,28 @@ export interface GlobalSearchHistoryEntry {
   truncated: boolean;
 }
 
-/** Deduplication key for paginated hits. */
-export type GlobalSearchDistinct = 'none' | 'file' | 'sha256';
+/**
+ * Deduplication key for paginated hits. A hit whose file has no digest yet stays in its file's
+ * group under `md5` and `sha256`.
+ */
+export type GlobalSearchDistinct = 'none' | 'file' | 'md5' | 'sha256';
+
+/** Result of `global_search_hash`, the MD5 pass over a finished search's hit files. */
+export interface GlobalSearchHashSummary {
+  search_id: string;
+  /** `success` | `cancelled`. */
+  status: string;
+  /** Hit files without an MD5 when the pass began. */
+  files: number;
+  /** Files whose MD5 the file list already held. */
+  reused: number;
+  /** Files read and hashed now. */
+  hashed: number;
+  /** Files that could not be read. */
+  failed: number;
+  /** Files whose read met unreadable sectors filled with zeroes; no digest is stored for them. */
+  read_faults: number;
+}
 
 /** Page of hits. `total` counts all hits under the same filters and deduplication. */
 export interface GlobalSearchPage {
@@ -191,6 +212,25 @@ export function globalSearchExport(args: {
   distinct?: GlobalSearchDistinct;
 }): Promise<GlobalSearchExportResult> {
   return invokeCmd<GlobalSearchExportResult>('global_search_export', args);
+}
+
+/** Task id of a search's MD5 pass, mirroring `commands::search::global_search::hash_task_id`. */
+export function globalSearchHashTaskId(searchId: string): string {
+  return `search-hash:${searchId}`;
+}
+
+/**
+ * Compute the MD5 of every file a finished search hit that has none yet, so `distinct: 'md5'`
+ * groups identical files. MD5 values the file list already holds are reused; new ones are saved for
+ * the file list too. Runs as task `globalSearchHashTaskId(searchId)`, reporting files done and in
+ * all on `task-progress`; cancel it with `taskCancel`. Resolves when the pass ends, with
+ * `status=cancelled` after a cancellation, and rejects while the search or the same pass runs.
+ */
+export function globalSearchHash(args: {
+  imageId: ImageId;
+  searchId: string;
+}): Promise<GlobalSearchHashSummary> {
+  return invokeCmd<GlobalSearchHashSummary>('global_search_hash', args);
 }
 
 /** Subscribe to `global-search-progress` events and filter by `search_id` in the callback. */

@@ -1,10 +1,14 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::*;
 use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
+use crate::core::casework::facts_store::{self, StoredDigest};
 use crate::core::catalog::volume_index::test_support::entry;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::NodeKind;
 use crate::core::search::global_search_store::test_support::{page_query, sample_hit, sample_meta};
-use crate::core::search::global_search_store::{self, GlobalSearchMeta};
+use crate::core::search::global_search_store::{self, GlobalSearchDistinct, GlobalSearchMeta};
 use crate::core::{casework::case_ledger, casework::case_paths};
 
 fn hits(seqs: std::ops::Range<u64>) -> Vec<GlobalSearchHit> {
@@ -70,24 +74,29 @@ fn persistent_write_failures_fail_instead_of_dropping() {
 #[test]
 fn failed_hash_batches_are_retried_not_dropped() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let image = planted_image(dir.path(), &[]);
+    let store = DigestStore {
+        image: &image,
+        case_dir: dir.path(),
+        image_id: "image-1",
+    };
     let mut writer = HitWriter::open(dir.path(), "image-1", "search-1").expect("hit writer");
     let stored = vec![sample_hit(0, "a.txt", "x"), sample_hit(1, "b.txt", "y")];
     writer.append(&stored).expect("append");
-    let hash_row = |node: &str| {
-        (
-            node.to_string(),
-            format!("md5 {node}"),
-            format!("sha {node}"),
-        )
+    let hash_row = |node: &str| SourceDigest {
+        node_id: node.to_string(),
+        md5: format!("md5 {node}"),
+        sha256: format!("sha {node}"),
+        file: false,
     };
     let mut batch = vec![hash_row("a.txt")];
     writer.set_read_only(true);
-    write_hashes(&mut writer, &mut batch).expect("a failed batch waits for the next one");
+    write_hashes(&mut writer, store, &mut batch).expect("a failed batch waits for the next one");
     assert_eq!(batch, vec![hash_row("a.txt")]);
 
     writer.set_read_only(false);
     batch.push(hash_row("b.txt"));
-    write_hashes(&mut writer, &mut batch).expect("retried with the next batch");
+    write_hashes(&mut writer, store, &mut batch).expect("retried with the next batch");
     assert_eq!(batch, Vec::new());
     let hashed: Vec<GlobalSearchHit> = stored
         .into_iter()
@@ -100,6 +109,162 @@ fn failed_hash_batches_are_retried_not_dropped() {
     let page =
         global_search_store::page(dir.path(), "image-1", &page_query("search-1")).expect("page");
     assert_eq!(page.items, hashed);
+}
+
+/// A folder evidence holding `files`, and the node ids of those files in order.
+fn folder_image(dir: &Path, files: &[(&str, &[u8])]) -> (Arc<EvidenceSession>, Vec<String>) {
+    let root = dir.join("evidence");
+    std::fs::create_dir_all(&root).expect("evidence folder");
+    for (name, content) in files {
+        std::fs::write(root.join(name), content).expect("write evidence file");
+    }
+    let image = Arc::new(EvidenceSession::open(&root).expect("open folder evidence"));
+    let nodes = files
+        .iter()
+        .map(|(name, _)| format!("folder:{}", hex::encode(name)))
+        .collect();
+    (image, nodes)
+}
+
+#[test]
+fn the_md5_pass_reuses_stored_digests_and_backfills_the_file_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let case_dir = dir.path().join("case");
+    let (image, nodes) = folder_image(
+        dir.path(),
+        &[("a.txt", b"abc"), ("b.txt", b"abc"), ("c.txt", b"xyz")],
+    );
+    let gone = format!("folder:{}", hex::encode("gone.txt"));
+    let hit = |seq: u64, node: &str| sample_hit(seq, node, "password");
+    global_search_store::append_hits(
+        &case_dir,
+        "image-1",
+        "search-1",
+        &[
+            hit(0, &nodes[0]),
+            hit(1, &nodes[1]),
+            hit(2, &nodes[2]),
+            hit(3, &gone),
+            hit(4, &nodes[0]),
+        ],
+    )
+    .expect("append");
+    // The file list hashed c.txt before.
+    let earlier = StoredDigest {
+        md5: Some("stored-md5".to_string()),
+        sha256: Some("stored-sha".to_string()),
+        ..StoredDigest::default()
+    };
+    facts_store::digests_merge(
+        &case_dir,
+        "image-1",
+        HashMap::from([(nodes[2].clone(), earlier.clone())]),
+    )
+    .expect("earlier digest");
+
+    let progress = RefCell::new(Vec::new());
+    let cancel = CancellationToken::new();
+    let run = || {
+        hash_hit_files(&HitHashParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: "image-1",
+            search_id: "search-1",
+            cancel: &cancel,
+            on_progress: &|done, total| progress.borrow_mut().push((done, total)),
+        })
+        .expect("md5 pass")
+    };
+    let summary = run();
+
+    assert_eq!(
+        summary,
+        HitHashSummary {
+            search_id: "search-1".to_string(),
+            status: "success".to_string(),
+            files: 4,
+            reused: 1,
+            hashed: 2,
+            failed: 1,
+            read_faults: 0,
+        }
+    );
+    assert_eq!(progress.borrow().last(), Some(&(4, 4)));
+    let abc = "900150983cd24fb0d6963f7d28e17f72";
+    let stored =
+        global_search_store::page(&case_dir, "image-1", &page_query("search-1")).expect("page");
+    let digests: Vec<(&str, &str)> = stored
+        .items
+        .iter()
+        .map(|hit| (hit.md5.as_str(), hit.sha256.as_str()))
+        .collect();
+    assert_eq!(
+        digests,
+        vec![
+            (abc, ""),
+            (abc, ""),
+            ("stored-md5", "stored-sha"),
+            ("", ""),
+            (abc, ""),
+        ]
+    );
+    // a.txt and b.txt hold the same bytes; the unreadable file keeps a group of its own.
+    let mut query = page_query("search-1");
+    query.distinct = GlobalSearchDistinct::Md5;
+    let deduplicated = global_search_store::page(&case_dir, "image-1", &query).expect("page");
+    let kept: Vec<u64> = deduplicated.items.iter().map(|hit| hit.hit_seq).collect();
+    assert_eq!(kept, vec![0, 2, 3]);
+    // The file list gets the new digests and keeps the one it had.
+    let md5_only = StoredDigest {
+        md5: Some(abc.to_string()),
+        ..StoredDigest::default()
+    };
+    assert_eq!(
+        facts_store::digests_load(&case_dir, "image-1").expect("digest store"),
+        HashMap::from([
+            (nodes[0].clone(), md5_only.clone()),
+            (nodes[1].clone(), md5_only),
+            (nodes[2].clone(), earlier),
+        ])
+    );
+
+    // Only the unreadable file is left for another pass.
+    let again = run();
+    assert_eq!((again.files, again.failed, again.hashed), (1, 1, 0));
+}
+
+#[test]
+fn a_cancelled_md5_pass_reads_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let case_dir = dir.path().join("case");
+    let (image, nodes) = folder_image(dir.path(), &[("a.txt", b"abc")]);
+    global_search_store::append_hits(
+        &case_dir,
+        "image-1",
+        "search-1",
+        &[sample_hit(0, &nodes[0], "password")],
+    )
+    .expect("append");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let summary = hash_hit_files(&HitHashParams {
+        image: &image,
+        case_dir: &case_dir,
+        image_id: "image-1",
+        search_id: "search-1",
+        cancel: &cancel,
+        on_progress: &|_, _| {},
+    })
+    .expect("cancelled pass");
+    assert_eq!(
+        (summary.status.as_str(), summary.files, summary.hashed),
+        ("cancelled", 1, 0)
+    );
+    assert_eq!(
+        global_search_store::unhashed_file_sources(&case_dir, "image-1", "search-1")
+            .expect("unhashed"),
+        nodes
+    );
 }
 
 /// Make a 1 MiB unpartitioned raw image, at least `MIN_DISK_GAP` bytes, so the disk is one gap
