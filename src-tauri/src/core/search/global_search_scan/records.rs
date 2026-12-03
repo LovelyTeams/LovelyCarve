@@ -91,9 +91,15 @@ fn build_hit_record(
     }
 }
 
+/// The preview a hit's context gives: what the store derives when a hit's
+/// stored preview equals it.
+pub(crate) fn preview_of(context: &str) -> String {
+    collapse_newlines(context, CONTEXT_PREVIEW_CHARS)
+}
+
 /// Replace `\r\n` / `\n` with " / " and cut to `cap` characters.
 pub(super) fn collapse_newlines(text: &str, cap: usize) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len().min(cap.saturating_mul(4)));
     let mut emitted = 0usize;
     let mut first = true;
     for line in text.split('\n') {
@@ -107,9 +113,18 @@ pub(super) fn collapse_newlines(text: &str, cap: usize) -> String {
         }
         first = false;
         let take = cap.saturating_sub(emitted);
-        let clipped: String = line.chars().take(take).collect();
-        emitted += clipped.chars().count();
-        out.push_str(&clipped);
+        // The first `take` characters; an ASCII line needs no character walk.
+        let (clipped, chars) = if line.is_ascii() {
+            let end = take.min(line.len());
+            (&line[..end], end)
+        } else {
+            match line.char_indices().nth(take) {
+                Some((end, _)) => (&line[..end], take),
+                None => (line, line.chars().count()),
+            }
+        };
+        emitted += chars;
+        out.push_str(clipped);
         if emitted >= cap {
             break;
         }

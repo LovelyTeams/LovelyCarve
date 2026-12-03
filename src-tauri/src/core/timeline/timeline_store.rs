@@ -1,74 +1,83 @@
-//! Store timeline projections and queries in the evidence item's `timeline.db`.
+//! The timeline of an evidence item: immutable columnar segments under
+//! `evidence/<uid>/timeline/` and, in `timeline.db`, the manifest that names
+//! the current ones.
 //!
-//! Timeline rows hold references plus display fields. For each source datatype, project `oid`
-//! (source record key), `tid` (source task), `tl_time` (Unix seconds), `type` (datatype number),
-//! `from_app` (source application), `content` (FullDesc summary), and `tl_flag` (time role). The
-//! entire table can be rebuilt from source data through
-//! [`crate::core::timeline::timeline_project`].
+//! A segment (`case_columns::timeline`) holds events sorted by time. An
+//! evidence's timeline is one base segment — the file events of its volume
+//! indexes and the retained NTFS change journal events, written by a
+//! rebuild — and one segment per plugin run with timeline points, written
+//! when the run is published. A run without points has a manifest row and no
+//! file. Queries read the segments named in the manifest as one timeline,
+//! ordered by (time, segment, row); a row's `id` is the segment's manifest
+//! sequence number and the row (`seq << 32 | row`), stable for as long as the
+//! segment is current.
 //!
-//! One database per evidence item, with short rebuild batches and one IMMEDIATE transaction per
-//! plugin completion. Projections for different evidence items use independent databases, removed
-//! with the evidence. State polling, aggregation, and detail queries never create the database or
-//! schema.
+//! Every segment is laid out in memory, written to `staging/`, fully checked,
+//! moved into the timeline directory and then named in the manifest in one
+//! transaction; the files it replaces are deleted after the commit, and what
+//! cannot be deleted yet is collected when the case next opens. Nothing is
+//! updated in place. A rebuild that fails or is cancelled publishes nothing:
+//! the timeline it was to replace keeps serving.
 //!
-//! - **Count.** Use `strftime('<fmt>', tl_time, 'unixepoch', '<tz> hours')` for time-zone-aware
-//!   buckets from year down to second.
-//! - **Details.** Filter by time range, from_app, and type, order by `tl_time desc` by default, and
-//!   page with skip and limit. Use a matching COUNT for the total.
-//! - **Types.** Group by `from_app, type` for two levels, application and data type.
+//! Queries keep the meaning the SQL projection had, pinned by
+//! `reference_tests.rs` against that SQL: time bounds are inclusive, the
+//! (from_app, type) pairs of the two-level selector take precedence over the
+//! separate lists, the text filter compares like SQLite's `LIKE` (ASCII
+//! letters ignore case), and bucket keys are SQLite's `strftime` output.
 
-mod write;
-pub use write::{
-    clear, delete_runs, insert_rows, meta_begin, meta_finish, meta_get, project_run_rows,
+mod manifest;
+mod segments;
+mod view;
+
+pub(crate) use manifest::{
+    load as load_manifest, max_seq, publish_rebuild, publish_run, record_build, remove_runs,
+    NewSegment,
 };
-mod query;
-pub use query::{count_buckets, export_rows, page, time_range, types};
+pub use manifest::{BuildRecord, Manifest, SegmentKind, SegmentRecord};
+pub(crate) use segments::{remove_segment_files, write_segment};
+pub use view::TimelineView;
 
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use rusqlite::{types::Value, Connection, OptionalExtension, ToSql};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::core::casework::case_paths::EvidenceDb;
+use crate::core::casework::case_paths::{self, EvidenceDb};
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 
-/// `timeline.db` schema.
+/// `timeline.db` schema: the manifest.
 const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Timeline,
     // ASCII "LCTL".
     application_id: 0x4C43_544C,
-    version: 1,
+    version: 2,
     ddl: r#"
-        CREATE TABLE timeline (
-            id INTEGER PRIMARY KEY,
-            oid TEXT NOT NULL,
-            tid TEXT NOT NULL DEFAULT '',
-            "delete" INTEGER NOT NULL DEFAULT 0,
-            tl_time INTEGER NOT NULL,
-            from_app TEXT NOT NULL DEFAULT '',
-            type INTEGER NOT NULL,
-            tl_flag TEXT NOT NULL DEFAULT '',
-            content TEXT NOT NULL DEFAULT '',
-            extra TEXT NOT NULL DEFAULT ''
+        CREATE TABLE timeline_segment (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN ('base', 'run')),
+            run_id TEXT NOT NULL DEFAULT '',
+            -- The segment file in the timeline directory; NULL for a run
+            -- without timeline points.
+            file TEXT,
+            rows INTEGER NOT NULL,
+            file_rows INTEGER NOT NULL DEFAULT 0,
+            -- Base: the file watermark of the rebuild. Run: its publication.
+            source TEXT NOT NULL DEFAULT ''
         );
-        CREATE INDEX timeline_app_type ON timeline (from_app, type);
-        CREATE INDEX timeline_deleted ON timeline ("delete");
-        CREATE INDEX timeline_tid ON timeline (tid);
-        CREATE INDEX timeline_time ON timeline (tl_time);
+        CREATE UNIQUE INDEX timeline_segment_base ON timeline_segment (kind)
+            WHERE kind = 'base';
+        CREATE UNIQUE INDEX timeline_segment_run ON timeline_segment (run_id)
+            WHERE kind = 'run';
 
         CREATE TABLE timeline_build (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             status TEXT NOT NULL,
             error TEXT,
             started_ms INTEGER NOT NULL,
-            finished_ms INTEGER,
-            file_rows INTEGER NOT NULL DEFAULT 0,
-            event_rows INTEGER NOT NULL DEFAULT 0,
-            source_file_watermark TEXT NOT NULL DEFAULT '',
-            source_event_watermark TEXT NOT NULL DEFAULT ''
+            finished_ms INTEGER
         );
     "#,
     busy_timeout: Duration::from_secs(30),
@@ -98,9 +107,10 @@ pub fn data_type_name(data_type: i32) -> String {
 
 // ── Snake-case wire types shared with src/lib/ipc/timeline.ts ──
 
-/// One timeline projection row for the detail table.
+/// One timeline row for the detail table.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimelineRow {
+    /// The segment's manifest sequence number and the row, `seq << 32 | row`.
     pub id: i64,
     /// The key of the source record: file → its node id in the volume index;
     /// plugin_event → event_id.
@@ -108,9 +118,9 @@ pub struct TimelineRow {
     /// Source task. For plugin_event use run_id. File indexes have no task tid, so use an empty
     /// value.
     pub tid: String,
-    /// Evidence item owning the database, filled in when reading.
+    /// Evidence item owning the timeline, filled in when reading.
     pub eid: String,
-    /// Source record was deleted. Mirrors soft deletion in the `delete` column.
+    /// Source record was deleted.
     pub deleted: bool,
     /// Unix seconds.
     pub tl_time: i64,
@@ -123,7 +133,7 @@ pub struct TimelineRow {
     pub extra: String,
 }
 
-/// Projection row to insert during a rebuild or incremental update.
+/// One event to project into a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineInsertRow {
     pub oid: String,
@@ -135,6 +145,22 @@ pub struct TimelineInsertRow {
     pub tl_flag: String,
     pub content: String,
     pub extra: String,
+}
+
+impl TimelineInsertRow {
+    pub(crate) fn fields(&self) -> case_columns::timeline::EventFields<'_> {
+        case_columns::timeline::EventFields {
+            time: self.tl_time,
+            from_app: &self.from_app,
+            data_type: self.data_type,
+            tl_flag: &self.tl_flag,
+            tid: &self.tid,
+            deleted: self.deleted,
+            oid: &self.oid,
+            content: &self.content,
+            extra: &self.extra,
+        }
+    }
 }
 
 /// Time bucket granularity from year to second. Defaults to Year.
@@ -151,7 +177,7 @@ pub enum TimelineUnit {
 }
 
 impl TimelineUnit {
-    /// strftime format inserted into aggregation SQL.
+    /// The `strftime` format whose output the bucket keys are.
     pub fn strftime_format(self) -> &'static str {
         match self {
             Self::Year => "%Y",
@@ -160,6 +186,17 @@ impl TimelineUnit {
             Self::Hour => "%Y-%m-%d %H",
             Self::Minute => "%Y-%m-%d %H:%M",
             Self::Second => "%Y-%m-%d %H:%M:%S",
+        }
+    }
+
+    pub(crate) fn bucket_unit(self) -> case_columns::BucketUnit {
+        match self {
+            Self::Year => case_columns::BucketUnit::Year,
+            Self::Month => case_columns::BucketUnit::Month,
+            Self::Day => case_columns::BucketUnit::Day,
+            Self::Hour => case_columns::BucketUnit::Hour,
+            Self::Minute => case_columns::BucketUnit::Minute,
+            Self::Second => case_columns::BucketUnit::Second,
         }
     }
 
@@ -212,7 +249,7 @@ pub struct TimelineQuery {
     /// Inclusive range in Unix seconds.
     pub start: Option<i64>,
     pub end: Option<i64>,
-    /// Hour offset to pass to strftime as the `'%+d hours'` modifier for bucket aggregation.
+    /// Hour offset of the bucket boundaries, as strftime's `'%+d hours'` modifier applies it.
     pub time_zone_hours: i32,
     pub time_unit: TimelineUnit,
     /// from_app filter. Empty selects all applications.
@@ -222,9 +259,9 @@ pub struct TimelineQuery {
     /// Filter exact (from_app, type) pairs from the two-level selector. A nonempty list takes
     /// precedence over both independent filters.
     pub pairs: Vec<TimelineTypePair>,
-    /// content LIKE filter.
+    /// Content filter: events whose content contains this text, ASCII letters ignoring case.
     pub text: Option<String>,
-    /// Whether to include rows with deleted sources (`delete=1`).
+    /// Whether to include rows with deleted sources.
     pub show_delete: bool,
 }
 
@@ -264,37 +301,39 @@ pub struct TimelineTypeGroup {
     pub types: Vec<TimelineTypeInfo>,
 }
 
-/// The single `timeline_build` metadata row for this evidence, tracking the rebuild task's state.
+/// The state of an evidence's timeline: its last build, and the counts and
+/// source watermarks of the segments that serve it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TimelineMetaRow {
-    /// `running` | `success` | `cancelled` | `failed`。
+    /// The last rebuild: `success` | `cancelled` | `failed`.
     pub status: String,
     pub error: Option<String>,
     pub started_ms: i64,
     pub finished_ms: Option<i64>,
+    /// File events being served.
     pub file_rows: u64,
+    /// Journal and plugin events being served.
     pub event_rows: u64,
     /// File source watermark from indexed volume snapshot times, used to detect staleness.
     pub source_file_watermark: String,
-    /// Event watermark is the latest publication time among published `records.db` runs and
-    /// completion time among legacy `analysis.db` runs.
+    /// The latest publication among the projected plugin runs.
     pub source_event_watermark: String,
 }
 
-// ── Connections and schema ──
+// ── Connections ──
 
-/// Writer connection for rebuild tasks and plugin completion hooks. Create the database if needed.
+/// Writer connection for rebuild tasks and plugin completion hooks. Creates the manifest if
+/// needed.
 pub fn open_writer(case_dir: &Path, image_id: &str) -> anyhow::Result<Connection> {
     evidence_db::open_writer(case_dir, image_id, &SCHEMA)
 }
 
-/// Reader connection. Return `None` if the evidence has no timeline yet.
+/// Reader connection. `None` if the evidence has no timeline yet.
 pub fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connection>> {
     evidence_db::open_reader(case_dir, image_id, &SCHEMA)
 }
 
-/// Writer for existing data only, such as orphan repair and cascaded task deletion. Does not create
-/// a database.
+/// Writer for an existing manifest only, such as cascaded task deletion. Does not create one.
 pub fn open_existing(
     case_dir: &Path,
     image_id: &str,
@@ -303,8 +342,40 @@ pub fn open_existing(
     evidence_db::open_existing(case_dir, image_id, &SCHEMA, busy_timeout)
 }
 
-const ROW_COLUMNS: &str =
-    "id, oid, tid, \"delete\", tl_time, from_app, type, tl_flag, content, extra";
+/// Cleans up an evidence's timeline when its case opens: a manifest this
+/// build cannot read, or one naming a segment that is missing or not a
+/// segment this build reads, is dropped with every segment (the timeline is
+/// derived and is built again), and segment files the manifest does not name
+/// are deleted. Failures are logged; what is left is cleaned up next time.
+pub fn heal(case_dir: &Path, image_id: &str) {
+    let manifest_path = case_paths::evidence_db_path(case_dir, image_id, EvidenceDb::Timeline);
+    let directory = case_paths::timeline_dir(case_dir, image_id);
+    let named = match open_reader(case_dir, image_id) {
+        Ok(Some(conn)) => manifest::load(&conn).and_then(|manifest| {
+            let files = manifest.files();
+            for file in &files {
+                case_columns::timeline::Segment::open(&directory.join(file))
+                    .with_context(|| format!("segment {file}"))?;
+            }
+            Ok(files)
+        }),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    };
+    let named = match named {
+        Ok(named) => named,
+        Err(error) => {
+            tracing::info!("timeline: dropping unreadable timeline of {image_id}: {error:#}");
+            if let Err(error) = case_paths::remove_database_files(&manifest_path) {
+                tracing::warn!("timeline: remove {}: {error}", manifest_path.display());
+            }
+            Vec::new()
+        }
+    };
+    segments::sweep(&directory, &named);
+}
 
+#[cfg(test)]
+mod reference_tests;
 #[cfg(test)]
 mod tests;

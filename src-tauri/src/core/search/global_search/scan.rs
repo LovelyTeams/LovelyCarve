@@ -201,7 +201,8 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     // The final write has no later batch to retry with, so a failure fails
     // the search: it must not report completion with hits missing. A scan
     // that stopped on a full backlog still writes what it holds first.
-    let final_flush = write_batch(&mut pending_hits, |hits| writer.append(hits));
+    let final_flush =
+        write_batch(&mut pending_hits, |hits| writer.append(hits)).and_then(|()| writer.flush());
 
     if let Some(err) = recover_poison(first_error.into_inner()) {
         return Err(err);
@@ -209,7 +210,12 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     if let Some(err) = write_error {
         return Err(err);
     }
-    final_flush.with_context(|| format!("保存搜索命中失败（{} 条未保存）", pending_hits.len()))?;
+    final_flush.with_context(|| {
+        format!(
+            "保存搜索命中失败（{} 条未保存）",
+            pending_hits.len().max(writer.pending())
+        )
+    })?;
 
     let cancelled = params.cancel_flag.is_cancelled();
     let files_total = pool.files_total.load(Ordering::Relaxed);

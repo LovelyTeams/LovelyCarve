@@ -99,6 +99,8 @@ bytes = "1.12.1"
 # XLSM, XLSB, XLS, and ODS, plus merged cells for XLSX and XLS. The `dates` feature enables
 # rendering `ExcelDateTime` values as dates. umya-spreadsheet supplies rich styles below.
 calamine = { version = "0.36.1", default-features = false, features = ["dates"] }
+# Immutable columnar files of a case's event lists: timeline segments and search hit chunks.
+case-columns = { package = "case-columns-core", path = "vendor/case-columns" }
 
 cdfs = { path = "vendor/cdfs", default-features = false }
 # Detect character encoding for the native and plain-text previews. chardetng, Firefox's legacy
@@ -397,6 +399,10 @@ opt-level = 3
 # that alone takes many seconds on a large volume.
 [profile.dev.package.volume-index-core]
 opt-level = 3
+# A timeline build sorts every event of an evidence, and the timeline and the
+# search result table scan whole columns per query.
+[profile.dev.package.case-columns-core]
+opt-level = 3
 
 [profile.release]
 # Keep unwinding in release builds so `core::xlsx_table` can catch panics raised by umya-spreadsheet
@@ -573,6 +579,9 @@ opt-level = 3
 # sort is generic code instantiated in this crate, so the override covers it.
 [profile.release.package.volume-index-core]
 opt-level = 3
+# The same for timeline segments and search hit chunks.
+[profile.release.package.case-columns-core]
+opt-level = 3
 
 # Performance-oriented comparison profile for parser, decompression, hash,
 # and snapshot benchmarks. The shipping `release` profile remains size-first
@@ -598,6 +607,10 @@ path = "examples/filesystem/bench_docker.rs"
 [[example]]
 name = "bench_global_search"
 path = "examples/search/bench_global_search.rs"
+
+[[example]]
+name = "benchmark_case_stores"
+path = "examples/casework/benchmark_case_stores.rs"
 
 [[example]]
 name = "benchmark_flat_page"

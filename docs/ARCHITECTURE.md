@@ -885,8 +885,11 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
     facts.db                 文件哈希与类型识别（core::casework::facts_store）
     records.db               插件分析运行与类型化记录（core::analysis::results::record_store）
     analysis.db              旧版本的插件结果，只读（core::analysis::results::legacy_store）
-    timeline.db              时间线投影（core::timeline::timeline_store）
-    search.db                全局搜索任务与命中（core::search::global_search_store）
+    timeline.db              时间线清单：当前生效的分段文件与上一次构建（core::timeline::timeline_store）
+    timeline/segment-<token>.lct
+                             时间线分段（列式文件）：文件与变更日志事件一段、每个插件运行一段，发布后不再修改
+    search.db                全局搜索任务、命中块清单与尚未并入命中块的摘要（core::search::global_search_store）
+    search/hits-<token>.lch  搜索命中块（列式文件），发布后不再修改
     cache/                   可随时删除的缓存
       docker/                Docker 容器来源映射
       zip-backups.zst        ZIP 检材内小米 / Android 备份的展开清单
@@ -900,13 +903,20 @@ iOS 整盘镜像没有独立判定路径；归档与目录检材的合成根没�
 - 台账只放与检材数量或人工操作次数同阶的行，每个写事务都是毫秒级的（登记检材、发布一个卷、改任务
   状态、打标签）；读-改-写一律 `BEGIN IMMEDIATE` 开局取写锁，事务里不做文件 I/O。台账写者之间只有
   短暂排队，忙等上限 10 s 足够。
-- 与文件数量同阶的数据落在检材目录下，每个库只有一类写者：`facts.db` 由哈希/类型识别命令批量
-  upsert（全局搜索的哈希回填也按批 upsert 进来），`records.db` 由插件运行写（暂存运行的记录按批写入，发布与替换各是一个 IMMEDIATE 事务；
-  记录按记录类型存在 `rec_<类型>` 类型化表中，结构随结果保存），`timeline.db` 由重建任务与插件发布投影写，
-  `search.db` 只由运行中的搜索写。不同检材的写入互不排队。旧版本写下的 `analysis.db` 只读，不迁移。
-- 最大的一份数据——百万行的卷索引——不在任何库里：遍历结果在内存中排布成列，写进 `staging/` 里一个
-  还没有人读的私有文件，校验后整体发布，发布后只读。建索引再久也不占任何共享库的写锁，期间浏览、搜索、
-  时间线照常读旧索引。
+- 与文件数量同阶、会被逐条增改的数据落在检材目录下的库里，每个库只有一类写者：`facts.db` 由哈希/
+  类型识别命令批量 upsert（全局搜索的哈希回填也按批 upsert 进来），`records.db` 由插件运行写（暂存
+  运行的记录按批写入，发布与替换各是一个 IMMEDIATE 事务；记录按记录类型存在 `rec_<类型>` 类型化表中，
+  结构随结果保存）。不同检材的写入互不排队。旧版本写下的 `analysis.db` 只读，不迁移。
+- 成批生成、生成后只读的派生数据不在任何库里：百万行的卷索引、时间线、搜索命中都在内存中排布成列，
+  写进 `staging/` 里一个还没有人读的私有文件，完整校验后移入检材目录，再由一个短事务在清单里登记
+  （卷索引登记在台账的 `volume` 表，时间线分段登记在 `timeline.db`，命中块登记在 `search.db`），
+  发布后只读，被替换的文件在提交后删除。建这些文件再久也不占任何共享库的写锁，期间浏览、搜索、
+  时间线照常读旧文件。列式文件的格式在 `src-tauri/vendor/volume-index`（卷索引）与
+  `src-tauri/vendor/case-columns`（时间线分段、搜索命中块：同一种带校验的分段容器，查询时只读列）。
+- 选库还是选列式文件，看数据怎么被写、怎么被读：逐条合并、点查（摘要、类型）和任意列的筛选排序
+  分组（插件记录）留在 SQLite；整体重建或只追加、按时间或序号分页、按列扫描聚合的派生列表（索引、
+  时间线、命中）用列式文件。实测（`benchmark_case_stores`，130 万文件的 Win11 卷）：时间线
+  419 MB → 180 MB，搜索命中每条 1,112 B → 239 B，摘要与类型每个文件 763 B → 184 B；各查询见下文。
 - 读路径（列表、分页、状态查询、导出）从不建库、不跑 DDL、不做无条件写：库不存在就按空结果返回；
   孤儿 `running` 行的修复只短等写锁，等不到就只在本次结果里按中断呈现。
 
@@ -963,14 +973,32 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 目录与库文件，新库在一个 `BEGIN IMMEDIATE` 事务里一次建全结构并盖上各自的 `application_id`
 （facts "LCFX"、records "LCRC"、timeline "LCTL"、search "LCSR"；旧版只读的 analysis 库为 "LCAN"）与 `user_version`；读者
 （`open_reader`）库不存在时返回 `None`，从不建库；只改已有数据的写者（删除、孤儿修复）用
-`open_existing`，忙等上限由调用方给出。版本不符的库拒绝打开，提示移除检材后重新加入以重建。
+`open_existing`，忙等上限由调用方给出。版本不符的 `records.db` 拒绝打开，提示移除检材后重新加入以重建；
+派生的 `facts.db`、`timeline.db`、`search.db` 版本不符时在案件打开的自愈里删除（连同时间线分段与命中块），
+需要时重新计算、重建时间线、重新搜索，清单没有登记的分段与命中块文件同时回收。
 哈希、类型识别与插件结果只为案件里的检材落库；未在案件中的镜像结果只留在会话里。
 
-**全局搜索。** 每次搜索是检材 `search.db` 里的一行任务（`global_search_history`）加逐条命中
-（`global_search_hits`，`core::search::global_search_store`）。任务行在搜索启动时即以 `running` 落库——任务即
-历史，删除任务 = 删除整次搜索（含命中）；命中带递增 `hit_seq`，表格经 `global_search_hits_page` 服务端
-分页（关键词过滤命中内容/文件名/路径/模式的小写列 LIKE；按文件 `node_id` / 按 `md5` / 按 `sha256` 窗口函数
-去重，没有摘要的命中留在所在文件的组里；`after_seq` 支持增量轮询）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
+`facts.db` 每个文件一行、只存它自己的部分：摘要按字节存（不是小写十六进制的值保留原文），类型识别只存
+分数与文件长度，其余部分（标签、MIME、分组、描述、扩展名）同类文件都一样，在 `type_kind` 里存一次；
+没有按 SHA-256 或标签的二级索引（没有查询用到），合并不再逐批全表计数，每批按节点 id 排序写入。
+130 万个文件四种摘要加类型识别：原格式 945 MB、写入 186 s，现在 228 MB、17 s；向已有 130 万个文件的库
+合并一小批从 227 ms 降到 17 ms。`records.db` 的记录分页在没有任何筛选时取运行里该类型的记录数（与记录
+同一事务维护），不再逐页全表计数：100 万条记录的首页 226 ms → 2 ms；按列排序、关键词与列取值统计仍是
+SQL 扫描（百万条约 0.6–1.2 s）。
+
+**全局搜索。** 每次搜索是检材 `search.db` 里的一行任务（`global_search_history`），命中是检材
+`search/` 下的列式命中块（`case_columns::hits`，`core::search::global_search_store`），在 `global_search_chunk`
+按序号登记；CalcHash 与命中文件哈希（`global_search_hash`）算出的来源摘要先按搜索与节点 id 存进
+`global_search_digest`，空摘要不覆盖已存的值，搜索或补算结束时并入命中块，翻页不再逐个文件读取。命中块里
+属于文件的字段（节点 id、卷、路径、文件名、大小、来源种类、摘要）每个文件只存一次，编码与模式是字典，上下文预览只在它不等于由上下文推出的预览
+时才存，不再为大小写不敏感匹配另存小写副本。任务行在搜索启动时即以 `running` 落库——任务即
+历史，删除任务 = 删除整次搜索（含命中块与摘要）；命中带递增 `hit_seq`，表格经 `global_search_hits_page` 服务端
+分页（关键词过滤命中预览/文件名/路径/模式的小写形式包含小写关键词；按文件 `node_id` / 按 `md5` / 按
+`sha256` 去重，保留每组的第一条，没有摘要的命中留在所在文件的组里；`after_seq` 支持增量轮询），含义与原先的 SQL 一致，由
+`global_search_store/reference_tests.rs` 对照原 SQL 固定。运行中的搜索首批命中立即成块、之后至多每秒
+写成一个命中块，收尾（`finish`）把一次搜索的命中块与摘要合并为一个，补算哈希结束时再合并一次。默认上限
+20 万条命中（4 万个文件）：原表 212 MB、写入 2.4 s，现在 46 MB、0.5 s（合并另需约 0.2 s）；去重分页
+0.5–0.9 s → 约 10 ms，关键词分页 0.34 s → 0.10 s，普通分页约 2 ms（摘要没有并入命中块时约 18 ms）。引擎 `core::search::global_search` 从台账读出检材各卷当前的索引文件，按范围（分区/
 标签/树节点或卷内路径）解析可扫对象——分区按卷键选索引，分区索引包含其中的逻辑卷；树节点在所在卷的索引里
 定位，目录（含逻辑卷的根）就是索引里它名下的那段子树——可选已删除文件、
 未分配空间（`$未分配簇`/`diskgap:` 虚拟节点直读镜像字节）与命中源 MD5/SHA256 回填；关键词走 Aho-Corasick（`core::search::keyword::keyword_search`，编码页可选），
@@ -1008,9 +1036,9 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 节点上；CalcHash 多 worker 并行，回填在单连接上分批提交。按哈希去重前，`global_search_hash`（任务种类
 `searchHash`，任务 id `search-hash:<搜索 id>`，同一搜索同时只跑一个）为已结束的搜索补算命中文件中没有 MD5 的
 那些（`core::search::global_search::hash_hit_files`；未分配空间与分区间隙不算）：`facts.db` 里已有的 MD5 直接
-写到命中上，其余多 worker 读一遍，进度按文件数报到 `task-progress`。两条哈希路径共用一个 worker 池
+记为命中来源的摘要，其余多 worker 读一遍，进度按文件数报到 `task-progress`。两条哈希路径共用一个 worker 池
 （`global_search/hash.rs`）：每个源的读取在 `collect_read_faults` 里进行，遇到合成补零字节的源不产出摘要；
-摘要按批写到命中（空摘要不覆盖已有值），文件的摘要同时合并进 `facts.db`，写入前核对源检材未变。文件列表在
+摘要按批写入 `global_search_digest`（空摘要不覆盖已有值），文件的摘要同时合并进 `facts.db`，写入前核对源检材未变。文件列表在
 重新激活时重读可见行的摘要，补出新值的哈希列随之显示。单个文件读不出来计入 `read_errors`
 （界面显示「N 个对象读取失败已跳过」）并记 warn 日志；没有数据流的文件（`fs_dispatch::MissingDataStream`：
 `$Secure` 等只有命名流或索引的 NTFS 元文件，以及镜像摄于系统更新中途、只剩 `$FILE_NAME` 的记录）按空
@@ -1018,24 +1046,37 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 （启动先登记在跑再落行、列表先读行再取存活集，刚启动的搜索不会被误判）。收尾时任务行已被删除
 （删除运行中的搜索只等 10 s）的命中一并清掉。命中与哈希回填失败的批次留在缓冲里随下一批整批重试
 （`INSERT OR REPLACE` / 按源 UPDATE，幂等），积压超限或收尾仍写不进去时整次搜索以该错误失败，不
-静默丢数据。任务面板运行期间每 2 s 轮询任务列表。
+静默丢数据：写者缓冲已接收的命中，写块失败时命中留在缓冲里，下一批到来时连同重试（按序号只接收一次）；
+摘要回填按来源 upsert（空摘要不覆盖已有值），重试幂等。任务面板运行期间每 2 s 轮询任务列表。
 
-**时间线。** 时间线以物化投影存储在检材的 `timeline.db`（`core::timeline::timeline_store`：`timeline` 表含
-`oid`/`tid`/`delete`/`tl_time`/`from_app`/`type`/`tl_flag`/`content`/`extra` 与按应用类型、删除标记、
-tid、时间的索引，外加构建元数据单行 `timeline_build`）。投影规则由代码显式定义：`file` datatype 投影
+**时间线。** 时间线是检材 `timeline/` 下的列式分段（`case_columns::timeline`，`core::timeline::timeline_store`）：
+一个基础分段装各卷索引的文件事件与已加载镜像的 NTFS 变更日志事件，每个有时间点的插件运行另有一段；
+`timeline.db` 只是清单（`timeline_segment` 记当前生效的分段、行数与来源水位，`timeline_build` 记上一次
+重建的结局、错误与时间）。分段内事件按时间排序（同一秒按到达顺序），事件类别（来源应用、数据类型、
+时间角色、来源任务）每种组合存一次，内容按最后一个 `/` 拆成目录字典与文件名，来源键按最后一个 `:`
+拆开，`extra` 只为有值的行存；行 `id` = 分段在清单里的序号 `<< 32 |` 行号。查询把清单里的各段当作一条
+时间线读，顺序为（时间、分段、行）：时间范围是二分，分页先按时间在各段上二分定位、再合并一页，桶计数
+沿时间顺序扫一遍；桶键与 SQLite `strftime(格式, 秒, 'unixepoch', '+N hours')` 的输出逐字一致（移植了
+SQLite 的历法算法，超出其范围的时间没有桶），内容过滤与 SQLite `LIKE` 一致（只对 ASCII 字母忽略大小写），
+目录每次查询只匹配一次。这些含义由 `timeline_store/reference_tests.rs` 用原先的 SQL 逐项对照固定（唯一
+差别：超出范围的时间不再在桶分页里占一个位置）。130 万文件加 36 万条变更日志的 Win11 卷：原 SQL 投影
+419 MB、重建 8–10 s、桶统计与明细分页每次 0.6–2.3 s；分段 180 MB、重建 1.4 s、桶统计约 46 ms、明细
+分页约 18 ms、状态查询约 2 ms。投影规则由代码显式定义：`file` datatype 投影
 各卷索引里的文件行（time 角色字段 = Mtime，Ctime/Atime 不进时间线，`tl_flag` = 修改，`from_app` =
 卷键），`plugin_event` 投影检材 `records.db` 中已发布运行的时间点（记录里带时区偏移、声明了时间线角色的
 时间戳字段；`tid` = run_id，`from_app` = 插件 id，`tl_flag` = 角色，`content` = 记录标题）以及旧案件
 `analysis.db` 的插件时间线事件（`tl_flag` = event_type），`ntfs_usn` 投影 NTFS 变更日志；缺时间戳或
-时区未知的本地时间跳过。两条投影路径为：`timeline_start` 创建重建任务（`TaskKind::TimelineBuild`）全量
-重投影（先清空，幂等），插件运行发布时（`project_published_run`）删掉该运行与被它替换的运行的投影再投影
-新时间点——写路径自动投影。`timeline_status`
-状态机 `buildRequired`/`running`/`stale`/`ready` 以源水位（投影规则版本 + 各已索引卷的「卷键@遍历开始
-时间」、插件运行发布时间与旧版运行完成时间的最大值）判定 staleness，水位在重建开始前取，重建期间新到的数据让结果判
-为过期而不是被悄悄漏掉；查询面 `timeline_count`（strftime 动态时间桶 + 时区参数化 + 桶分页）/
+时区未知的本地时间跳过。两条投影路径为：`timeline_start` 创建重建任务（`TaskKind::TimelineBuild`），写出
+新的基础分段与全部运行分段，在一个清单事务里整体替换（幂等）；失败或取消时什么都不发布，原时间线照常
+服务，清单只记下这次的结局。插件运行发布时（`project_published_run`）写出该运行的分段并在同一事务里
+去掉被它替换的运行的分段，移除任务时（`remove_run_projection`）去掉该运行的分段——写路径自动投影；
+重建期间发布的运行保留自己的分段（重建只替换开始时已有的清单行）。`timeline_status`
+状态机 `buildRequired`/`running`/`stale`/`ready`：上一次重建没有成功、文件水位（投影规则版本 + 各已索引卷的
+「卷键@遍历开始时间」）变了，或清单里投影的运行不等于现有已发布的运行（`records.db` 与旧版 `analysis.db`）
+时为过期；查询面 `timeline_count`（strftime 动态时间桶 + 时区参数化 + 桶分页）/
 `timeline_datas`（`tl_time desc` 明细分页）/`timeline_types`（`group by from_app,type` 两级维度）/
 `timeline_range`/`timeline_export` 都带 `imageId`，共享参数族（start/end/time_zone/time_unit/
-from_apps/data_types/pairs/text/show_delete），两级勾选走 `(from_app, type)` 行值 IN 精确过滤。前端
+from_apps/data_types/pairs/text/show_delete），两级勾选按 `(from_app, type)` 对精确过滤。前端
 `TimelinePanel.vue`：状态机确认创建/更新、手绘柱状图点击钻取（范围收窄 + 粒度降档，压栈撤销）、虚拟
 明细表（序号/时间/类型/内容/时间类型）、双击文件行经 `fs_node_locate` 跳回文件列表、配置弹窗（当前
 检材的应用树两级勾选）与 CSV 导出。mactime body-file 导出模块为 `core::timeline::mactime`（命令

@@ -1,0 +1,46 @@
+[package]
+name         = "case-columns-core"
+version      = "0.1.0"
+edition      = "2021"
+rust-version = "1.100"
+license      = "AGPL-3.0-only"
+authors      = ["LovelyCarve contributors"]
+description  = "Immutable columnar files for a case's event lists: timeline segments and search hit chunks"
+publish      = false
+
+[lib]
+name = "case_columns"
+
+[dependencies]
+crc32fast = "1.5.2"
+memmap2 = "0.9.11"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+# The one exception is the read-only file mapping in `file::map_file`.
+unsafe_code = "deny"
+
+[lints.clippy]
+all                      = { level = "warn",  priority = -1 }
+pedantic                 = { level = "warn",  priority = -1 }
+correctness              = { level = "deny",  priority = -1 }
+suspicious               = { level = "deny",  priority = -1 }
+unwrap_used              = { level = "deny",  priority = 0  }
+expect_used              = { level = "deny",  priority = 0  }
+module_name_repetitions  = { level = "allow", priority = 1  }
+must_use_candidate       = { level = "allow", priority = 1  }
+missing_errors_doc       = { level = "allow", priority = 1  }
+missing_panics_doc       = { level = "allow", priority = 1  }
+cast_possible_truncation = { level = "allow", priority = 1  }
+cast_possible_wrap       = { level = "allow", priority = 1  }
+cast_sign_loss           = { level = "allow", priority = 1  }
+cast_precision_loss      = { level = "allow", priority = 1  }
+too_many_lines           = { level = "allow", priority = 1  }
+items_after_statements   = { level = "allow", priority = 1  }
+similar_names            = { level = "allow", priority = 1  }
+manual_let_else          = { level = "allow", priority = 1  }
+
+[workspace]

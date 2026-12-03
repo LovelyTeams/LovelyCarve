@@ -584,6 +584,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "case-columns-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "memmap2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "caseless"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2530,6 +2539,7 @@ dependencies = [
  "byteorder",
  "bytes",
  "calamine",
+ "case-columns-core",
  "cdfs",
  "chardetng",
  "chrono",

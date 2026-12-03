@@ -14,10 +14,10 @@
 //! - `timeline_datas` pages event details, newest first by default (`tl_time desc`).
 //! - `timeline_export` applies the same `TimelineQuery` filters as the event table.
 //!
-//! Store a timeline per evidence item in `timeline.db` and scope every query by `image_id`. An
-//! unbuilt timeline returns empty results without creating a database. Plugin completion updates
-//! the projection through `task_scheduler::executor`, which removes rows by run_id and projects the
-//! replacement data without going through IPC.
+//! Each evidence item has its own timeline (columnar segments named by its `timeline.db`) and
+//! every query is scoped by `image_id`. An unbuilt timeline returns empty results without creating
+//! anything. Plugin completion updates the timeline through the scheduler, which replaces the
+//! run's segment without going through IPC.
 
 use crate::core::common::ids::ImageId;
 use std::io::Write;
@@ -35,6 +35,7 @@ use crate::core::timeline::timeline_project::{
 };
 use crate::core::timeline::timeline_store::{
     self, TimelineBucket, TimelineDataPage, TimelineQuery, TimelineRow, TimelineTypeGroup,
+    TimelineView,
 };
 use crate::state::{AppState, RunRegistration, TimelineBuildRunState};
 use crate::task_manager::{TaskCount, TaskKind, TaskOutcome, TaskProgressUnit};
@@ -213,12 +214,10 @@ pub async fn timeline_types(
     image_id: ImageId,
 ) -> Result<Vec<TimelineTypeGroup>, AppError> {
     let case_dir = active_case_dir(&state).await?;
-    tokio::task::spawn_blocking(
-        move || match timeline_store::open_reader(&case_dir, &image_id)? {
-            Some(conn) => timeline_store::types(&conn),
-            None => Ok(Vec::new()),
-        },
-    )
+    tokio::task::spawn_blocking(move || match TimelineView::open(&case_dir, &image_id)? {
+        Some(view) => view.types(),
+        None => Ok(Vec::new()),
+    })
     .await
     .map_err(|err| AppError::task_panicked("timeline_types", err))?
     .map_err(|err| AppError::from(err.context("读取时间线维度失败")))
@@ -235,12 +234,10 @@ pub async fn timeline_count(
 ) -> Result<Vec<TimelineBucket>, AppError> {
     let case_dir = active_case_dir(&state).await?;
     let offset = offset.unwrap_or(0);
-    tokio::task::spawn_blocking(
-        move || match timeline_store::open_reader(&case_dir, &image_id)? {
-            Some(conn) => timeline_store::count_buckets(&conn, &query, limit, offset),
-            None => Ok(Vec::new()),
-        },
-    )
+    tokio::task::spawn_blocking(move || match TimelineView::open(&case_dir, &image_id)? {
+        Some(view) => view.count_buckets(&query, limit, offset),
+        None => Ok(Vec::new()),
+    })
     .await
     .map_err(|err| AppError::task_panicked("timeline_count", err))?
     .map_err(|err| AppError::from(err.context("时间线聚合失败")))
@@ -268,15 +265,13 @@ pub async fn timeline_datas(
         limit: limit.unwrap_or(PAGE_DEFAULT_LIMIT).clamp(1, PAGE_MAX_LIMIT),
         ascending,
     };
-    tokio::task::spawn_blocking(
-        move || match timeline_store::open_reader(&case_dir, &image_id)? {
-            Some(conn) => timeline_store::page(&conn, &image_id, &page_query),
-            None => Ok(TimelineDataPage {
-                items: Vec::new(),
-                total: 0,
-            }),
-        },
-    )
+    tokio::task::spawn_blocking(move || match TimelineView::open(&case_dir, &image_id)? {
+        Some(view) => view.page(&image_id, &page_query),
+        None => Ok(TimelineDataPage {
+            items: Vec::new(),
+            total: 0,
+        }),
+    })
     .await
     .map_err(|err| AppError::task_panicked("timeline_datas", err))?
     .map_err(|err| AppError::from(err.context("读取时间线明细失败")))
@@ -290,15 +285,15 @@ pub async fn timeline_range(
 ) -> Result<Option<TimelineRange>, AppError> {
     let case_dir = active_case_dir(&state).await?;
     tokio::task::spawn_blocking(move || -> anyhow::Result<Option<TimelineRange>> {
-        let Some(conn) = timeline_store::open_reader(&case_dir, &image_id)? else {
+        let Some(view) = TimelineView::open(&case_dir, &image_id)? else {
             return Ok(None);
         };
-        Ok(
-            timeline_store::time_range(&conn)?.map(|(start_time, end_time)| TimelineRange {
+        Ok(view
+            .time_range()?
+            .map(|(start_time, end_time)| TimelineRange {
                 start_time,
                 end_time,
-            }),
-        )
+            }))
     })
     .await
     .map_err(|err| AppError::task_panicked("timeline_range", err))?
@@ -315,7 +310,7 @@ pub async fn timeline_export(
 ) -> Result<TimelineExportResult, AppError> {
     let case_dir = active_case_dir(&state).await?;
     tokio::task::spawn_blocking(move || -> Result<TimelineExportResult, AppError> {
-        let conn = timeline_store::open_reader(&case_dir, &image_id)
+        let view = TimelineView::open(&case_dir, &image_id)
             .map_err(|err| AppError::from(err.context("导出时间线失败")))?
             .ok_or_else(|| AppError::invalid_input("该检材还没有创建时间线"))?;
         let file = std::fs::File::create_new(&destination)
@@ -325,7 +320,7 @@ pub async fn timeline_export(
             .write_all("\u{FEFF}序号,时间,类型,内容,时间类型,来源应用,检材,已删除\r\n".as_bytes())
             .map_err(|err| AppError::from_io("导出时间线", err))?;
         let mut count = 0u64;
-        timeline_store::export_rows(&conn, &image_id, &query, |row: &TimelineRow| {
+        view.export_rows(&image_id, &query, |row: &TimelineRow| {
             let fields = [
                 (count + 1).to_string(),
                 format_epoch_utc(row.tl_time),

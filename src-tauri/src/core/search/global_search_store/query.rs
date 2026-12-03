@@ -1,58 +1,258 @@
-//! query implementation.
+//! Pages, counts and exports of a search's hits, read from its chunks in
+//! sequence order.
+//!
+//! The meaning is the former SQL's: `after_seq` keeps hits after the cursor;
+//! a keyword keeps hits whose lowercased context preview, file name, file
+//! path or pattern contains the lowercased keyword; deduplication then keeps
+//! the first hit per file `node_id`, per MD5 or per SHA-256 (falling back to
+//! the node id for sources without that digest); `total` counts what is kept.
+//! A source's digest is the one stored for it when that is not empty, else the
+//! one its hits were written with, as the former in-place update left them.
+
+use std::collections::{HashMap, HashSet};
+
+use case_columns::hits::{Chunk, SourceText};
+use case_columns::{HitView, TextMatcher};
+
+use super::chunks::{hit_at, Digests, SearchChunks};
 use super::*;
+use crate::core::search::global_search_scan::preview_of;
 
-/// Build a lowercase LIKE parameter by escaping percent, underscore, and backslash and wrapping it
-/// in percent signs.
-pub(super) fn like_needle(keyword: &str) -> String {
-    let escaped = keyword
-        .to_lowercase()
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escaped}%")
+/// A keyword filter.
+struct Keyword {
+    /// The keyword, lowercased.
+    needle: String,
+    /// The same, for texts that are ASCII; `None` when the keyword is not.
+    ascii: Option<TextMatcher>,
 }
 
-/// Build the shared WHERE clause from search ID, incremental cursor, and keyword filter. Return the
-/// SQL and bind arguments in order. Reuse a numbered `?N` placeholder across the four keyword
-/// columns.
-pub(super) fn build_where(
-    query: &GlobalSearchPageQuery,
-) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
-    let mut clause = String::from("search_id = ?1");
-    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(query.search_id.clone())];
-    if let Some(after_seq) = query.after_seq {
-        let index = binds.len() + 1;
-        clause.push_str(&format!(" AND hit_seq > ?{index}"));
-        binds.push(Box::new(after_seq as i64));
+impl Keyword {
+    fn of(keyword: Option<&str>) -> Option<Self> {
+        let needle = keyword
+            .map(str::trim)
+            .filter(|keyword| !keyword.is_empty())?
+            .to_lowercase();
+        let ascii = needle
+            .is_ascii()
+            .then(|| TextMatcher::new(&needle))
+            .flatten();
+        Some(Self { needle, ascii })
     }
-    if let Some(keyword) = query
-        .keyword
-        .as_deref()
-        .map(str::trim)
-        .filter(|keyword| !keyword.is_empty())
-    {
-        let index = binds.len() + 1;
-        clause.push_str(&format!(
-            " AND (context_low LIKE ?{index} ESCAPE '\\'
-                 OR file_name_low LIKE ?{index} ESCAPE '\\'
-                 OR file_path_low LIKE ?{index} ESCAPE '\\'
-                 OR pattern_low LIKE ?{index} ESCAPE '\\')"
-        ));
-        binds.push(Box::new(like_needle(keyword)));
-    }
-    (clause, binds)
-}
 
-/// PARTITION BY expression for the deduplication group. A hit without the digest stays in its
-/// file's group; node ids never start with a digest prefix.
-pub(super) fn distinct_partition(distinct: GlobalSearchDistinct) -> &'static str {
-    match distinct {
-        GlobalSearchDistinct::None | GlobalSearchDistinct::File => "node_id",
-        GlobalSearchDistinct::Md5 => "CASE WHEN md5 = '' THEN node_id ELSE 'md5:' || md5 END",
-        GlobalSearchDistinct::Sha256 => {
-            "CASE WHEN sha256 = '' THEN node_id ELSE 'sha:' || sha256 END"
+    /// Whether the lowercased `text` contains the keyword. An ASCII text
+    /// lowercases to its ASCII folding, so it needs no copy.
+    fn matches(&self, text: &str) -> bool {
+        if text.is_ascii() {
+            self.ascii
+                .as_ref()
+                .is_some_and(|matcher| matcher.contains(text.as_bytes()))
+        } else {
+            text.to_lowercase().contains(&self.needle)
         }
     }
+}
+
+/// One of the digests of a source.
+#[derive(Clone, Copy)]
+enum Digest {
+    Md5,
+    Sha256,
+}
+
+/// The `digest` of source `source` (node `node`) of a chunk: the one stored for
+/// the node when it is not empty, else the one its hits were written with.
+fn source_digest<'a>(
+    chunk: &HitView<'a>,
+    source: u32,
+    node: &str,
+    digests: &'a Digests,
+    digest: Digest,
+) -> anyhow::Result<&'a str> {
+    let stored = digests.get(node).map(|(md5, sha256)| match digest {
+        Digest::Md5 => md5.as_str(),
+        Digest::Sha256 => sha256.as_str(),
+    });
+    if let Some(stored) = stored.filter(|stored| !stored.is_empty()) {
+        return Ok(stored);
+    }
+    let field = match digest {
+        Digest::Md5 => SourceText::Md5,
+        Digest::Sha256 => SourceText::Sha256,
+    };
+    Ok(chunk.source_text(source, field)?)
+}
+
+/// The group of a source under digest deduplication: its digest, or its own
+/// node id when it has none. Node ids never start with a digest prefix.
+fn digest_group(prefix: &str, digest: &str, node: &str) -> String {
+    if digest.is_empty() {
+        node.to_string()
+    } else {
+        format!("{prefix}:{digest}")
+    }
+}
+
+/// What a query keeps, in sequence order.
+enum Kept {
+    /// Every hit from these rows on, one start per chunk.
+    Tail(Vec<u32>),
+    /// These (chunk, row) pairs.
+    Rows(Vec<(u32, u32)>),
+}
+
+fn first_rows(search: &SearchChunks, after_seq: Option<u64>) -> Vec<u32> {
+    search
+        .chunks
+        .iter()
+        .map(|chunk| after_seq.map_or(0, |seq| chunk.first_after(seq)))
+        .collect()
+}
+
+/// The deduplication key of each source of a chunk, as ids shared by all
+/// chunks.
+fn source_keys(
+    chunk: &HitView<'_>,
+    distinct: GlobalSearchDistinct,
+    digests: &Digests,
+    ids: &mut HashMap<String, u32>,
+) -> anyhow::Result<Vec<u32>> {
+    (0..chunk.source_count())
+        .map(|source| {
+            let node = chunk.source_text(source, SourceText::NodeId)?;
+            let key = match distinct {
+                GlobalSearchDistinct::Md5 => digest_group(
+                    "md5",
+                    source_digest(chunk, source, node, digests, Digest::Md5)?,
+                    node,
+                ),
+                GlobalSearchDistinct::Sha256 => digest_group(
+                    "sha",
+                    source_digest(chunk, source, node, digests, Digest::Sha256)?,
+                    node,
+                ),
+                GlobalSearchDistinct::None | GlobalSearchDistinct::File => node.to_string(),
+            };
+            let next = ids.len() as u32;
+            Ok(*ids.entry(key).or_insert(next))
+        })
+        .collect()
+}
+
+fn select(search: &SearchChunks, query: &GlobalSearchPageQuery) -> anyhow::Result<Kept> {
+    let starts = first_rows(search, query.after_seq);
+    let keyword = Keyword::of(query.keyword.as_deref());
+    if keyword.is_none() && query.distinct == GlobalSearchDistinct::None {
+        return Ok(Kept::Tail(starts));
+    }
+    let mut key_ids: HashMap<String, u32> = HashMap::new();
+    let mut seen: Vec<bool> = Vec::new();
+    let mut kept = Vec::new();
+    for (index, chunk) in search.chunks.iter().map(Chunk::view).enumerate() {
+        let chunk = &chunk;
+        let (source_hit, pattern_hit) = match &keyword {
+            Some(keyword) => {
+                let sources = (0..chunk.source_count())
+                    .map(|source| {
+                        Ok(
+                            keyword.matches(chunk.source_text(source, SourceText::FileName)?)
+                                || keyword
+                                    .matches(chunk.source_text(source, SourceText::FilePath)?),
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<bool>>>()?;
+                let patterns = (0..chunk.pattern_count())
+                    .map(|pattern| Ok(keyword.matches(chunk.pattern(pattern)?.0)))
+                    .collect::<anyhow::Result<Vec<bool>>>()?;
+                (sources, patterns)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        let keys = match query.distinct {
+            GlobalSearchDistinct::None => Vec::new(),
+            distinct => source_keys(chunk, distinct, &search.digests, &mut key_ids)?,
+        };
+        seen.resize(key_ids.len(), false);
+        for row in starts[index]..chunk.row_count() {
+            let source = chunk.source_of(row)?;
+            if let Some(keyword) = &keyword {
+                let matched = source_hit.get(source as usize).copied().unwrap_or(false)
+                    || pattern_hit
+                        .get(chunk.pattern_of(row)? as usize)
+                        .copied()
+                        .unwrap_or(false)
+                    || match chunk.preview(row)? {
+                        Some(preview) => keyword.matches(preview),
+                        None => keyword.matches(&preview_of(chunk.context(row)?)),
+                    };
+                if !matched {
+                    continue;
+                }
+            }
+            if let Some(&key) = keys.get(source as usize) {
+                if std::mem::replace(&mut seen[key as usize], true) {
+                    continue;
+                }
+            }
+            kept.push((index as u32, row));
+        }
+    }
+    Ok(Kept::Rows(kept))
+}
+
+impl Kept {
+    fn total(&self, search: &SearchChunks) -> u64 {
+        match self {
+            Self::Tail(starts) => search
+                .chunks
+                .iter()
+                .zip(starts)
+                .map(|(chunk, start)| u64::from(chunk.row_count().saturating_sub(*start)))
+                .sum(),
+            Self::Rows(rows) => rows.len() as u64,
+        }
+    }
+
+    /// Kept positions `skip .. skip + limit`, as (chunk, row).
+    fn window(&self, search: &SearchChunks, skip: u64, limit: u64) -> Vec<(u32, u32)> {
+        match self {
+            Self::Rows(rows) => {
+                let start = usize::try_from(skip).unwrap_or(usize::MAX);
+                let take = usize::try_from(limit).unwrap_or(usize::MAX);
+                rows.iter().skip(start).take(take).copied().collect()
+            }
+            Self::Tail(starts) => {
+                let mut window = Vec::new();
+                let mut skip = skip;
+                let mut left = limit;
+                for (index, (chunk, start)) in search.chunks.iter().zip(starts).enumerate() {
+                    if left == 0 {
+                        break;
+                    }
+                    let available = u64::from(chunk.row_count().saturating_sub(*start));
+                    if skip >= available {
+                        skip -= available;
+                        continue;
+                    }
+                    let first = u64::from(*start) + skip;
+                    let count = (available - skip).min(left);
+                    window.extend((first..first + count).map(|row| (index as u32, row as u32)));
+                    left -= count;
+                    skip = 0;
+                }
+                window
+            }
+        }
+    }
+}
+
+/// The hit at (chunk, row), its chunk's view in `views`.
+fn hit_of(
+    views: &[HitView<'_>],
+    digests: &Digests,
+    (chunk, row): (u32, u32),
+) -> anyhow::Result<GlobalSearchHit> {
+    let view = views.get(chunk as usize).context("hit chunk vanished")?;
+    hit_at(view, row, digests)
 }
 
 /// The node ids of the files a search hit that have no MD5 yet, once each, in the order of their
@@ -66,13 +266,33 @@ pub fn unhashed_file_sources(
     let Some(conn) = open_reader(case_dir, image_id)? else {
         return Ok(Vec::new());
     };
-    let mut stmt = conn.prepare(
-        "SELECT node_id FROM global_search_hits
-         WHERE search_id = ?1 AND md5 = '' AND source_kind = 'file'
-         GROUP BY node_id ORDER BY MIN(hit_seq)",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![search_id], |row| row.get(0))?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    let search = SearchChunks::open(&conn, case_dir, image_id, search_id)?;
+    drop(conn);
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut unhashed = Vec::new();
+    for chunk in &search.chunks {
+        let view = chunk.view();
+        let mut visited = vec![false; view.source_count() as usize];
+        for row in 0..view.row_count() {
+            let source = view.source_of(row)?;
+            let Some(visited) = visited.get_mut(source as usize) else {
+                continue;
+            };
+            if std::mem::replace(visited, true) {
+                continue;
+            }
+            let node = view.source_text(source, SourceText::NodeId)?;
+            if !seen.insert(node) {
+                continue;
+            }
+            if view.source_text(source, SourceText::SourceKind)? == "file"
+                && source_digest(&view, source, node, &search.digests, Digest::Md5)?.is_empty()
+            {
+                unhashed.push(node.to_string());
+            }
+        }
+    }
+    Ok(unhashed)
 }
 
 /// Read one hit page and the count under the same criteria.
@@ -89,65 +309,19 @@ pub fn page(
     let Some(conn) = open_reader(case_dir, image_id)? else {
         return Ok(empty());
     };
-    let (where_clause, binds) = build_where(query);
-    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|value| value.as_ref()).collect();
-
-    let items = if query.distinct == GlobalSearchDistinct::None {
-        let sql = format!(
-            "SELECT {HIT_COLUMNS} FROM global_search_hits
-             WHERE {where_clause} ORDER BY hit_seq LIMIT ?{} OFFSET ?{}",
-            binds.len() + 1,
-            binds.len() + 2
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
-        let offset = i64::try_from(query.skip).unwrap_or(0);
-        let mut all_refs = refs.clone();
-        all_refs.push(&limit);
-        all_refs.push(&offset);
-        let rows = stmt.query_map(all_refs.as_slice(), hit_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    } else {
-        let partition = distinct_partition(query.distinct);
-        let sql = format!(
-            "SELECT {HIT_COLUMNS} FROM (
-                 SELECT *, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY hit_seq) AS rn
-                 FROM global_search_hits WHERE {where_clause}
-             )
-             WHERE rn = 1 ORDER BY hit_seq LIMIT ?{} OFFSET ?{}",
-            binds.len() + 1,
-            binds.len() + 2
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
-        let offset = i64::try_from(query.skip).unwrap_or(0);
-        let mut all_refs = refs.clone();
-        all_refs.push(&limit);
-        all_refs.push(&offset);
-        let rows = stmt.query_map(all_refs.as_slice(), hit_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-
-    // Count all matches under the same criteria, including deduplication and cursor, without
-    // paging.
-    let total_sql = match query.distinct {
-        GlobalSearchDistinct::None => {
-            format!("SELECT COUNT(*) FROM global_search_hits WHERE {where_clause}")
-        }
-        GlobalSearchDistinct::File | GlobalSearchDistinct::Md5 | GlobalSearchDistinct::Sha256 => {
-            format!(
-                "SELECT COUNT(*) FROM (
-                     SELECT DISTINCT {} FROM global_search_hits WHERE {where_clause})",
-                distinct_partition(query.distinct)
-            )
-        }
-    };
-    let total: i64 = conn.query_row(&total_sql, refs.as_slice(), |row| row.get(0))?;
-
+    let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
+    drop(conn);
+    let kept = select(&search, query)?;
+    let views: Vec<HitView<'_>> = search.chunks.iter().map(Chunk::view).collect();
+    let items = kept
+        .window(&search, query.skip, query.limit)
+        .into_iter()
+        .map(|position| hit_of(&views, &search.digests, position))
+        .collect::<anyhow::Result<_>>()?;
     Ok(GlobalSearchPage {
         search_id: query.search_id.clone(),
         items,
-        total: total.max(0) as u64,
+        total: kept.total(&search),
     })
 }
 
@@ -162,27 +336,13 @@ pub fn export_rows(
     let Some(conn) = open_reader(case_dir, image_id)? else {
         return Ok(0);
     };
-    let (where_clause, binds) = build_where(query);
-    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|value| value.as_ref()).collect();
-    let sql = if query.distinct == GlobalSearchDistinct::None {
-        format!(
-            "SELECT {HIT_COLUMNS} FROM global_search_hits
-             WHERE {where_clause} ORDER BY hit_seq"
-        )
-    } else {
-        let partition = distinct_partition(query.distinct);
-        format!(
-            "SELECT {HIT_COLUMNS} FROM (
-                 SELECT *, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY hit_seq) AS rn
-                 FROM global_search_hits WHERE {where_clause}
-             ) WHERE rn = 1 ORDER BY hit_seq"
-        )
-    };
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(refs.as_slice(), hit_from_row)?;
+    let search = SearchChunks::open(&conn, case_dir, image_id, &query.search_id)?;
+    drop(conn);
+    let kept = select(&search, query)?;
+    let views: Vec<HitView<'_>> = search.chunks.iter().map(Chunk::view).collect();
     let mut count = 0u64;
-    for hit in rows {
-        sink(hit?)?;
+    for position in kept.window(&search, 0, u64::MAX) {
+        sink(hit_of(&views, &search.digests, position)?)?;
         count += 1;
     }
     Ok(count)

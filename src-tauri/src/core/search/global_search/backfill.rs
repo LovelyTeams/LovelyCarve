@@ -117,6 +117,7 @@ pub fn hash_hit_files(params: &HitHashParams<'_>) -> anyhow::Result<HitHashSumma
         },
     )?;
     store_digests(&mut writer, store, &batch)?;
+    global_search_store::fold_digests(params.case_dir, params.image_id, params.search_id);
     (params.on_progress)(summary.done(), summary.files);
     if params.cancel.is_cancelled() {
         summary.status = "cancelled".to_string();

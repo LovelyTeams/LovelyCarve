@@ -87,18 +87,17 @@ pub async fn fs_ftype_persist(
     if entries.is_empty() {
         return Ok(false);
     }
-    let added = entries.len();
     let Some(case_dir) = evidence_case_dir(&state, &image_id).await else {
         return Ok(false);
     };
     let persist_image_id = image_id.clone();
-    let merged = tokio::task::spawn_blocking(move || -> Result<usize, AppError> {
+    let written = tokio::task::spawn_blocking(move || -> Result<usize, AppError> {
         facts_store::types_merge(&case_dir, &persist_image_id, entries)
             .context("persist ftypes")
             .map_err(AppError::from)
     })
     .await
     .map_err(|error| AppError::task_panicked("persist ftypes", error))??;
-    tracing::info!("ftype store: persisted image={image_id} added={added} merged={merged}");
+    tracing::info!("ftype store: persisted image={image_id} files={written}");
     Ok(true)
 }

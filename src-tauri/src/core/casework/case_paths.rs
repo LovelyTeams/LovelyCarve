@@ -12,8 +12,14 @@
 //!     records.db               plugin runs and typed records (core::analysis::results::record_store)
 //!     analysis.db              plugin results of earlier versions, read-only
 //!                              (core::analysis::results::legacy_store)
-//!     timeline.db              the timeline projection (core::timeline::timeline_store)
-//!     search.db                global search runs and hits (core::search::global_search_store)
+//!     timeline.db              which timeline segments are current, and the last build
+//!                              (core::timeline::timeline_store)
+//!     timeline/segment-<token>.lct
+//!                              timeline segments: the file and journal events, and one per
+//!                              plugin run, never modified once published
+//!     search.db                global search runs, their hit chunks and source digests
+//!                              (core::search::global_search_store)
+//!     search/hits-<token>.lch  hit chunks of the searches, never modified once published
 //!     cache/                   caches that may be deleted at any time (Docker container source
 //!                              mappings, expanded ZIP backup listings, ...)
 //!     volumes/<volume>/        one directory per volume
@@ -25,9 +31,11 @@
 //! and writers do not block each other, so contention only arises between two
 //! writers of one file. The ledger takes millisecond transactions only. Data
 //! that grows with the number of files lives under the evidence directory,
-//! where every database has one kind of writer. A volume index is not a
-//! database at all: it is laid out in memory, written to `staging/` as one
-//! file and published whole, read-only from then on.
+//! where every database has one kind of writer. Bulk derived lists are not
+//! databases at all: a volume index, a timeline segment and a hit chunk are
+//! laid out in memory, written to `staging/` as one columnar file and
+//! published whole, read-only from then on; a small database names the files
+//! that are current.
 
 use std::path::{Path, PathBuf};
 
@@ -47,6 +55,10 @@ pub const CACHE_DIR: &str = "cache";
 /// Prefix and extension of a volume index file (`index-<token>.lcx`).
 pub const INDEX_PREFIX: &str = "index-";
 pub const INDEX_EXTENSION: &str = volume_index::FILE_EXTENSION;
+/// Timeline segment directory inside an evidence item.
+pub const TIMELINE_DIR: &str = "timeline";
+/// Search hit chunk directory inside an evidence item.
+pub const SEARCH_DIR: &str = "search";
 
 /// Maximum length of a volume directory name. Truncate long volume keys, such as Docker roots, and
 /// append a hash to bound the full path length.
@@ -60,8 +72,8 @@ const VOLUME_SEGMENT_MAX: usize = 32;
 /// | `facts.db` | Hash and type identification commands | Batch upserts in short transactions |
 /// | `records.db` | Running plugin tasks | Batch inserts, followed by one conditional publication |
 /// | `analysis.db` | Legacy results are read-only | Delete runs when their tasks are removed |
-/// | `timeline.db` | Rebuild tasks and plugin completion hooks | Batched transactions |
-/// | `search.db` | Running global searches | Batch inserts of hits |
+/// | `timeline.db` | Rebuild tasks and plugin completion hooks | One transaction per published segment |
+/// | `search.db` | Running global searches | One transaction per published hit chunk |
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EvidenceDb {
     Facts,
@@ -159,6 +171,26 @@ pub fn volumes_dir(case_dir: &Path, image_id: &str) -> PathBuf {
 /// Volume directory `evidence/<uid>/volumes/<volume-name>`.
 pub fn volume_dir(case_dir: &Path, image_id: &str, volume_key: &str) -> PathBuf {
     volumes_dir(case_dir, image_id).join(volume_segment(volume_key))
+}
+
+/// Timeline segment directory `evidence/<uid>/timeline`.
+pub fn timeline_dir(case_dir: &Path, image_id: &str) -> PathBuf {
+    evidence_dir(case_dir, image_id).join(TIMELINE_DIR)
+}
+
+/// Search hit chunk directory `evidence/<uid>/search`.
+pub fn search_dir(case_dir: &Path, image_id: &str) -> PathBuf {
+    evidence_dir(case_dir, image_id).join(SEARCH_DIR)
+}
+
+/// `segment-<token>.lct`.
+pub fn timeline_file_name(token: &str) -> String {
+    format!("segment-{token}.{}", case_columns::timeline::FILE_EXTENSION)
+}
+
+/// `hits-<token>.lch`.
+pub fn hit_file_name(token: &str) -> String {
+    format!("hits-{token}.{}", case_columns::hits::FILE_EXTENSION)
 }
 
 /// Random eight-digit hex token for one build's file names.

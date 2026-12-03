@@ -51,9 +51,10 @@ fn main() -> anyhow::Result<()> {
         "timeline={first:?} range={:?}..{:?} records={}",
         status.start_time, status.end_time, status.record_count
     );
-    let conn = timeline_store::open_reader(case.path(), &image.id)?
+    let view = timeline_store::TimelineView::open(case.path(), &image.id)?
         .context("the rebuild created the timeline")?;
-    println!("types={:?}", timeline_store::types(&conn)?);
+    println!("types={:?}", view.types()?);
+    drop(view);
     let second = timeline_project::run_rebuild_with_image(case.path(), &image, &cancel, &progress)?;
     anyhow::ensure!(first == second, "rebuild summary changed");
     let repeated = timeline_project::compute_status(case.path(), &image.id, false)?;
@@ -68,6 +69,11 @@ fn main() -> anyhow::Result<()> {
             }
         })?;
     anyhow::ensure!(partial.status == "cancelled", "cancellation was ignored");
+    let kept = timeline_project::compute_status(case.path(), &image.id, false)?;
+    anyhow::ensure!(
+        kept.record_count == status.record_count,
+        "a cancelled rebuild replaced the timeline"
+    );
     println!("idempotence verified; cancellation={partial:?}");
     Ok(())
 }

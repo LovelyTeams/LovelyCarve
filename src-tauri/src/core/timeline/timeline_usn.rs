@@ -7,11 +7,15 @@ use crate::core::{
     filesystem::tree::fs_tree::open_ntfs_volume_for_key,
     filesystem::volumes::ntfs_usn::UsnRecord,
     timeline::timeline_project::{ProgressSink, TimelineBuildSummary},
-    timeline::timeline_store::{self, TimelineInsertRow, DATA_TYPE_NTFS_USN},
+    timeline::timeline_store::{TimelineInsertRow, DATA_TYPE_NTFS_USN},
 };
 use anyhow::Context;
+use case_columns::timeline::SegmentBuilder;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+
+/// Rows between two progress reports.
+const PROGRESS_EVERY: u64 = 2000;
 
 fn journal_row(volume_key: &str, record: &UsnRecord) -> Option<TimelineInsertRow> {
     let time = chrono::DateTime::parse_from_rfc3339(record.timestamp.as_deref()?).ok()?;
@@ -50,16 +54,15 @@ fn journal_row(volume_key: &str, record: &UsnRecord) -> Option<TimelineInsertRow
     })
 }
 
-/// Stream journal records directly into SQLite, including logs outside the
-/// indexed file tree. Cancellation preserves only the batches already read.
+/// Adds the journal records of every NTFS volume to `builder`, including
+/// logs outside the indexed file tree. Stops early once `cancel` is set.
 pub fn project_journals(
     image: &Arc<EvidenceSession>,
-    conn: &rusqlite::Connection,
+    builder: &mut SegmentBuilder,
     cancel: &CancellationToken,
     summary: &mut TimelineBuildSummary,
     progress: ProgressSink<'_>,
 ) -> anyhow::Result<()> {
-    let mut batch = Vec::with_capacity(2000);
     progress(0, 0, 0); // Unknown journal length in records: indeterminate.
     for entry in FsAll::for_image(image).entries() {
         if cancel.is_cancelled() {
@@ -74,21 +77,18 @@ pub fn project_journals(
             .visit_usn_journal(cancel, |record| {
                 summary.events_total += 1;
                 if let Some(row) = journal_row(&entry.volume_key, &record) {
-                    batch.push(row);
+                    builder.push(&row.fields())?;
                     summary.event_rows += 1;
+                    if summary.event_rows.is_multiple_of(PROGRESS_EVERY) {
+                        progress(summary.event_rows, 0, summary.event_rows);
+                    }
                 } else {
                     summary.skipped_invalid_time += 1;
-                }
-                if batch.len() >= 2000 {
-                    timeline_store::insert_rows(conn, &batch)?;
-                    batch.clear();
-                    progress(summary.event_rows, 0, summary.event_rows);
                 }
                 Ok(())
             })
             .with_context(|| format!("读取 {} 的 $UsnJrnl:$J 失败", entry.volume_key))?;
     }
-    timeline_store::insert_rows(conn, &batch)?;
     Ok(())
 }
 
@@ -121,26 +121,22 @@ mod tests {
                 extra: serde_json::to_string(&record).expect("json"),
             }
         );
-        let dir = tempfile::tempdir().expect("temp");
-        let conn = timeline_store::open_writer(dir.path(), "disk").expect("open");
-        timeline_store::insert_rows(&conn, &[row.clone()]).expect("insert");
-        let result = timeline_store::page(
-            &conn,
-            "disk",
-            &timeline_store::TimelinePageQuery {
-                query: timeline_store::TimelineQuery {
-                    data_types: vec![DATA_TYPE_NTFS_USN],
-                    ..Default::default()
-                },
-                skip: 0,
-                limit: 10,
-                ascending: false,
-            },
-        )
-        .expect("query");
-        assert_eq!(result.total, 1);
-        assert_eq!(result.items[0].extra, row.extra);
-        assert_eq!(result.items[0].tl_flag, "删除 / 关闭");
+        // The row survives a segment as it was projected.
+        let mut builder = SegmentBuilder::new(Vec::new());
+        builder.push(&row.fields()).expect("push");
+        let segment = builder
+            .finish(&|| false)
+            .and_then(|built| built.into_segment())
+            .expect("segment");
+        let event = segment.event(0).expect("event");
+        assert_eq!(
+            (
+                event.extra.as_str(),
+                event.tl_flag.as_str(),
+                event.oid.as_str()
+            ),
+            (row.extra.as_str(), "删除 / 关闭", "usn:part:2:4096")
+        );
         let invalid = UsnRecord {
             timestamp: None,
             ..record

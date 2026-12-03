@@ -28,7 +28,7 @@ use crate::core::{
         RunTargetSpec, TaskWorker,
     },
     filesystem::evidence_session::EvidenceSession,
-    timeline::{timeline_project, timeline_store},
+    timeline::timeline_project,
 };
 
 /// Running plugin instances, keyed by task ID and tagged with the execution `seq`.
@@ -438,16 +438,7 @@ fn remove_task_results(case_dir: &std::path::Path, task: &SchedTaskRecord) -> an
     if !record_store::remove_run(case_dir, &task.info.image_id, run_id)? {
         legacy_store::remove_run(case_dir, &task.info.image_id, run_id)?;
     }
-    let Some(conn) = timeline_store::open_existing(
-        case_dir,
-        &task.info.image_id,
-        std::time::Duration::from_secs(30),
-    )?
-    else {
-        return Ok(());
-    };
-    timeline_store::delete_runs(&conn, &[run_id.to_owned()])?;
-    Ok(())
+    timeline_project::remove_run_projection(case_dir, &task.info.image_id, run_id)
 }
 
 #[cfg(test)]

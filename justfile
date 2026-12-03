@@ -147,6 +147,7 @@ fmt:
     cd src-tauri/vendor/kdbx && cargo fmt
     cd src-tauri/vendor/vsc && cargo fmt
     cd src-tauri/vendor/volume-index && cargo fmt
+    cd src-tauri/vendor/case-columns && cargo fmt
     cd src-tauri/vendor/gzipf && cargo fmt
     cd src-tauri/vendor/smraw && cargo fmt
     cd src-tauri/vendor/phdi && cargo fmt
@@ -1049,6 +1050,18 @@ test-volume-index *args:
 [group("backend")]
 [working-directory("src-tauri/vendor/volume-index")]
 clippy-volume-index *args:
+    cargo clippy --all-targets {{ args }} -- -D warnings
+
+# Test the case column files crate: container, timeline segments and search hit chunks.
+[group("backend")]
+[working-directory("src-tauri/vendor/case-columns")]
+test-case-columns *args:
+    cargo test {{ args }}
+
+# Lint the case column files crate and its tests.
+[group("backend")]
+[working-directory("src-tauri/vendor/case-columns")]
+clippy-case-columns *args:
     cargo clippy --all-targets {{ args }} -- -D warnings
 
 # Show the resolved Visual Studio and OpenCV paths.

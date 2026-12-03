@@ -1,4 +1,4 @@
-//! lifecycle implementation.
+//! Task rows: start, finish, listing, deletion and orphan repair.
 use super::*;
 
 // ── Task metadata operations ──
@@ -41,8 +41,9 @@ pub fn create_running(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Resul
     Ok(())
 }
 
-/// Finalize the terminal status and counts. Derive `record_count` from the hit table and prune
-/// searches beyond [`HISTORY_MAX_PER_IMAGE`], including their hit rows.
+/// Finalize the terminal status and counts. Derive `record_count` from the stored hits, prune
+/// searches beyond [`HISTORY_MAX_PER_IMAGE`] with their hits, and merge the chunks of this search,
+/// with the digests stored for its files, into one.
 ///
 /// If the task row was already deleted, remove later hits as well. An active search can survive the
 /// deletion wait of ten seconds or lose its task row to history pruning. Do not leave orphaned
@@ -51,11 +52,11 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
     let conn = open_store(case_dir, &meta.image_id)?;
     let tx = evidence_db::write_transaction(&conn)?;
     let record_count: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM global_search_hits WHERE search_id = ?1",
+        "SELECT COALESCE(SUM(rows), 0) FROM global_search_chunk WHERE search_id = ?1",
         rusqlite::params![meta.search_id],
         |row| row.get(0),
     )?;
-    tx.execute(
+    let updated = tx.execute(
         "UPDATE global_search_history SET
             status = ?2, error = ?3, finished_ms = ?4, files_total = ?5,
             files_scanned = ?6, matched_file_count = ?7, total_matches = ?8,
@@ -75,14 +76,11 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
             meta.truncated,
         ],
     )?;
-    tx.execute(
-        "DELETE FROM global_search_hits
-         WHERE search_id = ?1
-           AND NOT EXISTS (SELECT 1 FROM global_search_history WHERE search_id = ?1)",
-        rusqlite::params![meta.search_id],
-    )?;
-    // Keep only the newest N searches per evidence, including active ones. Hit rows cascade when
-    // tasks are removed.
+    let mut retired = Vec::new();
+    if updated == 0 {
+        retired.extend(chunks::delete_search_rows(&tx, &meta.search_id)?);
+    }
+    // Keep only the newest N searches per evidence, including active ones.
     let stale: Vec<String> = {
         let mut stmt = tx.prepare(
             "SELECT search_id FROM global_search_history
@@ -95,17 +93,37 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
         rows.collect::<Result<Vec<_>, _>>()?
     };
     for search_id in &stale {
-        tx.execute(
-            "DELETE FROM global_search_hits WHERE search_id = ?1",
-            rusqlite::params![search_id],
-        )?;
+        retired.extend(chunks::delete_search_rows(&tx, search_id)?);
         tx.execute(
             "DELETE FROM global_search_history WHERE search_id = ?1",
             rusqlite::params![search_id],
         )?;
     }
     tx.commit()?;
+    chunks::remove_files(case_dir, &meta.image_id, &retired);
+    if updated > 0 && !stale.contains(&meta.search_id) {
+        merge_chunks(&conn, case_dir, &meta.image_id, &meta.search_id);
+    }
     Ok(())
+}
+
+/// Merges the chunks of a finished search and the digests stored for its files into one chunk. A
+/// failed merge changes nothing: pages read the chunks and digests as they are.
+fn merge_chunks(conn: &Connection, case_dir: &Path, image_id: &str, search_id: &str) {
+    match chunks::merge(conn, case_dir, image_id, search_id) {
+        Ok(retired) => chunks::remove_files(case_dir, image_id, &retired),
+        Err(error) => tracing::warn!("global search {search_id}: merge hit chunks: {error:#}"),
+    }
+}
+
+/// Moves the digests stored since a search finished into its hit chunk, so pages need no digest
+/// rows. Failures are logged: pages then read the digests apart.
+pub fn fold_digests(case_dir: &Path, image_id: &str, search_id: &str) {
+    match open_existing(case_dir, image_id, SCHEMA.busy_timeout) {
+        Ok(Some(conn)) => merge_chunks(&conn, case_dir, image_id, search_id),
+        Ok(None) => {}
+        Err(error) => tracing::warn!("global search {search_id}: merge digests: {error:#}"),
+    }
 }
 
 /// List searches from newest to oldest, with running tasks first.
@@ -194,21 +212,19 @@ pub fn history_get(
     .map_err(Into::into)
 }
 
-/// Delete a search and all of its hits.
+/// Delete a search with its hits and digests.
 pub fn delete(case_dir: &Path, image_id: &str, search_id: &str) -> anyhow::Result<bool> {
     let Some(conn) = open_existing(case_dir, image_id, SCHEMA.busy_timeout)? else {
         return Ok(false);
     };
     let tx = evidence_db::write_transaction(&conn)?;
-    tx.execute(
-        "DELETE FROM global_search_hits WHERE search_id = ?1",
-        rusqlite::params![search_id],
-    )?;
+    let retired = chunks::delete_search_rows(&tx, search_id)?;
     let changed = tx.execute(
         "DELETE FROM global_search_history WHERE search_id = ?1",
         rusqlite::params![search_id],
     )?;
     tx.commit()?;
+    chunks::remove_files(case_dir, image_id, &retired);
     Ok(changed > 0)
 }
 
@@ -235,7 +251,7 @@ pub(super) fn fail_orphaned_running(
     Ok(())
 }
 
-/// Convenience entry point for one write batch. Scans use [`HitWriter`].
+/// Stores one batch of hits as a chunk at once. Scans use [`HitWriter`].
 pub fn append_hits(
     case_dir: &Path,
     image_id: &str,
@@ -245,11 +261,12 @@ pub fn append_hits(
     if hits.is_empty() {
         return Ok(());
     }
-    HitWriter::open(case_dir, image_id, search_id)?.append(hits)
+    let mut writer = HitWriter::open(case_dir, image_id, search_id)?;
+    writer.append(hits)?;
+    writer.flush()
 }
 
-/// Convenience entry point for updating all hits from one source with its MD5 and SHA-256. Scans
-/// use [`HitWriter`].
+/// Stores the MD5 and SHA-256 of one source. Scans use [`HitWriter`].
 pub fn set_source_hashes(
     case_dir: &Path,
     image_id: &str,

@@ -1,46 +1,56 @@
 //! Persistent storage for global search.
 //!
-//! Each search has a task row and run state in `global_search_history`. Hits go in
-//! `global_search_hits` with increasing `hit_seq` values for incremental refresh and server-side
-//! deduplication.
+//! Each search is a task row in `global_search_history`. Its hits are
+//! immutable columnar chunks (`case_columns::hits`) under
+//! `evidence/<uid>/search/`, named in `global_search_chunk` in sequence
+//! order. The digests a hash pass stores for the files (CalcHash, and the MD5
+//! pass of hash deduplication) collect in `global_search_digest` and move into
+//! the chunk when the search or the pass ends. What belongs to a file is stored
+//! once per chunk, not once per hit, and nothing is stored twice for
+//! case-insensitive matching.
 //!
 //! - **Task history.** Insert the row as `running` at startup and change it to its terminal state
-//!   at completion. Deleting the task deletes the search and its hits.
-//! - **Server paging.** Fetch hits through LIMIT/OFFSET and use a matching COUNT to compute
-//!   `total`. SQL applies lowercase LIKE filters to hit content, file name, path, and pattern.
-//!   Deduplicate by file node_id, MD5 or SHA-256 with a window function that selects the first hit
-//!   in each group.
-//! - **Hit file digests.** CalcHash fills MD5 and SHA-256 after the scan; the MD5 pass of hash
-//!   deduplication fills the MD5 of the hit files that have none yet
-//!   ([`unhashed_file_sources`]).
-//! - **Incremental updates.** `after_seq` selects hits after that cursor. The frontend polls and
-//!   appends them while scanning.
+//!   at completion. Deleting the task deletes the search, its chunks and digests.
+//! - **Writing.** [`HitWriter`] collects the hits of a running search and writes them as a chunk
+//!   on its first append, then at most once a second, and when flushed or dropped: written through
+//!   `staging/`, checked, moved into place and named in one transaction. A chunk that fails to be
+//!   named is removed and its hits stay buffered, so a retry writes them again; hits already
+//!   accepted are not taken twice (hit sequence numbers ascend). [`finish`] merges the chunks of a
+//!   finished search, and the digests stored for its files, into one; [`fold_digests`] does it again
+//!   after the MD5 pass.
+//! - **Reading.** Pages, counts and exports read the chunks in sequence order: `after_seq` selects
+//!   hits after that cursor, the keyword filter compares lowercased context preview, file name,
+//!   path and pattern, and deduplication keeps the first hit per file `node_id`, per MD5 or per
+//!   SHA-256 (a hit whose source has no such digest stays in its file's group).
+//! - **Hit file digests.** CalcHash stores MD5 and SHA-256 after the scan; the MD5 pass of hash
+//!   deduplication stores the MD5 of the hit files that have none yet
+//!   ([`unhashed_file_sources`]). An empty digest leaves the stored one.
 //!
-//! Both tables live in `search.db` under the evidence directory. Active searches write their start
-//! rows, hit batches, and final states to this per-evidence database. Searches on separate evidence
-//! do not queue for the same write lock. Removing the evidence deletes its database. Searches read
-//! immutable published volume indexes and can start and persist results during an index import.
-//!
-//! Task listing, paging, and export do not create a database or schema or write unconditionally.
-//! Return empty results when the database is absent, and wait only briefly for the write lock when
-//! repairing orphaned running rows.
+//! Every search of an evidence item writes this item's `search.db`; searches on separate evidence
+//! do not queue for the same write lock. Removing the evidence deletes its directory. Task listing,
+//! paging, and export do not create a database or write unconditionally. Return empty results when
+//! the database is absent, and wait only briefly for the write lock when repairing orphaned running
+//! rows.
 
+mod chunks;
 mod lifecycle;
-pub use lifecycle::{
-    append_hits, create_running, delete, finish, history_get, history_list, set_source_hashes,
-};
 mod query;
+
+pub use lifecycle::{
+    append_hits, create_running, delete, finish, fold_digests, history_get, history_list,
+    set_source_hashes,
+};
 pub use query::{export_rows, page, unhashed_file_sources};
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::core::casework::case_paths::EvidenceDb;
+use crate::core::casework::case_paths::{self, EvidenceDb};
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
 
@@ -50,12 +60,17 @@ pub const HISTORY_MAX_PER_IMAGE: usize = 20;
 /// Failure reason for converting orphaned `running` rows to `failed`.
 const ORPHANED_ERROR: &str = "应用重启导致搜索中断";
 
+/// A running search's hits become a chunk at most this often.
+const CHUNK_INTERVAL: Duration = Duration::from_secs(1);
+/// Hits buffered before a chunk is written regardless of the interval.
+const CHUNK_MAX_HITS: usize = 50_000;
+
 /// `search.db` schema.
 const SCHEMA: StoreSchema = StoreSchema {
     db: EvidenceDb::Search,
     // ASCII "LCSR".
     application_id: 0x4C43_5352,
-    version: 1,
+    version: 2,
     ddl: r#"
         CREATE TABLE global_search_history (
             search_id TEXT PRIMARY KEY,
@@ -81,33 +96,24 @@ const SCHEMA: StoreSchema = StoreSchema {
         );
         CREATE INDEX global_search_history_by_start ON global_search_history (started_ms DESC);
 
-        CREATE TABLE global_search_hits (
+        CREATE TABLE global_search_chunk (
             search_id TEXT NOT NULL,
-            hit_seq INTEGER NOT NULL,
-            node_id TEXT NOT NULL DEFAULT '',
-            volume_key TEXT NOT NULL DEFAULT '',
-            file_path TEXT NOT NULL DEFAULT '',
-            file_path_low TEXT NOT NULL DEFAULT '',
-            file_name TEXT NOT NULL DEFAULT '',
-            file_name_low TEXT NOT NULL DEFAULT '',
-            file_size INTEGER NOT NULL DEFAULT 0,
-            file_offset INTEGER NOT NULL DEFAULT 0,
-            match_len INTEGER NOT NULL DEFAULT 0,
-            encoding TEXT NOT NULL DEFAULT '',
-            pattern TEXT NOT NULL DEFAULT '',
-            pattern_low TEXT NOT NULL DEFAULT '',
-            pattern_kind TEXT NOT NULL DEFAULT 'keyword',
-            match_count INTEGER NOT NULL DEFAULT 0,
-            context_preview TEXT NOT NULL DEFAULT '',
-            context_full TEXT NOT NULL DEFAULT '',
-            context_low TEXT NOT NULL DEFAULT '',
-            md5 TEXT NOT NULL DEFAULT '',
-            sha256 TEXT NOT NULL DEFAULT '',
-            source_kind TEXT NOT NULL DEFAULT 'file',
-            PRIMARY KEY (search_id, hit_seq)
-        );
-        CREATE INDEX global_search_hits_by_node ON global_search_hits (search_id, node_id);
-        CREATE INDEX global_search_hits_by_sha ON global_search_hits (search_id, sha256);
+            chunk INTEGER NOT NULL,
+            -- The chunk file in the evidence's search directory.
+            file TEXT NOT NULL,
+            first_seq INTEGER NOT NULL,
+            last_seq INTEGER NOT NULL,
+            rows INTEGER NOT NULL,
+            PRIMARY KEY (search_id, chunk)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE global_search_digest (
+            search_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            md5 TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            PRIMARY KEY (search_id, node_id)
+        ) WITHOUT ROWID;
     "#,
     // Only short search transactions write here, so normal contention should clear before the
     // timeout.
@@ -229,10 +235,6 @@ pub struct GlobalSearchPage {
     pub total: u64,
 }
 
-const HIT_COLUMNS: &str = "hit_seq, node_id, volume_key, file_path, file_name, file_size,
-       file_offset, match_len, encoding, pattern, pattern_kind, match_count,
-       context_preview, context_full, md5, sha256, source_kind";
-
 // ── Connections and schema ──
 
 /// Open the evidence item's `search.db` for writing, creating it if needed.
@@ -261,96 +263,134 @@ const META_COLUMNS: &str = "search_id, keywords_json, regexes_json, codepages_js
     files_total, files_scanned, matched_file_count, total_matches,
     record_count, read_errors, truncated";
 
-// ── Hit persistence and queries ──
+// ── Hit persistence ──
 
-/// Reuse one writer connection for all hit batches in a scan. A dense search can flush hundreds of
-/// batches, and the drain thread avoids reopening the database or running schema setup each time.
+/// Collects the hits of one running search and writes them as chunks (see the module
+/// documentation). Keep one writer for the whole scan.
 pub struct HitWriter {
     conn: Connection,
+    case_dir: std::path::PathBuf,
+    image_id: String,
     search_id: String,
+    /// Accepted hits not in a chunk yet.
+    pending: Vec<GlobalSearchHit>,
+    /// The highest sequence number accepted.
+    last_seq: Option<u64>,
+    /// When the last chunk was named; `None` before the first.
+    last_chunk: Option<Instant>,
 }
 
 impl HitWriter {
     pub fn open(case_dir: &Path, image_id: &str, search_id: &str) -> anyhow::Result<Self> {
+        let conn = open_store(case_dir, image_id)?;
+        let last_seq: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(last_seq) FROM global_search_chunk WHERE search_id = ?1",
+                [search_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
         Ok(Self {
-            conn: open_store(case_dir, image_id)?,
+            conn,
+            case_dir: case_dir.to_path_buf(),
+            image_id: image_id.to_string(),
             search_id: search_id.to_string(),
+            pending: Vec::new(),
+            last_seq: last_seq.map(from_sqlite),
+            last_chunk: None,
         })
     }
 
-    /// Write hits in one transaction with caller-assigned `hit_seq` values. `INSERT OR REPLACE`
-    /// overwrites rows with matching sequence numbers when rerunning a search ID. On failure, roll
-    /// back the batch. Retrying with the same sequence numbers is idempotent.
+    /// Accepts the hits with a sequence number above every hit accepted before (a retried batch is
+    /// taken once) and writes the buffer as a chunk when one is due. An error leaves the hits
+    /// buffered, for the next call or [`Self::flush`] to write.
     pub fn append(&mut self, hits: &[GlobalSearchHit]) -> anyhow::Result<()> {
-        if hits.is_empty() {
-            return Ok(());
-        }
-        let tx = evidence_db::write_transaction(&self.conn)?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO global_search_hits (
-                    search_id, hit_seq, node_id, volume_key,
-                    file_path, file_path_low, file_name, file_name_low,
-                    file_size, file_offset, match_len, encoding,
-                    pattern, pattern_low, pattern_kind, match_count,
-                    context_preview, context_full, context_low,
-                    md5, sha256, source_kind
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
-            )?;
-            for hit in hits {
-                stmt.execute(rusqlite::params![
-                    self.search_id,
-                    hit.hit_seq as i64,
-                    hit.node_id,
-                    hit.volume_key,
-                    hit.file_path,
-                    hit.file_path.to_lowercase(),
-                    hit.file_name,
-                    hit.file_name.to_lowercase(),
-                    to_sqlite(hit.file_size),
-                    to_sqlite(hit.file_offset),
-                    to_sqlite(hit.match_len),
-                    hit.encoding,
-                    hit.pattern,
-                    hit.pattern.to_lowercase(),
-                    hit.pattern_kind,
-                    to_sqlite(hit.match_count),
-                    hit.context_preview,
-                    hit.context_full,
-                    hit.context_preview.to_lowercase(),
-                    hit.md5,
-                    hit.sha256,
-                    hit.source_kind,
-                ])?;
+        for hit in hits {
+            if self.last_seq.is_none_or(|last| hit.hit_seq > last) {
+                self.last_seq = Some(hit.hit_seq);
+                self.pending.push(hit.clone());
             }
         }
-        tx.commit()?;
+        let due = self.pending.len() >= CHUNK_MAX_HITS
+            || self
+                .last_chunk
+                .is_none_or(|last| last.elapsed() >= CHUNK_INTERVAL);
+        if due {
+            self.flush()?;
+        }
         Ok(())
     }
 
-    /// Add MD5 and SHA-256 values to every hit from each source in one transaction. Each tuple is
+    /// Hits accepted but not stored yet.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Writes the buffered hits as a chunk now.
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        chunks::publish_chunk(
+            &self.conn,
+            &self.case_dir,
+            &self.image_id,
+            &self.search_id,
+            &self.pending,
+        )?;
+        self.pending.clear();
+        self.last_chunk = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Stores the MD5 and SHA-256 of each source in one transaction. Each tuple is
     /// `(node_id, md5, sha256)`; an empty digest leaves the stored one, so the MD5 pass keeps a
-    /// SHA-256 that CalcHash stored. Roll back the whole batch on failure. Retrying the updates by
-    /// source is idempotent.
+    /// SHA-256 that CalcHash stored. The whole batch rolls back on failure, and a retry stores
+    /// the same values. Nothing is stored for a search without hits: it was deleted meanwhile.
     pub fn set_source_hashes(&mut self, hashes: &[(String, String, String)]) -> anyhow::Result<()> {
         if hashes.is_empty() {
             return Ok(());
         }
+        self.flush()?;
         let tx = evidence_db::write_transaction(&self.conn)?;
+        let has_hits: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM global_search_chunk WHERE search_id = ?1)",
+            [&self.search_id],
+            |row| row.get(0),
+        )?;
+        if !has_hits {
+            return Ok(());
+        }
         {
             let mut stmt = tx.prepare_cached(
-                "UPDATE global_search_hits
-                 SET md5 = CASE WHEN ?3 = '' THEN md5 ELSE ?3 END,
-                     sha256 = CASE WHEN ?4 = '' THEN sha256 ELSE ?4 END
-                 WHERE search_id = ?1 AND node_id = ?2",
+                "INSERT INTO global_search_digest (search_id, node_id, md5, sha256)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (search_id, node_id) DO UPDATE SET
+                     md5 = CASE WHEN excluded.md5 = '' THEN md5 ELSE excluded.md5 END,
+                     sha256 = CASE WHEN excluded.sha256 = '' THEN sha256 ELSE excluded.sha256 END",
             )?;
             for (node_id, md5, sha256) in hashes {
                 stmt.execute(rusqlite::params![self.search_id, node_id, md5, sha256])
-                    .with_context(|| "update hit hashes")?;
+                    .with_context(|| "store hit source hashes")?;
             }
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+impl Drop for HitWriter {
+    /// Writes what is still buffered. The scan flushes explicitly to see errors; this only keeps a
+    /// writer dropped on another path from losing hits.
+    fn drop(&mut self) {
+        if let Err(error) = self.flush() {
+            tracing::warn!(
+                "global search {}: {} hits not stored: {error:#}",
+                self.search_id,
+                self.pending.len()
+            );
+        }
     }
 }
 
@@ -392,28 +432,6 @@ fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<Gl
     })
 }
 
-fn hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GlobalSearchHit> {
-    Ok(GlobalSearchHit {
-        hit_seq: from_sqlite(row.get(0)?),
-        node_id: row.get(1)?,
-        volume_key: row.get(2)?,
-        file_path: row.get(3)?,
-        file_name: row.get(4)?,
-        file_size: from_sqlite(row.get(5)?),
-        file_offset: from_sqlite(row.get(6)?),
-        match_len: from_sqlite(row.get(7)?),
-        encoding: row.get(8)?,
-        pattern: row.get(9)?,
-        pattern_kind: row.get(10)?,
-        match_count: from_sqlite(row.get(11)?),
-        context_preview: row.get(12)?,
-        context_full: row.get(13)?,
-        md5: row.get(14)?,
-        sha256: row.get(15)?,
-        source_kind: row.get(16)?,
-    })
-}
-
 fn decode_json_column<T: serde::de::DeserializeOwned>(
     value: String,
     index: usize,
@@ -444,6 +462,44 @@ fn to_sqlite(value: u64) -> i64 {
 
 fn from_sqlite(value: i64) -> u64 {
     value.max(0) as u64
+}
+
+/// Cleans up an evidence's search results when its case opens: a `search.db` this build cannot
+/// read is dropped with its chunks (search results are derived: the searches can run again), a
+/// search with a chunk that is missing or unreadable is deleted, and chunk files the manifest does
+/// not name are deleted. Failures are logged.
+pub fn heal(case_dir: &Path, image_id: &str) {
+    let path = case_paths::evidence_db_path(case_dir, image_id, EvidenceDb::Search);
+    let directory = case_paths::search_dir(case_dir, image_id);
+    let damaged = match open_reader(case_dir, image_id) {
+        Ok(Some(conn)) => chunks::unreadable_searches(&conn, &directory).unwrap_or_default(),
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    for search_id in &damaged {
+        tracing::info!(
+            "global search: dropping search {search_id} of {image_id}: a hit chunk is unreadable"
+        );
+        match delete(case_dir, image_id, search_id) {
+            Ok(_) => {}
+            Err(error) => tracing::warn!("global search: drop search {search_id}: {error:#}"),
+        }
+    }
+    let named = match open_reader(case_dir, image_id) {
+        Ok(Some(conn)) => chunks::named_files(&conn),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    };
+    let named = match named {
+        Ok(named) => named,
+        Err(error) => {
+            tracing::info!("global search: dropping unreadable results of {image_id}: {error:#}");
+            if let Err(error) = case_paths::remove_database_files(&path) {
+                tracing::warn!("global search: remove {}: {error}", path.display());
+            }
+            Vec::new()
+        }
+    };
+    chunks::sweep(&directory, &named);
 }
 
 /// Test fixtures shared by search storage and engine tests.
@@ -511,5 +567,7 @@ pub(crate) mod test_support {
     }
 }
 
+#[cfg(test)]
+mod reference_tests;
 #[cfg(test)]
 mod tests;

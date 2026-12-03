@@ -1,19 +1,25 @@
 //! Timeline projection engine.
 //!
-//! Two ways to populate the timeline.
+//! Two ways to populate the timeline (`timeline_store` holds the segments).
 //!
-//! - **Rebuild task.** Stream every published volume index, timestamps from published runs in the
-//!   evidence item's `records.db`, and legacy plugin events from the case's `analysis.db`. Clear
-//!   old rows then reinsert in batches. [`run_rebuild`] is idempotent.
-//! - **Incremental publication.** When publishing a plugin run, the scheduler calls
-//!   [`project_published_run`] to delete the current and replaced runs' projections by tid (run ID)
-//!   and project the current timestamps. A plugin marks timestamp fields with timeline roles in its
-//!   schema.
+//! - **Rebuild task.** One base segment from every published volume index
+//!   (file events) and the retained NTFS change journals of the loaded image,
+//!   then one segment per projected plugin run: the published runs of the
+//!   evidence's `records.db` and the legacy runs of its `analysis.db`. The
+//!   new segments replace the whole timeline in one manifest transaction.
+//!   [`run_rebuild`] is idempotent; one that fails or is cancelled publishes
+//!   nothing, and the timeline it was to replace keeps serving.
+//! - **Incremental publication.** When a plugin run is published, the
+//!   scheduler calls [`project_published_run`], which writes the run's
+//!   segment and drops the segments of the runs it supersedes. Removing a
+//!   task drops its run's segment ([`remove_run_projection`]). A plugin marks
+//!   timestamp fields with timeline roles in its schema.
 //!
-//! The states are `build_required`, `running`, `stale`, and `ready`. File watermarks use indexed
-//! volume keys and source snapshot times. The event watermark is the latest plugin publication time
-//! or legacy completion time. Capture both before rebuilding so data arriving during the run makes
-//! the result stale.
+//! The states are `build_required`, `running`, `stale`, and `ready`. A
+//! timeline is stale when its last rebuild did not succeed, when the indexed
+//! volumes or the projection rules changed since (the file watermark: rule
+//! version and the volume keys with their snapshot times), or when the
+//! projected runs are not the runs there are to project.
 //!
 //! Projection rules.
 //!
@@ -29,32 +35,30 @@
 //! records table can sort them by wall-clock time.
 
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use std::ops::ControlFlow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::Context;
+use case_columns::timeline::{EventFields, SegmentBuilder};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::casework::case_ledger_volumes::{indexed_volumes, IndexedVolume};
+use crate::core::analysis::results::{legacy_store, record_query};
+use crate::core::casework::case_ledger_volumes::indexed_volumes;
 use crate::core::timeline::timeline_store::{
-    self, TimelineInsertRow, TimelineMetaRow, DATA_TYPE_FILE, DATA_TYPE_PLUGIN_EVENT,
-};
-use crate::core::{
-    analysis::results::{
-        legacy_store,
-        record_query::{self, TimePointSource},
-    },
-    catalog::volume_index,
+    self, BuildRecord, NewSegment, SegmentKind, TimelineMetaRow, TimelineView, DATA_TYPE_FILE,
 };
 
-/// Batch size for a streaming rebuild. Check cancellation and report progress between batches.
-const INSERT_BATCH: usize = 2000;
+/// Source rows between two progress reports.
+const PROGRESS_EVERY: u64 = 2000;
 
 /// Version of the projection rules, included in the file watermark. A rule change makes existing
 /// timelines stale.
 const PROJECTION_VERSION: &str = "v2";
+
+/// How long a publication hook waits for the manifest's write lock.
+const HOOK_BUSY_WAIT: Duration = Duration::from_secs(30);
 
 /// Summary of a timeline rebuild.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -93,124 +97,19 @@ pub struct TimelineStatusInfo {
     pub meta: Option<TimelineMetaRow>,
 }
 
-/// Progress callback with source rows processed, total source rows, and written projection rows as
+/// Progress callback with source rows processed, total source rows, and projected rows as
 /// `(done, total, rows)`.
 pub type ProgressSink<'a> = &'a dyn Fn(u64, u64, u64);
 
-/// Parse RFC 3339 to Unix seconds, or return `None` on invalid input.
-fn rfc3339_to_epoch(value: Option<&str>) -> Option<i64> {
-    let value = value?;
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|parsed| parsed.timestamp())
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
-// ── Read source data ──
-
-/// File watermark: projection schema version followed by the volume key and original snapshot time
-/// for each indexed volume. Adding, removing, or rebuilding volumes changes it.
-fn file_watermark(volumes: &[IndexedVolume]) -> String {
-    let parts: Vec<String> = volumes
-        .iter()
-        .map(|volume| format!("{}@{}", volume.volume_key, volume.built_at))
-        .collect();
-    format!("{PROJECTION_VERSION}:{}", parts.join(","))
-}
-
-fn file_rows_total(volumes: &[IndexedVolume]) -> anyhow::Result<u64> {
-    let mut total = 0u64;
-    for volume in volumes {
-        let index = volume_index::open(&volume.index)?;
-        total += volume_index::row_count(&index);
-    }
-    Ok(total)
-}
-
-/// Hands every row of every volume's index to `visit`, as volume key, node
-/// id, path, modification time and whether it is deleted. Stops, and returns
-/// `true`, once `cancel` is set.
-fn visit_file_rows(
-    volumes: &[IndexedVolume],
-    cancel: &CancellationToken,
-    mut visit: impl FnMut(&str, &str, &str, Option<&str>, bool) -> anyhow::Result<()>,
-) -> anyhow::Result<bool> {
-    for volume in volumes {
-        let index = volume_index::open(&volume.index)?;
-        let flow = volume_index::visit_rows(&index, &mut |row| {
-            if cancel.is_cancelled() {
-                return Ok(ControlFlow::Break(()));
-            }
-            visit(
-                &volume.volume_key,
-                row.nid,
-                row.path,
-                row.modified,
-                row.deleted,
-            )?;
-            Ok(ControlFlow::Continue(()))
-        })?;
-        if flow.is_break() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn event_insert_row(event: &legacy_store::StoredTimelineEventSource) -> Option<TimelineInsertRow> {
-    let tl_time = rfc3339_to_epoch(Some(event.timestamp.as_str()))?;
-    Some(TimelineInsertRow {
-        oid: event.event_id.clone(),
-        tid: event.run_id.clone(),
-        deleted: false,
-        tl_time,
-        from_app: event.plugin_id.clone(),
-        data_type: DATA_TYPE_PLUGIN_EVENT,
-        tl_flag: event.event_type.clone(),
-        content: event.description.clone(),
-        extra: String::new(),
-    })
-}
-
-/// One timeline point of a plugin record. `extra` names the record, so the
-/// timeline can open it.
-fn point_insert_row(point: &TimePointSource) -> TimelineInsertRow {
-    TimelineInsertRow {
-        oid: format!("{}:{}", point.record_id, point.field),
-        tid: point.run_id.clone(),
-        deleted: false,
-        tl_time: point.epoch_us.div_euclid(1_000_000),
-        from_app: point.plugin_id.clone(),
-        data_type: DATA_TYPE_PLUGIN_EVENT,
-        tl_flag: point.role.clone(),
-        content: point.title.clone(),
-        extra: serde_json::json!({
-            "recordId": point.record_id.to_string(),
-            "recordType": point.record_type,
-            "field": point.field,
-        })
-        .to_string(),
-    }
-}
-
-/// The plugin source watermark: the latest publication of either store.
-fn event_watermark(case_dir: &Path, image_id: &str) -> anyhow::Result<String> {
-    let records = record_query::max_published_at(case_dir, image_id)?;
-    let legacy = legacy_store::max_completed_at(case_dir, image_id)?;
-    Ok(records.max(legacy))
-}
+mod sources;
+use sources::{
+    file_rows_total, file_watermark, now_ms, point_insert_row, projected_runs, rfc3339_to_epoch,
+    run_segment, segment_meta, visit_file_rows,
+};
 
 // ── Rebuild task ──
 
-/// Clear old rows, stream the file and plugin projections, then persist the final metadata and
-/// source watermarks. On cancellation, keep persisted rows and report `status=cancelled`, as global
-/// search does. On failure, store `failed` and propagate the error.
+/// Rebuild from the persisted sources (volume indexes and plugin runs).
 pub fn run_rebuild(
     case_dir: &Path,
     image_id: &str,
@@ -220,7 +119,7 @@ pub fn run_rebuild(
     run_rebuild_sources(case_dir, image_id, None, cancel_flag, on_progress)
 }
 
-/// Rebuild using the loaded image as well as persisted file/plugin sources.
+/// Rebuild using the loaded image as well: its NTFS change journals.
 pub fn run_rebuild_with_image(
     case_dir: &Path,
     image: &Arc<EvidenceSession>,
@@ -228,6 +127,16 @@ pub fn run_rebuild_with_image(
     on_progress: ProgressSink<'_>,
 ) -> anyhow::Result<TimelineBuildSummary> {
     run_rebuild_sources(case_dir, &image.id, Some(image), cancel_flag, on_progress)
+}
+
+/// What a rebuild produced before publication.
+enum Built {
+    Done {
+        summary: TimelineBuildSummary,
+        base: NewSegment,
+        runs: Vec<NewSegment>,
+    },
+    Cancelled(TimelineBuildSummary),
 }
 
 fn run_rebuild_sources(
@@ -239,73 +148,89 @@ fn run_rebuild_sources(
 ) -> anyhow::Result<TimelineBuildSummary> {
     let started_ms = now_ms();
     let conn = timeline_store::open_writer(case_dir, image_id)?;
-    timeline_store::meta_begin(&conn, started_ms).context("timeline rebuild: begin meta")?;
-    // Capture the watermarks before reading sources so data arriving during the rebuild marks it
-    // stale.
-    let sources = indexed_volumes(case_dir, image_id).and_then(|volumes| {
-        let event_watermark = event_watermark(case_dir, image_id)?;
-        Ok((volumes, event_watermark))
-    });
-    let outcome = sources.and_then(|(volumes, event_watermark)| {
-        let summary = rebuild_inner(
-            case_dir,
-            image_id,
-            image,
-            &volumes,
-            &conn,
-            cancel_flag,
-            on_progress,
-        )?;
-        Ok((summary, file_watermark(&volumes), event_watermark))
-    });
-    match outcome {
-        Ok((summary, file_watermark, event_watermark)) => {
-            let meta = TimelineMetaRow {
-                status: summary.status.clone(),
-                error: None,
-                started_ms,
-                finished_ms: None,
-                file_rows: summary.file_rows,
-                event_rows: summary.event_rows,
-                source_file_watermark: file_watermark,
-                source_event_watermark: event_watermark,
-            };
-            timeline_store::meta_finish(&conn, &meta, now_ms())
-                .context("timeline rebuild: finish meta")?;
+    // Rows up to here are replaced; a hook adding a run meanwhile keeps it.
+    let started_seq = timeline_store::max_seq(&conn)?;
+    let mut written: Vec<String> = Vec::new();
+    let built = build(
+        case_dir,
+        image_id,
+        image,
+        cancel_flag,
+        on_progress,
+        &mut written,
+    );
+    let finished = |status: &str, error: Option<String>| BuildRecord {
+        status: status.to_string(),
+        error,
+        started_ms,
+        finished_ms: Some(now_ms()),
+    };
+    let record = |build: BuildRecord| {
+        if let Err(error) = timeline_store::record_build(&conn, &build) {
+            tracing::warn!("timeline rebuild: record {} build: {error:#}", build.status);
+        }
+    };
+    match built {
+        Ok(Built::Done {
+            summary,
+            base,
+            runs,
+        }) => {
+            match timeline_store::publish_rebuild(
+                &conn,
+                started_seq,
+                &base,
+                &runs,
+                &finished("success", None),
+            ) {
+                Ok(retired) => {
+                    timeline_store::remove_segment_files(case_dir, image_id, &retired);
+                    Ok(summary)
+                }
+                Err(error) => {
+                    timeline_store::remove_segment_files(case_dir, image_id, &written);
+                    record(finished("failed", Some(format!("{error:#}"))));
+                    Err(error.context("timeline rebuild: publish"))
+                }
+            }
+        }
+        Ok(Built::Cancelled(summary)) => {
+            timeline_store::remove_segment_files(case_dir, image_id, &written);
+            record(finished("cancelled", None));
             Ok(summary)
         }
-        Err(error) => {
-            let meta = TimelineMetaRow {
-                status: "failed".to_string(),
-                error: Some(format!("{error:#}")),
-                started_ms,
-                finished_ms: None,
+        Err(_) if cancel_flag.is_cancelled() => {
+            timeline_store::remove_segment_files(case_dir, image_id, &written);
+            record(finished("cancelled", None));
+            Ok(TimelineBuildSummary {
+                status: "cancelled".to_string(),
+                files_total: 0,
                 file_rows: 0,
+                events_total: 0,
                 event_rows: 0,
-                source_file_watermark: String::new(),
-                source_event_watermark: String::new(),
-            };
-            if let Err(finish_error) = timeline_store::meta_finish(&conn, &meta, now_ms()) {
-                tracing::warn!("timeline rebuild: mark failed meta: {finish_error:#}");
-            }
+                skipped_invalid_time: 0,
+            })
+        }
+        Err(error) => {
+            timeline_store::remove_segment_files(case_dir, image_id, &written);
+            record(finished("failed", Some(format!("{error:#}"))));
             Err(error)
         }
     }
 }
 
-fn rebuild_inner(
+fn build(
     case_dir: &Path,
     image_id: &str,
     image: Option<&Arc<EvidenceSession>>,
-    volumes: &[IndexedVolume],
-    conn: &rusqlite::Connection,
     cancel_flag: &CancellationToken,
     on_progress: ProgressSink<'_>,
-) -> anyhow::Result<TimelineBuildSummary> {
-    let files_total = file_rows_total(volumes)?;
+    written: &mut Vec<String>,
+) -> anyhow::Result<Built> {
+    let volumes = indexed_volumes(case_dir, image_id)?;
+    let files_total = file_rows_total(&volumes)?;
     let events_total = record_query::count_time_points(case_dir, image_id)?
         + legacy_store::count_timeline_events(case_dir, image_id)?;
-
     let mut summary = TimelineBuildSummary {
         status: "success".to_string(),
         files_total,
@@ -314,97 +239,72 @@ fn rebuild_inner(
         event_rows: 0,
         skipped_invalid_time: 0,
     };
-
-    // Clear the old projection first to make reruns idempotent.
-    timeline_store::clear(conn)?;
+    let cancelled = || cancel_flag.is_cancelled();
+    let mut base = SegmentBuilder::new(segment_meta("base", image_id, ""));
 
     if let Some(image) = image {
         crate::core::timeline::timeline_usn::project_journals(
             image,
-            conn,
+            &mut base,
             cancel_flag,
             &mut summary,
             on_progress,
         )?;
     }
-    let total = files_total + summary.events_total;
+    // The journals add to the event total as they are read.
     let mut done = summary.events_total - events_total;
-    if cancel_flag.is_cancelled() {
-        summary.status = "cancelled".into();
-        return Ok(summary);
+    let total = files_total + summary.events_total;
+    if cancelled() {
+        summary.status = "cancelled".to_string();
+        return Ok(Built::Cancelled(summary));
     }
 
-    // Project plugin timestamps and legacy events first because there are fewer of them.
-    {
-        let mut batch: Vec<TimelineInsertRow> = Vec::with_capacity(INSERT_BATCH);
-        record_query::visit_time_points(case_dir, image_id, |point| {
+    let stopped = visit_file_rows(
+        &volumes,
+        cancel_flag,
+        |volume_key, nid, full_path, mtime, deleted| {
             done += 1;
-            batch.push(point_insert_row(point));
-            summary.event_rows += 1;
-            if batch.len() >= INSERT_BATCH {
-                timeline_store::insert_rows(conn, &batch)?;
-                batch.clear();
-            }
-            Ok(())
-        })?;
-        legacy_store::visit_timeline_events(case_dir, image_id, |event| {
-            done += 1;
-            match event_insert_row(event) {
-                Some(row) => {
-                    batch.push(row);
-                    summary.event_rows += 1;
+            match rfc3339_to_epoch(mtime) {
+                Some(tl_time) => {
+                    base.push(&EventFields {
+                        time: tl_time,
+                        from_app: volume_key,
+                        data_type: DATA_TYPE_FILE,
+                        tl_flag: "修改",
+                        tid: "",
+                        deleted,
+                        oid: nid,
+                        content: full_path,
+                        extra: "",
+                    })?;
+                    summary.file_rows += 1;
                 }
                 None => summary.skipped_invalid_time += 1,
             }
-            if batch.len() >= INSERT_BATCH {
-                timeline_store::insert_rows(conn, &batch)?;
-                batch.clear();
+            if done.is_multiple_of(PROGRESS_EVERY) {
+                on_progress(
+                    done.min(total),
+                    total,
+                    summary.event_rows + summary.file_rows,
+                );
             }
             Ok(())
-        })?;
-        timeline_store::insert_rows(conn, &batch)?;
+        },
+    )?;
+    if stopped || cancelled() {
+        summary.status = "cancelled".to_string();
+        return Ok(Built::Cancelled(summary));
     }
-    on_progress(done.min(total), total, summary.event_rows);
-
-    // Stream file records in batches because they are the largest source.
-    let cancelled = {
-        let mut batch: Vec<TimelineInsertRow> = Vec::with_capacity(INSERT_BATCH);
-        let stopped = visit_file_rows(
-            volumes,
-            cancel_flag,
-            |volume_key, nid, full_path, mtime, deleted| {
-                done += 1;
-                match rfc3339_to_epoch(mtime) {
-                    Some(tl_time) => {
-                        batch.push(TimelineInsertRow {
-                            oid: nid.to_string(),
-                            tid: String::new(),
-                            deleted,
-                            tl_time,
-                            from_app: volume_key.to_string(),
-                            data_type: DATA_TYPE_FILE,
-                            tl_flag: "修改".to_string(),
-                            content: full_path.to_string(),
-                            extra: String::new(),
-                        });
-                        summary.file_rows += 1;
-                    }
-                    None => summary.skipped_invalid_time += 1,
-                }
-                if batch.len() >= INSERT_BATCH {
-                    timeline_store::insert_rows(conn, &batch)?;
-                    on_progress(
-                        done.min(total),
-                        total,
-                        summary.event_rows + summary.file_rows,
-                    );
-                    batch.clear();
-                }
-                Ok(())
-            },
-        )?;
-        timeline_store::insert_rows(conn, &batch)?;
-        stopped
+    let base_rows = base.len() as u64;
+    let base_file = timeline_store::write_segment(case_dir, image_id, base, &cancelled)?;
+    written.extend(base_file.clone());
+    let base = NewSegment {
+        kind: SegmentKind::Base,
+        run_id: String::new(),
+        file: base_file,
+        rows: base_rows,
+        file_rows: summary.file_rows,
+        source: file_watermark(&volumes),
     };
     on_progress(
         done.min(total),
@@ -412,18 +312,39 @@ fn rebuild_inner(
         summary.event_rows + summary.file_rows,
     );
 
-    if cancelled {
-        summary.status = "cancelled".to_string();
+    // The runs are listed last, so the ones published while the base was
+    // built are in.
+    let mut runs = Vec::new();
+    for run in projected_runs(case_dir, image_id)? {
+        if cancelled() {
+            summary.status = "cancelled".to_string();
+            return Ok(Built::Cancelled(summary));
+        }
+        let (segment, skipped) = run_segment(case_dir, image_id, &run, cancel_flag)?;
+        written.extend(segment.file.clone());
+        done += segment.rows + skipped;
+        summary.event_rows += segment.rows;
+        summary.skipped_invalid_time += skipped;
+        runs.push(segment);
+        on_progress(
+            done.min(total),
+            total,
+            summary.event_rows + summary.file_rows,
+        );
     }
-    Ok(summary)
+    Ok(Built::Done {
+        summary,
+        base,
+        runs,
+    })
 }
 
 // ── Incremental projection on plugin run publication ──
 
-/// Remove projections for `run_id` and its superseded run, then project this run's timestamps.
-/// Apply only when the timeline is initialized and idle. Otherwise a rebuild handles the data.
-/// [`timeline_store::project_run_rows`] checks and writes in one transaction, serializing
-/// simultaneous publication within the evidence item. Return the new projection row count.
+/// Writes the segment of the published run `run_id` and names it in the
+/// manifest, dropping the segments of the runs it supersedes. Applies only
+/// to a timeline that has been built; before that the first rebuild projects
+/// the run. Returns the number of projected points.
 pub fn project_published_run(
     case_dir: &Path,
     image_id: &str,
@@ -434,88 +355,122 @@ pub fn project_published_run(
     else {
         return Ok(0);
     };
-    let Some(conn) =
-        timeline_store::open_existing(case_dir, image_id, std::time::Duration::from_secs(30))?
-    else {
-        // An unbuilt timeline is left uninitialized for the full rebuild.
+    let Some(conn) = timeline_store::open_existing(case_dir, image_id, HOOK_BUSY_WAIT)? else {
+        // An unbuilt timeline is left for the full rebuild.
         return Ok(0);
     };
-    let rows: Vec<TimelineInsertRow> = points.iter().map(point_insert_row).collect();
-    let projected =
-        timeline_store::project_run_rows(&conn, run_id, superseded, &rows, &published_at)?;
-    Ok(projected.unwrap_or(0))
+    if timeline_store::load_manifest(&conn)?.base().is_none() {
+        return Ok(0);
+    }
+    let mut builder = SegmentBuilder::new(segment_meta("run", image_id, run_id));
+    for point in &points {
+        builder.push(&point_insert_row(point).fields())?;
+    }
+    let rows = builder.len() as u64;
+    let file = timeline_store::write_segment(case_dir, image_id, builder, &|| false)?;
+    let segment = NewSegment {
+        kind: SegmentKind::Run,
+        run_id: run_id.to_string(),
+        file: file.clone(),
+        rows,
+        file_rows: 0,
+        source: published_at,
+    };
+    match timeline_store::publish_run(&conn, &segment, superseded) {
+        Ok(Some(retired)) => {
+            timeline_store::remove_segment_files(case_dir, image_id, &retired);
+            Ok(rows)
+        }
+        Ok(None) => {
+            timeline_store::remove_segment_files(case_dir, image_id, file.as_slice());
+            Ok(0)
+        }
+        Err(error) => {
+            timeline_store::remove_segment_files(case_dir, image_id, file.as_slice());
+            Err(error)
+        }
+    }
+}
+
+/// Drops the segment of a removed run.
+pub fn remove_run_projection(case_dir: &Path, image_id: &str, run_id: &str) -> anyhow::Result<()> {
+    let Some(conn) = timeline_store::open_existing(case_dir, image_id, HOOK_BUSY_WAIT)? else {
+        return Ok(());
+    };
+    let retired = timeline_store::remove_runs(&conn, &[run_id.to_owned()])?;
+    timeline_store::remove_segment_files(case_dir, image_id, &retired);
+    Ok(())
 }
 
 // ── Build states ──
 
 /// Compute the evidence timeline's state. The command layer supplies `running_in_process` from
-/// `state.timeline_builds`. A persisted running build without a live registration was interrupted.
-/// Wait briefly to mark it failed, and report interruption in this response if the lock is
-/// unavailable. A missing timeline does not create a database.
+/// `state.timeline_builds`. A missing timeline does not create a manifest.
 pub fn compute_status(
     case_dir: &Path,
     image_id: &str,
     running_in_process: bool,
 ) -> anyhow::Result<TimelineStatusInfo> {
-    let Some(conn) = timeline_store::open_reader(case_dir, image_id)? else {
+    let Some(view) = TimelineView::open(case_dir, image_id)? else {
         return Ok(TimelineStatusInfo {
-            status: TimelineStatus::BuildRequired,
+            status: if running_in_process {
+                TimelineStatus::Running
+            } else {
+                TimelineStatus::BuildRequired
+            },
             start_time: None,
             end_time: None,
             record_count: 0,
             meta: None,
         });
     };
-    let mut meta = timeline_store::meta_get(&conn)?;
-    let status = match &meta {
-        None => TimelineStatus::BuildRequired,
-        Some(meta_row) if meta_row.status == "running" && running_in_process => {
-            TimelineStatus::Running
-        }
-        Some(meta_row) if meta_row.status == "running" => {
-            // A running row orphaned by an app restart is marked failed.
-            let repaired = TimelineMetaRow {
-                status: "failed".to_string(),
-                error: Some("应用重启导致时间线构建中断".to_string()),
-                finished_ms: Some(now_ms()),
-                ..meta_row.clone()
-            };
-            let fixed = timeline_store::open_existing(
-                case_dir,
-                image_id,
-                std::time::Duration::from_millis(250),
-            )
-            .and_then(|writer| match writer {
-                Some(writer) => timeline_store::meta_finish(&writer, &repaired, now_ms()),
-                None => Ok(()),
-            });
-            if let Err(error) = fixed {
-                tracing::debug!("timeline orphan fixup deferred for {image_id}: {error:#}");
-            }
-            meta = Some(repaired);
-            TimelineStatus::Stale
-        }
-        Some(meta_row) if meta_row.status != "success" => TimelineStatus::Stale,
-        Some(meta_row) => {
-            let file_current = indexed_volumes(case_dir, image_id)
-                .map(|volumes| file_watermark(&volumes))
-                .unwrap_or_default();
-            let event_current = event_watermark(case_dir, image_id).unwrap_or_default();
-            if file_current == meta_row.source_file_watermark
-                && event_current == meta_row.source_event_watermark
-            {
-                TimelineStatus::Ready
-            } else {
-                TimelineStatus::Stale
+    let manifest = view.manifest();
+    let status = if running_in_process {
+        TimelineStatus::Running
+    } else {
+        match (manifest.base(), &manifest.build) {
+            (_, Some(build)) if build.status != "success" => TimelineStatus::Stale,
+            (None, _) => TimelineStatus::BuildRequired,
+            (Some(base), _) => {
+                let file_current = indexed_volumes(case_dir, image_id)
+                    .map(|volumes| file_watermark(&volumes))
+                    .unwrap_or_default();
+                let runs_current: BTreeSet<String> = projected_runs(case_dir, image_id)
+                    .map(|runs| runs.into_iter().map(|run| run.run_id).collect())
+                    .unwrap_or_default();
+                let runs_served: BTreeSet<String> =
+                    manifest.runs().map(|run| run.run_id.clone()).collect();
+                if file_current == base.source && runs_current == runs_served {
+                    TimelineStatus::Ready
+                } else {
+                    TimelineStatus::Stale
+                }
             }
         }
     };
-    let (start_time, end_time) = timeline_store::time_range(&conn)?
+    let (start_time, end_time) = view
+        .time_range()?
         .map(|(min, max)| (Some(min), Some(max)))
         .unwrap_or((None, None));
-    let record_count = conn.query_row("SELECT COUNT(*) FROM timeline", [], |row| {
-        row.get::<_, i64>(0).map(|count| count as u64)
-    })?;
+    let record_count = view.record_count();
+    let file_rows = manifest.base().map_or(0, |base| base.file_rows);
+    let meta = manifest.build.as_ref().map(|build| TimelineMetaRow {
+        status: build.status.clone(),
+        error: build.error.clone(),
+        started_ms: build.started_ms,
+        finished_ms: build.finished_ms,
+        file_rows,
+        event_rows: record_count.saturating_sub(file_rows),
+        source_file_watermark: manifest
+            .base()
+            .map(|base| base.source.clone())
+            .unwrap_or_default(),
+        source_event_watermark: manifest
+            .runs()
+            .map(|run| run.source.clone())
+            .max()
+            .unwrap_or_default(),
+    });
     Ok(TimelineStatusInfo {
         status,
         start_time,
@@ -526,369 +481,4 @@ pub fn compute_status(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn classic_hfs_local_wall_time_is_not_a_timeline_instant() {
-        assert_eq!(rfc3339_to_epoch(Some("2024-05-31T11:07:28")), None);
-        assert!(rfc3339_to_epoch(Some("2024-05-31T11:07:28+08:00")).is_some());
-    }
-    use crate::core::analysis::results::legacy_store::test_support::{persist, LegacyRun};
-    use crate::core::analysis::results::record_store::{
-        self, NewRun, RecordWriter, RunCompletion, RunTarget,
-    };
-    use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
-    use crate::core::casework::case::CaseState;
-    use crate::core::catalog::volume_index::test_support::entry;
-    use crate::core::evidence::image::ReadFaultReport;
-    use crate::core::filesystem::tree::fs_tree::NodeKind;
-    use crate::core::timeline::timeline_store::TimelineQuery;
-    use lovelycarve_plugin::{protocol::WireRecord, FieldKind, FieldSchema, RecordSchema, Value};
-
-    const EID: &str = "img-1";
-
-    /// A case with one evidence whose `part:0` volume has a published index
-    /// of three file rows (one without mtime, one deleted).
-    fn seeded_case() -> (tempfile::TempDir, CaseState) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut case = case_with_evidence(dir.path(), EID);
-        publish(&mut case, "2026-01-01T00:00:00.000Z");
-        (dir, case)
-    }
-
-    fn publish(case: &mut CaseState, built_at: &str) {
-        let mut entries = vec![
-            entry("part:0", "n-1", "a.txt", NodeKind::File, "/a.txt"),
-            entry("part:0", "n-2", "b.txt", NodeKind::File, "/dir/b.txt"),
-            entry("part:0", "n-3", "c.txt", NodeKind::File, "/c.txt"),
-        ];
-        entries[0].node.timestamps.modified = Some("2024-01-01T00:00:00Z".into());
-        entries[1].node.timestamps.modified = Some("2024-06-15T12:30:00Z".into());
-        entries[1].node.deleted = true;
-        publish_volume(case, EID, "part:0", built_at, &entries);
-    }
-
-    /// A legacy run with one valid and one unparseable event.
-    fn seed_plugin_events(case_dir: &Path) -> String {
-        persist(
-            case_dir,
-            EID,
-            &LegacyRun {
-                plugin_id: "org.demo",
-                analyzer: "demo.analyzer",
-                display_name: "演示功能",
-                type_name: "baseinfo",
-                node_id: "n-1",
-                file_name: "a.txt",
-                completed_at: "2026-01-02T00:00:01Z",
-                nodes: Vec::new(),
-                artifacts: Vec::new(),
-                events: vec![
-                    (
-                        "2024-03-01T08:00:00Z",
-                        "browser.visit",
-                        "访问 https://example.test",
-                    ),
-                    ("无法解析的时间", "bad.event", "坏时间戳应被跳过"),
-                ],
-            },
-        )
-    }
-
-    /// Publishes a records.db run of the job `job` with two logins: one with
-    /// a time zone (projected) and one local time (not projected).
-    fn publish_record_run(case_dir: &Path, job: &str) -> (String, record_store::Published) {
-        let schema = RecordSchema::new("test.login", "登录")
-            .title("{user}")
-            .field(FieldSchema::new("user", "用户", FieldKind::Text).key())
-            .field(FieldSchema::new("time", "时间", FieldKind::Timestamp).timeline("login"));
-        let run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
-        record_store::begin_run(
-            case_dir,
-            EID,
-            &NewRun {
-                run_id: &run_id,
-                job_key: job,
-                plugin_id: "org.demo",
-                plugin_version: "1",
-                analyzer: "logins",
-                analyzer_name: "登录",
-                category: "baseinfo",
-                target: &RunTarget::default(),
-                options: &serde_json::json!({}),
-                profile: &serde_json::json!({}),
-                inputs: &[],
-                schema_hash: "fnv1a64:0",
-                library_sha256: None,
-                started_at: "2026-01-03T00:00:00Z",
-            },
-        )
-        .expect("begin run");
-        let mut writer = RecordWriter::open(case_dir, EID, &run_id, std::slice::from_ref(&schema))
-            .expect("writer");
-        let login = |user: &str, time: &str| WireRecord {
-            record_type: "test.login".to_owned(),
-            values: vec![Value::from(user), Value::from(time)],
-            title: None,
-            severity: None,
-            sources: Vec::new(),
-        };
-        writer
-            .insert_batch(&[
-                login("root", "2024-04-01T10:00:00+08:00"),
-                login("kali", "2024-04-02 09:00:00"),
-            ])
-            .expect("records");
-        drop(writer);
-        let published = record_store::publish(
-            case_dir,
-            EID,
-            &run_id,
-            &RunCompletion {
-                summary: None,
-                finished_at: "2026-01-03T00:00:01Z",
-                read_faults: &ReadFaultReport::default(),
-                inputs: None,
-                upstream: &[],
-            },
-        )
-        .expect("publish")
-        .expect("published");
-        (run_id, published)
-    }
-    fn rebuild(case_dir: &Path) -> TimelineBuildSummary {
-        let cancel = CancellationToken::new();
-        run_rebuild(case_dir, EID, &cancel, &|_, _, _| {}).expect("rebuild")
-    }
-
-    fn count_rows(case_dir: &Path, query: &TimelineQuery) -> u64 {
-        let Some(conn) = timeline_store::open_reader(case_dir, EID).expect("store") else {
-            return 0;
-        };
-        timeline_store::page(
-            &conn,
-            EID,
-            &timeline_store::TimelinePageQuery {
-                query: query.clone(),
-                skip: 0,
-                limit: u64::MAX,
-                ascending: true,
-            },
-        )
-        .expect("page")
-        .total
-    }
-
-    /// Count all rows, including deleted sources.
-    fn count_all(case_dir: &Path) -> u64 {
-        count_rows(
-            case_dir,
-            &TimelineQuery {
-                show_delete: true,
-                ..Default::default()
-            },
-        )
-    }
-
-    #[test]
-    fn rebuild_projects_files_and_events() {
-        let (dir, _case) = seeded_case();
-        let run_id = seed_plugin_events(dir.path());
-
-        let summary = rebuild(dir.path());
-        assert_eq!(summary.status, "success");
-        assert_eq!(summary.files_total, 3);
-        assert_eq!(summary.file_rows, 2, "无 mtime 的文件被跳过");
-        assert_eq!(summary.events_total, 2);
-        assert_eq!(summary.event_rows, 1, "坏时间戳事件被跳过");
-        assert_eq!(summary.skipped_invalid_time, 2);
-
-        // Verify each projected field.
-        let conn = timeline_store::open_reader(dir.path(), EID)
-            .expect("store")
-            .expect("built");
-        let page = timeline_store::page(
-            &conn,
-            EID,
-            &timeline_store::TimelinePageQuery {
-                query: TimelineQuery {
-                    show_delete: true,
-                    ..Default::default()
-                },
-                skip: 0,
-                limit: 10,
-                ascending: true,
-            },
-        )
-        .expect("page");
-        assert_eq!(page.total, 3);
-        let file_row = page
-            .items
-            .iter()
-            .find(|row| row.data_type == DATA_TYPE_FILE && row.oid == "n-2")
-            .expect("deleted file row");
-        assert!(file_row.deleted, "a deleted index row stays deleted");
-        assert_eq!(file_row.from_app, "part:0");
-        assert_eq!(file_row.tl_flag, "修改");
-        assert_eq!(file_row.tl_time, 1718454600);
-        assert_eq!(file_row.content, "/dir/b.txt");
-        let event_row = page
-            .items
-            .iter()
-            .find(|row| row.data_type == DATA_TYPE_PLUGIN_EVENT)
-            .expect("event row");
-        assert_eq!(event_row.tid, run_id);
-        assert_eq!(event_row.from_app, "org.demo");
-        assert_eq!(event_row.tl_flag, "browser.visit");
-        assert_eq!(event_row.content, "访问 https://example.test");
-    }
-
-    #[test]
-    fn rebuild_is_idempotent() {
-        let (dir, _case) = seeded_case();
-        seed_plugin_events(dir.path());
-        let first = rebuild(dir.path());
-        let second = rebuild(dir.path());
-        assert_eq!(first, second);
-        assert_eq!(count_all(dir.path()), 3);
-    }
-
-    #[test]
-    fn rebuild_cancel_keeps_partial_projection() {
-        let (dir, _case) = seeded_case();
-        seed_plugin_events(dir.path());
-        let cancel = CancellationToken::new();
-        let summary = run_rebuild(dir.path(), EID, &cancel, &|_, _, rows| {
-            if rows > 0 {
-                cancel.cancel();
-            }
-        })
-        .expect("rebuild");
-        assert_eq!(summary.status, "cancelled");
-        assert_eq!(summary.file_rows, 0, "文件阶段前即取消");
-        assert_eq!(summary.event_rows, 1, "事件阶段已落库的部分保留");
-
-        // A cancelled rebuild leaves the timeline stale so it can be rebuilt.
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::Stale);
-    }
-
-    #[test]
-    fn status_lifecycle_build_required_running_ready_stale() {
-        let (dir, mut case) = seeded_case();
-        seed_plugin_events(dir.path());
-
-        // The unbuilt state does not create a database.
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::BuildRequired);
-        assert_eq!(status.record_count, 0);
-        assert!(timeline_store::open_reader(dir.path(), EID)
-            .expect("reader")
-            .is_none());
-
-        // Ready state and time range.
-        rebuild(dir.path());
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::Ready);
-        assert_eq!(status.start_time, Some(1704067200)); // Earliest file timestamp: 2024-01-01.
-        assert_eq!(status.end_time, Some(1718454600)); // Latest file timestamp: 2024-06-15.
-        assert_eq!(status.record_count, 3);
-
-        // Publishing a rebuilt volume index makes the timeline stale.
-        publish(&mut case, "2026-02-01T00:00:00.000Z");
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::Stale);
-
-        // The running metadata agrees with an in-process build.
-        let store = timeline_store::open_writer(dir.path(), EID).expect("store");
-        timeline_store::meta_begin(&store, 1).expect("begin");
-        let status = compute_status(dir.path(), EID, true).expect("status");
-        assert_eq!(status.status, TimelineStatus::Running);
-
-        // Running metadata without an in-process build is repaired to failed and reported stale.
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::Stale);
-        let meta = timeline_store::meta_get(&store)
-            .expect("meta")
-            .expect("meta row");
-        assert_eq!(meta.status, "failed");
-    }
-
-    #[test]
-    fn published_runs_project_incrementally_and_replace_their_predecessor() {
-        let (dir, _case) = seeded_case();
-        rebuild(dir.path());
-        assert_eq!(count_all(dir.path()), 2);
-
-        // Project a newly published plugin run on the write path. Include only timestamps with time
-        // zones.
-        let (first, published) = publish_record_run(dir.path(), "org.demo/logins#");
-        assert!(published.superseded.is_empty());
-        let inserted =
-            project_published_run(dir.path(), EID, &first, &published.superseded).expect("hook");
-        assert_eq!(inserted, 1);
-        assert_eq!(count_all(dir.path()), 3);
-        // The hook advances the watermark so the timeline stays ready.
-        let status = compute_status(dir.path(), EID, false).expect("status");
-        assert_eq!(status.status, TimelineStatus::Ready);
-
-        let conn = timeline_store::open_reader(dir.path(), EID)
-            .expect("store")
-            .expect("built");
-        let page = timeline_store::page(
-            &conn,
-            EID,
-            &timeline_store::TimelinePageQuery {
-                query: TimelineQuery::default(),
-                skip: 0,
-                limit: 10,
-                ascending: true,
-            },
-        )
-        .expect("page");
-        let login = page
-            .items
-            .iter()
-            .find(|row| row.data_type == DATA_TYPE_PLUGIN_EVENT)
-            .expect("login point");
-        assert_eq!(
-            (
-                login.tl_flag.as_str(),
-                login.content.as_str(),
-                login.tid.as_str()
-            ),
-            ("login", "root", first.as_str())
-        );
-        assert_eq!(login.tl_time, 1_711_936_800, "2024-04-01T02:00:00Z");
-        assert!(login.extra.contains("\"recordType\":\"test.login\""));
-
-        // Republishing a job replaces the previous run's projection without increasing the row
-        // count.
-        let (second, published) = publish_record_run(dir.path(), "org.demo/logins#");
-        assert_eq!(published.superseded, vec![first.clone()]);
-        assert_eq!(
-            project_published_run(dir.path(), EID, &second, &published.superseded).expect("again"),
-            1
-        );
-        assert_eq!(count_all(dir.path()), 3);
-
-        // A full rebuild reads the same projected data.
-        rebuild(dir.path());
-        assert_eq!(count_all(dir.path()), 3);
-    }
-
-    #[test]
-    fn publication_skips_uninitialized_timeline() {
-        let (dir, _case) = seeded_case();
-        let (run_id, published) = publish_record_run(dir.path(), "org.demo/logins#");
-        // Leave the unbuilt timeline uninitialized and let the full rebuild create it.
-        assert_eq!(
-            project_published_run(dir.path(), EID, &run_id, &published.superseded).expect("hook"),
-            0
-        );
-        assert_eq!(count_rows(dir.path(), &TimelineQuery::default()), 0);
-        assert!(timeline_store::open_reader(dir.path(), EID)
-            .expect("reader")
-            .is_none());
-    }
-}
+mod tests;

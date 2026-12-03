@@ -7,7 +7,11 @@
 //! - volume records whose index file is gone, or is not an index this build
 //!   reads, are deleted;
 //! - files in a volume directory that no record names are reclaimed, and
-//!   volume directories without a record are removed.
+//!   volume directories without a record are removed;
+//! - derived evidence stores this build cannot read (the timeline, search
+//!   results, file facts of an earlier format) are dropped, to be built
+//!   again, and segment and hit files their manifest does not name are
+//!   deleted.
 //!
 //! A step that fails only logs: healing must never keep a case from opening,
 //! and what is left over is cleaned up the next time.
@@ -31,6 +35,11 @@ pub(super) fn heal_case(case: &mut CaseState) {
     remove_orphan_evidence_dirs(case);
     repair_volume_records(case);
     collect_retired_volume_files(case);
+    for record in &case.evidence {
+        crate::core::timeline::timeline_store::heal(&case.dir, &record.uid);
+        crate::core::search::global_search_store::heal(&case.dir, &record.uid);
+        crate::core::casework::facts_store::heal(&case.dir, &record.uid);
+    }
 }
 
 fn remove_orphan_evidence_dirs(case: &CaseState) {

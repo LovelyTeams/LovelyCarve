@@ -139,6 +139,50 @@ pub fn visit_timeline_events(
     Ok(())
 }
 
+/// Every legacy run with its completion time, by run id.
+pub fn run_times(case_dir: &Path, image_id: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection
+        .prepare("SELECT run_id, completed_at FROM plugin_analysis_runs ORDER BY run_id")?;
+    let runs = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(runs)
+}
+
+/// The timeline events of one legacy run, in stored order.
+pub fn run_timeline_events(
+    case_dir: &Path,
+    image_id: &str,
+    run_id: &str,
+) -> anyhow::Result<Vec<StoredTimelineEventSource>> {
+    let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection.prepare(
+        "SELECT r.run_id, r.plugin_id, e.event_id, e.timestamp, e.event_type, e.description
+         FROM plugin_timeline_events e
+         JOIN plugin_analysis_runs r ON r.run_id = e.run_id
+         WHERE e.run_id = ?1
+         ORDER BY e.rowid",
+    )?;
+    let events = statement
+        .query_map([run_id], |row| {
+            Ok(StoredTimelineEventSource {
+                run_id: row.get(0)?,
+                plugin_id: row.get(1)?,
+                event_id: row.get(2)?,
+                timestamp: row.get(3)?,
+                event_type: row.get(4)?,
+                description: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(events)
+}
+
 /// Legacy event watermark: `max(completed_at)`, or an empty string when no events exist.
 pub fn max_completed_at(case_dir: &Path, image_id: &str) -> anyhow::Result<String> {
     let Some(connection) = evidence_db::open_reader(case_dir, image_id, &SCHEMA)? else {

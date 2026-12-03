@@ -1,6 +1,6 @@
 # 后端探针与基准
 
-源码按职责分类；Cargo.toml 显式登记全部 49 个 example，目标名称保持稳定。
+源码按职责分类；Cargo.toml 显式登记全部 50 个 example，目标名称保持稳定。
 使用仓库根 Justfile：`just run-example <name> [args]`，编译验证使用 `just check-examples`。
 
 仅读取源字节、分区或 RAID 的探针使用 `evidence::image::DiskImage`；调用文件树、预览、索引、插件浏览或挂载的探针使用 `filesystem::evidence_session::EvidenceSession`。RAID 的成员仍为字节读者，选择或组装目标后再包装浏览会话。
@@ -24,6 +24,12 @@
 `benchmark_flat_page`, `benchmark_volume_index`, `probe_btrfs_snapshot`, `probe_refs_snapshot`, `probe_snapshot`
 
 `just bench-volume-index --image <image> [--volume <卷键>] [--rounds N]` 把一个卷（默认最大的卷）直接遍历成卷索引，按阶段计时：遍历、排布、写入、打开与完整校验，再对写出的文件计时若干读取；NTFS 卷另报记录扫描单独的耗时。`--entries <行数>` 改用生成的行，不需要镜像。`just run-example-fast benchmark_flat_page <image> [卷键]` 计时全显列表在卷索引上的分页、筛选、排序与扩展名统计，并与无索引时的实时遍历对比。`just run-example probe_snapshot <image> [卷键]` 只计时卷遍历。
+
+## casework
+
+`benchmark_case_stores`
+
+`just run-example-fast benchmark_case_stores timeline <image> <案件目录> [--rounds N] [--repeat N]` 在案件目录里建案（首次把镜像的每个卷建成卷索引，之后复用），按时间线任务的方式重建时间线，报告文件大小、重建耗时与状态、类型、范围、桶统计、明细翻页和导出的耗时。`search`、`facts`、`records [--rows N] [--work-dir 目录]` 在临时案件里按程序写入的批次生成全局搜索命中（默认 20 万条）、文件哈希与类型识别（默认 130 万个文件）或插件记录（默认 100 万条），报告同样的大小、写入与读取耗时。每种都输出一个 JSON；比较两个版本时用同样的编译设置分别构建、交替运行。
 
 ## analysis
 

@@ -542,6 +542,56 @@ fn history_prunes_beyond_limit() {
 }
 
 #[test]
+fn heal_drops_damaged_searches_old_stores_and_stray_chunks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for search_id in ["search-1", "search-2"] {
+        create_running(dir.path(), &sample_meta(search_id, "running")).expect("create");
+        append_hits(
+            dir.path(),
+            "image-1",
+            search_id,
+            &[sample_hit(0, "a.txt", "x")],
+        )
+        .expect("hits");
+    }
+    let directory = case_paths::search_dir(dir.path(), "image-1");
+    let conn = open_reader(dir.path(), "image-1")
+        .expect("reader")
+        .expect("store");
+    let damaged = chunks::chunk_records(&conn, "search-1").expect("chunks")[0]
+        .file
+        .clone();
+    drop(conn);
+    std::fs::write(directory.join(&damaged), b"not a chunk").expect("damage");
+    std::fs::write(directory.join("hits-stray.lch"), b"x").expect("stray");
+    heal(dir.path(), "image-1");
+    let left: Vec<String> = history_list(dir.path(), "image-1", 50, || live(&["search-2"]))
+        .expect("list")
+        .into_iter()
+        .map(|meta| meta.search_id)
+        .collect();
+    assert_eq!(left, ["search-2"]);
+    assert_eq!(std::fs::read_dir(&directory).expect("dir").count(), 1);
+    assert_eq!(
+        page(dir.path(), "image-1", &page_query("search-2"))
+            .expect("page")
+            .total,
+        1
+    );
+
+    // A store of another schema goes with its chunks.
+    let path = case_paths::evidence_db_path(dir.path(), "image-1", EvidenceDb::Search);
+    case_paths::remove_database_files(&path).expect("remove");
+    let old = Connection::open(&path).expect("old");
+    old.execute_batch("PRAGMA application_id = 1279480658; PRAGMA user_version = 1;")
+        .expect("old stamp");
+    drop(old);
+    heal(dir.path(), "image-1");
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&directory).expect("dir").count(), 0);
+}
+
+#[test]
 fn distinct_parse_rejects_unknown() {
     assert_eq!(
         GlobalSearchDistinct::parse(None).expect("none"),

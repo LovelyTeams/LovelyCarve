@@ -394,11 +394,29 @@ pub fn records_page(
          WHERE r.run_id = ?1 AND r.type_id = ?2{filter}"
     );
     let parameter_refs: Vec<&dyn ToSql> = parameters.iter().map(AsRef::as_ref).collect();
-    let total: i64 = connection.query_row(
-        &format!("SELECT COUNT(*) {source}"),
-        parameter_refs.as_slice(),
-        |row| row.get(0),
-    )?;
+    // Without a filter the total is the run's count of the type, kept with every insert; counting
+    // would read every record of the run. A superseded run has kept its counts but lost its
+    // records, so it is counted.
+    let kept_count: Option<i64> = if filter.is_empty() {
+        connection
+            .query_row(
+                "SELECT u.record_count FROM run_type u JOIN run r ON r.run_id = u.run_id
+                 WHERE u.run_id = ?1 AND u.type_id = ?2 AND r.state <> 'superseded'",
+                rusqlite::params![query.run_id, type_id],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+    let total: i64 = match kept_count {
+        Some(total) => total,
+        None => connection.query_row(
+            &format!("SELECT COUNT(*) {source}"),
+            parameter_refs.as_slice(),
+            |row| row.get(0),
+        )?,
+    };
     let limit = query.limit.clamp(1, MAX_PAGE_LIMIT);
     let skip = query.skip.max(0);
     let value_columns = (0..schema.fields.len())
@@ -1179,6 +1197,25 @@ pub fn run_time_points(
         .query_map([run_id], point_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some((run.published_at, points)))
+}
+
+/// Every published run with its publication time, by run id: the plugin
+/// runs a timeline projects.
+pub fn published_run_times(
+    case_dir: &Path,
+    image_id: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let Some(connection) = open(case_dir, image_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection.prepare(
+        "SELECT run_id, COALESCE(published_at, '') FROM run
+         WHERE state = 'published' ORDER BY run_id",
+    )?;
+    let runs = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(runs)
 }
 
 /// The latest publication time (empty without runs): the timeline's source

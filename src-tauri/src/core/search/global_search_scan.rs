@@ -47,6 +47,7 @@ use crate::core::search::keyword::keyword_search::MatcherSet;
 pub(crate) use plan::{hole_guard, plan_chunk, CloseOnDrop, PlanChunk, WorkQueue};
 use plan::{QueuedBatch, Segment, WorkItem};
 use records::build_records;
+pub(crate) use records::preview_of;
 use throttle::OpenOnDrop;
 pub(crate) use throttle::Throttle;
 use window::{scan_carry_len, scan_item, FileHit, ScanScratch};
