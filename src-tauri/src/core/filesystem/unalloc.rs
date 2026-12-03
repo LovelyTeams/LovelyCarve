@@ -3,9 +3,9 @@
 //! Every filesystem / disk / volume-group exposes the bytes it does *not*
 //! account for as a **virtual file**: a synthetic [`FsNode`] whose `id`
 //! encodes a `(absolute_offset, length)` range into the image and whose reads
-//! land straight on [`EvidenceSession::read_range`], bypassing any filesystem
-//! parsing. A logical search walks the node tree, and because these
-//! nodes are `kind == File` they are scanned like any real file.
+//! go straight to the image ([`crate::core::filesystem::image_runs`]),
+//! bypassing any filesystem parsing. A logical search walks the node tree, and
+//! because these nodes are `kind == File` they are scanned like any real file.
 //!
 //! Three placements share one addressing scheme (image-absolute byte
 //! offset + length, both hex):
@@ -22,13 +22,6 @@
 //! all of them uniformly. The `sysfile:` placement reuses the same machinery to
 //! surface on-disk filesystem structures (FAT boot sector / FAT tables, etc.)
 //! as readable virtual files.
-
-use std::sync::Arc;
-
-use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::tree::fs_tree::{
-    detect_mime_bytes, shannon_entropy, FsDataRun, FsStat,
-};
 
 /// Id prefixes for the three virtual-file placements. Reads only look at the
 /// trailing `0x{off}:0x{len}` so a single matcher serves all of them.
@@ -152,44 +145,6 @@ pub fn is_virtual_unalloc_id(id: &str) -> bool {
     id.starts_with(DISK_GAP_PREFIX)
         || id.starts_with(UNALLOC_PREFIX)
         || id.starts_with(SYSFILE_PREFIX)
-}
-
-/// Build an [`FsStat`] for a virtual unallocated file by sampling its first
-/// bytes — same shape `file_stat` returns for real files, so the detail pane
-/// renders mime / entropy / magic without special-casing.
-pub fn virtual_unalloc_stat(
-    image: &Arc<EvidenceSession>,
-    node_id: &str,
-    offset: u64,
-    len: u64,
-) -> FsStat {
-    let sample = image
-        .read_range(offset, (len as usize).min(4096))
-        .unwrap_or_default();
-    let magic_hex = (!sample.is_empty()).then(|| {
-        sample
-            .iter()
-            .take(16)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
-    let entropy = (!sample.is_empty()).then(|| shannon_entropy(&sample));
-    FsStat {
-        node_id: node_id.to_string(),
-        size: len,
-        inode: None,
-        mode: None,
-        mime: detect_mime_bytes(&sample).to_string(),
-        magic_hex,
-        entropy,
-        // One run mapping the whole virtual file straight onto the image.
-        data_runs: vec![FsDataRun {
-            logical_offset: 0,
-            physical_offset: offset,
-            length: len,
-        }],
-    }
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ use crate::core::common::error::Failure;
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::image_runs;
 use crate::core::filesystem::tree::fs_tree::{open_ntfs_for_source, FsSession, FsStat};
-use crate::core::filesystem::unalloc::parse_virtual_unalloc_id;
 use crate::core::filesystem::volumes::ad1 as ad1_volume;
 use crate::core::filesystem::volumes::docker as docker_volume;
 use crate::core::filesystem::volumes::folder as folder_volume;
@@ -110,21 +110,8 @@ where
         return ad1_volume::stream_file(image, id, chunk_size, visitor);
     }
 
-    if let Some((offset, len)) = parse_virtual_unalloc_id(node_id) {
-        let mut pos = offset;
-        let mut remaining = len;
-        while remaining > 0 {
-            let want = remaining.min(chunk_size as u64) as usize;
-            let buf = image.read_range(pos, want)?;
-            if buf.is_empty() {
-                break;
-            }
-            let read = buf.len() as u64;
-            visitor(&buf)?;
-            pos += read;
-            remaining -= read;
-        }
-        return Ok(len - remaining);
+    if let Some(runs) = image_runs::of_node(node_id) {
+        return image_runs::stream(image, &runs, chunk_size, visitor);
     }
 
     if let Some((source, path, stream)) = parse_refs_snap_id(node_id) {
@@ -145,23 +132,6 @@ where
         );
     }
 
-    if let Some((offset, len)) = crate::core::filesystem::deleted::parse_run_id(node_id) {
-        let mut pos = offset;
-        let mut remaining = len;
-        while remaining > 0 {
-            let want = remaining.min(chunk_size as u64) as usize;
-            let buf = image.read_range(pos, want)?;
-            if buf.is_empty() {
-                break;
-            }
-            let read = buf.len() as u64;
-            visitor(&buf)?;
-            pos += read;
-            remaining -= read;
-        }
-        return Ok(len - remaining);
-    }
-
     let mut visitor = visitor;
     match crate::core::filesystem::fs_dispatch::dispatch(image, node_id)? {
         Some(volume) => volume.stream_file(node_id, chunk_size, &mut visitor),
@@ -176,19 +146,12 @@ where
 #[error("requested file range delivered")]
 struct RangeDelivered;
 
-/// The image span of a node that is one contiguous byte range of the image:
-/// virtual unallocated / disk-gap / system-area files and deleted-entry runs.
-fn contiguous_image_span(node_id: &str) -> Option<(u64, u64)> {
-    parse_virtual_unalloc_id(node_id)
-        .or_else(|| crate::core::filesystem::deleted::parse_run_id(node_id))
-}
-
 impl FsSession<'_> {
     /// Random-access read of `[offset, offset + length)` (end-of-file
-    /// truncated) for nodes that support it: contiguous image spans, AD1
-    /// files (independent zlib chunks) and volumes implementing
-    /// `Volume::read_range`. `Ok(None)` means the node can only be streamed
-    /// from its start.
+    /// truncated) for nodes that support it: image ranges (see
+    /// [`image_runs`]), AD1 files (independent zlib chunks) and volumes
+    /// implementing `Volume::read_range`. `Ok(None)` means the node can only
+    /// be streamed from its start.
     pub fn read_range_direct(
         &mut self,
         node_id: &str,
@@ -224,21 +187,9 @@ impl FsSession<'_> {
             let image = self.image().filesystem_session(node_id);
             return docker_volume::read_range(image, &path, offset, length).map(Some);
         }
-        if let Some((base, span_len)) = contiguous_image_span(node_id) {
-            if offset >= span_len {
-                return Ok(Some(Vec::new()));
-            }
-            let take = usize::try_from((span_len - offset).min(u64::try_from(length)?))?;
-            let start = base.checked_add(offset).ok_or_else(|| {
-                anyhow::anyhow!(Failure::corrupt(format!(
-                    "image span offset overflow: {node_id}"
-                )))
-            })?;
-            return self
-                .image()
-                .filesystem_session(node_id)
-                .read_range(start, take)
-                .map(Some);
+        if let Some(runs) = image_runs::of_node(node_id) {
+            let image = self.image().filesystem_session(node_id);
+            return image_runs::read_range(image, &runs, offset, length).map(Some);
         }
         match self.volume(node_id)? {
             Some(volume) => volume.read_range(node_id, offset, length),
@@ -286,19 +237,10 @@ impl FsSession<'_> {
         {
             return Ok(None);
         }
-        if let Some((base, span_len)) = contiguous_image_span(node_id) {
+        if let Some(runs) = image_runs::of_node(node_id) {
             let image = self.image().filesystem_session(node_id);
-            let mut read_at = |offset: u64, buffer: &mut [u8]| -> anyhow::Result<usize> {
-                if offset >= span_len {
-                    return Ok(0);
-                }
-                let take = usize::try_from((span_len - offset).min(u64::try_from(buffer.len())?))?;
-                let start = base.checked_add(offset).ok_or_else(|| {
-                    anyhow::anyhow!(Failure::corrupt(format!(
-                        "image span offset overflow: {node_id}"
-                    )))
-                })?;
-                image.read_into(start, &mut buffer[..take])
+            let mut read_at = |offset: u64, buffer: &mut [u8]| {
+                image_runs::read_into(image, &runs, offset, buffer)
             };
             call_once(&mut read_at)?;
             return Ok(output);
@@ -322,7 +264,7 @@ impl FsSession<'_> {
             || folder_volume::parse_folder_id(node_id).is_some()
             || ad1_volume::parse_ad1_id(node_id).is_some()
             || docker_volume::parse_docker_id(node_id).is_some()
-            || contiguous_image_span(node_id).is_some()
+            || image_runs::of_node(node_id).is_some()
         {
             return Ok(None);
         }
@@ -422,6 +364,7 @@ impl FsSession<'_> {
 mod tests {
     use std::sync::Arc;
 
+    use crate::core::filesystem::deleted::parse_run_id;
     use crate::core::filesystem::evidence_session::EvidenceSession;
     use crate::core::filesystem::tree::fs_tree::FsSession;
 
@@ -488,6 +431,61 @@ mod tests {
             read_file_range(&image, &node_id, 900_000, 500_000).expect("ranged read"),
             bytes
         );
+    }
+
+    #[test]
+    fn deleted_files_in_pieces_read_alike_on_every_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("disk.raw");
+        let data = (0..100_000)
+            .map(|index| (index % 239) as u8)
+            .collect::<Vec<_>>();
+        std::fs::write(&path, &data).expect("write raw fixture");
+        let image = Arc::new(EvidenceSession::open(&path).expect("open raw image"));
+        let mut session = FsSession::new(&image);
+        let node_id = "deleted:run:part:0:fat:706172743a30:32\
+                       :0xc000:0x3000:0x200:0x400:0x8000:0x123";
+        let content = [
+            &data[0xc000..0xf000],
+            &data[0x200..0x600],
+            &data[0x8000..0x8123],
+        ]
+        .concat();
+
+        let whole = session.read_file_limited(node_id, usize::MAX);
+        assert_eq!(whole.expect("whole file"), content);
+        let mut streamed = Vec::new();
+        let delivered = session.stream_file(node_id, 1000, |chunk| {
+            streamed.extend_from_slice(chunk);
+            Ok(())
+        });
+        assert_eq!(delivered.expect("stream"), content.len() as u64);
+        assert_eq!(streamed, content);
+        for (offset, length) in [
+            (0, 1),
+            (0x2fff, 2),
+            (0x3000, 0x400),
+            (0x2ff0, 0x1000),
+            (content.len(), 1),
+        ] {
+            let end = (offset + length).min(content.len());
+            let range = session.read_file_range(node_id, offset as u64, length);
+            assert_eq!(range.expect("range"), content[offset..end]);
+            let mut buffer = vec![0xa5; length];
+            let read = session.with_range_reader(node_id, |read_at| {
+                read_at(offset as u64, &mut buffer).expect("in-place read")
+            });
+            let read = read.expect("open in place").expect("in-place reader");
+            assert_eq!(buffer[..read], content[offset..end]);
+        }
+        let stat = session.file_stat(node_id).expect("stat");
+        assert_eq!(stat.size, content.len() as u64);
+        assert_eq!(Some(stat.data_runs), parse_run_id(node_id));
+
+        // Nothing follows a piece the image holds only a part of.
+        let cut = "deleted:run:part:0:0x18600:0x1000:0x200:0x400";
+        let whole = session.read_file_limited(cut, usize::MAX);
+        assert_eq!(whole.expect("cut file"), data[0x18600..]);
     }
 
     #[test]

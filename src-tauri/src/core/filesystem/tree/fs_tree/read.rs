@@ -52,8 +52,8 @@ impl<'a> FsSession<'a> {
             return ad1_volume::read_file(image, id, max_bytes);
         }
 
-        if let Some((offset, len)) = parse_virtual_unalloc_id(node_id) {
-            return image.read_range(offset, (len as usize).min(max_bytes));
+        if let Some(runs) = image_runs::of_node(node_id) {
+            return image_runs::read_range(image, &runs, 0, max_bytes);
         }
 
         if let Some((source, path, stream)) = parse_refs_snap_id(node_id) {
@@ -63,10 +63,6 @@ impl<'a> FsSession<'a> {
         if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
             return open_ntfs_for_source(image, source)?
                 .read_data_stream(record, &stream, max_bytes);
-        }
-
-        if let Some(result) = crate::core::filesystem::deleted::read(image, node_id, max_bytes) {
-            return result;
         }
 
         if let Some(volume) = self.volume(node_id)? {
@@ -125,10 +121,8 @@ impl<'a> FsSession<'a> {
             return ad1_volume::file_stat(image, id, node_id);
         }
 
-        if let Some((offset, len)) = parse_virtual_unalloc_id(node_id) {
-            return Ok(crate::core::filesystem::unalloc::virtual_unalloc_stat(
-                image, node_id, offset, len,
-            ));
+        if let Some(runs) = image_runs::of_node(node_id) {
+            return Ok(image_runs::stat(image, node_id, runs));
         }
 
         if let Some((source, path, stream)) = parse_refs_snap_id(node_id) {
@@ -138,10 +132,6 @@ impl<'a> FsSession<'a> {
         if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
             return open_ntfs_for_source(image, source)?
                 .named_stream_stat(record, &stream, node_id);
-        }
-
-        if let Some(stat) = crate::core::filesystem::deleted::stat(image, node_id) {
-            return Ok(stat);
         }
 
         if let Some(volume) = self.volume(node_id)? {

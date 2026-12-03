@@ -1128,7 +1128,8 @@ APFS、Btrfs、ReFS 各有单遍快路径，其余文件系统逐目录枚举；
 它们）；`vol_id` 就是数组下标，`part:N` / `lvm:N:M` 卷键与之双向映射，台账的卷记录与索引文件的头
 同时保存两者。`meta_addr::classify` 把适配器节点 id 归类：NTFS MFT 记录号、ext4/btrfs inode 是元数据地址
 （已删除文件的地址仍然有效）；NTFS 命名流用 `meta_addr_high` 携带流名哈希，btrfs 用它携带子卷 id；
-未分配簇、盘隙、FAT 系统结构与 `deleted:run:` 走块级 `(offset, length)` 寻址而不经过元数据地址；
+未分配簇、盘隙、FAT 系统结构与 `deleted:run:` 走块级 `(offset, length)` 寻址而不经过元数据地址
+（分成多段的删除文件取第一段的偏移与总长度，各段都在节点 id 里，由 `image_runs` 读取）；
 FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`filedb_resolve_meta_addr` 按
 `vol_id` 选出卷索引，由 `volume_index::node_id_for_meta_addr` 以索引为权威把四元组解析回节点 id，再交给
 `fs_read*` / `fs_stat` 读内容。

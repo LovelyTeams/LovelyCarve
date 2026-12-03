@@ -9,11 +9,8 @@
 //!   * [`scan_dir_deleted`] walks a directory's raw bytes slot-by-slot,
 //!     reassembling `0x0F` long-file-name runs (TSK `fatxxfs_dent.c`) and
 //!     surfacing `0xE5`-marked short entries as recovered children.
-//!
-//! Deleted FAT files have a zeroed FAT chain, so data runs are reconstructed
-//! best-effort as a single contiguous run from the entry's first cluster for
-//! `ceil(size / cluster_size)` clusters, clamped to the volume — the same
-//! fallback `fatfs_meta.c` uses when the chain cannot be followed.
+//!   * [`reassemble`] locates the content of these entries: deleting a file
+//!     clears its cluster chain.
 
 use std::sync::Arc;
 
@@ -26,6 +23,8 @@ use crate::core::filesystem::tree::fs_tree::{FsDataRun, Mactb};
 
 mod directory;
 pub use directory::read_dir_bytes;
+mod reassembly;
+pub use reassembly::reassemble;
 
 const DENTRY_LEN: usize = 32;
 const SLOT_DELETED: u8 = 0xE5;
@@ -47,8 +46,12 @@ pub struct RecoveredEntry {
     pub is_directory: bool,
     pub size: u64,
     pub first_cluster: u32,
+    /// The cluster behind the live file listed before this one. `None` when a
+    /// deleted record is nearer.
+    pub preceding_end: Option<u32>,
     pub timestamps: Mactb,
-    /// Absolute image byte runs reconstructed best-effort.
+    /// Absolute image ranges of the content: one run from `first_cluster` until
+    /// [`reassemble`] locates the file.
     pub runs: Vec<FsDataRun>,
 }
 
@@ -164,6 +167,11 @@ impl FatGeom {
         self.base_offset + sector * self.bytes_per_sector as u64
     }
 
+    /// The cluster behind a contiguous file of `size` bytes.
+    fn cluster_behind(&self, start: u32, size: u64) -> u32 {
+        start + size.div_ceil(self.cluster_size()) as u32
+    }
+
     /// Total number of data clusters in the volume.
     pub fn cluster_count(&self) -> u32 {
         let data_sectors = self.total_sectors.saturating_sub(self.first_data_sector());
@@ -177,6 +185,7 @@ impl FatGeom {
 pub fn scan_dir_deleted(dir_bytes: &[u8], geom: &FatGeom) -> Vec<RecoveredEntry> {
     let mut out = Vec::new();
     let mut lfn_parts: Vec<(u8, [u16; 13])> = Vec::new();
+    let mut preceding_end = None;
     let slots = dir_bytes.len() / DENTRY_LEN;
     for i in 0..slots {
         let slot = &dir_bytes[i * DENTRY_LEN..(i + 1) * DENTRY_LEN];
@@ -205,9 +214,15 @@ pub fn scan_dir_deleted(dir_bytes: &[u8], geom: &FatGeom) -> Vec<RecoveredEntry>
             continue;
         }
 
+        let first_cluster = start_cluster(slot, geom);
+        let size = u32::from_le_bytes([slot[28], slot[29], slot[30], slot[31]]) as u64;
         if first != SLOT_DELETED {
-            // Live short entry — not our concern; flush any LFN run.
+            // Live short entry — only tells where the next file was written;
+            // flush any LFN run. `..` is the parent, which is somewhere else.
             lfn_parts.clear();
+            if first_cluster >= 2 && !slot.starts_with(b"..") {
+                preceding_end = Some(geom.cluster_behind(first_cluster, size));
+            }
             continue;
         }
 
@@ -223,13 +238,6 @@ pub fn scan_dir_deleted(dir_bytes: &[u8], geom: &FatGeom) -> Vec<RecoveredEntry>
             continue;
         }
         let is_directory = attr & ATTR_DIRECTORY != 0;
-        let size = u32::from_le_bytes([slot[28], slot[29], slot[30], slot[31]]) as u64;
-        let high = if geom.is_fat32 {
-            u16::from_le_bytes([slot[20], slot[21]]) as u32 & 0x0fff
-        } else {
-            0
-        };
-        let first_cluster = (high << 16) | u16::from_le_bytes([slot[26], slot[27]]) as u32;
         let runs = contiguous_runs(geom, first_cluster, size);
         out.push(RecoveredEntry {
             slot_offset: (i * DENTRY_LEN) as u64,
@@ -237,6 +245,7 @@ pub fn scan_dir_deleted(dir_bytes: &[u8], geom: &FatGeom) -> Vec<RecoveredEntry>
             is_directory,
             size,
             first_cluster,
+            preceding_end: preceding_end.take(),
             timestamps: short_entry_timestamps(slot),
             runs,
         });
@@ -244,112 +253,14 @@ pub fn scan_dir_deleted(dir_bytes: &[u8], geom: &FatGeom) -> Vec<RecoveredEntry>
     out
 }
 
-/// Repair deleted FAT32 entries whose 32-bit start cluster lost its **high 16
-/// bits** when Windows zeroed `DIR_FstClusHI` (offset 20-21) on delete — a
-/// historical quirk that silently corrupts the start cluster of any file that
-/// began at or above cluster 65536 (8 KiB clusters → the 512 MiB mark). The
-/// surviving low word (`DIR_FstClusLO`) is only `true_cluster % 65536`, so the
-/// recorded value can land deep inside another file's allocated extent and
-/// point recovery at garbage.
-///
-/// A deleted file's FAT chain is cleared, so its true clusters are now **free**.
-/// We exploit that: the real start cluster heads a contiguous free run long
-/// enough to hold the file (the contiguity FAT recovery already assumes). For
-/// each entry whose high word is zero we search ascending high words
-/// (`(high << 16) | low`) for the first candidate that heads such a run, and
-/// rewrite the cluster + data run when it differs from the recorded value. The
-/// recorded low word is tried first (`high == 0`): a file that genuinely began
-/// below cluster 65536 keeps its cluster untouched.
-///
-/// Applies to **deleted** entries only (the caller never passes live entries) —
-/// a live file's clusters are still allocated, so the free-run test would
-/// misfire. Best-effort: when no candidate heads a full free run, the recorded
-/// cluster is left as-is.
-pub fn apply_cluster_reconstruction(
-    entries: &mut [RecoveredEntry],
-    geom: &FatGeom,
-    fat: &FatTable,
-) {
+/// The start cluster in a short entry. The high half exists on FAT32 only.
+fn start_cluster(slot: &[u8], geom: &FatGeom) -> u32 {
+    let low = u32::from(u16::from_le_bytes([slot[26], slot[27]]));
     if !geom.is_fat32 {
-        // FAT12/16 cluster numbers never exceed 16 bits, so `DIR_FstClusHI` is
-        // always zero by definition — nothing was lost.
-        return;
+        return low;
     }
-    for entry in entries.iter_mut() {
-        if entry.is_directory || entry.size == 0 || entry.first_cluster < 2 {
-            continue;
-        }
-        if entry.first_cluster >> 16 != 0 {
-            // High word intact (this OS/tool did not zero it) — trust it.
-            continue;
-        }
-        if let Some(repaired) =
-            reconstruct_truncated_first_cluster(geom, fat, entry.first_cluster, entry.size)
-        {
-            if repaired != entry.first_cluster {
-                entry.first_cluster = repaired;
-                entry.runs = contiguous_runs(geom, repaired, entry.size);
-            }
-        }
-    }
-}
-
-/// Find the true start cluster for a deleted entry whose high word was zeroed.
-/// Returns the recorded low word when it already heads a full contiguous free
-/// run (high word was genuinely zero), the first higher-word candidate that
-/// does, or `None` when none qualifies (caller keeps the recorded value).
-fn reconstruct_truncated_first_cluster(
-    geom: &FatGeom,
-    fat: &FatTable,
-    recorded: u32,
-    size: u64,
-) -> Option<u32> {
-    let low = recorded & 0xFFFF;
-    if low < 2 {
-        return None;
-    }
-    let cluster_size = geom.cluster_size();
-    if cluster_size == 0 {
-        return None;
-    }
-    let need = size.div_ceil(cluster_size);
-    let max_cluster = 2 + geom.cluster_count() as u64;
-    if heads_free_run(fat, low, need, max_cluster) {
-        return Some(low);
-    }
-    // The high word was zeroed: try (high << 16) | low for ascending high words,
-    // bounded by the volume's cluster count, and take the first that heads a
-    // full free run of the file's length.
-    let max_high = ((max_cluster >> 16) + 1) as u32;
-    for high in 1..=max_high {
-        let candidate = (high << 16) | low;
-        if u64::from(candidate) >= max_cluster {
-            break;
-        }
-        if heads_free_run(fat, candidate, need, max_cluster) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// True when `need` consecutive in-range clusters starting at `start` are all
-/// free in the FAT — i.e. `start` heads a contiguous free region large enough
-/// to hold a `need`-cluster file. `need == 0` and out-of-range starts are false.
-fn heads_free_run(fat: &FatTable, start: u32, need: u64, max_cluster: u64) -> bool {
-    if start < 2 || need == 0 || u64::from(start) >= max_cluster {
-        return false;
-    }
-    let mut cluster = u64::from(start);
-    let mut remaining = need;
-    while remaining > 0 {
-        if cluster >= max_cluster || !fat.is_free(cluster as u32) {
-            return false;
-        }
-        cluster += 1;
-        remaining -= 1;
-    }
-    true
+    let high = u32::from(u16::from_le_bytes([slot[20], slot[21]]) & 0x0fff);
+    (high << 16) | low
 }
 
 /// Reconstruct a best-effort contiguous data run from the entry's first cluster
@@ -1037,150 +948,5 @@ mod tests {
             dir.entry_offset(recovered[0].slot_offset).unwrap(),
             (5 * sector) as u64
         );
-    }
-
-    /// Build a FAT32 geometry with 8 KiB clusters (the `UDisk.img` layout) and a
-    /// cluster count comfortably above the test's highest cluster.
-    fn fat32_geom_8k(cluster_count_min: u32) -> FatGeom {
-        let sectors_per_cluster = 16; // 16 × 512 = 8192 B/cluster
-        let reserved = 3274u32;
-        let num_fats = 2u32;
-        let sectors_per_fat = 14_747u32;
-        let first_data = reserved + num_fats * sectors_per_fat;
-        let total_sectors = first_data + (cluster_count_min + 16) * sectors_per_cluster;
-        FatGeom {
-            base_offset: 0,
-            bytes_per_sector: 512,
-            sectors_per_cluster,
-            reserved_sectors: reserved,
-            num_fats,
-            sectors_per_fat,
-            root_entries: 0,
-            total_sectors,
-            root_cluster: 2,
-            is_fat32: true,
-            active_fat: 0,
-        }
-    }
-
-    /// A FAT table where every cluster is free except those in `allocated`.
-    fn fat32_table_with_allocated(len: usize, allocated: &[u32]) -> FatTable {
-        let mut entries = vec![0u32; len];
-        for &c in allocated {
-            if (c as usize) < entries.len() {
-                entries[c as usize] = 0x0FFF_FFFF; // any non-zero = allocated
-            }
-        }
-        FatTable {
-            entries,
-            is_fat32: true,
-            is_fat12: false,
-        }
-    }
-
-    /// The crux of `D:\Temp\disk\UDisk.img` (report §4): Windows zeroed the
-    /// deleted CSV entry's start-cluster high word, leaving the low word 51564 —
-    /// which falls inside the movie's still-recorded extent. The real file began
-    /// at cluster 313708 (= 4 × 65536 + 51564), heading a contiguous free run.
-    /// Reconstruction must rewrite 51564 → 313708 and re-point the data run.
-    #[test]
-    fn reconstructs_zeroed_high_word_to_true_cluster() {
-        let true_cluster = 313_708u32;
-        let low = 51_564u32; // 313708 mod 65536
-        assert_eq!(true_cluster & 0xFFFF, low);
-        let geom = fat32_geom_8k(true_cluster + 8);
-        let len = (true_cluster + 8) as usize;
-        // The CSV needs 3 clusters here (scaled down). Mirror the real disk: the
-        // volume is nearly full, so every cluster is allocated *except* the true
-        // run 313708..=313710 — including the lower-word candidates (51564,
-        // 117100, 182636, 248172) the search would otherwise stop at. This makes
-        // 313708 the first (and only) candidate that heads a 3-cluster free run.
-        let mut allocated: Vec<u32> = (2..len as u32).collect();
-        allocated.retain(|&c| c < true_cluster || c > true_cluster + 2);
-        let fat = fat32_table_with_allocated(len, &allocated);
-        let size = 2 * geom.cluster_size() + 1; // ceil → 3 clusters
-        let mut entries = vec![RecoveredEntry {
-            slot_offset: 0,
-            name: "_00W.CSV".to_string(),
-            is_directory: false,
-            size,
-            first_cluster: low, // high word zeroed: only the low word survived
-            timestamps: Mactb::default(),
-            runs: contiguous_runs(&geom, low, size),
-        }];
-        apply_cluster_reconstruction(&mut entries, &geom, &fat);
-        assert_eq!(
-            entries[0].first_cluster, true_cluster,
-            "high word must be reconstructed to 4"
-        );
-        assert_eq!(entries[0].runs.len(), 1);
-        assert_eq!(
-            entries[0].runs[0].physical_offset,
-            geom.cluster_offset(true_cluster),
-            "data run must re-point to the true cluster's byte offset"
-        );
-    }
-
-    /// A file that genuinely began below cluster 65536 (low word heads a full
-    /// free run) must keep its recorded cluster — never relocated to a phantom
-    /// higher-word candidate.
-    #[test]
-    fn keeps_low_cluster_when_it_heads_a_free_run() {
-        let geom = fat32_geom_8k(1000);
-        let fat = fat32_table_with_allocated(1000, &[]); // everything free
-        let size = geom.cluster_size(); // 1 cluster
-        let mut entries = vec![RecoveredEntry {
-            slot_offset: 0,
-            name: "SMALL.BIN".to_string(),
-            is_directory: false,
-            size,
-            first_cluster: 100,
-            timestamps: Mactb::default(),
-            runs: contiguous_runs(&geom, 100, size),
-        }];
-        apply_cluster_reconstruction(&mut entries, &geom, &fat);
-        assert_eq!(entries[0].first_cluster, 100, "low cluster must be kept");
-    }
-
-    /// When no candidate (low word or any higher word) heads a free run long
-    /// enough, the recorded cluster is left untouched (best-effort).
-    #[test]
-    fn leaves_cluster_untouched_when_no_free_run_fits() {
-        let geom = fat32_geom_8k(1000);
-        // Mark the whole volume allocated so no run of the needed length is free.
-        let allocated: Vec<u32> = (2..1000).collect();
-        let fat = fat32_table_with_allocated(1000, &allocated);
-        let size = geom.cluster_size();
-        let mut entries = vec![RecoveredEntry {
-            slot_offset: 0,
-            name: "X.DAT".to_string(),
-            is_directory: false,
-            size,
-            first_cluster: 500,
-            timestamps: Mactb::default(),
-            runs: Vec::new(),
-        }];
-        apply_cluster_reconstruction(&mut entries, &geom, &fat);
-        assert_eq!(entries[0].first_cluster, 500);
-    }
-
-    /// FAT12/16 never carry a high word, so reconstruction is a no-op there even
-    /// if the low word happens to be allocated.
-    #[test]
-    fn fat16_reconstruction_is_noop() {
-        let mut geom = fat32_geom_8k(1000);
-        geom.is_fat32 = false;
-        let fat = fat32_table_with_allocated(1000, &[100]);
-        let mut entries = vec![RecoveredEntry {
-            slot_offset: 0,
-            name: "OLD.TXT".to_string(),
-            is_directory: false,
-            size: 10,
-            first_cluster: 100,
-            timestamps: Mactb::default(),
-            runs: Vec::new(),
-        }];
-        apply_cluster_reconstruction(&mut entries, &geom, &fat);
-        assert_eq!(entries[0].first_cluster, 100, "FAT16 must not relocate");
     }
 }

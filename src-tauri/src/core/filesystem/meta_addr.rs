@@ -10,8 +10,10 @@
 //! * `meta_addr_high` is the extension word for sub-structures: an NTFS named
 //!   stream hash, a btrfs subvolume id. `0` means a plain metadata address.
 //! * Unallocated clusters, disk gaps, filesystem system files and deleted
-//!   FAT/exFAT runs do **not** go through a metadata address; they are block
-//!   addressed by `(offset, length)`, carried in the same two columns.
+//!   FAT/exFAT files do **not** go through a metadata address; they are block
+//!   addressed by `(offset, length)`, carried in the same two columns. A
+//!   deleted file in several pieces has the offset of the first one; its node
+//!   id holds them all.
 //! * Path-addressed filesystems (FAT, exFAT, ReFS, APFS, HFS+, UFS, XFS, ZFS,
 //!   CDFS, SquashFS, archives) have no numeric address: `meta_addr = 0` and the
 //!   `full_path` column resolves the entry.
@@ -24,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::common::ids::{ImageId, NodeId};
 use crate::core::filesystem::deleted::DELETED_RUN_PREFIX;
+use crate::core::filesystem::image_runs;
 use crate::core::filesystem::unalloc::{DISK_GAP_PREFIX, SYSFILE_PREFIX, UNALLOC_PREFIX};
 
 /// `is_delete` column semantics: `2` = live entry (default), `1` = deleted.
@@ -103,11 +106,11 @@ fn default_is_delete() -> i64 {
 
 /// Classify a node id into its addressing class.
 pub fn classify(node_id: &str) -> MetaAddrKind {
-    if let Some((offset, length)) =
-        crate::core::filesystem::unalloc::parse_virtual_unalloc_id(node_id)
-            .or_else(|| crate::core::filesystem::deleted::parse_run_id(node_id))
-    {
-        return MetaAddrKind::Block { offset, length };
+    if let Some(runs) = image_runs::of_node(node_id) {
+        return MetaAddrKind::Block {
+            offset: runs.first().map_or(0, |run| run.physical_offset),
+            length: image_runs::total_length(&runs),
+        };
     }
     if let Some((_, record, stream)) =
         crate::core::filesystem::volumes::ntfs::parse_ntfs_ads_id(node_id)

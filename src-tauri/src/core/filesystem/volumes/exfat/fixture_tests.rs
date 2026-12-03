@@ -246,14 +246,20 @@ fn exfat_no_fat_chain_directory_keeps_deleted_children() {
 }
 
 #[test]
-fn recovery_exfat_deleted_contiguous_volume_exports_logical_bytes() {
+fn recovery_exfat_deleted_files_export_logical_bytes() {
     use crate::core::filesystem::{
         evidence_session::EvidenceSession,
         recovery::{self, RecoveryOptions, SectorRange},
     };
     use tokio_util::sync::CancellationToken;
-    for valid_length in [0, 700, 1100] {
-        let mut bytes = fixture(true, valid_length);
+    for (contiguous, valid_length) in [
+        (true, 0),
+        (true, 700),
+        (true, 1100),
+        (false, 700),
+        (false, 1100),
+    ] {
+        let mut bytes = fixture(contiguous, valid_length);
         for slot in [96, 128, 160, 192] {
             bytes[HEAP * 512 + slot] &= 0x7f;
         }

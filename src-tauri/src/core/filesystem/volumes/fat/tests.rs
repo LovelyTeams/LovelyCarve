@@ -4,6 +4,8 @@ use std::{io::Write, sync::Arc};
 
 use super::*;
 use crate::core::evidence::partitions::PartitionKind;
+use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::fs_tree::read_file;
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -26,7 +28,7 @@ impl Fixture {
         let (clusters, reserved, fat_sectors, root_sectors) = match format {
             Format::Fat12 => (128, 1, 1, 1),
             Format::Fat16 => (5000, 1, 20, 1),
-            Format::Fat32 => (65530, 32, 513, 0),
+            Format::Fat32 => (66_100, 32, 517, 0),
         };
         let fats = 2;
         let data_sector = reserved + fats * fat_sectors + root_sectors;
@@ -278,10 +280,35 @@ fn fat_keeps_same_name_deleted_records_with_distinct_ids() {
         ]
     );
     assert_ne!(nodes[1].id, nodes[2].id);
+    // Both records start where the live file does, as renaming it leaves them.
     assert_eq!(
-        crate::core::filesystem::deleted::parse_run_id(&nodes[1].id),
-        Some((fixture.cluster_offset(5) as u64, 1100))
+        deleted::parse_run_id(&nodes[1].id),
+        Some(volume.file_stat("/PAYLOAD.BIN", "live").unwrap().data_runs)
     );
+}
+
+#[test]
+fn fat_deleted_files_continue_behind_live_clusters() {
+    let mut fixture = Fixture::new(Format::Fat32, 512);
+    let record = fixture.root_sector * 512 + 32;
+    let record = &mut fixture.bytes[record..record + 32];
+    record[..11].copy_from_slice(b"\xe5IDEO   MP4");
+    record[11] = 0x20;
+    record[26..28].copy_from_slice(&3u16.to_le_bytes());
+    record[28..32].copy_from_slice(&1100u32.to_le_bytes());
+    // Clusters 5, 6 and 8 belong to PAYLOAD.BIN. Cluster 65539 has the same low
+    // half as 3 and nothing but free space behind it.
+    let mut content = vec![0xaa; 1100];
+    content[..12].copy_from_slice(b"\0\0\0\x20ftypisom");
+    for (cluster, piece) in [3, 4, 7].into_iter().zip(content.chunks(512)) {
+        let offset = fixture.cluster_offset(cluster);
+        fixture.bytes[offset..offset + piece.len()].copy_from_slice(piece);
+    }
+    let (temporary, volume) = fixture.open();
+    let nodes = volume.children_with_deleted("").unwrap();
+    assert_eq!((nodes[1].name.as_str(), nodes[1].size), ("_IDEO.MP4", 1100));
+    let image = Arc::new(EvidenceSession::open(temporary.path()).unwrap());
+    assert_eq!(read_file(&image, &nodes[1].id).unwrap(), content);
 }
 
 #[test]
@@ -374,11 +401,16 @@ fn fat_deleted_metadata_follows_fragmented_directory_clusters() {
             0
         };
         let parent_id = hex::encode(volume.node_id(path));
-        let data_offset = base_offset + fixture.cluster_offset(5);
+        let ranges = [(5, 0x200), (8, 0x200), (6, 0x4c)]
+            .map(|(cluster, length)| {
+                let offset = base_offset + fixture.cluster_offset(cluster);
+                format!(":{offset:#x}:{length:#x}")
+            })
+            .concat();
         assert_eq!(
             nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>(),
             [preceding_bytes + 32, preceding_bytes + 512 + 64].map(|slot_offset| {
-                format!("deleted:run:part:0:fat:{parent_id}:{slot_offset}:0x{data_offset:x}:0x44c")
+                format!("deleted:run:part:0:fat:{parent_id}:{slot_offset}{ranges}")
             })
         );
     }

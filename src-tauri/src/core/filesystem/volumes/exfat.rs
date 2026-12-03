@@ -30,6 +30,7 @@ use exfat::{Item, Root};
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
 use crate::core::evidence::image::{DiskImage, Partition};
+use crate::core::filesystem::deleted;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 
 #[derive(Debug, Clone, Copy)]
@@ -372,37 +373,28 @@ fn path_segments(path: &str) -> Vec<&str> {
     path.split('/').filter(|seg| !seg.is_empty()).collect()
 }
 
-/// Build an `FsNode` for a recovered deleted exFAT entry set. When a single
-/// contiguous run is reconstructed it is embedded in a `deleted:run:` id so
-/// reads land directly on the image; otherwise a non-readable `deleted:` id.
+/// Build an `FsNode` for a recovered deleted exFAT entry set. Its id carries
+/// the image ranges of the content; directories and files whose cluster chain
+/// is gone are not readable.
 fn recovered_node(
     partition_id: u8,
     parent_id: &str,
     entry: crate::core::filesystem::volumes::exfat_recover::RecoveredEntry,
 ) -> FsNode {
-    let id = match entry.runs.first() {
-        Some(run)
-            if !entry.is_directory
-                && entry.runs.len() == 1
-                && run.length == entry.size
-                && run.length > 0 =>
-        {
-            format!(
-                "deleted:run:part:{partition_id}:exfat:{}:{}:0x{:x}:0x{:x}",
-                hex::encode(parent_id),
-                entry.slot_offset,
-                run.physical_offset,
-                run.length
-            )
-        }
-        _ => format!(
-            "deleted:exfat:part:{partition_id}:{}:{}",
-            hex::encode(parent_id),
-            entry.slot_offset
-        ),
+    let runs = if entry.is_directory {
+        &[]
+    } else {
+        entry.runs.as_slice()
     };
     FsNode {
-        id,
+        id: deleted::record_id(
+            "exfat",
+            partition_id,
+            parent_id,
+            entry.slot_offset,
+            entry.size,
+            runs,
+        ),
         name: entry.name,
         parent_id: Some(parent_id.to_string()),
         kind: if entry.is_directory {

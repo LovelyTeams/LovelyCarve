@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::core::common::error::Failure;
+use crate::core::filesystem::{deleted, image_runs};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RecoveryExport {
@@ -160,10 +161,8 @@ fn recover_one(
             .get(candidate.volume_index)
             .context(Failure::corrupt("Invalid recovery volume"))?;
         let partition = &recovered_volume.partition;
-        if candidate.node.id.starts_with("deleted:run:") {
-            let mut fields = candidate.node.id.rsplit(':');
-            let length = parse_hex(fields.next())?;
-            let offset = parse_hex(fields.next())?;
+        if let Some(runs) = deleted::parse_run_id(&candidate.node.id) {
+            let length = image_runs::total_length(&runs);
             let base = partition
                 .start_lba
                 .checked_mul(image.sector_size as u64)
@@ -173,12 +172,14 @@ fn recover_one(
                 .checked_mul(image.sector_size as u64)
                 .and_then(|length| base.checked_add(length))
                 .context(Failure::corrupt("Volume bound overflow"))?;
-            if length != candidate.node.size
-                || offset < base
-                || offset
-                    .checked_add(length)
-                    .is_none_or(|last| last > end || last > image.len())
-            {
+            let outside = runs.iter().any(|run| {
+                run.physical_offset < base
+                    || run
+                        .physical_offset
+                        .checked_add(run.length)
+                        .is_none_or(|last| last > end || last > image.len())
+            });
+            if outside || length != candidate.node.size {
                 bail!("Deleted data mapping is outside its volume");
             }
             let initialized = candidate.initialized_size.unwrap_or(length);
@@ -189,7 +190,7 @@ fn recover_one(
             while done < initialized {
                 check_cancel(cancel)?;
                 let count = (initialized - done).min(1024 * 1024) as usize;
-                let bytes = image.read_range(offset + done, count)?;
+                let bytes = image_runs::read_range(image, &runs, done, count)?;
                 if bytes.len() != count {
                     bail!("Short read in deleted file");
                 }
@@ -245,15 +246,6 @@ fn remove_empty_folders(root: &Path, file: &Path) {
             }
         }
     }
-}
-
-fn parse_hex(value: Option<&str>) -> Result<u64> {
-    Ok(u64::from_str_radix(
-        value
-            .context("Missing data mapping")?
-            .trim_start_matches("0x"),
-        16,
-    )?)
 }
 
 struct PartialFile {

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::evidence::image::{find_partition, PartitionKind};
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::image_runs;
 pub use crate::core::filesystem::tree::fs_tree_export::{
     export_dir, export_dir_with_fault_report, export_dir_zip, export_dir_zip_with_fault_report,
     export_file, export_file_with_fault_report, FsExportResult, FsExportSummary,
@@ -48,7 +49,6 @@ pub use crate::core::filesystem::tree::fs_tree_streams::{
 pub use crate::core::filesystem::tree::fs_tree_walk::{
     directory_stats, walk_image, walk_image_from, FsDirStats, FsExtensionCount, FsWalkEntry,
 };
-use crate::core::filesystem::unalloc::parse_virtual_unalloc_id;
 use crate::core::filesystem::volumes::ad1 as ad1_volume;
 use crate::core::filesystem::volumes::apfs::apfs_browse_nodes;
 use crate::core::filesystem::volumes::btrfs::{open_btrfs_source, BtrfsSource};
@@ -148,7 +148,7 @@ impl Mactb {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsDataRun {
     pub logical_offset: u64,
     pub physical_offset: u64,

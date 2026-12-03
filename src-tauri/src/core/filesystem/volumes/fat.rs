@@ -29,6 +29,7 @@ use crate::core::evidence::image::{DiskImage, Partition};
 use crate::core::evidence::partitions::fat::recover_fat32_boot_sector;
 use crate::core::evidence::partitions::PartitionSlice;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
+use crate::core::filesystem::{deleted, image_runs};
 
 const BOOT_SECTOR_LEN: usize = 512;
 const BOOT_SIGNATURE: [u8; 2] = [0x55, 0xAA];
@@ -197,7 +198,13 @@ impl FatVolume {
         let directory = recover::read_dir_bytes(&self.image, &geom, &fat, cluster)?;
         let parent_id = self.node_id(path);
         let mut recovered = recover::scan_dir_deleted(&directory.bytes, &geom);
-        recover::apply_cluster_reconstruction(&mut recovered, &geom, &fat);
+        recover::reassemble(
+            &mut recovered,
+            &geom,
+            &fat,
+            cluster,
+            |runs, offset, buffer| image_runs::read_into(&self.image, runs, offset, buffer),
+        );
         for entry in recovered {
             let offset = directory.entry_offset(entry.slot_offset)?;
             out.push(self.recovered_node(&parent_id, entry, offset));
@@ -205,38 +212,29 @@ impl FatVolume {
         Ok(out)
     }
 
-    /// Build an `FsNode` for a recovered deleted FAT entry. A deleted file's
-    /// FAT chain is zeroed, so its content is reconstructed best-effort as a
-    /// single contiguous run; that `(offset, len)` is embedded in the id under
-    /// the `deleted:run:` scheme so reads land directly on the image without a
-    /// cache. Directories (and entries with no recoverable run) get a
-    /// non-readable `deleted:` id. Deleted entries are flagged `deleted: true`.
+    /// Build an `FsNode` for a recovered deleted FAT entry. Its id carries the
+    /// image ranges of the content, so reads need neither the volume nor a
+    /// cache; directories and files without located content are not readable.
     fn recovered_node(
         &self,
         parent_id: &str,
         entry: crate::core::filesystem::volumes::fat_deleted::RecoveredEntry,
         entry_offset: u64,
     ) -> FsNode {
-        let id = match entry.runs.first() {
-            Some(run) if !entry.is_directory && run.length == entry.size && run.length > 0 => {
-                format!(
-                    "deleted:run:part:{}:fat:{}:{}:0x{:x}:0x{:x}",
-                    self.partition_id,
-                    hex::encode(parent_id),
-                    entry.slot_offset,
-                    run.physical_offset,
-                    run.length
-                )
-            }
-            _ => format!(
-                "deleted:fat:part:{}:{}:{}",
-                self.partition_id,
-                hex::encode(parent_id),
-                entry.slot_offset
-            ),
+        let runs = if entry.is_directory {
+            &[]
+        } else {
+            entry.runs.as_slice()
         };
         FsNode {
-            id,
+            id: deleted::record_id(
+                "fat",
+                self.partition_id,
+                parent_id,
+                entry.slot_offset,
+                entry.size,
+                runs,
+            ),
             name: entry.name,
             parent_id: Some(parent_id.to_string()),
             kind: if entry.is_directory {
