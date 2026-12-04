@@ -149,6 +149,7 @@ mod audit_tests;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use block_cache::BlockCache;
@@ -156,6 +157,7 @@ use block_group::BlockGroupDescriptor;
 use block_index::FsBlockIndex;
 use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
+use core::ops::Deref;
 use error::CorruptKind;
 use features::ReadOnlyCompatibleFeatures;
 use inode::{Inode, InodeIndex};
@@ -164,13 +166,13 @@ use resolve::FollowSymlinks;
 use superblock::Superblock;
 use util::usize_from_u32;
 
-pub use dir_entry::{DirEntry, DirEntryName, DirEntryNameError};
+pub use dir_entry::{DirEntry, DirEntryName, DirEntryNameError, RawDirEntry};
 pub use error::{Corrupt, Ext4Error, Incompatible};
 pub use features::IncompatibleFeatures;
 pub use file::File;
 pub use file_type::FileType;
 pub use format::BytesDisplay;
-pub use iters::read_dir::ReadDir;
+pub use iters::read_dir::{DirBlockEntries, DirBlocks, ReadDir};
 pub use label::Label;
 pub use metadata::Metadata;
 pub use path::{Component, Components, Path, PathBuf, PathError};
@@ -178,10 +180,39 @@ pub use reader::{Ext4Read, MemIoError};
 pub use timestamp::Timestamp;
 pub use uuid::Uuid;
 
-struct Ext4Inner {
+/// What [`Ext4::load`] reads before any file is looked up: the
+/// superblock, the block group descriptors and the journal's
+/// replacements for blocks not yet written to their place.
+///
+/// A layout holds no reader, so it can be kept, and shared between
+/// threads, to open the same filesystem again with
+/// [`Ext4::with_layout`].
+pub struct Layout {
     superblock: Superblock,
     block_group_descriptors: Vec<BlockGroupDescriptor>,
     journal: Journal,
+}
+
+impl Layout {
+    /// The block that holds the current data of block `block_index`: a
+    /// journal block while the journal's version has not been written to
+    /// its place, otherwise the block itself.
+    #[must_use]
+    pub fn current_block(&self, block_index: u64) -> u64 {
+        self.journal.map_block_index(block_index)
+    }
+}
+
+impl Debug for Layout {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Layout")
+            .field("superblock", &self.superblock)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Ext4Inner {
+    layout: Arc<Layout>,
     block_cache: RefCell<BlockCache>,
 
     /// Reader providing access to the underlying storage.
@@ -197,6 +228,14 @@ struct Ext4Inner {
     /// reference. `RefCell` enforces at runtime that only one mutable
     /// borrow exists at a time.
     reader: RefCell<Box<dyn Ext4Read>>,
+}
+
+impl Deref for Ext4Inner {
+    type Target = Layout;
+
+    fn deref(&self) -> &Layout {
+        &self.layout
+    }
 }
 
 /// Read-only access to an [ext4] filesystem.
@@ -234,23 +273,49 @@ impl Ext4 {
             .map_err(Ext4Error::Io)?;
 
         let superblock = Superblock::from_bytes(&data)?;
-        let block_cache = BlockCache::new(superblock.block_size, superblock.blocks_count)?;
 
-        let mut fs = Self(Rc::new(Ext4Inner {
+        let layout = Layout {
             block_group_descriptors: BlockGroupDescriptor::read_all(&superblock, &mut *reader)?,
-            reader: RefCell::new(reader),
             superblock,
             // Initialize with an empty journal, because loading the
             // journal requires a valid `Ext4` object.
             journal: Journal::empty(),
-            block_cache: RefCell::new(block_cache),
-        }));
+        };
+        let mut fs = Self::with_layout(Arc::new(layout), reader);
 
         // Load the actual journal, if present.
         let journal = Journal::load(&fs)?;
-        Rc::get_mut(&mut fs.0).unwrap().journal = journal;
+        // OK to unwrap: neither the filesystem nor its layout has been
+        // shared yet.
+        let inner = Rc::get_mut(&mut fs.0).unwrap();
+        Arc::get_mut(&mut inner.layout).unwrap().journal = journal;
 
         Ok(fs)
+    }
+
+    /// Open the filesystem `layout` was taken from again. Nothing is
+    /// read until a file or directory is looked up.
+    ///
+    /// The `reader` must provide the data of that same filesystem.
+    #[must_use]
+    pub fn with_layout(layout: Arc<Layout>, reader: Box<dyn Ext4Read>) -> Self {
+        let superblock = &layout.superblock;
+        let block_cache = BlockCache::new(
+            superblock.block_size,
+            superblock.blocks_count,
+            reader.min_read_len(),
+        );
+        Self(Rc::new(Ext4Inner {
+            layout,
+            block_cache: RefCell::new(block_cache),
+            reader: RefCell::new(reader),
+        }))
+    }
+
+    /// The layout to open this filesystem again with.
+    #[must_use]
+    pub fn layout(&self) -> &Arc<Layout> {
+        &self.0.layout
     }
 
     /// Load an `Ext4` filesystem from the given `path`.
@@ -319,6 +384,24 @@ impl Ext4 {
         offset_within_block: u32,
         dst: &mut [u8],
     ) -> Result<(), Ext4Error> {
+        self.with_block(
+            original_block_index,
+            offset_within_block,
+            dst.len(),
+            |data| dst.copy_from_slice(data),
+        )
+    }
+
+    /// Call `visit` with `len` bytes of a block, under the conditions of
+    /// [`Self::read_from_block`]. The bytes are borrowed from the block
+    /// cache, so `visit` must not read from the filesystem.
+    fn with_block<R>(
+        &self,
+        original_block_index: FsBlockIndex,
+        offset_within_block: u32,
+        len: usize,
+        visit: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, Ext4Error> {
         let block_index = self.0.journal.map_block_index(original_block_index);
 
         let err = || {
@@ -326,7 +409,7 @@ impl Ext4 {
                 block_index,
                 original_block_index,
                 offset_within_block,
-                read_len: dst.len(),
+                read_len: len,
             })
         };
 
@@ -350,14 +433,14 @@ impl Ext4 {
 
         // The end of the read must be less than or equal to the block size.
         let read_end = usize_from_u32(offset_within_block)
-            .checked_add(dst.len())
+            .checked_add(len)
             .ok_or_else(err)?;
         if read_end > block_size {
             return Err(err());
         }
 
         let mut block_cache = self.0.block_cache.borrow_mut();
-        let cached_block = block_cache.get_or_insert_blocks(block_index, |buf: &mut [u8]| {
+        let cached_block = block_cache.get_or_read(block_index, |buf: &mut [u8]| {
             // Get the absolute byte to start reading from.
             let start_byte = block_index
                 .checked_mul(block_size.to_u64())
@@ -369,9 +452,9 @@ impl Ext4 {
                 .map_err(Ext4Error::Io)
         })?;
 
-        dst.copy_from_slice(&cached_block[usize_from_u32(offset_within_block)..read_end]);
-
-        Ok(())
+        Ok(visit(
+            &cached_block[usize_from_u32(offset_within_block)..read_end],
+        ))
     }
 
     /// Read the entire contents of a file into a `Vec<u8>`.
@@ -437,15 +520,23 @@ impl Ext4 {
         Inode::read(self, index)?.symlink_target(self)
     }
 
-    /// Read the raw on-disk inode struct (`superblock.inode_size` bytes).
+    /// Call `visit` with the raw on-disk inode struct
+    /// (`superblock.inode_size` bytes).
     ///
-    /// The returned bytes are the unparsed inode payload — callers can
-    /// extract `i_atime`/`i_mtime`/`i_ctime`/`i_dtime`, `i_flags`, and the
+    /// The bytes are the unparsed inode payload — callers can extract
+    /// `i_atime`/`i_mtime`/`i_ctime`/`i_dtime`, `i_flags`, and the
     /// 60-byte `i_block` area without going through the upstream `Inode`
-    /// type, which deliberately hides those fields.
-    pub fn read_raw_inode(&self, inode_index: u32) -> Result<Vec<u8>, Ext4Error> {
+    /// type, which deliberately hides those fields. They are borrowed
+    /// from the block cache: `visit` must not read from the filesystem.
+    pub fn with_raw_inode<R>(
+        &self,
+        inode_index: u32,
+        visit: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, Ext4Error> {
         let index = InodeIndex::new(inode_index).ok_or(Ext4Error::NotFound)?;
-        Inode::read_raw_bytes(self, index)
+        let (block_index, offset_within_block) = inode::get_inode_location(self, index)?;
+        let len = usize::from(self.0.superblock.inode_size);
+        self.with_block(block_index, offset_within_block, len, visit)
     }
 
     /// Where the inode itself is stored: the filesystem block of its inode
@@ -493,6 +584,35 @@ impl Ext4 {
             return Err(Ext4Error::NotADirectory);
         }
         ReadDir::new(self.clone(), &inode, PathBuf::empty())
+    }
+
+    /// Read the blocks of a directory by inode index.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the inode does not point to a directory.
+    pub fn dir_blocks_inode(&self, inode_index: u32) -> Result<DirBlocks, Ext4Error> {
+        let index = InodeIndex::new(inode_index).ok_or(Ext4Error::NotFound)?;
+        let inode = Inode::read(self, index)?;
+        if !inode.metadata.is_dir() {
+            return Err(Ext4Error::NotADirectory);
+        }
+        DirBlocks::new(self, &inode)
+    }
+
+    /// First block of the inode table of each block group. The table of
+    /// group `n` starts with inode `n * inodes_per_group + 1`.
+    pub fn inode_tables(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0
+            .block_group_descriptors
+            .iter()
+            .map(|group| group.inode_table_first_block)
+    }
+
+    /// Number of inodes in the inode table of each block group.
+    #[must_use]
+    pub fn inodes_per_group(&self) -> u32 {
+        self.0.superblock.inodes_per_block_group.get()
     }
 }
 
@@ -768,6 +888,28 @@ mod tests {
             Ext4::load(Box::new(fs_data.clone())).unwrap_err(),
             CorruptKind::BlockGroupDescriptorChecksum(0)
         );
+    }
+
+    /// Opening a filesystem again with its layout reads nothing, and then
+    /// gives the same data, what only the journal holds included.
+    #[test]
+    fn test_with_layout() {
+        let name = "test_disk_4k_block_journal.bin.zst";
+        let fs = test_util::load_compressed_filesystem(name);
+        let names = |fs: &Ext4| {
+            let entries = fs.read_dir("/")?;
+            entries
+                .map(|entry| Ok(entry?.file_name().as_ref().to_vec()))
+                .collect::<Result<Vec<_>, Ext4Error>>()
+        };
+
+        let unread = Ext4::with_layout(fs.layout().clone(), Box::new(Vec::new()));
+        assert!(matches!(names(&unread).unwrap_err(), Ext4Error::Io(_)));
+
+        let data = test_util::load_compressed_data(name);
+        let again = Ext4::with_layout(fs.layout().clone(), Box::new(data));
+        assert_eq!(names(&again).unwrap(), names(&fs).unwrap());
+        assert!(again.exists("/dir500").unwrap());
     }
 
     /// Test that loading the data from

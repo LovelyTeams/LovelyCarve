@@ -29,6 +29,14 @@ pub trait Ext4Read {
     /// returned if there is not enough data to fill `dst`, or if the
     /// data cannot be read for any reason.
     fn read(&mut self, start_byte: u64, dst: &mut [u8]) -> Result<(), BoxedError>;
+
+    /// Number of bytes worth reading at once when fewer are needed.
+    ///
+    /// Sources that answer a small read as slowly as a larger one should
+    /// return more than the default of zero, which reads single blocks.
+    fn min_read_len(&self) -> u32 {
+        0
+    }
 }
 
 #[cfg(feature = "std")]

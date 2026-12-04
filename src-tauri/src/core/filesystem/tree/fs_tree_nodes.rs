@@ -4,7 +4,7 @@ use crate::core::evidence::image::{Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb, NodeKind};
 use crate::core::filesystem::unalloc::{self, VolumeFree};
-use crate::core::filesystem::volumes::ext4::{Ext4Source, Ext4Volume};
+use crate::core::filesystem::volumes::ext4::{open_ext4_in_session, Ext4Source};
 use crate::core::filesystem::volumes::fat::FatVolume;
 use crate::core::filesystem::volumes::fat_deleted::open_geom;
 use crate::core::filesystem::volumes::hfsplus::HfsPlusVolume;
@@ -95,16 +95,10 @@ pub(crate) fn fs_unalloc_nodes(image: &Arc<EvidenceSession>, partition: &Partiti
                 .unwrap_or(VolumeFree::WholeVolume),
         ),
         PartitionKind::Ext4 => Some(
-            Ext4Volume::open(
-                Arc::clone(image),
-                Ext4Source::Partition(partition.id),
-                part_offset,
-                part_len,
-                format!("part:{}", partition.id),
-            )
-            .and_then(|vol| vol.free_bytes())
-            .map(VolumeFree::FreeBytes)
-            .unwrap_or(VolumeFree::WholeVolume),
+            open_ext4_in_session(image, Ext4Source::Partition(partition.id))
+                .and_then(|vol| vol.free_bytes())
+                .map(VolumeFree::FreeBytes)
+                .unwrap_or(VolumeFree::WholeVolume),
         ),
         // Still approximate (no cheap free map exposed yet — phase 3 continues):
         PartitionKind::Btrfs

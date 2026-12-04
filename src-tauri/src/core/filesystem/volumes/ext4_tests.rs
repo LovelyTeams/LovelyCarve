@@ -1,8 +1,12 @@
 //! Application-level content/metadata regressions for the ext capability audit.
 
-use super::ext4::{Ext4Source, Ext4Volume};
-use crate::core::evidence::image::DiskImage;
-use std::{io::Write, sync::Arc};
+use super::ext4::{canonical_ext4_id, open_ext4_in_session, Ext4Source, Ext4Volume};
+use crate::core::catalog::snapshot::volume_snapshot::test_support::walk;
+use crate::core::evidence::image::{BadRegion, DiskImage, PartitionKind};
+use crate::core::evidence::partitions::{Partition, SectorSource};
+use crate::core::filesystem::evidence_session::EvidenceSession;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{io::Write, sync::Arc, time::Duration};
 
 const FIXTURE: &[u8] = include_bytes!("../../../../vendor/ext4-view/test_data/audit_ext.bin");
 const JOURNAL_FIXTURE: &[u8] =
@@ -109,6 +113,130 @@ fn journal_copies_list_wiped_entries_and_read_their_old_versions() {
     let journal = history.journal();
     assert_eq!(journal.transactions, 12);
     assert_eq!(journal.revoked, [11]);
+}
+
+#[test]
+fn listings_are_the_same_once_all_inode_versions_are_collected() {
+    let (_file, volume) = journal_volume();
+    let (_other_file, collecting) = journal_volume();
+    let history = collecting.journal_history();
+    history.add_single_read(Duration::from_secs(1));
+    for directory in [2, 11, 12] {
+        let expected = volume.children(directory, true).unwrap();
+        let nodes = collecting.children(directory, true).unwrap();
+        assert_eq!(format!("{nodes:?}"), format!("{expected:?}"));
+    }
+    assert!(history
+        .collected(|| panic!("no listing collected the versions"))
+        .is_some());
+}
+
+#[test]
+fn ids_of_recovered_entries_name_the_inode_they_read() {
+    for (id, inode) in [
+        ("recover:ext4:part:0:15:2:120", "ext4:part:0:15"),
+        ("recover:ext4:part:0:15:2:j77-1", "ext4:part:0:15"),
+        ("recover:ext4:part:0:15", "ext4:part:0:15"),
+        ("recover:ext4:lvm:2:1:15:2:j77", "ext4:lvm:2:1:15"),
+        ("ext4:part:0:15", "ext4:part:0:15"),
+        ("recover:ext4:part:0", "recover:ext4:part:0"),
+        ("recover:ext4:lvm:2:1", "recover:ext4:lvm:2:1"),
+        ("recover:fat:part:0:15", "recover:fat:part:0:15"),
+    ] {
+        assert_eq!(canonical_ext4_id(id), inode);
+    }
+}
+
+/// A volume of which the bytes in `damaged` count as unreadable.
+struct DamagedVolume {
+    damaged: BadRegion,
+    reads: AtomicUsize,
+}
+
+impl SectorSource for DamagedVolume {
+    fn read(&self, offset: u64, length: usize) -> anyhow::Result<Vec<u8>> {
+        Ok(self.read_traced(offset, length)?.0)
+    }
+
+    fn size(&self) -> u64 {
+        JOURNAL_FIXTURE.len() as u64
+    }
+
+    fn read_traced(&self, offset: u64, length: usize) -> anyhow::Result<(Vec<u8>, Vec<BadRegion>)> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let end = (offset as usize + length).min(JOURNAL_FIXTURE.len());
+        let touched =
+            offset < self.damaged.offset + self.damaged.len && end as u64 > self.damaged.offset;
+        Ok((
+            JOURNAL_FIXTURE[offset as usize..end].to_vec(),
+            touched.then_some(self.damaged).into_iter().collect(),
+        ))
+    }
+}
+
+/// The journal fixture with 512 unreadable bytes at `offset`.
+fn damaged_session(offset: u64) -> (Arc<DamagedVolume>, Arc<EvidenceSession>) {
+    let source = Arc::new(DamagedVolume {
+        damaged: BadRegion { offset, len: 512 },
+        reads: AtomicUsize::new(0),
+    });
+    let image = DiskImage::from_logical_source(
+        "damaged",
+        "damaged".into(),
+        source.clone(),
+        vec![Partition {
+            id: 0,
+            kind: PartitionKind::Ext4,
+            start_lba: 0,
+            length_lba: JOURNAL_FIXTURE.len() as u64 / 512,
+            label: None,
+            unique_guid: None,
+            amiga_geometry: None,
+            member_of: None,
+        }],
+        512,
+    );
+    (source, Arc::new(EvidenceSession::from(image)))
+}
+
+#[test]
+fn a_session_opens_a_volume_once_and_reports_its_damage_every_time() {
+    // The group descriptors.
+    let (source, session) = damaged_session(4096);
+    let open = || {
+        let (volume, faults) = session
+            .collect_read_faults(|| open_ext4_in_session(&session, Ext4Source::Partition(0)));
+        (volume.unwrap(), faults.bad_regions)
+    };
+    let (first, damage) = open();
+    assert_eq!(damage.first().map(|region| region.offset), Some(4096));
+    let reads = source.reads.load(Ordering::Relaxed);
+    let (second, damage_again) = open();
+    assert_eq!(damage_again, damage);
+    assert_eq!(source.reads.load(Ordering::Relaxed), reads);
+    assert_eq!(
+        listing(&second.children(12, true).unwrap()),
+        listing(&first.children(12, true).unwrap())
+    );
+    assert!(Arc::ptr_eq(
+        &first.journal_history(),
+        &second.journal_history()
+    ));
+}
+
+#[test]
+fn a_walk_reports_the_damage_met_by_the_threads_that_list_for_it() {
+    let (_file, volume) = journal_volume();
+    let docs = volume.data_runs(&volume.read_inode(12).unwrap()).unwrap()[0].physical_offset;
+    let (_source, session) = damaged_session(docs);
+    let (walked, faults) = session.collect_read_faults(|| walk(&session, "part:0", 1000));
+    let (listings, outcome) = walked.unwrap();
+    assert_eq!(outcome.unreadable, []);
+    assert!(listings.children("ext4:part:0:12").is_some());
+    assert_eq!(
+        faults.bad_regions.first().map(|region| region.offset),
+        Some(docs)
+    );
 }
 
 #[test]

@@ -77,6 +77,7 @@ impl Journal {
 mod tests {
     use crate::test_util::load_compressed_filesystem;
     use alloc::rc::Rc;
+    use alloc::sync::Arc;
 
     #[test]
     fn test_journal() {
@@ -88,7 +89,8 @@ mod tests {
         assert!(fs.exists(test_dir).unwrap());
 
         // Clear the journal, and verify that the directory no longer exists.
-        Rc::get_mut(&mut fs.0).unwrap().journal.block_map.clear();
+        let layout = &mut Rc::get_mut(&mut fs.0).unwrap().layout;
+        Arc::get_mut(layout).unwrap().journal.block_map.clear();
         assert!(!fs.exists(test_dir).unwrap());
     }
 }

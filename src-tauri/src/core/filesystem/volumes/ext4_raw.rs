@@ -5,9 +5,8 @@
 //! the streamed and ranged content readers. Everything here works in raw
 //! bytes; the happy path goes through [`ext4_view::Ext4`] in `ext4_volume.rs`.
 
-use chrono::{TimeZone, Utc};
-
 use crate::core::common::error::Failure;
+use crate::core::common::utc_time;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, Mactb, NodeKind};
 
 const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
@@ -15,8 +14,8 @@ const EXT4_INLINE_DATA_FL: u32 = 0x1000_0000;
 const EXT4_EXTENT_MAGIC: u16 = 0xF30A;
 const XATTR_MAGIC: u32 = 0xEA02_0000;
 
-/// Parsed view over the 256-byte raw inode payload returned by
-/// [`ext4_view::Ext4::read_raw_inode`]. Keeps the exact field semantics
+/// Parsed view over the 256-byte raw inode payload that
+/// [`ext4_view::Ext4::with_raw_inode`] hands out. Keeps the exact field semantics
 /// the previous hand-rolled walker exposed so the rest of the project
 /// can keep depending on `Ext4Inode` without churn.
 #[derive(Debug, Clone)]
@@ -62,7 +61,7 @@ pub struct RawInode {
 }
 
 impl RawInode {
-    /// Parse the raw inode bytes returned by `Ext4::read_raw_inode`.
+    /// Parse raw inode bytes.
     pub fn parse(inode_number: u64, bytes: &[u8]) -> anyhow::Result<Self> {
         let mode = read_u16(bytes, 0)?;
         let links_count = read_u16(bytes, 26).unwrap_or(0);
@@ -321,46 +320,42 @@ pub struct SlackEntry {
 
 /// Walk a single directory block scanning the gap between
 /// `align4(8 + name_len)` and `rec_len` for partially-overwritten entries
-/// of deleted children. Mirrors the behaviour of the original walker
-/// (best-effort, name-validating, dedup via `seen`).
-pub fn recover_slack_entries(
-    block: &[u8],
-    block_size: usize,
-    seen: &mut std::collections::HashSet<(u64, String)>,
-) -> Vec<SlackEntry> {
-    let mut out = Vec::new();
-    for chunk in block.chunks(block_size) {
-        let mut pos = 0usize;
-        while pos + 8 <= chunk.len() {
-            let rec_len = match chunk.get(pos + 4..pos + 6) {
-                Some(&[a, b]) => u16::from_le_bytes([a, b]) as usize,
-                _ => break,
-            };
-            let name_len = chunk[pos + 6] as usize;
-            if rec_len < 8 || pos + rec_len > chunk.len() {
-                break;
-            }
-
-            let actual_len = align4(8 + name_len);
-            if rec_len > actual_len + 8 {
-                slack_walk(chunk, pos + actual_len, pos + rec_len, seen, &mut out);
-            }
-
-            pos += rec_len;
+/// of deleted children, and add them to `found` (best-effort, name-validating).
+pub fn slack_entries(block: &[u8], found: &mut Vec<SlackEntry>) {
+    let mut pos = 0usize;
+    while pos + 8 <= block.len() {
+        let rec_len = match block.get(pos + 4..pos + 6) {
+            Some(&[a, b]) => u16::from_le_bytes([a, b]) as usize,
+            _ => break,
+        };
+        let name_len = block[pos + 6] as usize;
+        if rec_len < 8 || pos + rec_len > block.len() {
+            break;
         }
+
+        let actual_len = align4(8 + name_len);
+        if rec_len > actual_len + 8 {
+            slack_walk(block, pos + actual_len, pos + rec_len, found);
+        }
+
+        pos += rec_len;
     }
-    out
 }
 
-fn slack_walk(
-    block: &[u8],
-    start: usize,
-    end: usize,
-    seen: &mut std::collections::HashSet<(u64, String)>,
-    out: &mut Vec<SlackEntry>,
-) {
+fn slack_walk(block: &[u8], start: usize, end: usize, found: &mut Vec<SlackEntry>) {
     let mut cursor = start;
-    while cursor + 8 <= end && cursor + 8 <= block.len() {
+    while cursor + 8 <= end {
+        // Most of the space was never used: no entry starts in zeroes.
+        let unused = block[cursor..end]
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .take_while(|bytes| **bytes == [0; 32])
+            .count();
+        if unused > 0 {
+            cursor += unused * 32;
+            continue;
+        }
         let child_inode = u32::from_le_bytes([
             block[cursor],
             block[cursor + 1],
@@ -387,18 +382,14 @@ fn slack_walk(
             cursor += 4;
             continue;
         }
-        let name = String::from_utf8_lossy(raw_name).to_string();
-        if name == "." || name == ".." || !seen.insert((child_inode, format!("deleted:{name}"))) {
-            cursor += rec_len.max(4);
-            continue;
+        if !matches!(raw_name, b"." | b"..") {
+            found.push(SlackEntry {
+                child_inode,
+                name: String::from_utf8_lossy(raw_name).into_owned(),
+                file_type,
+                slot_offset: cursor,
+            });
         }
-
-        out.push(SlackEntry {
-            child_inode,
-            name,
-            file_type,
-            slot_offset: cursor,
-        });
         cursor += rec_len.max(4);
     }
 }
@@ -409,10 +400,7 @@ fn unix_ts(value: u32, extra: Option<u32>) -> Option<String> {
     }
     let seconds = i64::from(i32::from_le_bytes(value.to_le_bytes()))
         + (i64::from(extra.unwrap_or(0) & 3) << 32);
-    let nanoseconds = extra.unwrap_or(0) >> 2;
-    Utc.timestamp_opt(seconds, nanoseconds)
-        .single()
-        .map(|date| date.to_rfc3339())
+    utc_time::rfc3339(seconds, extra.unwrap_or(0) >> 2)
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> anyhow::Result<u16> {
@@ -504,6 +492,42 @@ pub(crate) fn plan_data_pieces(runs: &[FsDataRun], size: u64, image_len: u64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_entries_are_found_anywhere_in_the_unused_space() {
+        fn put(block: &mut [u8], offset: usize, inode: u32, name: &[u8], length: usize) {
+            block[offset..offset + 4].copy_from_slice(&inode.to_le_bytes());
+            block[offset + 4..offset + 6].copy_from_slice(&(length as u16).to_le_bytes());
+            block[offset + 6..offset + 8].copy_from_slice(&[name.len() as u8, 1]);
+            block[offset + 8..offset + 8 + name.len()].copy_from_slice(name);
+        }
+        let mut block = vec![0u8; 4096];
+        put(&mut block, 0, 2, b".", 4096);
+        let mut expected = Vec::new();
+        let mut offset = 12;
+        for (inode, gap) in (100u32..).zip([0, 4, 20, 28, 32, 36, 60, 64, 68, 512, 1004]) {
+            let name = format!("removed-{inode}.txt");
+            let length = align4(8 + name.len());
+            offset += gap;
+            put(&mut block, offset, inode, name.as_bytes(), length);
+            expected.push((inode, name, 1, offset));
+            offset += length;
+        }
+        let mut found = Vec::new();
+        slack_entries(&block, &mut found);
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.child_inode as u32,
+                    entry.name,
+                    entry.file_type,
+                    entry.slot_offset,
+                )
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
 
     #[test]
     fn extent_length_boundary_distinguishes_initialized_and_unwritten() {

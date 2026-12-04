@@ -153,7 +153,7 @@ CLI 的批量调度位于 `cli/batch.rs`。`batch --jobs N` 使用有界输入�
 
 `src-tauri/examples/` 按用途分类，所有 example 目标在 Cargo 中显式声明，通过 `just run-example <名称>` 调用；`just check-examples` 检查这些目标，用法见 [后端探针](../src-tauri/examples/README.md)。新增模块使用 `<name>.rs` 加 `<name>/`，不新增 `mod.rs`。
 
-`core::evidence::image::DiskImage` 负责镜像源、分区布局、字节读取、解密和定位缓存。`AppState.images` 登记的对象是 `Arc<core::filesystem::evidence_session::EvidenceSession>`：它持有同一个字节读者，并拥有宿主 Docker、NTFS 删除记录投影、ext 卷的 jbd2 日志历史（每卷扫描一次，日志中的删除项与 `fs_ext4_journal*` 共用）及外部卷注册表。字节扫描、RAID、哈希和源字节导出借用 `disk_image()`；文件树、预览和插件证据浏览借用 session。原证据 ID、路径、序列化字段和分区寻址保持不变。
+`core::evidence::image::DiskImage` 负责镜像源、分区布局、字节读取、解密和定位缓存。`AppState.images` 登记的对象是 `Arc<core::filesystem::evidence_session::EvidenceSession>`：它持有同一个字节读者，并拥有宿主 Docker、NTFS 删除记录投影、ext 卷的布局（超级块、组描述符与日志回放结果）与 jbd2 日志历史（每卷扫描一次，日志中的删除项与 `fs_ext4_journal*` 共用）及外部卷注册表。字节扫描、RAID、哈希和源字节导出借用 `disk_image()`；文件树、预览和插件证据浏览借用 session。原证据 ID、路径、序列化字段和分区寻址保持不变。
 
 BCP 导入由内置任务流式读取 ZIP 成员或目录分片，按索引字段生成记录结构并经 `record_store` 分批写入检材的 `records.db`。所有分片完成后才发布，失败或取消时丢弃暂存运行。原始字段值、来源分片与分片内字节位置随记录保存；与插件结果共用结果树、分页、检索和审计查询。
 
@@ -1132,6 +1132,11 @@ NTFS 按 MFT 记录重建目录树，目录自己的记录读不出时，指向�
 打开做一次完整校验；校验失败或写入中断的文件随即删除（`PartialOutput`），已发布的索引原样继续服务。
 文件写不出来时 `write_or_keep` 把排布好的索引留在内存中，回答同样的查询。
 
+**提前列目录。** ext 卷（以及只含 ext 逻辑卷的 LVM 分区）的通用遍历由最多 8 个线程提前列出目录
+（`volume_snapshot/listing.rs`），已列好而未取走的条目有上限。遍历仍按原来的顺序逐个取目录，行的内容与
+先后、条目上限在哪里截断都与线程数无关；列目录时遇到的坏扇区计入遍历所在的操作。正在使用的物理磁盘只用一个
+线程。
+
 **寻址模型。** 读取以 `(image, volId, metaAddr, metaAddrHigh)` 四元组寻址（`meta_addr::FileQuery`）。
 `fs_all::FsAll` 按分区表顺序枚举文件系统，LVM 容器后紧跟其逻辑卷，无分区表的归档/文件夹证据得到
 单个 `root` 条目；多设备文件系统（Btrfs、bcachefs、ZFS、APFS Fusion、跨盘 VMFS）的成员设备不是
@@ -1227,6 +1232,10 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 `FsSession` 的兼容别名；新增整树遍历、批量 stream 或 stat+read 组合路径应直接命名为 session，避免把
 这个机制误认为只服务卷索引的遍历。交互式 `fs_children` 仍保持按请求打开，后续若需要跨请求热卷缓存，应先
 增加明确的内存与生命周期预算。
+
+ext 卷按请求打开时不再读镜像：检材会话按卷保留第一次打开读到的超级块、组描述符（每个块组几十字节）与日志
+回放结果（`volumes/ext4/session.rs`），没有正常卸载的卷也只回放一次日志。这些内容里的坏扇区在每次打开时照样
+报告。正在使用的物理磁盘内容会变，每次打开都重新读取。
 
 ## 分页 IPC
 

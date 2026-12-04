@@ -8,65 +8,78 @@
 
 use crate::block_index::FsBlockIndex;
 use crate::block_size::BlockSize;
-use crate::error::CorruptKind;
 use crate::error::Ext4Error;
 use crate::util::usize_from_u32;
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
 use alloc::vec;
+use alloc::vec::Vec;
 
-/// Entry for a single block in the cache.
-#[derive(Clone)]
-struct CacheEntry {
-    /// Absolute block index within the filesystem.
+/// Number of slots a block can be cached in.
+const WAYS: usize = 4;
+
+/// Size of the cached data once every slot is in use.
+const CAPACITY_BYTES: u32 = 4 * 1024 * 1024;
+
+/// Most bytes read at once.
+const MAX_BYTES_PER_READ: u32 = 128 * 1024;
+
+/// Place for a single block in the cache.
+struct Slot {
+    /// Absolute block index within the filesystem. A slot that holds no
+    /// block yet carries an index no filesystem block has: block 0 is a
+    /// real block (its second kilobyte is the superblock on volumes
+    /// with blocks larger than 1 KiB) and must be read, not answered by
+    /// an empty slot.
     block_index: FsBlockIndex,
 
-    /// Block data. The length is always equal to the filesystem block size.
+    /// When the block was last asked for, on the clock of the cache.
+    last_used: u64,
+
+    /// Block data. Empty until the slot holds its first block, then
+    /// always as long as a filesystem block.
     data: Box<[u8]>,
 }
 
-/// LRU block cache.
+/// Set-associative block cache.
 ///
-/// This is a fairly simple cache that holds a fixed number of blocks in
-/// a deque. The front of the deque is for most-recently accessed
-/// blocks, the back for least-recently accessed.
+/// Every block belongs to one set of [`WAYS`] slots, and neighboring
+/// blocks belong to neighboring sets. A lookup compares the few slots
+/// of one set, and the least recently used slot of the set makes room
+/// for a new block.
 ///
-/// When a block in the cache is accessed, it's moved to the front of
-/// the cache, and new blocks are also added directly to the front.
+/// Slots allocate their data when they are first filled, so opening a
+/// filesystem to read a single file costs a few blocks of memory, while
+/// a walk over all of it keeps [`CAPACITY_BYTES`] of metadata.
 ///
-/// When new blocks are added, an equal number of blocks are popped off
-/// the back. At the end of insertion, the total number of cache entries
-/// remains unchanged. The block allocations within each entry are
-/// reused, so allocation only occurs when initializing the cache.
-///
-/// Blocks are read in a group. Depending on the underlying data source,
-/// this can be much more efficient than reading one by one.
-///
-/// The number of entries in the cache, and the size of the read buffer,
-/// are controlled by the block size. The intent is to strike a
-/// reasonable balance between speed and memory usage.
+/// Depending on the underlying data source, a single read of N blocks
+/// can be much more efficient than N reads of one block. Misses that
+/// continue where the last read ended (an inode table or a large
+/// directory read in order) double the number of blocks read at once.
+/// Any other miss reads as little as the source allows.
 pub(crate) struct BlockCache {
-    /// Contiguous buffer of multiple blocks.
-    ///
-    /// Depending on the underlying data source, it can be much more
-    /// efficient to do a single read of N blocks, instead of N reads
-    /// each one block in length. And it's a good bet that if we read
-    /// block X, we'll soon need blocks X+1, X+2, etc.
-    ///
-    /// Immediately after blocks are read into this buffer, they are individually
-    /// copied to an entry in `entries`.
-    read_buf: Box<[u8]>,
+    /// The slots, set by set.
+    slots: Vec<Slot>,
 
-    /// Maximum number of blocks that can be read into `read_buf`. The
-    /// length of `read_buf` is `max_blocks_per_read * block_size`.
+    /// Number of sets.
+    num_sets: u64,
+
+    /// Incremented by each lookup.
+    clock: u64,
+
+    /// Index of the block right after the last one read.
+    next_block: FsBlockIndex,
+
+    /// Number of blocks in the last read.
+    last_read_blocks: u32,
+
+    /// Minimum number of blocks in a read.
+    min_blocks_per_read: u32,
+
+    /// Maximum number of blocks in a read.
     max_blocks_per_read: u32,
 
-    /// Cache entries, sorted from most-recently-used to least.
-    ///
-    /// The entries are fully allocated when the cache is
-    /// created. During regular operation no additional allocation or
-    /// deallocation occurs, data is just copied around.
-    entries: VecDeque<CacheEntry>,
+    /// Contiguous buffer for reads of more than one block.
+    read_buf: Vec<u8>,
 
     /// File system block size.
     block_size: BlockSize,
@@ -79,47 +92,42 @@ pub(crate) struct BlockCache {
 }
 
 impl BlockCache {
-    /// Create a block cache with sensible defaults.
-    pub(crate) fn new(block_size: BlockSize, num_fs_blocks: u64) -> Result<Self, Ext4Error> {
-        Self::with_opts(CacheOpts::new(block_size), num_fs_blocks)
+    /// Create a block cache with sensible defaults for a source that is
+    /// best read `min_read_len` bytes at a time.
+    pub(crate) fn new(block_size: BlockSize, num_fs_blocks: u64, min_read_len: u32) -> Self {
+        Self::with_opts(CacheOpts::new(block_size, min_read_len), num_fs_blocks)
     }
 
-    /// Create a block cache with control over the number of entries and
-    /// the read size.
-    ///
-    /// # Preconditions
-    ///
-    /// `max_blocks_per_read` must be less than or equal to `num_entries`.
-    fn with_opts(opts: CacheOpts, num_fs_blocks: u64) -> Result<Self, Ext4Error> {
-        assert!(usize_from_u32(opts.max_blocks_per_read) <= opts.num_entries);
+    /// Create a block cache with control over the number of sets and the
+    /// read size.
+    fn with_opts(opts: CacheOpts, num_fs_blocks: u64) -> Self {
+        // The blocks of one read must not compete for the same slots.
+        assert!(opts.max_blocks_per_read <= opts.num_sets);
 
-        let read_buf_len = opts.read_buf_size_in_bytes();
-
-        // An entry that holds no block yet carries an index no filesystem
-        // block has: block 0 is a real block (its second kilobyte is the
-        // superblock on volumes with blocks larger than 1 KiB) and must be
-        // read, not answered with an empty entry's zeroes.
-        let entries = vec![
-            CacheEntry {
-                block_index: FsBlockIndex::MAX,
-                data: vec![0; opts.block_size.to_usize()].into_boxed_slice(),
-            };
-            opts.num_entries
-        ];
-        Ok(Self {
-            entries: VecDeque::from(entries),
+        let num_slots = usize_from_u32(opts.num_sets).checked_mul(WAYS).unwrap();
+        Self {
+            slots: (0..num_slots)
+                .map(|_| Slot {
+                    block_index: FsBlockIndex::MAX,
+                    last_used: 0,
+                    data: Box::default(),
+                })
+                .collect(),
+            num_sets: u64::from(opts.num_sets),
+            clock: 0,
+            next_block: FsBlockIndex::MAX,
+            last_read_blocks: opts.min_blocks_per_read,
+            min_blocks_per_read: opts.min_blocks_per_read,
             max_blocks_per_read: opts.max_blocks_per_read,
-            read_buf: vec![0; read_buf_len].into_boxed_slice(),
+            read_buf: Vec::new(),
             block_size: opts.block_size,
             num_fs_blocks,
-        })
+        }
     }
 
-    /// Get the number of blocks to read.
+    /// Get the number of blocks to read for a miss of `block_index`.
     ///
-    /// Normally this returns `max_blocks_per_read`. If reading that
-    /// many blocks would go past the end of the filesystem, the number
-    /// is clamped to avoid that.
+    /// This never goes past the end of the filesystem.
     ///
     /// # Preconditions
     ///
@@ -127,168 +135,185 @@ impl BlockCache {
     fn num_blocks_to_read(&self, block_index: FsBlockIndex) -> u32 {
         assert!(block_index < self.num_fs_blocks);
 
-        // Get the index of the block right after the last block to read.
-        let end_block = block_index
-            .saturating_add(u64::from(self.max_blocks_per_read))
-            .min(self.num_fs_blocks);
+        // A read that skips a few blocks is still in order.
+        let in_order = block_index
+            .checked_sub(self.next_block)
+            .is_some_and(|skipped| skipped <= u64::from(self.last_read_blocks));
+        let wanted = if in_order {
+            self.last_read_blocks
+                .saturating_mul(2)
+                .min(self.max_blocks_per_read)
+        } else {
+            self.min_blocks_per_read
+        };
 
-        // OK to unwrap: `end_block` can't be less than `block_index`.
-        let num_blocks = end_block.checked_sub(block_index).unwrap();
-
-        // OK to unwrap: the number is at most `max_blocks_per_read`,
-        // which is a `u32`.
-        u32::try_from(num_blocks).unwrap()
+        let remaining = self.num_fs_blocks.saturating_sub(block_index);
+        u32::try_from(remaining).map_or(wanted, |remaining| remaining.min(wanted))
     }
 
-    /// Get the cache entry for `block_index`, reading and inserting
-    /// blocks into the cache if not already present.
+    /// Range of the slots `block_index` can be cached in.
+    fn set(&self, block_index: FsBlockIndex) -> core::ops::Range<usize> {
+        // OK to unwrap: the remainder is less than the number of sets,
+        // and the number of slots fits in a `usize`.
+        let start = usize::try_from(block_index.checked_rem(self.num_sets).unwrap())
+            .unwrap()
+            .checked_mul(WAYS)
+            .unwrap();
+        start..start.checked_add(WAYS).unwrap()
+    }
+
+    /// Get the slot that holds `block_index`.
+    fn find(&self, block_index: FsBlockIndex) -> Option<usize> {
+        self.set(block_index)
+            .find(|&slot| self.slots[slot].block_index == block_index)
+    }
+
+    /// Get the slot to put `block_index` in: the one that holds it, or
+    /// else the least recently used one of its set.
+    fn slot_to_fill(&self, block_index: FsBlockIndex) -> usize {
+        self.find(block_index).unwrap_or_else(|| {
+            // OK to unwrap: a set is never empty.
+            self.set(block_index)
+                .min_by_key(|&slot| self.slots[slot].last_used)
+                .unwrap()
+        })
+    }
+
+    /// Get the data of block `block_index`, reading it into the cache if
+    /// it is not already present.
     ///
-    /// If the entry is already present, it is moved to the front of the
-    /// cache to indicate it was accessed most recently.
-    ///
-    /// Otherwise, `f` is called to read a contiguous group of
-    /// blocks. Each block is inserted into the cache, with the
-    /// requested `block_index` at the front of the cache. `f` is called
-    /// only once.
+    /// `read` fills a buffer with the blocks starting at the given
+    /// index. It is called for the requested block and possibly some of
+    /// the following ones. If those can't be read together, it is called
+    /// again for the requested block alone.
     ///
     /// # Preconditions
     ///
     /// `block_index` must be less than `num_fs_blocks`.
-    pub(crate) fn get_or_insert_blocks<F>(
+    pub(crate) fn get_or_read<F>(
         &mut self,
         block_index: FsBlockIndex,
-        f: F,
+        mut read: F,
     ) -> Result<&[u8], Ext4Error>
     where
-        F: FnOnce(&mut [u8]) -> Result<(), Ext4Error>,
+        F: FnMut(&mut [u8]) -> Result<(), Ext4Error>,
     {
         assert!(block_index < self.num_fs_blocks);
 
-        // Check if the block is already cached.
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.block_index == block_index)
-        {
-            // Move the entry to the front of the cache if it's not
-            // already there.
-            if index != 0 {
-                let entry = self.entries.remove(index).unwrap();
-                self.entries.push_front(entry);
+        self.clock = self.clock.wrapping_add(1);
+        let slot = match self.find(block_index) {
+            Some(slot) => slot,
+            None => {
+                let mut num_blocks = self.num_blocks_to_read(block_index);
+                if num_blocks > 1 && !self.read_ahead(block_index, num_blocks, &mut read) {
+                    num_blocks = 1;
+                }
+                let slot = self.slot_to_fill(block_index);
+                if num_blocks == 1 {
+                    self.read_slot(slot, block_index, &mut read)?;
+                }
+                // OK to unwrap: the blocks read are within the
+                // filesystem, whose size fits in a `u64`.
+                self.next_block = block_index.checked_add(u64::from(num_blocks)).unwrap();
+                self.last_read_blocks = num_blocks;
+                slot
             }
-
-            // Return the cached block data.
-            return Ok(&*self.entries[0].data);
-        }
-
-        // Get the number of blocks/bytes to read.
-        let num_blocks = self.num_blocks_to_read(block_index);
-        let num_bytes = usize_from_u32(num_blocks)
-            .checked_mul(self.block_size.to_usize())
-            .ok_or(CorruptKind::BlockCacheReadTooLarge {
-                num_blocks,
-                block_size: self.block_size,
-            })?;
-
-        // Read blocks into the read buffer.
-        f(&mut self.read_buf[..num_bytes])?;
-
-        // Add blocks to the cache. Blocks are added to the front in
-        // reverse order, so that the requested `block_index` is at the
-        // very front of the cache.
-        for i in (0..num_blocks).rev() {
-            // OK to unwrap: function precondition requires that the
-            // requested blocks are valid (i.e. within the filesystem),
-            // Valid block indices fit in a `u64`, so this can't
-            // overflow.
-            let block_index = block_index.checked_add(u64::from(i)).unwrap();
-
-            self.insert_block(block_index, i);
-        }
-
-        // Get the requested block data, which should be at the front of
-        // the cache now.
-        let entry = &self.entries[0];
-        assert_eq!(entry.block_index, block_index);
-        Ok(&*entry.data)
+        };
+        self.slots[slot].last_used = self.clock;
+        Ok(&self.slots[slot].data)
     }
 
-    /// Add a block to the front of the cache. The block data is read
-    /// from the `read_buf` at an offset of `block_within_read_buf *
-    /// block_size`.
-    ///
-    /// # Preconditions
-    ///
-    /// `block_within_read_buf` must be a valid block index within the
-    /// read buf.
-    fn insert_block(&mut self, block_index: FsBlockIndex, block_within_read_buf: u32) {
-        assert!(block_within_read_buf < self.max_blocks_per_read);
+    /// Read the single block `block_index` into `slot`.
+    fn read_slot<F>(
+        &mut self,
+        slot: usize,
+        block_index: FsBlockIndex,
+        read: &mut F,
+    ) -> Result<(), Ext4Error>
+    where
+        F: FnMut(&mut [u8]) -> Result<(), Ext4Error>,
+    {
+        let slot = &mut self.slots[slot];
+        if slot.data.is_empty() {
+            slot.data = vec![0; self.block_size.to_usize()].into_boxed_slice();
+        }
+        // A failed read can leave anything in the buffer.
+        slot.block_index = FsBlockIndex::MAX;
+        read(&mut slot.data)?;
+        slot.block_index = block_index;
+        Ok(())
+    }
 
-        // OK to unwrap: precondition says that `block_within_read_buf`
-        // is valid.
-        let start = usize_from_u32(block_within_read_buf)
-            .checked_mul(self.block_size.to_usize())
-            .unwrap();
-        let end = start.checked_add(self.block_size.to_usize()).unwrap();
-        let src = &self.read_buf[start..end];
-
-        // Take an entry from the back of the cache. Note that although
-        // this removes the entry from the deque, the entry is just
-        // being moved, so the large block allocation within the entry
-        // is not freed or reallocated.
-        let mut entry = self.entries.pop_back().unwrap();
-
-        entry.block_index = block_index;
-        entry.data.copy_from_slice(src);
-
-        // Move the entry to the front of the cache.
-        self.entries.push_front(entry);
+    /// Read `num_blocks` blocks starting at `block_index` into the
+    /// cache. Returns false if they can't be read together.
+    fn read_ahead<F>(&mut self, block_index: FsBlockIndex, num_blocks: u32, read: &mut F) -> bool
+    where
+        F: FnMut(&mut [u8]) -> Result<(), Ext4Error>,
+    {
+        let block_size = self.block_size.to_usize();
+        // OK to unwrap: at most `MAX_BYTES_PER_READ`, or one block.
+        let num_bytes = usize_from_u32(num_blocks).checked_mul(block_size).unwrap();
+        let mut buffer = core::mem::take(&mut self.read_buf);
+        if buffer.len() < num_bytes {
+            buffer.resize(num_bytes, 0);
+        }
+        let complete = read(&mut buffer[..num_bytes]).is_ok();
+        if complete {
+            for (block_index, data) in
+                (block_index..).zip(buffer[..num_bytes].chunks_exact(block_size))
+            {
+                let slot = self.slot_to_fill(block_index);
+                let slot = &mut self.slots[slot];
+                if slot.data.is_empty() {
+                    slot.data = data.into();
+                } else {
+                    slot.data.copy_from_slice(data);
+                }
+                slot.block_index = block_index;
+                slot.last_used = self.clock;
+            }
+        }
+        self.read_buf = buffer;
+        complete
     }
 }
 
 #[derive(Debug, PartialEq)]
 struct CacheOpts {
     block_size: BlockSize,
+    min_blocks_per_read: u32,
     max_blocks_per_read: u32,
-    num_entries: usize,
+    num_sets: u32,
 }
 
 impl CacheOpts {
     /// Create `CacheOpts` with sensible values based on the block size.
-    fn new(block_size: BlockSize) -> Self {
-        // On a typical 4K-blocksize filesystem, read 8 blocks at a
-        // time.
-        let max_bytes_per_read = 8 * 4096;
-        // Ensure that at least one block is read at a time.
-        let max_blocks_per_read = 1.max(max_bytes_per_read / block_size.to_nz_u32());
-
-        // OK to unwrap: the smallest block size is 1024, so
-        // `max_blocks_per_read` cannot exceed
-        // ((8*4096)/1024)=32. `num_entries` is therefore at most
-        // 32*8=256, which fits in `u32`.
-        let num_entries: u32 = max_blocks_per_read.checked_mul(8).unwrap();
+    fn new(block_size: BlockSize, min_read_len: u32) -> Self {
+        // OK to unwrap: `WAYS` is a small constant.
+        let ways = u32::try_from(WAYS).unwrap();
+        // Ensure that at least one block can be cached and read,
+        // whatever its size.
+        let num_sets = 1.max(
+            (CAPACITY_BYTES / block_size.to_nz_u32())
+                .checked_div(ways)
+                .unwrap(),
+        );
+        let max_blocks_per_read = (MAX_BYTES_PER_READ / block_size.to_nz_u32()).clamp(1, num_sets);
 
         Self {
             block_size,
+            min_blocks_per_read: (min_read_len / block_size.to_nz_u32())
+                .clamp(1, max_blocks_per_read),
             max_blocks_per_read,
-            num_entries: usize_from_u32(num_entries),
+            num_sets,
         }
-    }
-
-    fn read_buf_size_in_bytes(&self) -> usize {
-        // OK to unwrap: outside of tests, `CacheOpts` is always created
-        // by the new method. For any large block size,
-        // `max_blocks_per_read` is capped to 1, so the multiplication
-        // cannot cause overflow.
-        usize_from_u32(self.max_blocks_per_read)
-            .checked_mul(self.block_size.to_usize())
-            .unwrap()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CorruptKind;
 
     /// Convert block size in bytes to a `BlockSize`.
     fn get_block_size(sz: u32) -> BlockSize {
@@ -299,184 +324,172 @@ mod tests {
 
     #[test]
     fn test_cache_opts() {
-        let block_size = get_block_size(1024);
-        assert_eq!(
-            CacheOpts::new(block_size),
-            CacheOpts {
-                block_size,
-                max_blocks_per_read: 32,
-                num_entries: 256,
-            }
-        );
+        for (block_size, min_read_len, min_blocks_per_read, max_blocks_per_read, num_sets) in [
+            (1024, 0, 1, 128, 1024),
+            (4096, 0, 1, 32, 256),
+            (4096, 32768, 8, 32, 256),
+            (65536, 32768, 1, 2, 16),
+            (65536, u32::MAX, 2, 2, 16),
+        ] {
+            let block_size = get_block_size(block_size);
+            assert_eq!(
+                CacheOpts::new(block_size, min_read_len),
+                CacheOpts {
+                    block_size,
+                    min_blocks_per_read,
+                    max_blocks_per_read,
+                    num_sets,
+                }
+            );
+        }
+    }
 
-        let block_size = get_block_size(4096);
-        assert_eq!(
-            CacheOpts::new(block_size),
-            CacheOpts {
-                block_size,
-                max_blocks_per_read: 8,
-                num_entries: 64,
-            }
-        );
+    /// Cache over a source whose every block is filled with its index,
+    /// along with the reads it did: `(first block, number of blocks)`.
+    struct Fixture {
+        cache: BlockCache,
+        reads: Vec<(u64, usize)>,
+        /// Blocks from here on can't be read.
+        readable: u64,
+    }
 
-        let block_size = get_block_size(65536);
-        assert_eq!(
-            CacheOpts::new(block_size),
-            CacheOpts {
-                block_size,
-                max_blocks_per_read: 1,
-                num_entries: 8,
+    impl Fixture {
+        fn new(num_sets: u32, max_blocks_per_read: u32, num_fs_blocks: u64) -> Self {
+            Self::with_min(num_sets, 1, max_blocks_per_read, num_fs_blocks)
+        }
+
+        fn with_min(
+            num_sets: u32,
+            min_blocks_per_read: u32,
+            max_blocks_per_read: u32,
+            num_fs_blocks: u64,
+        ) -> Self {
+            Self {
+                cache: BlockCache::with_opts(
+                    CacheOpts {
+                        block_size: get_block_size(1024),
+                        min_blocks_per_read,
+                        max_blocks_per_read,
+                        num_sets,
+                    },
+                    num_fs_blocks,
+                ),
+                reads: Vec::new(),
+                readable: num_fs_blocks,
             }
+        }
+
+        /// Get a block, and check that it has the right content.
+        fn get(&mut self, block_index: u64) -> Result<(), Ext4Error> {
+            let (reads, readable) = (&mut self.reads, self.readable);
+            let data = self.cache.get_or_read(block_index, |buf| {
+                let num_blocks = buf.len() / 1024;
+                reads.push((block_index, num_blocks));
+                // Leave something behind when failing.
+                buf.fill(0xff);
+                if block_index + num_blocks as u64 > readable {
+                    return Err(CorruptKind::TooManyBlocksInFile.into());
+                }
+                for (index, block) in (block_index..).zip(buf.chunks_exact_mut(1024)) {
+                    block.fill(index as u8);
+                }
+                Ok(())
+            })?;
+            assert_eq!(data, [block_index as u8; 1024]);
+            Ok(())
+        }
+    }
+
+    /// Every block, the first one included, is read once and then
+    /// answered from the cache.
+    #[test]
+    fn test_reads_each_block_once() {
+        let mut fixture = Fixture::new(8, 1, 32);
+        for _ in 0..3 {
+            for block_index in 0..32 {
+                fixture.get(block_index).unwrap();
+            }
+        }
+        assert_eq!(
+            fixture.reads,
+            (0..32).map(|block| (block, 1)).collect::<Vec<_>>()
         );
     }
 
+    /// Misses in order read more and more blocks at once, up to the
+    /// limit and the end of the filesystem. A miss elsewhere reads a
+    /// single block.
     #[test]
-    fn test_num_blocks_to_read() {
-        let num_fs_blocks = 8;
-        let cache = BlockCache::with_opts(
-            CacheOpts {
-                block_size: get_block_size(1024),
-                max_blocks_per_read: 4,
-                num_entries: 4,
-            },
-            num_fs_blocks,
-        )
-        .unwrap();
-        assert_eq!(cache.num_blocks_to_read(0), 4);
-        assert_eq!(cache.num_blocks_to_read(4), 4);
-        assert_eq!(cache.num_blocks_to_read(5), 3);
-        assert_eq!(cache.num_blocks_to_read(7), 1);
-    }
-
-    #[test]
-    fn test_insert_block() {
-        let num_fs_blocks = 8;
-        let mut cache = BlockCache::with_opts(
-            CacheOpts {
-                block_size: get_block_size(1024),
-                max_blocks_per_read: 4,
-                num_entries: 4,
-            },
-            num_fs_blocks,
-        )
-        .unwrap();
-
-        cache.read_buf[0] = 6;
-        cache.read_buf[1024] = 7;
-
-        // Insert a block and check that it's in the front of the cache.
-        cache.insert_block(123, 0);
-        assert_eq!(cache.entries[0].block_index, 123);
-        assert_eq!(cache.entries[0].data[0], 6);
-        let block123_ptr = cache.entries[0].data.as_ptr();
-
-        // Insert another block, which is now the front of the cache.
-        cache.insert_block(456, 1);
-        assert_eq!(cache.entries[0].block_index, 456);
-        assert_eq!(cache.entries[0].data[0], 7);
-
-        // Check that the previous front of the cache is now in the
-        // second entry.
-        assert_eq!(cache.entries[1].block_index, 123);
-        assert_eq!(cache.entries[1].data[0], 6);
-        // And verify that the underlying allocation hasn't changed.
-        assert_eq!(cache.entries[1].data.as_ptr(), block123_ptr);
-    }
-
-    #[test]
-    fn test_get_or_insert_blocks() {
-        let num_fs_blocks = 8;
-        let mut cache = BlockCache::with_opts(
-            CacheOpts {
-                block_size: get_block_size(1024),
-                max_blocks_per_read: 2,
-                num_entries: 4,
-            },
-            num_fs_blocks,
-        )
-        .unwrap();
-
-        // Test that an error in the closure is propagated.
+    fn test_read_ahead() {
+        let mut fixture = Fixture::new(16, 4, 18);
+        for block_index in 0..18 {
+            fixture.get(block_index).unwrap();
+        }
         assert_eq!(
-            cache
-                .get_or_insert_blocks(1, |_| { Err(CorruptKind::TooManyBlocksInFile.into()) })
-                .unwrap_err(),
+            fixture.reads,
+            [(0, 1), (1, 2), (3, 4), (7, 4), (11, 4), (15, 3)]
+        );
+
+        let mut fixture = Fixture::new(16, 4, 64);
+        // Skipping a few blocks is still in order.
+        for block_index in [20, 21, 24, 30, 9, 50, 49] {
+            fixture.get(block_index).unwrap();
+        }
+        assert_eq!(
+            fixture.reads,
+            [(20, 1), (21, 2), (24, 4), (30, 4), (9, 1), (50, 1), (49, 1)]
+        );
+
+        // A source that prefers larger reads never sees smaller ones,
+        // except at the end.
+        let mut fixture = Fixture::with_min(16, 3, 8, 64);
+        for block_index in [20, 21, 23, 50, 40, 62] {
+            fixture.get(block_index).unwrap();
+        }
+        assert_eq!(fixture.reads, [(20, 3), (23, 6), (50, 3), (40, 3), (62, 2)]);
+    }
+
+    /// The least recently used block of a set makes room.
+    #[test]
+    fn test_eviction() {
+        let mut fixture = Fixture::new(2, 1, 64);
+        // Even blocks belong to one set, odd ones to the other.
+        for block_index in [0, 2, 4, 6, 1] {
+            fixture.get(block_index).unwrap();
+        }
+        fixture.get(0).unwrap();
+        fixture.reads.clear();
+        // This takes the place of block 2.
+        fixture.get(8).unwrap();
+        for block_index in [0, 4, 6, 8, 1] {
+            fixture.get(block_index).unwrap();
+        }
+        assert_eq!(fixture.reads, [(8, 1)]);
+        fixture.get(2).unwrap();
+        assert_eq!(fixture.reads, [(8, 1), (2, 1)]);
+    }
+
+    /// Blocks past the end of a truncated source don't keep the ones
+    /// before it from being read.
+    #[test]
+    fn test_unreadable_blocks() {
+        let mut fixture = Fixture::new(16, 8, 64);
+        fixture.readable = 6;
+        for block_index in 0..6 {
+            fixture.get(block_index).unwrap();
+        }
+        assert_eq!(fixture.reads, [(0, 1), (1, 2), (3, 4), (3, 1), (4, 2)]);
+
+        // An error is returned, and what the failed read left behind is
+        // not taken for the block.
+        assert_eq!(
+            fixture.get(6).unwrap_err(),
             CorruptKind::TooManyBlocksInFile
         );
-
-        // Block 0 is read like any other block: the entries that hold no
-        // block yet do not answer for it.
-        let mut fresh = BlockCache::with_opts(
-            CacheOpts {
-                block_size: get_block_size(1024),
-                max_blocks_per_read: 1,
-                num_entries: 2,
-            },
-            num_fs_blocks,
-        )
-        .unwrap();
-        let data = fresh
-            .get_or_insert_blocks(0, |buf| {
-                buf[1023] = 9;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(data[1023], 9);
-
-        // Request block 1. This requires reading, so blocks 1 and 2 are
-        // added to the cache.
-        let data = cache
-            .get_or_insert_blocks(1, |buf| {
-                // Expecting two blocks due to `max_blocks_per_read=2`.
-                assert_eq!(buf.len(), 1024 * 2);
-
-                // Block 1:
-                buf[0] = 3;
-                // Block 2:
-                buf[1024] = 4;
-
-                Ok(())
-            })
-            .unwrap();
-
-        // Check that block 1's data was returned.
-        assert_eq!(data[0], 3);
-
-        // Requested block should be at the front of the cache.
-        assert_eq!(cache.entries[0].block_index, 1);
-        assert_eq!(cache.entries[0].data[0], 3);
-        // Followed by the other blocks read.
-        assert_eq!(cache.entries[1].block_index, 2);
-        assert_eq!(cache.entries[1].data[0], 4);
-
-        // Request block 2. This is already in the cache, so no read
-        // should occur.
-        let data = cache
-            .get_or_insert_blocks(2, |_| {
-                panic!("read closure called unexpectedly");
-            })
-            .unwrap();
-
-        // Check that block 2's data was returned.
-        assert_eq!(data[0], 4);
-
-        // The requested block should now be at the front of the cache.
-        assert_eq!(cache.entries[0].block_index, 2);
-        assert_eq!(cache.entries[1].block_index, 1);
-
-        // Add blocks 3 and 4 to the cache.
-        cache.get_or_insert_blocks(3, |_| Ok(())).unwrap();
-        assert_eq!(cache.entries[0].block_index, 3);
-        assert_eq!(cache.entries[1].block_index, 4);
-        assert_eq!(cache.entries[2].block_index, 2);
-        assert_eq!(cache.entries[3].block_index, 1);
-
-        // Add blocks 5 and 6 to the cache. This causes blocks 1 and 2
-        // to be evicted.
-        cache.get_or_insert_blocks(5, |_| Ok(())).unwrap();
-        assert_eq!(cache.entries[0].block_index, 5);
-        assert_eq!(cache.entries[1].block_index, 6);
-        assert_eq!(cache.entries[2].block_index, 3);
-        assert_eq!(cache.entries[3].block_index, 4);
+        fixture.readable = 64;
+        fixture.get(6).unwrap();
+        for block_index in 0..6 {
+            fixture.get(block_index).unwrap();
+        }
     }
 }

@@ -610,6 +610,10 @@ name = "bench_docker"
 path = "examples/filesystem/bench_docker.rs"
 
 [[example]]
+name = "bench_ext"
+path = "examples/filesystem/bench_ext.rs"
+
+[[example]]
 name = "bench_global_search"
 path = "examples/search/bench_global_search.rs"
 

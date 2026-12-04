@@ -389,6 +389,34 @@ impl ImageSource {
         }
     }
 
+    /// Whether every read goes to a file or a device by itself, with no cache
+    /// or mapping that keeps the bytes next to it for the following one.
+    pub(super) fn is_uncached(&self) -> bool {
+        match self {
+            Self::SplitRaw { .. } | Self::Cue { .. } | Self::Block { .. } => true,
+            Self::Indexed { .. }
+            | Self::Raw { .. }
+            | Self::Ewf { .. }
+            | Self::Vmdk { .. }
+            | Self::Qcow2 { .. }
+            | Self::Phdi { .. }
+            | Self::Vdi { .. }
+            | Self::VhdFamily { .. }
+            | Self::Dmg { .. }
+            | Self::Pmfx { .. }
+            | Self::Assembled { .. }
+            | Self::Docker { .. }
+            | Self::Tar { .. }
+            | Self::Zip { .. }
+            | Self::Sevenz { .. }
+            | Self::Ad1 { .. }
+            | Self::Folder { .. }
+            | Self::Ldplayer { .. }
+            | Self::NestedRaw { .. }
+            | Self::NestedQcow2 { .. } => false,
+        }
+    }
+
     pub(super) fn sector_size(&self) -> usize {
         match self {
             // Mixed physical track widths use byte-addressed partition spans.

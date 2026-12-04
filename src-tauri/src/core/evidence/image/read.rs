@@ -19,6 +19,19 @@ impl DiskImage {
         self.source.len() == 0
     }
 
+    /// Whether the bytes may change while the image is open: a disk attached to
+    /// this machine can be in use.
+    pub fn is_live(&self) -> bool {
+        matches!(self.source, ImageSource::Block { .. })
+    }
+
+    /// Whether a small read is answered from a mapping or the block cache.
+    /// Without either, a reader of scattered metadata does better to read more
+    /// than it needs at the moment.
+    pub fn answers_small_reads(&self) -> bool {
+        !self.source.is_uncached()
+    }
+
     /// Handle for one of several threads reading this image at once. EWF,
     /// VMDK, VHD(X) and PMFX reads already run concurrently (EWF through
     /// `&self`, the others on pooled reader instances), but a parallel scan

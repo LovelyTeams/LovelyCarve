@@ -1864,6 +1864,7 @@ version = "1.0.0"
 dependencies = [
  "bitflags 2.13.2",
  "crc 3.4.0",
+ "crc32c",
 ]
 
 [[package]]

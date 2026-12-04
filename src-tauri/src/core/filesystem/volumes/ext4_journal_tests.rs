@@ -71,9 +71,9 @@ fn data(raw: &mut [u8], position: usize, byte: u8) {
 
 fn parse(raw: &[u8]) -> Vec<JournalTransaction> {
     let layout = JournalLayout::parse(&raw[..BS], (raw.len() / BS) as u64).unwrap();
-    scan(&layout, &mut |index, buffer| {
+    scan(&layout, &|index, buffer| {
         let start = index as usize * BS;
-        buffer.copy_from_slice(&raw[start..start + BS]);
+        buffer.copy_from_slice(&raw[start..start + buffer.len()]);
         Ok(())
     })
     .unwrap()
@@ -274,6 +274,73 @@ fn transactions_are_in_commit_order_across_a_sequence_wrap() {
             .collect::<Vec<_>>(),
         [u32::MAX, 0, 1]
     );
+}
+
+#[test]
+fn a_log_read_on_several_threads_has_the_same_transactions() {
+    // Twelve megabytes of small transactions, every eighth without its commit
+    // block, some with a revoke block or with older log content behind them.
+    const BLOCKS: usize = 12 * 1024;
+    let mut raw = journal(BLOCKS, 0, 1);
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % limit
+    };
+    let mut position = 1;
+    let mut sequence = 1;
+    while position + 40 < BLOCKS {
+        if random(5) == 0 {
+            let revoke = header(&mut raw, position, BLOCK_REVOKE, sequence);
+            put_be32(&mut raw, revoke + 12, 16 + 4);
+            put_be32(&mut raw, revoke + 16, sequence);
+            position += 1;
+        }
+        let blocks = 1 + random(20);
+        let tags: Vec<(u64, u16)> = (0..blocks)
+            .map(|_| (random(500) as u64, TAG_SAME_UUID))
+            .collect();
+        descriptor(&mut raw, position, sequence, 0, &tags);
+        for block in 1..=blocks {
+            data(&mut raw, position + block, random(256) as u8);
+        }
+        position += 1 + blocks;
+        if random(8) > 0 {
+            commit(&mut raw, position, sequence);
+        } else if blocks > 3 {
+            descriptor(&mut raw, position - 2, sequence - 1, 0, &tags[..1]);
+            commit(&mut raw, position, sequence - 1);
+        }
+        position += 1;
+        sequence += 1;
+    }
+
+    let layout = JournalLayout::parse(&raw[..BS], BLOCKS as u64).unwrap();
+    let read = |index: u32, buffer: &mut [u8]| {
+        let start = index as usize * BS;
+        buffer.copy_from_slice(&raw[start..start + buffer.len()]);
+    };
+    let together = std::sync::atomic::AtomicUsize::new(0);
+    let transactions = scan(&layout, &|index, buffer| {
+        if buffer.len() > BS {
+            together.fetch_add(buffer.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        read(index, buffer);
+        Ok(())
+    })
+    .unwrap();
+    assert!(together.into_inner() > BLOCKS * BS / 2);
+    let one_by_one = scan(&layout, &|index, buffer| {
+        anyhow::ensure!(buffer.len() == BS, "unreadable sectors");
+        read(index, buffer);
+        Ok(())
+    })
+    .unwrap();
+    assert!(transactions == one_by_one);
+    assert!(transactions.len() > 800, "{}", transactions.len());
+    assert!(transactions.len() < sequence as usize - 1);
 }
 
 #[test]

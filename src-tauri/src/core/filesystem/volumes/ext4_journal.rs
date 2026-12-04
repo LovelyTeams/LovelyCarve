@@ -14,11 +14,13 @@
 //! transaction still in it, in commit order. A clean journal (`s_start` = 0)
 //! still holds its last transactions, so the scan never depends on `s_start`.
 
-use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::ops::Range;
 
 use anyhow::Result;
 
 use crate::core::common::error::Failure;
+use crate::core::common::parallel::map_in_order;
 
 /// jbd2 block-header magic (`JBD2_MAGIC_NUMBER`), big-endian on disk.
 const JBD2_MAGIC: u32 = 0xC03B_3998;
@@ -105,12 +107,12 @@ impl Ext4Journal {
             )))
         })?;
         let layout = JournalLayout::parse(superblock, (raw.len() / block_size.max(1)) as u64)?;
-        let transactions = scan(&layout, &mut |index, buffer| {
+        let transactions = scan(&layout, &|index, buffer| {
             let start = index as usize * block_size;
-            let block = raw.get(start..start + block_size).ok_or_else(|| {
+            let blocks = raw.get(start..start + buffer.len()).ok_or_else(|| {
                 anyhow::anyhow!(Failure::corrupt("jbd2 log block beyond the journal"))
             })?;
-            buffer.copy_from_slice(block);
+            buffer.copy_from_slice(blocks);
             Ok(())
         })?;
         Ok(Self::from_transactions(layout.block_size, &transactions))
@@ -292,8 +294,18 @@ impl JournalLayout {
     }
 }
 
-/// Reads journal block `index` (journal-relative) into the buffer.
-pub type ReadJournalBlock<'r> = &'r mut dyn FnMut(u32, &mut [u8]) -> Result<()>;
+/// Reads consecutive journal blocks, from `index` (journal-relative) on, into
+/// the buffer. The scan reads several at once only to save time: when that fails
+/// it reads the ones it needs by themselves.
+pub type ReadJournalBlocks<'r> = &'r (dyn Fn(u32, &mut [u8]) -> Result<()> + Sync);
+
+/// The first bytes of the log, which show what the rest is like.
+const SAMPLE_BYTES: u64 = 4 * 1024 * 1024;
+/// Average distance between control blocks up to which the whole log is read:
+/// nothing worth mentioning could be left out between them.
+const WHOLE_READ_DISTANCE: u64 = 64 * 1024;
+/// Bytes of the log one thread reads at once.
+const WINDOW_BYTES: u32 = 1024 * 1024;
 
 /// A jbd2 control block found in the log.
 #[derive(Debug, Clone)]
@@ -329,117 +341,216 @@ impl Control {
     }
 }
 
+/// What is known of a log block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogBlock {
+    Unread,
+    Data,
+    Control {
+        /// Its place in [`Log::controls`].
+        index: u32,
+        /// The scan has come to it.
+        reached: bool,
+    },
+}
+
+/// The log area while it is scanned.
+struct Log<'a> {
+    layout: &'a JournalLayout,
+    read_blocks: ReadJournalBlocks<'a>,
+    blocks: Vec<LogBlock>,
+    controls: Vec<Control>,
+    /// The control blocks the scan has come to, in that order.
+    reached: Vec<u32>,
+    /// The block that is read by itself.
+    buffer: Vec<u8>,
+}
+
+impl<'a> Log<'a> {
+    fn new(layout: &'a JournalLayout, read_blocks: ReadJournalBlocks<'a>) -> Self {
+        Self {
+            layout,
+            read_blocks,
+            blocks: vec![LogBlock::Unread; layout.ring_len() as usize],
+            controls: Vec::new(),
+            reached: Vec::new(),
+            buffer: vec![0; layout.block_size as usize],
+        }
+    }
+
+    fn slot(&self, position: u32) -> usize {
+        (position - self.layout.first) as usize
+    }
+
+    fn add(&mut self, slot: usize, control: Option<Control>) {
+        self.blocks[slot] = match control {
+            Some(control) => {
+                self.controls.push(control);
+                LogBlock::Control {
+                    index: self.controls.len() as u32 - 1,
+                    reached: false,
+                }
+            }
+            None => LogBlock::Data,
+        };
+    }
+
+    /// Comes to the block at `position`: its control block, if it is one.
+    fn reach(&mut self, position: u32) -> Result<Option<&Control>> {
+        let slot = self.slot(position);
+        if self.blocks[slot] == LogBlock::Unread {
+            (self.read_blocks)(position, &mut self.buffer)?;
+            self.add(slot, parse_control(self.layout, &self.buffer));
+        }
+        let LogBlock::Control { index, reached } = &mut self.blocks[slot] else {
+            return Ok(None);
+        };
+        if !std::mem::replace(reached, true) {
+            self.reached.push(position);
+        }
+        Ok(Some(&self.controls[*index as usize]))
+    }
+
+    /// The control block at `position`, if the scan has come to one there.
+    fn control(&self, position: u32) -> Option<&Control> {
+        match self.blocks[self.slot(position)] {
+            LogBlock::Control {
+                index,
+                reached: true,
+            } => Some(&self.controls[index as usize]),
+            LogBlock::Control { reached: false, .. } | LogBlock::Unread | LogBlock::Data => None,
+        }
+    }
+
+    /// The control blocks the scan has come to, and where they are.
+    fn reached(&self) -> impl Iterator<Item = (u32, &Control)> {
+        self.reached
+            .iter()
+            .filter_map(|&position| Some((position, self.control(position)?)))
+    }
+
+    /// Reads the log from block `start` of the log area on, several threads at a
+    /// time.
+    fn read_ahead(&mut self, start: u32) {
+        let block_size = self.layout.block_size as usize;
+        let window = (WINDOW_BYTES / self.layout.block_size).max(1);
+        let end = self.layout.ring_len();
+        let windows: Vec<Range<u32>> = (start..end)
+            .step_by(window as usize)
+            .map(|first| first..end.min(first + window))
+            .collect();
+        let (layout, read_blocks) = (self.layout, self.read_blocks);
+        let found = map_in_order(&windows, Vec::new, |buffer: &mut Vec<u8>, window| {
+            buffer.resize(window.len() * block_size, 0);
+            match read_blocks(layout.first + window.start, buffer) {
+                Ok(()) => Some(
+                    buffer
+                        .chunks_exact(block_size)
+                        .map(|block| parse_control(layout, block))
+                        .collect::<Vec<_>>(),
+                ),
+                Err(error) => {
+                    tracing::debug!("journal blocks {window:?} are read one by one: {error:#}");
+                    None
+                }
+            }
+        });
+        for (window, controls) in windows.into_iter().zip(found) {
+            for (slot, control) in window.zip(controls.into_iter().flatten()) {
+                self.add(slot as usize, control);
+            }
+        }
+    }
+}
+
 /// Every committed transaction still in the log, oldest first.
 ///
-/// One pass reads the log area once from `s_first`, hopping over the data
+/// One pass goes through the log area once from `s_first`, hopping over the data
 /// blocks a descriptor announces: a data block that began with the magic is
 /// stored escaped, so only control blocks carry it. A transaction counts only
 /// when its control blocks follow each other with one sequence and end in its
 /// commit block. When a descriptor is not followed by a control block of its
 /// own sequence, its transaction never completed and the blocks it announced
-/// may hold older log content, so they are read too.
+/// may hold older log content, so they are looked at too.
 pub fn scan(
     layout: &JournalLayout,
-    read_block: ReadJournalBlock<'_>,
+    read_blocks: ReadJournalBlocks<'_>,
 ) -> Result<Vec<JournalTransaction>> {
     let ring = layout.ring_len();
-    let mut buffer = vec![0u8; layout.block_size as usize];
-    let mut read = vec![false; ring as usize];
-    let mut controls: HashMap<u32, Control> = HashMap::new();
-    let mut load = |position: u32,
-                    read: &mut Vec<bool>,
-                    controls: &mut HashMap<u32, Control>|
-     -> Result<Option<u64>> {
-        let slot = (position - layout.first) as usize;
-        if read[slot] {
-            return Ok(controls.get(&position).map(Control::span));
-        }
-        read[slot] = true;
-        read_block(position, &mut buffer)?;
-        let control = parse_control(layout, &buffer);
-        let span = control.as_ref().map(Control::span);
-        if let Some(control) = control {
-            controls.insert(position, control);
-        }
-        Ok(span)
-    };
-
+    let mut log = Log::new(layout, read_blocks);
     let mut position = layout.first;
-    let mut walked = 0u64;
+    let (mut walked, mut steps) = (0u64, 0u64);
+    let mut sampled = false;
     while walked < u64::from(ring) {
-        let span = load(position, &mut read, &mut controls)?.unwrap_or(1);
+        let bytes = walked * u64::from(layout.block_size);
+        if !sampled && bytes >= SAMPLE_BYTES {
+            sampled = true;
+            if bytes <= steps * WHOLE_READ_DISTANCE {
+                log.read_ahead(walked as u32);
+            }
+        }
+        let span = log.reach(position)?.map_or(1, Control::span);
         walked += span;
+        steps += 1;
         position = layout.advance(position, span);
     }
 
     // A descriptor whose successor is not a control block of its sequence:
-    // read the blocks it hopped over. Descriptors found there are checked
-    // the same way in the next round.
-    let mut checked = HashSet::new();
-    loop {
-        let pending: Vec<(u32, u64, u32)> = controls
-            .iter()
-            .filter(|(position, _)| !checked.contains(*position))
-            .filter_map(|(&position, control)| match control {
-                Control::Descriptor { sequence, .. } => Some((position, control.span(), *sequence)),
-                Control::Revoke { .. } | Control::Commit { .. } => None,
-            })
-            .collect();
-        if pending.is_empty() {
-            break;
-        }
-        for (descriptor, span, sequence) in pending {
-            checked.insert(descriptor);
-            let next = layout.advance(descriptor, span);
-            load(next, &mut read, &mut controls)?;
-            let continues = controls
-                .get(&next)
-                .is_some_and(|following| following.sequence() == sequence);
-            if !continues {
-                for step in 1..span {
-                    load(layout.advance(descriptor, step), &mut read, &mut controls)?;
-                }
+    // look at the blocks it hopped over. Descriptors found there are checked
+    // the same way.
+    let mut checked = 0;
+    while let Some(&descriptor) = log.reached.get(checked) {
+        checked += 1;
+        let Some(control @ Control::Descriptor { sequence, .. }) = log.control(descriptor) else {
+            continue;
+        };
+        let (span, sequence) = (control.span(), *sequence);
+        let continues = log
+            .reach(layout.advance(descriptor, span))?
+            .is_some_and(|following| following.sequence() == sequence);
+        if !continues {
+            for step in 1..span {
+                log.reach(layout.advance(descriptor, step))?;
             }
         }
     }
 
     // Link each descriptor or revoke block to the control block right after
     // it in the same transaction, then walk back from every commit block.
-    let mut previous: HashMap<u32, u32> = HashMap::new();
-    for (&position, control) in &controls {
+    let mut previous: Vec<Option<NonZeroU32>> = vec![None; ring as usize];
+    for (position, control) in log.reached() {
         if let Control::Descriptor { .. } | Control::Revoke { .. } = control {
             let next = layout.advance(position, control.span());
-            if controls
-                .get(&next)
+            if log
+                .control(next)
                 .is_some_and(|following| following.sequence() == control.sequence())
             {
-                previous.insert(next, position);
+                previous[log.slot(next)] = NonZeroU32::new(position);
             }
         }
     }
     let mut committed: Vec<(i64, u32, JournalTransaction)> = Vec::new();
-    for (&commit, control) in &controls {
+    for (commit, control) in log.reached() {
         let Control::Commit { sequence } = control else {
             continue;
         };
         let mut chain = Vec::new();
         let mut cursor = commit;
-        while let Some(&before) = previous.get(&cursor) {
+        while let Some(before) = previous[log.slot(cursor)] {
             if chain.len() > ring as usize {
                 break;
             }
-            chain.push(before);
-            cursor = before;
+            cursor = before.get();
+            chain.push(cursor);
         }
-        chain.reverse();
         let mut transaction = JournalTransaction {
             sequence: *sequence,
             blocks: Vec::new(),
             revoked: Vec::new(),
         };
-        for position in chain {
-            match &controls[&position] {
-                Control::Descriptor { tags, .. } => {
+        for position in chain.into_iter().rev() {
+            match log.control(position) {
+                Some(Control::Descriptor { tags, .. }) => {
                     for (index, &(fs_block, escaped)) in tags.iter().enumerate() {
                         transaction.blocks.push(LoggedBlock {
                             fs_block,
@@ -448,8 +559,10 @@ pub fn scan(
                         });
                     }
                 }
-                Control::Revoke { blocks, .. } => transaction.revoked.extend_from_slice(blocks),
-                Control::Commit { .. } => {}
+                Some(Control::Revoke { blocks, .. }) => {
+                    transaction.revoked.extend_from_slice(blocks);
+                }
+                Some(Control::Commit { .. }) | None => {}
             }
         }
         // Transaction ids wrap; order them relative to the superblock's.

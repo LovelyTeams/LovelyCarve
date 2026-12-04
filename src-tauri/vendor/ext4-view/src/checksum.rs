@@ -12,9 +12,13 @@ use core::fmt::{self, Debug, Formatter};
 ///
 /// Ext4 has [metadata checksums][0] for most data structures
 /// (superblock, block group descriptor, inode, etc). The checksum
-/// algorithm more or less matches [CRC32C][1], but with the bits
-/// flipped when finalizing. When initializing with a seed, the seed's
-/// bits are reversed.
+/// algorithm is the kernel's `crc32c` function: [CRC32C][1] without the
+/// final inversion, so a checksum is also the register to continue
+/// from.
+///
+/// Every directory block and inode a walk reads is checked, so the
+/// register is advanced with the CPU's CRC32C instructions where it has
+/// them.
 ///
 /// [0]: https://www.kernel.org/doc/html/latest/filesystems/ext4/overview.html#checksums
 /// [1]: https://reveng.sourceforge.io/crc-catalogue/all.htm#crc.cat.crc-32-iscsi
@@ -27,30 +31,24 @@ use core::fmt::{self, Debug, Formatter};
 /// initial UUID.
 #[derive(Clone)]
 pub(crate) struct Checksum {
-    digest: crc::Digest<'static, u32>,
+    register: u32,
 }
 
 impl Checksum {
-    /// The CRC algorithm, referred to as CRC32C in the kernel.
-    const ALGORITHM: crc::Algorithm<u32> = crc::CRC_32_ISCSI;
-
     /// Create a `Checksum` with the default seed (`0xffff_ffff`).
     pub(crate) fn new() -> Self {
-        Self::with_seed(Self::ALGORITHM.init)
+        Self::with_seed(!0)
     }
 
     /// Create a `Checksum` with the given `seed`.
     pub(crate) fn with_seed(seed: u32) -> Self {
-        const CRC32C: crc::Crc<u32> = crc::Crc::<u32>::new(&Checksum::ALGORITHM);
-
-        Self {
-            digest: CRC32C.digest_with_initial(seed.reverse_bits()),
-        }
+        Self { register: seed }
     }
 
     /// Extend the digest with arbitrary data.
     pub(crate) fn update(&mut self, data: &[u8]) {
-        self.digest.update(data);
+        // `crc32c_append` takes and returns the inverted register.
+        self.register = !crc32c::crc32c_append(!self.register, data);
     }
 
     /// Extend the digest with a big-endian `u32`.
@@ -72,7 +70,7 @@ impl Checksum {
     ///
     /// This consumes the `Checksum`.
     pub(crate) fn finalize(self) -> u32 {
-        self.digest.finalize() ^ (!0)
+        self.register
     }
 }
 
@@ -102,5 +100,29 @@ mod tests {
         assert_eq!(c.finalize(), 0xfc527a0a);
 
         assert_eq!(format!("{:?}", Checksum::new()), "Checksum { .. }");
+    }
+
+    /// Any split of the data gives the checksum a plain table-driven
+    /// CRC32C computes over all of it.
+    #[test]
+    fn test_checksum_reference() {
+        let reference = crc::Crc::<u32>::new(&crc::CRC_32_ISCSI);
+        let data: Vec<u8> = (0..5000u32)
+            .map(|i| i.wrapping_mul(2654435761).to_le_bytes()[3])
+            .collect();
+        for seed in [0, 123, 0x9abc_def0, !0] {
+            for len in [0, 1, 7, 8, 9, 124, 255, 1012, 4084, 5000] {
+                let mut digest = reference.digest_with_initial(u32::reverse_bits(seed));
+                digest.update(&data[..len]);
+                let expected = !digest.finalize();
+                for split in [0, 1, len / 3, len / 2, len] {
+                    let split = split.min(len);
+                    let mut c = Checksum::with_seed(seed);
+                    c.update(&data[..split]);
+                    c.update(&data[split..len]);
+                    assert_eq!(c.finalize(), expected, "{seed:#x} {len} {split}");
+                }
+            }
+        }
     }
 }

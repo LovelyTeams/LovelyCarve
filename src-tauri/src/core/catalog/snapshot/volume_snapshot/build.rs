@@ -1,4 +1,5 @@
 //! Walking a volume: every file and directory, handed to a [`RowSink`].
+use super::listing::with_listings;
 use super::*;
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -150,11 +151,22 @@ pub fn walk_volume(
         }
     }
 
+    with_listings(image, volume_key, |list| {
+        walk_directories(volume_key, list, sink, max_entries, cancel, on_progress)
+    })
+}
+
+/// The generic walk: one listing per directory, as `list` returns them.
+fn walk_directories(
+    volume_key: &str,
+    list: &mut dyn FnMut(&str) -> anyhow::Result<Vec<FsNode>>,
+    sink: &mut dyn RowSink,
+    max_entries: usize,
+    cancel: &CancellationToken,
+    on_progress: &mut dyn FnMut(u64),
+) -> anyhow::Result<WalkOutcome> {
     // Explicit-stack DFS: each item is a directory to expand, paired with the
-    // path that leads to it. Seeded with the volume root. The walker caches
-    // opened ext4 volumes so an ext4 (or LVM-backed ext4) subtree is parsed
-    // once for the whole build instead of re-opened per directory.
-    let mut walker = FsSession::new(image);
+    // path that leads to it. Seeded with the volume root.
     let mut stack: Vec<(String, String)> = vec![(volume_key.to_string(), String::new())];
     let mut outcome = WalkOutcome::default();
     // Guard against directory cycles (corrupt parent refs, hard-linked dirs):
@@ -166,7 +178,7 @@ pub fn walk_volume(
         if cancel.is_cancelled() {
             anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
         }
-        let children = match walker.children(&parent_id) {
+        let children = match list(&parent_id) {
             Ok(children) => children,
             Err(err) => {
                 // A single unreadable subtree shouldn't abort the whole
@@ -181,33 +193,35 @@ pub fn walk_volume(
                 continue;
             }
         };
+        // The rows of a listing share their parent and the space of their path.
+        let mut parent = parent_id;
+        let mut path = String::new();
         for child in children {
             if outcome.entry_count as usize >= max_entries {
                 outcome.truncated = true;
-                outcome.unlisted.push(parent_id);
+                outcome.unlisted.push(parent);
                 outcome.unlisted.extend(stack.into_iter().map(|(id, _)| id));
                 break 'walk;
             }
-            let child_path = if parent_path.is_empty() {
-                format!("/{}", child.name)
-            } else {
-                format!("{parent_path}/{}", child.name)
-            };
-            let descend = child.kind == NodeKind::Dir && !child.deleted;
-            let next = (child.id.clone(), child_path.clone());
+            path.clear();
+            path.push_str(&parent_path);
+            path.push('/');
+            path.push_str(&child.name);
             let line = SnapshotEntry {
-                parent: parent_id.clone(),
+                parent,
                 node: child,
-                path: child_path,
+                path,
             };
             sink.push(&line)?;
             outcome.entry_count += 1;
             if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
                 on_progress(outcome.entry_count);
             }
-            if descend && visited.insert(next.0.clone()) {
-                stack.push(next);
+            let SnapshotEntry { node, .. } = &line;
+            if node.kind == NodeKind::Dir && !node.deleted && visited.insert(node.id.clone()) {
+                stack.push((node.id.clone(), line.path.clone()));
             }
+            (parent, path) = (line.parent, line.path);
         }
     }
 

@@ -14,7 +14,7 @@ use crate::core::filesystem::volumes::ext4_journal::Ext4Journal;
 /// The scan is the one the session keeps for deleted-entry recovery.
 pub fn ext4_journal(image: &Arc<EvidenceSession>, node_id: &str) -> anyhow::Result<Ext4Journal> {
     let image = image.filesystem_session(node_id);
-    let source = if let Some((source, _inode)) = parse_ext4_id(&canonical_ext4_id(node_id)) {
+    let source = if let Some((source, _inode)) = parse_ext4_id(canonical_ext4_id(node_id)) {
         source
     } else if let Some(rest) = node_id.strip_prefix("lvm:") {
         let mut parts = rest.split(':');

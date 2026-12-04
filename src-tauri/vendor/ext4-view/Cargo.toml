@@ -15,7 +15,9 @@ std = []
 
 [dependencies]
 bitflags = "2.0.0"
+# CRC-16 of group descriptors that predate metadata checksums.
 crc = "3.0.0"
+crc32c = "0.6.8"
 
 [dev-dependencies]
 zstd = "0.13.3"

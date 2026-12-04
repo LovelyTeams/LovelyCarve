@@ -184,46 +184,40 @@ impl Hash for DirEntryNameBuf {
     }
 }
 
+impl From<DirEntryName<'_>> for DirEntryNameBuf {
+    fn from(name: DirEntryName<'_>) -> Self {
+        let bytes = name.0;
+        let mut name = Self {
+            data: [0; DirEntryName::MAX_LEN],
+            // OK to unwrap: a `DirEntryName` is at most `MAX_LEN` long.
+            len: u8::try_from(bytes.len()).unwrap(),
+        };
+        name.data[..bytes.len()].copy_from_slice(bytes);
+        name
+    }
+}
+
 impl TryFrom<&[u8]> for DirEntryNameBuf {
     type Error = DirEntryNameError;
 
     fn try_from(bytes: &[u8]) -> Result<Self, DirEntryNameError> {
-        // This performs all the necessary validation of the input.
-        DirEntryName::try_from(bytes)?;
-
-        let mut name = Self {
-            data: [0; DirEntryName::MAX_LEN],
-            // OK to unwrap: already checked against `MAX_LEN`.
-            len: u8::try_from(bytes.len()).unwrap(),
-        };
-        name.data[..bytes.len()].copy_from_slice(bytes);
-        Ok(name)
+        DirEntryName::try_from(bytes).map(Self::from)
     }
 }
 
-/// Directory entry.
-#[derive(Clone)]
-pub struct DirEntry {
-    fs: Ext4,
-
-    /// Number of the inode that this entry points to.
-    pub(crate) inode: InodeIndex,
-
-    /// Raw name of the entry.
-    name: DirEntryNameBuf,
-
-    /// Path that `read_dir` was called with. This is shared via `Rc` so
-    /// that only one allocation is required.
-    path: Rc<PathBuf>,
-
-    /// Entry file type.
+/// Directory entry as it lies in a directory block, which it borrows its
+/// name from.
+#[derive(Clone, Copy, Debug)]
+pub struct RawDirEntry<'a> {
+    inode: InodeIndex,
+    name: DirEntryName<'a>,
     file_type: FileType,
 }
 
-impl DirEntry {
-    /// Read a `DirEntry` from a byte slice.
+impl<'a> RawDirEntry<'a> {
+    /// Read a `RawDirEntry` from a byte slice.
     ///
-    /// If no error occurs, this returns `(Option<DirEntry>, usize)`.
+    /// If no error occurs, this returns `(Option<RawDirEntry>, usize)`.
     /// * The first value in this tuple is an `Option` because some
     ///   special data is stored in directory blocks that aren't
     ///   actually directory entries. If the inode pointed to by the
@@ -231,14 +225,13 @@ impl DirEntry {
     /// * The `NonZero<usize>` in this tuple is the overall length of
     ///   the entry's data. This is used when iterating over raw dir
     ///   entry data. A `NonZero` is used because it's important for
-    ///   iterators that call `DirEntry::from_bytes` to make forward
+    ///   iterators that call `RawDirEntry::from_bytes` to make forward
     ///   progress. A length of zero would cause them to enter an
     ///   infinite loop.
     pub(crate) fn from_bytes(
-        fs: Ext4,
-        bytes: &[u8],
+        fs: &Ext4,
+        bytes: &'a [u8],
         inode: InodeIndex,
-        path: Rc<PathBuf>,
     ) -> Result<(Option<Self>, NonZero<usize>), Ext4Error> {
         const NAME_OFFSET: usize = 8;
 
@@ -312,22 +305,78 @@ impl DirEntry {
         // also use UNKNOWN (zero); in both cases consult the target inode.
         let file_type = bytes[7];
         let file_type = if !has_type || file_type == 0 {
-            Inode::read(&fs, points_to_inode)?.metadata.file_type
+            Inode::read(fs, points_to_inode)?.metadata.file_type
         } else {
             FileType::from_dir_entry(file_type)
                 .map_err(|_| CorruptKind::DirEntryInvalidFileType(inode, file_type))?
         };
 
-        let name = DirEntryNameBuf::try_from(name_slice)
+        let name = DirEntryName::try_from(name_slice)
             .map_err(|e| CorruptKind::DirEntryInvalidName(inode, e))?;
         let entry = Self {
-            fs,
             inode: points_to_inode,
             name,
-            path,
             file_type,
         };
         Ok((Some(entry), rec_len))
+    }
+
+    /// Get the directory entry's name.
+    #[must_use]
+    pub fn file_name(&self) -> DirEntryName<'a> {
+        self.name
+    }
+
+    /// Get the inode number this entry points to.
+    #[must_use]
+    pub fn inode_index(&self) -> u32 {
+        self.inode.get()
+    }
+
+    /// Get the entry's file type.
+    #[must_use]
+    pub fn file_type(&self) -> FileType {
+        self.file_type
+    }
+}
+
+/// Directory entry.
+#[derive(Clone)]
+pub struct DirEntry {
+    fs: Ext4,
+
+    /// Number of the inode that this entry points to.
+    pub(crate) inode: InodeIndex,
+
+    /// Raw name of the entry.
+    name: DirEntryNameBuf,
+
+    /// Path that `read_dir` was called with. This is shared via `Rc` so
+    /// that only one allocation is required.
+    path: Rc<PathBuf>,
+
+    /// Entry file type.
+    file_type: FileType,
+}
+
+impl DirEntry {
+    /// Read a `DirEntry` from a byte slice. See
+    /// [`RawDirEntry::from_bytes`] for the returned values.
+    pub(crate) fn from_bytes(
+        fs: Ext4,
+        bytes: &[u8],
+        inode: InodeIndex,
+        path: Rc<PathBuf>,
+    ) -> Result<(Option<Self>, NonZero<usize>), Ext4Error> {
+        let (entry, rec_len) = RawDirEntry::from_bytes(&fs, bytes, inode)?;
+        let entry = entry.map(|entry| Self {
+            fs,
+            inode: entry.inode,
+            name: entry.name.into(),
+            path,
+            file_type: entry.file_type,
+        });
+        Ok((entry, rec_len))
     }
 
     /// Get the directory entry's name.

@@ -15,7 +15,7 @@ use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::filesystem::volumes::ad1 as ad1_volume_mod;
 use crate::core::filesystem::volumes::apfs::parse_apfs_id;
 use crate::core::filesystem::volumes::btrfs::{open_btrfs_source, parse_btrfs_id};
-use crate::core::filesystem::volumes::ext4::{open_ext4_source, parse_ext4_id};
+use crate::core::filesystem::volumes::ext4::{open_ext4_in_session, parse_ext4_id};
 use crate::core::filesystem::volumes::lvm::parse_lvm_id;
 use crate::core::filesystem::volumes::sevenz as sevenz_volume_mod;
 use crate::core::filesystem::volumes::tar as tar_volume_mod;
@@ -102,7 +102,7 @@ pub fn directory_stats(
             has_snapshot: false,
         }
     } else if let Some((source, inode_number)) = parse_ext4_id(node_id) {
-        let fs = open_ext4_source(image, source)?;
+        let fs = open_ext4_in_session(image, source)?;
         let inode = fs.read_inode(inode_number)?;
         fs.node_from_inode(
             2,

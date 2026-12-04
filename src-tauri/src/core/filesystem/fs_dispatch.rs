@@ -362,7 +362,7 @@ pub(crate) fn volume_root_key(id: &str) -> Option<String> {
     if let Some((source, _)) = parse_ntfs_id(id) {
         return Some(ntfs_root_key(source));
     }
-    if let Some((source, _)) = parse_ext4_id(&canonical_ext4_id(id)) {
+    if let Some((source, _)) = parse_ext4_id(canonical_ext4_id(id)) {
         return Some(ext4_root_key(&source));
     }
     if let Some((source, _, _)) = parse_btrfs_id(id) {

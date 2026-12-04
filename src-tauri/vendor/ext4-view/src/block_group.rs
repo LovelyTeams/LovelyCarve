@@ -13,7 +13,6 @@ use crate::error::{CorruptKind, Ext4Error};
 use crate::features::{IncompatibleFeatures, ReadOnlyCompatibleFeatures};
 use crate::superblock::Superblock;
 use crate::util::{read_u16le, read_u32le, u64_from_hilo, usize_from_u32};
-use alloc::vec;
 use alloc::vec::Vec;
 
 pub(crate) type BlockGroupIndex = u32;
@@ -101,21 +100,28 @@ impl BlockGroupDescriptor {
             .checked_add(u64::from(offset_within_block))
     }
 
-    /// Read a block group descriptor.
-    fn read(
-        sb: &Superblock,
-        reader: &mut dyn Ext4Read,
-        bgd_index: BlockGroupIndex,
-    ) -> Result<Self, Ext4Error> {
-        // Allocate a byte vec to read the raw data into.
-        let block_group_descriptor_size = usize::from(sb.block_group_descriptor_size);
-        let mut data = vec![0; block_group_descriptor_size];
+    /// Number of descriptors, starting with `first`, that lie back to
+    /// back on disk. At most `limit`, and at least one.
+    fn num_adjacent(sb: &Superblock, first: BlockGroupIndex, limit: u32) -> u32 {
+        let size = u64::from(sb.block_group_descriptor_size);
+        let Some(start) = Self::get_start_byte(sb, first) else {
+            return 1;
+        };
+        let limit = limit.min(sb.num_block_groups.saturating_sub(first));
+        (1..limit)
+            .find(|&count| {
+                let expected = u64::from(count)
+                    .checked_mul(size)
+                    .and_then(|offset| start.checked_add(offset));
+                let descriptor = first.saturating_add(count);
+                Self::get_start_byte(sb, descriptor) != expected
+            })
+            .unwrap_or(limit.max(1))
+    }
 
-        let start = Self::get_start_byte(sb, bgd_index)
-            .ok_or(CorruptKind::BlockGroupDescriptor(bgd_index))?;
-        reader.read(start, &mut data).map_err(Ext4Error::Io)?;
-
-        let block_group_descriptor = Self::from_bytes(sb, &data);
+    /// Parse the block group descriptor `data` and verify its checksum.
+    fn parse(sb: &Superblock, bgd_index: BlockGroupIndex, data: &[u8]) -> Result<Self, Ext4Error> {
+        let block_group_descriptor = Self::from_bytes(sb, data);
 
         let has_metadata_checksums = sb
             .read_only_compatible_features
@@ -145,8 +151,8 @@ impl BlockGroupDescriptor {
                 init: 0xffff,
                 ..crc::CRC_16_ARC
             };
-            let crc = crc::Crc::<u16>::new(&ALGORITHM);
-            let mut checksum = crc.digest();
+            static CRC16: crc::Crc<u16> = crc::Crc::<u16>::new(&ALGORITHM);
+            let mut checksum = CRC16.digest();
             checksum.update(&sb.uuid.0);
             checksum.update(&bgd_index.to_le_bytes());
             checksum.update(&data[..Self::BG_CHECKSUM_OFFSET]);
@@ -161,17 +167,123 @@ impl BlockGroupDescriptor {
     }
 
     /// Read all block group descriptors.
+    ///
+    /// Descriptors that lie back to back are read together: a large
+    /// filesystem has thousands of them.
     pub(crate) fn read_all(
         sb: &Superblock,
         reader: &mut dyn Ext4Read,
     ) -> Result<Vec<Self>, Ext4Error> {
-        let mut block_group_descriptors = Vec::with_capacity(usize_from_u32(sb.num_block_groups));
+        const MAX_PER_READ: u32 = 1024;
 
-        for bgd_index in 0..sb.num_block_groups {
-            let bgd = Self::read(sb, reader, bgd_index)?;
-            block_group_descriptors.push(bgd);
+        let size = usize::from(sb.block_group_descriptor_size);
+        // A corrupt superblock can claim any number of groups, so make
+        // room only for descriptors that could be read.
+        let mut block_group_descriptors = Vec::new();
+        let mut data = Vec::new();
+        let mut bgd_index = 0;
+        while bgd_index < sb.num_block_groups {
+            let start = Self::get_start_byte(sb, bgd_index)
+                .ok_or(CorruptKind::BlockGroupDescriptor(bgd_index))?;
+            let count = Self::num_adjacent(sb, bgd_index, MAX_PER_READ);
+            // OK to unwrap: at most 1024 times a `u16`.
+            data.resize(usize_from_u32(count).checked_mul(size).unwrap(), 0);
+            if reader.read(start, &mut data).is_err() {
+                // Check the descriptors up to the one that can't be read
+                // before failing.
+                data.truncate(size);
+                reader.read(start, &mut data).map_err(Ext4Error::Io)?;
+            }
+            for data in data.chunks_exact(size) {
+                block_group_descriptors.push(Self::parse(sb, bgd_index, data)?);
+                // OK to unwrap: less than the number of block groups.
+                bgd_index = bgd_index.checked_add(1).unwrap();
+            }
         }
 
         Ok(block_group_descriptors)
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::test_util::load_compressed_data;
+    use alloc::boxed::Box;
+
+    /// Source that counts its reads and can't read beyond a byte offset.
+    struct Reader {
+        data: Vec<u8>,
+        end: u64,
+        reads: usize,
+    }
+
+    impl Ext4Read for Reader {
+        fn read(
+            &mut self,
+            start_byte: u64,
+            dst: &mut [u8],
+        ) -> Result<(), Box<dyn core::error::Error + Send + Sync + 'static>> {
+            self.reads += 1;
+            if start_byte + dst.len() as u64 > self.end {
+                return Err("out of range".into());
+            }
+            self.data.read(start_byte, dst)
+        }
+    }
+
+    /// Descriptors read together are the ones read one by one, and an
+    /// unreadable descriptor does not hide an earlier corrupt one.
+    #[test]
+    fn test_read_all() {
+        let data = load_compressed_data("test_disk1.bin.zst");
+        let mut sb = Superblock::from_bytes(&data[1024..]).unwrap();
+        let end = data.len() as u64;
+        let mut reader = Reader {
+            data,
+            end,
+            reads: 0,
+        };
+        let expected: Vec<(FsBlockIndex, u16)> = (0..sb.num_block_groups)
+            .map(|index| {
+                let size = usize::from(sb.block_group_descriptor_size);
+                let start = BlockGroupDescriptor::get_start_byte(&sb, index).unwrap();
+                let start = usize::try_from(start).unwrap();
+                let descriptor =
+                    BlockGroupDescriptor::parse(&sb, index, &reader.data[start..start + size])
+                        .unwrap();
+                (descriptor.inode_table_first_block, descriptor.checksum)
+            })
+            .collect();
+        assert!(expected.len() > 1);
+        let descriptors = BlockGroupDescriptor::read_all(&sb, &mut reader).unwrap();
+        assert_eq!(
+            descriptors
+                .iter()
+                .map(|descriptor| (descriptor.inode_table_first_block, descriptor.checksum))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(reader.reads, 1);
+
+        // The second descriptor can't be read.
+        let second = BlockGroupDescriptor::get_start_byte(&sb, 1).unwrap();
+        reader.end = second + 1;
+        assert!(matches!(
+            BlockGroupDescriptor::read_all(&sb, &mut reader),
+            Err(Ext4Error::Io(_))
+        ));
+        let first = usize::try_from(BlockGroupDescriptor::get_start_byte(&sb, 0).unwrap()).unwrap();
+        reader.data[first] ^= 1;
+        assert_eq!(
+            BlockGroupDescriptor::read_all(&sb, &mut reader).unwrap_err(),
+            CorruptKind::BlockGroupDescriptorChecksum(0)
+        );
+
+        // A corrupt number of groups ends with the source.
+        reader.data[first] ^= 1;
+        reader.end = end;
+        sb.num_block_groups = u32::MAX;
+        assert!(BlockGroupDescriptor::read_all(&sb, &mut reader).is_err());
     }
 }

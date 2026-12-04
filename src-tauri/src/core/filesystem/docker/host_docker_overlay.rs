@@ -16,7 +16,7 @@ use crate::core::filesystem::docker::host_docker::{
 };
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, NodeKind};
-use crate::core::filesystem::volumes::ext4::{open_ext4_source, Ext4Inode, Ext4Volume};
+use crate::core::filesystem::volumes::ext4::{open_ext4_in_session, Ext4Inode, Ext4Volume};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MergedEntry {
@@ -113,7 +113,7 @@ pub(crate) fn compose(
     image: &Arc<EvidenceSession>,
     container: &HostDockerContainer,
 ) -> Result<MergedContainerFs> {
-    let volume = open_ext4_source(image, container.source)?;
+    let volume = open_ext4_in_session(image, container.source)?;
     let layers = match &container.layers {
         ContainerLayers::Overlay2 {
             docker_root_inode,

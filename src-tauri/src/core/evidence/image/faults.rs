@@ -126,6 +126,7 @@ pub(super) fn record_collected_read_faults(regions: Vec<BadRegion>) {
 /// Something read from an image once and kept. Every use reports the spans that
 /// were synthesized while it was read to the current collection scope, as
 /// reading it again would.
+#[derive(Debug)]
 pub struct Traced<T> {
     value: T,
     faults: Vec<BadRegion>,
@@ -134,18 +135,32 @@ pub struct Traced<T> {
 impl<T> Traced<T> {
     /// Runs `read` and keeps what it returns.
     pub fn read(read: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<Self> {
-        let (value, report) = collect_in_scope(read);
-        let faults = report.bad_regions;
-        record_collected_read_faults(faults.clone());
+        let Traced { value, faults } = Traced::of(read);
         Ok(Self {
             value: value?,
             faults,
         })
     }
 
+    /// Runs `read`, which cannot fail, and keeps what it returns.
+    pub fn of(read: impl FnOnce() -> T) -> Self {
+        let (value, report) = collect_in_scope(read);
+        let faults = report.bad_regions;
+        record_collected_read_faults(faults.clone());
+        Self { value, faults }
+    }
+
     pub fn get(&self) -> &T {
         record_collected_read_faults(self.faults.clone());
         &self.value
+    }
+
+    /// The value, for its only use. Collection scopes belong to one thread, so
+    /// this is how something read on another thread reaches the operation it
+    /// was read for.
+    pub fn into_value(self) -> T {
+        record_collected_read_faults(self.faults);
+        self.value
     }
 }
 

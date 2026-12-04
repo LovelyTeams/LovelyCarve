@@ -129,7 +129,7 @@ pub fn classify(node_id: &str) -> MetaAddrKind {
         };
     }
     let canonical = crate::core::filesystem::volumes::ext4::canonical_ext4_id(node_id);
-    if let Some((_, inode)) = crate::core::filesystem::volumes::ext4::parse_ext4_id(&canonical) {
+    if let Some((_, inode)) = crate::core::filesystem::volumes::ext4::parse_ext4_id(canonical) {
         // A journal-recovered entry reads an older version of the inode: its
         // journal block rides in the high word, one up so that it never reads
         // as the plain inode address the live id is rebuilt from.

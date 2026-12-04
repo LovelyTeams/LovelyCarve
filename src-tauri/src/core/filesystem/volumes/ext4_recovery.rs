@@ -20,25 +20,30 @@ use crate::core::filesystem::volumes::ext4_raw::{looks_like_filename, RawInode};
 const EXTENT_MAGIC: u16 = 0xF30A;
 
 /// One named record of a directory block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectoryRecord {
-    pub inode: u64,
-    pub name: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirectoryRecord<'a> {
+    pub inode: u32,
+    pub name: &'a [u8],
     pub file_type: u8,
+}
+
+impl DirectoryRecord<'_> {
+    /// The directory itself or its parent.
+    pub(crate) fn is_dot(&self) -> bool {
+        matches!(self.name, b"." | b"..")
+    }
 }
 
 /// The named records of one directory block, or `None` when the bytes are not
 /// a directory block: every record length is at least 8, a multiple of 4 and
 /// ends inside the block, the chain ends exactly at the end of the block, and
 /// every record in use has a plausible name.
-pub(crate) fn directory_records(block: &[u8]) -> Option<Vec<DirectoryRecord>> {
+pub(crate) fn directory_records(block: &[u8]) -> Option<Vec<DirectoryRecord<'_>>> {
     let mut records = Vec::new();
     let mut offset = 0usize;
     while offset < block.len() {
         let header = block.get(offset..offset + 8)?;
-        let inode = u64::from(u32::from_le_bytes([
-            header[0], header[1], header[2], header[3],
-        ]));
+        let inode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
         let length = match u16::from_le_bytes([header[4], header[5]]) {
             // A 64 KiB block stores its single record length as 0 or 0xffff.
             0 | 0xffff if offset == 0 && block.len() == 65536 => 65536,
@@ -59,7 +64,7 @@ pub(crate) fn directory_records(block: &[u8]) -> Option<Vec<DirectoryRecord>> {
             }
             records.push(DirectoryRecord {
                 inode,
-                name: String::from_utf8_lossy(name).into_owned(),
+                name,
                 file_type: header[7],
             });
         }
@@ -114,13 +119,60 @@ pub(crate) struct Sighting {
     pub file_type: u8,
 }
 
+/// What an inode version decides about the files of its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InodeState {
+    pub identity: Incarnation,
+    pub linked: bool,
+    pub content: bool,
+    pub kind: NodeKind,
+}
+
+impl InodeState {
+    pub(crate) fn of(inode: &RawInode) -> Self {
+        Self {
+            identity: incarnation(inode),
+            linked: is_linked(inode),
+            content: has_content(inode),
+            kind: inode.kind(),
+        }
+    }
+}
+
 /// One journal version of an inode: the commit order and journal block of
-/// the inode-table copy it was read from.
-#[derive(Debug, Clone)]
+/// the inode-table copy it was read from, and its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InodeVersion {
     pub order: u32,
     pub journal_block: u32,
-    pub inode: RawInode,
+    pub state: InodeState,
+}
+
+/// Adds the next `version` of an inode to its list, which starts at `first`
+/// of `versions`. A run of versions in one state keeps only its first and its
+/// last one: [`deleted_files`] decides by the state at a commit, by the state
+/// that follows it and by the newest version of a state, so the ones between
+/// them never change its answer.
+pub(crate) fn push_version(versions: &mut Vec<InodeVersion>, first: usize, version: InodeVersion) {
+    match &mut versions[first..] {
+        [.., before, last] if before.state == version.state && last.state == version.state => {
+            *last = version;
+        }
+        _ => versions.push(version),
+    }
+}
+
+/// Whether [`deleted_files`] can find a deleted file among `versions` of an
+/// inode, whatever names are known of it. Without a version no name tells
+/// which file it belonged to, and a file that held the number in all of them
+/// and is still linked is not deleted.
+pub(crate) fn may_be_deleted(versions: &[InodeVersion], live: Option<InodeState>) -> bool {
+    match live {
+        Some(live) if live.linked => versions
+            .iter()
+            .any(|version| version.state.identity != live.identity),
+        _ => !versions.is_empty(),
+    }
 }
 
 /// A deleted file of the directory: its name and the version it reads.
@@ -135,7 +187,7 @@ pub(crate) struct DeletedFile {
 ///
 /// `sightings` are the names that pointed to the number in the directory's
 /// journal copies and `versions` the number's journal versions, both oldest
-/// first; `live` is the inode as the volume holds it now.
+/// first; `live` is the state of the inode as the volume holds it now.
 ///
 /// Each sighting belongs to the file the number held at that commit: the
 /// newest version logged at or before it when that one is linked, otherwise
@@ -148,7 +200,7 @@ pub(crate) struct DeletedFile {
 pub(crate) fn deleted_files(
     sightings: &[Sighting],
     versions: &[InodeVersion],
-    live: Option<&RawInode>,
+    live: Option<InodeState>,
 ) -> Vec<DeletedFile> {
     let mut files: Vec<(Incarnation, Vec<&Sighting>)> = Vec::new();
     for sighting in sightings {
@@ -163,21 +215,20 @@ pub(crate) fn deleted_files(
 
     let mut deleted = Vec::new();
     for (identity, named) in files {
-        if live.is_some_and(|inode| is_linked(inode) && incarnation(inode) == identity) {
+        if live.is_some_and(|live| live.linked && live.identity == identity) {
             continue;
         }
-        let same: Vec<&InodeVersion> = versions
-            .iter()
-            .filter(|version| incarnation(&version.inode) == identity)
-            .collect();
-        let Some(chosen) = same
+        let mut same = versions
             .iter()
             .rev()
-            .find(|version| has_content(&version.inode))
-            .or(same.last())
-        else {
+            .filter(|version| version.state.identity == identity);
+        let Some(newest) = same.next() else {
             continue;
         };
+        let chosen = std::iter::once(newest)
+            .chain(same)
+            .find(|version| version.state.content)
+            .unwrap_or(newest);
         let at = named
             .iter()
             .map(|sighting| sighting.order)
@@ -186,11 +237,11 @@ pub(crate) fn deleted_files(
             .or_else(|| named.iter().map(|sighting| sighting.order).min());
         let mut seen = HashSet::new();
         for sighting in named.iter().filter(|sighting| Some(sighting.order) == at) {
-            if kind_matches(sighting.file_type, &chosen.inode) && seen.insert(&sighting.name) {
+            if kind_matches(sighting.file_type, chosen.state.kind) && seen.insert(&sighting.name) {
                 deleted.push(DeletedFile {
                     name: sighting.name.clone(),
                     file_type: sighting.file_type,
-                    version: (*chosen).clone(),
+                    version: *chosen,
                 });
             }
         }
@@ -201,20 +252,20 @@ pub(crate) fn deleted_files(
 /// The file the inode number held when a copy of commit `order` named it.
 fn incarnation_at(versions: &[InodeVersion], order: u32) -> Option<Incarnation> {
     match versions.iter().rev().find(|version| version.order <= order) {
-        Some(version) if is_linked(&version.inode) => Some(incarnation(&version.inode)),
+        Some(version) if version.state.linked => Some(version.state.identity),
         _ => versions
             .iter()
             .find(|version| version.order > order)
-            .map(|version| incarnation(&version.inode)),
+            .map(|version| version.state.identity),
     }
 }
 
 /// The record's file type agrees with the version's mode; type 0 is a
 /// directory without the FILETYPE feature. Devices, FIFOs and sockets are
 /// not recovered.
-fn kind_matches(file_type: u8, inode: &RawInode) -> bool {
+fn kind_matches(file_type: u8, kind: NodeKind) -> bool {
     matches!(
-        (file_type, inode.kind()),
+        (file_type, kind),
         (1 | 0, NodeKind::File) | (2 | 0, NodeKind::Dir) | (7 | 0, NodeKind::Symlink)
     )
 }

@@ -263,6 +263,7 @@ impl Drop for PartialOutput<'_> {
 
 mod build;
 pub use build::walk_volume;
+mod listing;
 #[cfg(test)]
 use build::*;
 

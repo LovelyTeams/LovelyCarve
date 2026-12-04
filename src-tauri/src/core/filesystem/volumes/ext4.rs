@@ -9,26 +9,31 @@
 //! directory slack, physical data-run listing for the hex panel — sit
 //! in [`crate::core::filesystem::volumes::ext4_raw`].
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
-use ext4_view::{Ext4, Ext4Read, FileType};
+use ext4_view::{Ext4, Ext4Read, Layout};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
 use crate::core::evidence::image::DiskImage;
 use crate::core::evidence::partitions::lvm2::layout::LinearLayout;
-use crate::core::filesystem::tree::fs_tree::{FsDataRun, FsNode, NodeKind};
+use crate::core::filesystem::tree::fs_tree::{FsDataRun, NodeKind};
 use crate::core::filesystem::volumes::ext4_raw::{
-    data_runs_from_inode, plan_data_pieces, recover_slack_entries, DataPiece, RawInode, SlackEntry,
+    data_runs_from_inode, plan_data_pieces, DataPiece, RawInode,
 };
 use crate::core::filesystem::volumes::ext4_xattr::Ext4Xattr;
 use crate::core::filesystem::volumes::lvm::{read_backing_into, read_backing_range, LvmVolume};
 
+mod directory;
+mod inode_versions;
 mod journal_entries;
 mod range;
+mod session;
 
-pub use journal_entries::{journal_version_of, open_ext4_in_session, JournalHistoryCell};
+pub use directory::Ext4DirEntry;
+pub use journal_entries::{journal_version_of, JournalHistoryCell};
+use range::KeptFiles;
+pub use session::{open_ext4_in_session, KeptExt4Volume};
 
 pub type Ext4Inode = RawInode;
 
@@ -63,17 +68,24 @@ pub fn parse_ext4_id(id: &str) -> Option<(Ext4Source, u64)> {
     }
 }
 
-pub fn canonical_ext4_id(id: &str) -> String {
-    let parts = id.split(':').collect::<Vec<_>>();
-    match parts.as_slice() {
-        ["recover", "ext4", "part", part_id, inode, ..] => {
-            format!("ext4:part:{part_id}:{inode}")
-        }
-        ["recover", "ext4", "lvm", part_id, lv_index, inode, ..] => {
-            format!("ext4:lvm:{part_id}:{lv_index}:{inode}")
-        }
-        _ => id.to_string(),
+/// The id of the inode that the id of a recovered entry (`recover:ext4:…`)
+/// names; any other id as it is.
+pub fn canonical_ext4_id(id: &str) -> &str {
+    let Some(node) = id.strip_prefix("recover:") else {
+        return id;
+    };
+    let separators = if node.starts_with("ext4:part:") {
+        3
+    } else if node.starts_with("ext4:lvm:") {
+        4
+    } else {
+        return id;
+    };
+    let mut colons = node.match_indices(':').map(|(at, _)| at);
+    if colons.nth(separators - 1).is_none() {
+        return id;
     }
+    &node[..colons.next().unwrap_or(node.len())]
 }
 
 pub fn open_ext4_source(image: &Arc<DiskImage>, source: Ext4Source) -> anyhow::Result<Ext4Volume> {
@@ -96,42 +108,45 @@ pub fn open_ext4_source(image: &Arc<DiskImage>, source: Ext4Source) -> anyhow::R
                     "logical volume not found: lvm:{part_id}:{lv_index}"
                 )))
             })?;
-            Ext4Volume::open(
-                Arc::clone(image),
-                source,
-                lv.absolute_offset,
-                lv.size_bytes,
-                format!("lvm:{part_id}:{lv_index}"),
-            )
+            let (base_offset, layout) = lv.reader_geometry()?;
+            let location = Location {
+                layout,
+                base_offset,
+                length_bytes: lv.size_bytes,
+                root_parent_id: format!("lvm:{part_id}:{lv_index}"),
+            };
+            Ext4Volume::open_at(Arc::clone(image), source, location)
         }
     }
 }
 
-/// One live directory entry: its name, the child inode and the entry's file
-/// type byte (1 file, 2 directory, 7 symlink; other values defer to the inode).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ext4DirEntry {
-    pub name: String,
-    pub inode: u64,
-    pub file_type: u8,
+/// Where an ext volume lies.
+#[derive(Debug)]
+struct Location {
+    /// The map of a logical volume in several pieces; `base_offset` then
+    /// counts within that volume instead of the image.
+    layout: Option<LinearLayout>,
+    base_offset: u64,
+    length_bytes: u64,
+    root_parent_id: String,
 }
 
 #[derive(Debug)]
 pub struct Ext4Volume {
     image: Arc<DiskImage>,
-    layout: Option<LinearLayout>,
+    location: Arc<Location>,
     fs: Ext4,
-    source: Ext4Source,
-    root_parent_id: String,
-    base_offset: u64,
-    length_bytes: u64,
+    /// What the node ids of this volume start with.
+    node_prefix: String,
     block_size: u64,
     /// The journal's copies of this volume's blocks, read on first use.
     /// [`open_ext4_in_session`] shares one cell per volume for the session.
     journal_history: JournalHistoryCell,
+    kept_files: KeptFiles,
 }
 
 impl Ext4Volume {
+    /// Open the volume in `length_bytes` of the image at `base_offset`.
     pub fn open(
         image: Arc<DiskImage>,
         source: Ext4Source,
@@ -139,42 +154,57 @@ impl Ext4Volume {
         length_bytes: u64,
         root_parent_id: String,
     ) -> anyhow::Result<Self> {
-        let (base_offset, layout) = match source {
-            Ext4Source::Lvm { part_id, lv_index } => {
-                let partition = find_partition(&image, &part_id.to_string())?;
-                let volume = LvmVolume::open(&image, partition)?;
-                volume
-                    .logical_volumes
-                    .get(lv_index)
-                    .ok_or_else(|| anyhow::anyhow!(Failure::not_found("LVM LV missing")))?
-                    .reader_geometry()?
-            }
-            Ext4Source::Partition(_) => (base_offset, None),
-        };
-        let reader = ImageSliceReader {
-            image: Arc::clone(&image),
-            layout: layout.clone(),
+        let location = Location {
+            layout: None,
             base_offset,
             length_bytes,
+            root_parent_id,
         };
+        Self::open_at(image, source, location)
+    }
+
+    fn open_at(
+        image: Arc<DiskImage>,
+        source: Ext4Source,
+        location: Location,
+    ) -> anyhow::Result<Self> {
+        let location = Arc::new(location);
+        let reader = ImageSliceReader::new(&image, &location);
         let fs = Ext4::load(Box::new(reader))
             .map_err(|err| anyhow::anyhow!("ext4 load failed: {err}"))?;
-        let block_size = fs.block_size() as u64;
-        Ok(Self {
+        Ok(Self::new(image, source, location, fs))
+    }
+
+    /// Open a volume that was opened before, with the `layout` of its
+    /// filesystem.
+    fn with_layout(
+        image: Arc<DiskImage>,
+        source: Ext4Source,
+        location: Arc<Location>,
+        layout: Arc<Layout>,
+    ) -> Self {
+        let reader = ImageSliceReader::new(&image, &location);
+        let fs = Ext4::with_layout(layout, Box::new(reader));
+        Self::new(image, source, location, fs)
+    }
+
+    fn new(image: Arc<DiskImage>, source: Ext4Source, location: Arc<Location>, fs: Ext4) -> Self {
+        Self {
             image,
-            layout,
+            location,
+            block_size: u64::from(fs.block_size()),
             fs,
-            source,
-            root_parent_id,
-            base_offset,
-            length_bytes,
-            block_size,
+            node_prefix: match source {
+                Ext4Source::Partition(part_id) => format!("ext4:part:{part_id}:"),
+                Ext4Source::Lvm { part_id, lv_index } => format!("ext4:lvm:{part_id}:{lv_index}:"),
+            },
             journal_history: JournalHistoryCell::default(),
-        })
+            kept_files: KeptFiles::default(),
+        }
     }
 
     pub fn base_offset(&self) -> u64 {
-        self.base_offset
+        self.location.base_offset
     }
 
     /// Filesystem identity, feature masks, counts and mount history.
@@ -196,204 +226,6 @@ impl Ext4Volume {
             .free_block_count
             .checked_mul(self.block_size)
             .ok_or_else(|| anyhow::anyhow!(Failure::corrupt("ext4 free byte count overflow")))
-    }
-
-    pub fn children(
-        &self,
-        inode_number: u64,
-        recover_deleted: bool,
-    ) -> anyhow::Result<Vec<FsNode>> {
-        let parent_inode = self.read_inode(inode_number)?;
-        if parent_inode.kind() != NodeKind::Dir {
-            return Ok(Vec::new());
-        }
-
-        let mut out = Vec::new();
-        let mut seen: HashSet<(u64, String)> = HashSet::new();
-        for entry in self.live_entries(inode_number, &mut seen)? {
-            if let Ok(child_meta) = self.read_inode(entry.inode) {
-                out.push(self.node_from_inode(
-                    inode_number,
-                    entry.inode,
-                    &entry.name,
-                    entry.file_type,
-                    &child_meta,
-                ));
-            }
-        }
-
-        if recover_deleted {
-            // The journal names entries the live blocks no longer hold, and
-            // reads them from the inode as it was; an entry the slack still
-            // holds as well is listed once, from the journal.
-            match self.journal_entries(inode_number, &parent_inode) {
-                Ok(recovered) => {
-                    for node in &recovered {
-                        if let Some(inode) = node.inode {
-                            seen.insert((inode, format!("deleted:{}", node.name)));
-                        }
-                    }
-                    out.extend(recovered);
-                }
-                Err(error) => tracing::warn!(
-                    "journal entries of ext inode {inode_number} unavailable: {error:#}"
-                ),
-            }
-            self.append_recovered_entries(inode_number, &parent_inode, &mut seen, &mut out)?;
-        }
-
-        // Directories first, then case-insensitive names; one lowercase key per
-        // node instead of two per comparison.
-        out.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
-        Ok(out)
-    }
-
-    /// The live entries of directory `inode_number` without reading the child
-    /// inodes, for lookups that need one name out of a large directory.
-    /// `.` / `..` and repeated `(inode, name)` pairs are skipped exactly like in
-    /// [`Self::children`]; a non-directory inode has no entries.
-    pub fn dir_entries(&self, inode_number: u64) -> anyhow::Result<Vec<Ext4DirEntry>> {
-        if self.read_inode(inode_number)?.kind() != NodeKind::Dir {
-            return Ok(Vec::new());
-        }
-        self.live_entries(inode_number, &mut HashSet::new())
-    }
-
-    fn live_entries(
-        &self,
-        inode_number: u64,
-        seen: &mut HashSet<(u64, String)>,
-    ) -> anyhow::Result<Vec<Ext4DirEntry>> {
-        let inode_idx = inode_number_to_u32(inode_number)?;
-        let read_dir = self
-            .fs
-            .read_dir_inode(inode_idx)
-            .map_err(|err| anyhow::anyhow!("read_dir inode {inode_number}: {err}"))?;
-        let mut entries = Vec::new();
-        for entry in read_dir {
-            let entry =
-                entry.map_err(|err| anyhow::anyhow!("dir entry inode {inode_number}: {err}"))?;
-            let raw_name = entry.file_name();
-            let name = match raw_name.as_str() {
-                Ok(name) => name.to_string(),
-                Err(_) => String::from_utf8_lossy(raw_name.as_ref()).to_string(),
-            };
-            if name == "." || name == ".." {
-                continue;
-            }
-            let child_inode = entry.inode_index() as u64;
-            if !seen.insert((child_inode, name.clone())) {
-                continue;
-            }
-            let file_type = file_type_byte(
-                entry
-                    .file_type()
-                    .map_err(|err| anyhow::anyhow!("file_type inode {child_inode}: {err}"))?,
-            );
-            entries.push(Ext4DirEntry {
-                name,
-                inode: child_inode,
-                file_type,
-            });
-        }
-        Ok(entries)
-    }
-
-    fn append_recovered_entries(
-        &self,
-        parent_inode: u64,
-        parent: &Ext4Inode,
-        seen: &mut HashSet<(u64, String)>,
-        out: &mut Vec<FsNode>,
-    ) -> anyhow::Result<()> {
-        let runs = self.data_runs(parent)?;
-        let block_size = self.block_size as usize;
-        for run in runs {
-            let mut consumed = 0u64;
-            while consumed < run.length {
-                let chunk_len = (run.length - consumed).min(self.block_size);
-                let absolute_offset = run.physical_offset + consumed;
-                let block = read_backing_range(
-                    &self.image,
-                    self.layout.as_ref(),
-                    absolute_offset,
-                    chunk_len as usize,
-                )?;
-                if block.is_empty() {
-                    break;
-                }
-                for slack in recover_slack_entries(&block, block_size, seen) {
-                    self.push_slack_entry(parent_inode, slack, out);
-                }
-                consumed += chunk_len;
-            }
-        }
-        Ok(())
-    }
-
-    fn push_slack_entry(&self, parent_inode: u64, slack: SlackEntry, out: &mut Vec<FsNode>) {
-        let Ok(child_meta) = self.read_inode(slack.child_inode) else {
-            return;
-        };
-        if !matches!(
-            child_meta.kind(),
-            NodeKind::File | NodeKind::Symlink | NodeKind::Dir
-        ) {
-            return;
-        }
-        let mut node = self.node_from_inode(
-            parent_inode,
-            slack.child_inode,
-            &slack.name,
-            slack.file_type,
-            &child_meta,
-        );
-        node.id = format!(
-            "recover:{}:{parent_inode}:{}",
-            self.node_id(slack.child_inode),
-            slack.slot_offset
-        );
-        node.deleted = true;
-        out.push(node);
-    }
-
-    pub fn node_from_inode(
-        &self,
-        parent_inode: u64,
-        inode_number: u64,
-        name: &str,
-        file_type: u8,
-        inode: &Ext4Inode,
-    ) -> FsNode {
-        let kind = match file_type {
-            1 => NodeKind::File,
-            2 => NodeKind::Dir,
-            7 => NodeKind::Symlink,
-            _ => inode.kind(),
-        };
-        FsNode {
-            id: self.node_id(inode_number),
-            name: name.to_string(),
-            parent_id: Some(if parent_inode == 2 {
-                self.root_parent_id.clone()
-            } else {
-                self.node_id(parent_inode)
-            }),
-            kind,
-            size: inode.size,
-            deleted: inode.dtime != 0,
-            inode: Some(inode.number),
-            timestamps: inode.timestamps(),
-            // Check the displayed kind from the directory entry's file_type. A deleted entry's
-            // inode can have been reused as a symlink, and its current content cannot be attributed
-            // to the older file name.
-            link_target: if kind == NodeKind::Symlink {
-                self.symlink_target(inode)
-            } else {
-                None
-            },
-            has_snapshot: false,
-        }
     }
 
     /// Read the symlink target as stored, without resolving or following it. Fast symlinks keep up
@@ -449,7 +281,13 @@ impl Ext4Volume {
             if run.logical_offset != 0 || (run.length as usize) < len {
                 return None; // A missing or partial first block cannot contain the complete target.
             }
-            read_backing_range(&self.image, self.layout.as_ref(), run.physical_offset, len).ok()?
+            read_backing_range(
+                &self.image,
+                self.location.layout.as_ref(),
+                run.physical_offset,
+                len,
+            )
+            .ok()?
         };
         let target = String::from_utf8_lossy(&bytes);
         let trimmed = target.trim_end_matches('\0');
@@ -465,11 +303,9 @@ impl Ext4Volume {
             anyhow::bail!(Failure::corrupt("invalid ext4 inode 0"));
         }
         let idx = inode_number_to_u32(inode_number)?;
-        let bytes = self
-            .fs
-            .read_raw_inode(idx)
-            .map_err(|err| anyhow::anyhow!("read_raw_inode {inode_number}: {err}"))?;
-        RawInode::parse(inode_number, &bytes)
+        self.fs
+            .with_raw_inode(idx, |bytes| RawInode::parse(inode_number, bytes))
+            .map_err(|err| anyhow::anyhow!("read_raw_inode {inode_number}: {err}"))?
     }
 
     /// Read checked attributes, including values stored in EA inodes.
@@ -485,7 +321,7 @@ impl Ext4Volume {
 
     pub fn physical_data_runs(&self, inode: &Ext4Inode) -> anyhow::Result<Vec<FsDataRun>> {
         crate::core::filesystem::volumes::lvm::physical_runs(
-            self.layout.as_ref(),
+            self.location.layout.as_ref(),
             self.data_runs(inode)?,
         )
     }
@@ -497,21 +333,27 @@ impl Ext4Volume {
         let history = inode
             .journal_order
             .map(|order| (self.journal_history(), order));
-        let runs = data_runs_from_inode(inode, self.base_offset, self.block_size, |offset| {
-            if let Some((history, order)) = &history {
-                if let Some(copy) = history.copy_at(offset / self.block_size, *order) {
-                    return self.read_journal_copy(history, &copy);
+        let runs = data_runs_from_inode(
+            inode,
+            self.location.base_offset,
+            self.block_size,
+            |offset| {
+                if let Some((history, order)) = &history {
+                    if let Some(copy) = history.copy_at(offset / self.block_size, *order) {
+                        return self.read_journal_copy(history, &copy);
+                    }
                 }
-            }
-            self.read_partition_range(offset, self.block_size as usize)
-        })?;
+                self.read_partition_range(offset, self.block_size as usize)
+            },
+        )?;
         let volume_end = self
+            .location
             .base_offset
-            .checked_add(self.length_bytes)
+            .checked_add(self.location.length_bytes)
             .ok_or_else(|| anyhow::anyhow!(Failure::corrupt("ext4 volume boundary overflow")))?
             .min(self.image.len());
         for run in &runs {
-            if run.physical_offset < self.base_offset
+            if run.physical_offset < self.location.base_offset
                 || run
                     .physical_offset
                     .checked_add(run.length)
@@ -595,7 +437,7 @@ impl Ext4Volume {
                     Some(offset) => {
                         let read = read_backing_into(
                             &self.image,
-                            self.layout.as_ref(),
+                            self.location.layout.as_ref(),
                             *offset,
                             &mut buf[..part],
                         )?;
@@ -621,25 +463,20 @@ impl Ext4Volume {
     }
 
     fn read_partition_range(&self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
-        if offset >= self.length_bytes {
+        if offset >= self.location.length_bytes {
             return Ok(Vec::new());
         }
-        let len = (self.length_bytes - offset).min(len as u64) as usize;
+        let len = (self.location.length_bytes - offset).min(len as u64) as usize;
         read_backing_range(
             &self.image,
-            self.layout.as_ref(),
-            self.base_offset + offset,
+            self.location.layout.as_ref(),
+            self.location.base_offset + offset,
             len,
         )
     }
 
     fn node_id(&self, inode: u64) -> String {
-        match self.source {
-            Ext4Source::Partition(part_id) => format!("ext4:part:{part_id}:{inode}"),
-            Ext4Source::Lvm { part_id, lv_index } => {
-                format!("ext4:lvm:{part_id}:{lv_index}:{inode}")
-            }
-        }
+        format!("{}{inode}", self.node_prefix)
     }
 }
 
@@ -648,17 +485,8 @@ fn inode_number_to_u32(inode_number: u64) -> anyhow::Result<u32> {
         .map_err(|_| anyhow::anyhow!("inode {inode_number} does not fit in u32"))
 }
 
-fn file_type_byte(ft: FileType) -> u8 {
-    match ft {
-        FileType::Regular => 1,
-        FileType::Directory => 2,
-        FileType::CharacterDevice => 3,
-        FileType::BlockDevice => 4,
-        FileType::Fifo => 5,
-        FileType::Socket => 6,
-        FileType::Symlink => 7,
-    }
-}
+/// Least metadata read at once from a source that keeps nothing around it.
+const UNCACHED_READ_BYTES: u32 = 32 * 1024;
 
 /// Adapter that lets `ext4-view` read straight out of the `DiskImage`
 /// abstraction. Reads are clipped to `[base_offset, base_offset +
@@ -666,34 +494,56 @@ fn file_type_byte(ft: FileType) -> u8 {
 /// it was opened on.
 struct ImageSliceReader {
     image: Arc<DiskImage>,
-    layout: Option<LinearLayout>,
-    base_offset: u64,
-    length_bytes: u64,
+    location: Arc<Location>,
+}
+
+impl ImageSliceReader {
+    fn new(image: &Arc<DiskImage>, location: &Arc<Location>) -> Self {
+        Self {
+            image: Arc::clone(image),
+            location: Arc::clone(location),
+        }
+    }
 }
 
 impl Ext4Read for ImageSliceReader {
+    fn min_read_len(&self) -> u32 {
+        if self.image.answers_small_reads() {
+            0
+        } else {
+            UNCACHED_READ_BYTES
+        }
+    }
+
     fn read(
         &mut self,
         start_byte: u64,
         dst: &mut [u8],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>> {
         let read_len = dst.len();
+        let Location {
+            layout,
+            base_offset,
+            length_bytes,
+            ..
+        } = self.location.as_ref();
+        let out_of_range = || boxed_mem_error(start_byte, read_len, *length_bytes);
         let end = start_byte
             .checked_add(read_len as u64)
-            .ok_or_else(|| boxed_mem_error(start_byte, read_len, self.length_bytes))?;
-        if end > self.length_bytes {
-            return Err(boxed_mem_error(start_byte, read_len, self.length_bytes));
+            .ok_or_else(out_of_range)?;
+        if end > *length_bytes {
+            return Err(out_of_range());
         }
-        let absolute = self.base_offset + start_byte;
         // Read straight into the caller's buffer: every inode, extent-tree and
         // directory-block read of a filesystem walk or scan comes through here.
-        let filled = read_backing_into(&self.image, self.layout.as_ref(), absolute, dst).map_err(
-            |err| -> Box<dyn std::error::Error + Send + Sync + 'static> {
-                Box::new(std::io::Error::other(err.to_string()))
-            },
-        )?;
+        let filled = read_backing_into(&self.image, layout.as_ref(), base_offset + start_byte, dst)
+            .map_err(
+                |err| -> Box<dyn std::error::Error + Send + Sync + 'static> {
+                    Box::new(std::io::Error::other(err.to_string()))
+                },
+            )?;
         if filled != read_len {
-            return Err(boxed_mem_error(start_byte, read_len, self.length_bytes));
+            return Err(out_of_range());
         }
         Ok(())
     }

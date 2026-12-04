@@ -19,7 +19,7 @@ impl FsAdapter for Ext4Adapter {
         image: &'a Arc<EvidenceSession>,
         id: &str,
     ) -> Result<Option<Box<dyn Volume + 'a>>> {
-        let Some((source, _inode)) = parse_ext4_id(&canonical_ext4_id(id)) else {
+        let Some((source, _inode)) = parse_ext4_id(canonical_ext4_id(id)) else {
             return Ok(None);
         };
         Ok(Some(Box::new(Ext4Vol {

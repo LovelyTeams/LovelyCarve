@@ -23,7 +23,7 @@ use crate::core::filesystem::docker::ext4_directory::{self, Ext4Directory};
 use crate::core::filesystem::docker::host_docker_overlay::MergedContainerFs;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, FsStat, Mactb, NodeKind};
-use crate::core::filesystem::volumes::ext4::{open_ext4_source, Ext4Source, Ext4Volume};
+use crate::core::filesystem::volumes::ext4::{open_ext4_in_session, Ext4Source, Ext4Volume};
 use crate::core::filesystem::volumes::lvm::LvmVolume;
 
 const GROUP_ID: &str = "host-docker:";
@@ -316,7 +316,7 @@ pub(crate) fn catalog(image: &Arc<EvidenceSession>) -> Option<&Arc<HostDocker>> 
 fn discover(image: &Arc<EvidenceSession>) -> Result<Option<HostDocker>> {
     let mut containers = Vec::new();
     for source in ext4_sources(image) {
-        let volume = match open_ext4_source(image, source) {
+        let volume = match open_ext4_in_session(image, source) {
             Ok(volume) => volume,
             Err(error) => {
                 tracing::debug!("skip Docker probe on unreadable Ext4 volume: {error:#}");

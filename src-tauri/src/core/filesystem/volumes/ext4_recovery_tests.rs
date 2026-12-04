@@ -3,8 +3,9 @@ use super::*;
 const FILE: u16 = 0o100_644;
 const DIR: u16 = 0o040_755;
 
-/// A raw inode with `links` links, `dtime`, `generation`, a creation time and,
-/// when `extent` names a block, a one-extent tree mapping `size` bytes.
+/// The state of an inode with `links` links, `dtime`, `generation`, a creation
+/// time and, when `extent` names a block, a one-extent tree mapping `size`
+/// bytes.
 fn inode(
     mode: u16,
     size: u32,
@@ -12,7 +13,7 @@ fn inode(
     dtime: u32,
     generation: u32,
     extent: Option<u32>,
-) -> RawInode {
+) -> InodeState {
     let mut bytes = [0u8; 256];
     bytes[0..2].copy_from_slice(&mode.to_le_bytes());
     bytes[4..8].copy_from_slice(&size.to_le_bytes());
@@ -29,14 +30,14 @@ fn inode(
     bytes[100..104].copy_from_slice(&generation.to_le_bytes());
     bytes[128..130].copy_from_slice(&32u16.to_le_bytes());
     bytes[144..148].copy_from_slice(&(1_700_000_000 + generation).to_le_bytes());
-    RawInode::parse(12, &bytes).unwrap()
+    InodeState::of(&RawInode::parse(12, &bytes).unwrap())
 }
 
-fn version(order: u32, inode: RawInode) -> InodeVersion {
+fn version(order: u32, state: InodeState) -> InodeVersion {
     InodeVersion {
         order,
         journal_block: 100 + order,
-        inode,
+        state,
     }
 }
 
@@ -48,17 +49,11 @@ fn seen(order: u32, name: &str) -> Sighting {
     }
 }
 
-/// `(name, chosen order, chosen size)` of each deleted file.
-fn summary(files: &[DeletedFile]) -> Vec<(String, u32, u64)> {
+/// The name of each deleted file and the order of the version it reads.
+fn summary(files: &[DeletedFile]) -> Vec<(&str, u32)> {
     files
         .iter()
-        .map(|file| {
-            (
-                file.name.clone(),
-                file.version.order,
-                file.version.inode.size,
-            )
-        })
+        .map(|file| (file.name.as_str(), file.version.order))
         .collect()
 }
 
@@ -90,17 +85,17 @@ fn directory_records_follow_the_chain_and_skip_wiped_and_tail_records() {
         Some(vec![
             DirectoryRecord {
                 inode: 2,
-                name: ".".into(),
+                name: b".",
                 file_type: 2
             },
             DirectoryRecord {
                 inode: 2,
-                name: "..".into(),
+                name: b"..",
                 file_type: 2
             },
             DirectoryRecord {
                 inode: 14,
-                name: "notes.txt".into(),
+                name: b"notes.txt",
                 file_type: 1
             },
         ])
@@ -144,8 +139,8 @@ fn a_shredded_file_is_one_entry_named_before_the_renames() {
     ];
     let live = inode(FILE, 15, 1, 0, 9, Some(600));
     assert_eq!(
-        summary(&deleted_files(&sightings, &versions, Some(&live))),
-        [("flag.txt".to_string(), 2, 4096)]
+        summary(&deleted_files(&sightings, &versions, Some(live))),
+        [("flag.txt", 2)]
     );
 }
 
@@ -164,8 +159,8 @@ fn a_file_unlinked_before_truncation_reads_its_unlinked_version() {
     ];
     let live = inode(FILE, 0, 0, 1_700_000_200, 3, None);
     assert_eq!(
-        summary(&deleted_files(&sightings, &versions, Some(&live))),
-        [("secret.key".to_string(), 6, 65)]
+        summary(&deleted_files(&sightings, &versions, Some(live))),
+        [("secret.key", 6)]
     );
 }
 
@@ -173,7 +168,7 @@ fn a_file_unlinked_before_truncation_reads_its_unlinked_version() {
 fn an_old_name_of_a_linked_file_is_not_a_deleted_file() {
     let versions = [version(0, inode(FILE, 9, 1, 0, 4, Some(800)))];
     let live = inode(FILE, 9, 1, 0, 4, Some(800));
-    assert!(deleted_files(&[seen(0, "draft.txt")], &versions, Some(&live)).is_empty());
+    assert!(deleted_files(&[seen(0, "draft.txt")], &versions, Some(live)).is_empty());
 }
 
 #[test]
@@ -187,21 +182,17 @@ fn a_reused_inode_number_keeps_the_old_file_apart() {
     ];
     let live = inode(FILE, 6, 1, 0, 6, Some(901));
     assert_eq!(
-        summary(&deleted_files(
-            &[seen(1, "old.log")],
-            &versions,
-            Some(&live)
-        )),
-        [("old.log".to_string(), 0, 10)]
+        summary(&deleted_files(&[seen(1, "old.log")], &versions, Some(live))),
+        [("old.log", 0)]
     );
     // Without a version at or before the sighting, the next version decides.
     assert_eq!(
         summary(&deleted_files(
             &[seen(1, "late.log")],
             &versions[1..],
-            Some(&live)
+            Some(live)
         )),
-        [("late.log".to_string(), 2, 0)]
+        [("late.log", 2)]
     );
 }
 
@@ -216,25 +207,92 @@ fn hard_links_stay_separate_and_mismatched_types_are_dropped() {
     let files = deleted_files(
         &[seen(0, "a"), seen(0, "b"), directory],
         &versions,
-        Some(&inode(FILE, 0, 0, 1_700_000_400, 8, None)),
+        Some(inode(FILE, 0, 0, 1_700_000_400, 8, None)),
     );
-    assert_eq!(
-        summary(&files),
-        [("a".to_string(), 0, 4), ("b".to_string(), 0, 4)]
-    );
+    assert_eq!(summary(&files), [("a", 0), ("b", 0)]);
     // A directory version matches a directory record.
     let directory_versions = [version(0, inode(DIR, 1024, 2, 0, 1, Some(920)))];
     let mut subdirectory = seen(0, "sub");
     subdirectory.file_type = 2;
     assert_eq!(
         summary(&deleted_files(&[subdirectory], &directory_versions, None)),
-        [("sub".to_string(), 0, 1024)]
+        [("sub", 0)]
     );
 }
 
 #[test]
 fn content_needs_a_size_and_a_mapped_block() {
-    assert!(!has_content(&inode(FILE, 0, 1, 0, 1, Some(5))));
-    assert!(!has_content(&inode(FILE, 10, 1, 0, 1, None)));
-    assert!(has_content(&inode(FILE, 10, 1, 0, 1, Some(5))));
+    assert!(!inode(FILE, 0, 1, 0, 1, Some(5)).content);
+    assert!(!inode(FILE, 10, 1, 0, 1, None).content);
+    assert!(inode(FILE, 10, 1, 0, 1, Some(5)).content);
+}
+
+/// Random numbers below `limit`, the same ones every time.
+fn random() -> impl FnMut(u32) -> u32 {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    move |limit| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as u32 % limit
+    }
+}
+
+/// Versions and names of one inode number, and the inode now.
+fn random_history(
+    random: &mut impl FnMut(u32) -> u32,
+) -> (Vec<InodeVersion>, Vec<Sighting>, Option<InodeState>) {
+    let state = |random: &mut dyn FnMut(u32) -> u32| {
+        let links = random(3) as u16;
+        let deleted_at = if random(4) == 0 { 1_700_000_500 } else { 0 };
+        let extent = (random(2) == 0).then_some(5);
+        let mode = if random(5) == 0 { DIR } else { FILE };
+        inode(mode, random(2) * 9, links, deleted_at, random(3), extent)
+    };
+    let mut versions: Vec<InodeVersion> = Vec::new();
+    let mut current = state(random);
+    for order in 0..random(14) {
+        if random(3) == 0 {
+            current = state(random);
+        }
+        if random(4) != 0 {
+            versions.push(version(order, current));
+        }
+    }
+    let mut sightings: Vec<Sighting> = (0..random(6))
+        .map(|_| {
+            let mut sighting = seen(random(15), ["a", "b", "c"][random(3) as usize]);
+            sighting.file_type = random(3) as u8;
+            sighting
+        })
+        .collect();
+    sightings.sort_by_key(|sighting| sighting.order);
+    let live = (random(5) != 0).then(|| match versions.last() {
+        Some(last) if random(2) == 0 => last.state,
+        _ => state(random),
+    });
+    (versions, sightings, live)
+}
+
+#[test]
+fn versions_left_out_never_change_the_deleted_files() {
+    let mut random = random();
+    let (mut left_out, mut found) = (0, 0);
+    for _ in 0..20_000 {
+        let (versions, sightings, live) = random_history(&mut random);
+        // Behind those of another inode, as they are collected.
+        let mut kept = vec![version(0, inode(FILE, 9, 1, 0, 1, None))];
+        for version in &versions {
+            push_version(&mut kept, 1, *version);
+        }
+        let expected = deleted_files(&sightings, &versions, live);
+        let files = deleted_files(&sightings, &kept[1..], live);
+        assert_eq!(summary(&files), summary(&expected));
+        if !may_be_deleted(&kept[1..], live) {
+            assert_eq!(summary(&expected), []);
+        }
+        left_out += versions.len() + 1 - kept.len();
+        found += files.len();
+    }
+    assert!(left_out > 0 && found > 0);
 }
