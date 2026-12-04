@@ -265,6 +265,11 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 | TAR / TAR.GZ / ZIP / 7Z / folder | 逻辑证据源 | 无分区表，暴露为合成只读文件树 |
 | PhysicalDrive | `core::evidence::physical_disk` | Windows 物理磁盘，通常需要管理员权限 |
 
+ZIP 成员名由 `zip_image::names` 解读，检材与 ZIP 预览共用。没有标明为 UTF-8 的名称使用写入系统的代码页，
+压缩包不记录是哪一个，因此按整个压缩包的这类名称一起识别：GBK、Big5、Shift_JIS、EUC-KR 与 CP866，
+很短的中文名分不清时按 GBK；其余交给 `zip` 库按 CP437 读取，西文名称因此正确。解码后的名称同样不能指向压缩包之外，
+不构成字符的字节写成替换字符加十六进制值，不同的名称不会列成同一个。
+
 ZIP 与本机目录检材中的小米 `.bak` / Android `.ab` 复用 `readers::mi_bak`，跳过小米前缀并
 解析 Android Backup 头。ZIP 加载时 `tar_image::index_tar_stream` 流式扫描备份的 TAR，只保留
 条目元数据，`zip_image::bak` 将条目投影到原成员路径下；首次读取某个备份的内容时才把它解码为

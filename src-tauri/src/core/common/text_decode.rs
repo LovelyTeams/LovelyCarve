@@ -12,6 +12,8 @@
 //! encoding error. Otherwise encodings such as GBK could lose to windows-1252 during detection.
 //! Defer the partial character to the next range and have `next_offset` point to its first byte.
 
+use std::borrow::Cow;
+
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{CoderResult, Decoder, Encoding};
 use serde::Serialize;
@@ -221,6 +223,29 @@ pub fn decode_span(bytes: &[u8], span: Span, guess: Guess) -> (DecodedText, usiz
 /// empty UTF-8.
 pub fn decode(bytes: &[u8]) -> DecodedText {
     decode_span(bytes, Span::Whole, detect(bytes, Span::Whole)).0
+}
+
+/// Decode the name of a file. A byte that is no character becomes the replacement character and
+/// its value, so different names stay different.
+pub fn decode_name(mut name: &[u8], encoding: &'static Encoding) -> String {
+    if let Some(text) = decode_exactly(name, encoding) {
+        return text.into_owned();
+    }
+    let mut text = String::new();
+    while let Some(byte) = name.first() {
+        let (character, length) = (1..=MIN_SPAN_BYTES)
+            .find_map(|length| Some((decode_exactly(name.get(..length)?, encoding)?, length)))
+            .unwrap_or_else(|| (format!("\u{fffd}{byte:02X}").into(), 1));
+        text.push_str(&character);
+        name = &name[length..];
+    }
+    text
+}
+
+/// The text that `bytes` encode. Some characters have a second code, which does not count.
+fn decode_exactly<'a>(bytes: &'a [u8], encoding: &'static Encoding) -> Option<Cow<'a, str>> {
+    let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
+    (*encoding.encode(&text).0 == *bytes).then_some(text)
 }
 
 #[cfg(test)]

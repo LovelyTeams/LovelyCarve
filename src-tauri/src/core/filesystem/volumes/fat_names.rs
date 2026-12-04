@@ -4,23 +4,12 @@
 //! record. Windows and Linux add a long name to what is not ASCII, so what is left
 //! comes from simpler devices, and is taken for GBK.
 
-use std::borrow::Cow;
-
 use encoding_rs::GBK;
 
-/// Decodes `name`. A byte that is no character becomes the replacement character and
-/// its value, so different names stay different.
-pub fn decode(mut name: &[u8]) -> String {
-    let mut text = String::new();
-    while let Some(byte) = name.first() {
-        // ASCII and the euro sign take one byte, other characters two.
-        let (character, length) = (1..=2)
-            .find_map(|length| Some((gbk(name.get(..length)?)?, length)))
-            .unwrap_or_else(|| (format!("\u{fffd}{byte:02X}").into(), 1));
-        text.push_str(&character);
-        name = &name[length..];
-    }
-    text
+use crate::core::common::text_decode;
+
+pub fn decode(name: &[u8]) -> String {
+    text_decode::decode_name(name, GBK)
 }
 
 /// Decodes what is behind the first byte of the name of a deleted file, which is lost.
@@ -28,12 +17,6 @@ pub fn decode_deleted(rest: &[u8]) -> String {
     // It was the first half of a character if the other half has no partner now.
     let halves = rest.iter().take_while(|byte| !byte.is_ascii()).count();
     format!("_{}", decode(&rest[halves % 2..]))
-}
-
-/// The character with this code. Some have a second one, which does not count.
-fn gbk(code: &[u8]) -> Option<Cow<'_, str>> {
-    let text = GBK.decode_without_bom_handling_and_without_replacement(code)?;
-    (*GBK.encode(&text).0 == *code).then_some(text)
 }
 
 #[cfg(test)]

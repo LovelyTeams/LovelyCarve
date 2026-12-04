@@ -16,8 +16,8 @@
 //! Robustness measures match `TarImage`:
 //!   * implicit ancestor directories are synthesised, so an archive that only
 //!     stores `a/b/c.txt` still renders a tree;
-//!   * `enclosed_name()` (the `zip` crate's traversal-safe accessor) rejects
-//!     `..` / absolute paths, so a hostile archive cannot punch out of its root;
+//!   * [`names`] rejects paths that lead out of the archive, so a hostile one
+//!     cannot punch out of its root;
 //!   * symlinks keep their target (read from the member body, Unix-style) and
 //!     resolve one hop on read; encrypted members and members compressed with a
 //!     method we did not build support for (only STORED + DEFLATE are enabled —
@@ -46,6 +46,9 @@ use crate::core::evidence::readers::load_reader::LoadReader;
 use crate::core::evidence::readers::tar_image::TarImage;
 
 mod bak;
+pub(crate) mod names;
+
+use names::{MemberNames, MemberPath};
 
 /// Soft cap on recorded members — keeps a pathological / corrupt archive from
 /// exhausting memory while staying far above any real evidence ZIP. Matches the
@@ -488,6 +491,7 @@ fn scan_zip<R: Read + Seek>(
     let mut entries: BTreeMap<String, ZipEntry> = BTreeMap::new();
     entries.insert(String::new(), dir_entry(String::new()));
 
+    let names = MemberNames::new(archive);
     let count = archive.len();
     let mut capped = false;
     let mut unreadable_count = 0usize;
@@ -514,18 +518,13 @@ fn scan_zip<R: Read + Seek>(
             }
         };
 
-        // `enclosed_name` is the traversal-safe accessor: it returns `None` for
-        // `..` escapes / absolute paths, which is the security boundary.
-        let Some(name) = file.enclosed_name() else {
+        // Names that lead out of the archive have no path, which is the
+        // security boundary.
+        let Some(MemberPath { path: rel, is_dir }) = names.path(&file) else {
             tracing::debug!(
-                "zip: skipping entry {index} with unsafe/absolute path: {:?}",
+                "zip: skipping entry {index} with unsafe path: {:?}",
                 file.name_raw()
             );
-            continue;
-        };
-        let raw = name.to_string_lossy().replace('\\', "/");
-        let is_dir = file.is_dir();
-        let Some(rel) = normalize_zip_path(&raw) else {
             continue;
         };
 
@@ -708,7 +707,7 @@ pub(crate) fn zip_dt_unix(dt: zip::DateTime) -> i64 {
 }
 
 /// Normalise a member path: strip leading `/` / trailing `/`, map backslashes to
-/// `/`, reject `..` traversal (defence-in-depth behind `enclosed_name`), and map
+/// `/`, reject `..` traversal (defence-in-depth behind [`names`]), and map
 /// the archive root to `None` (the synthetic root is inserted separately).
 pub(crate) fn normalize_zip_path(raw: &str) -> Option<String> {
     let mut path = raw.replace('\\', "/");
@@ -919,6 +918,22 @@ mod tests {
         assert_eq!(kids, vec!["a/b.txt".to_string()]);
         assert_eq!(image.read("a/b.txt", usize::MAX).unwrap(), b"keep");
         assert_eq!(image.total_size(), 4);
+    }
+
+    #[test]
+    fn reads_members_with_chinese_names() {
+        let names = ["资料/图片.jpg", "资料/视频.mp4"].map(|name| encoding_rs::GBK.encode(name).0);
+        let names: Vec<_> = names.iter().map(|name| &**name).collect();
+        let mut tmp = NamedTempFile::new().expect("tempfile");
+        tmp.write_all(&names::tests::archive(&names))
+            .expect("write zip");
+        let image = ZipImage::open(tmp.path()).expect("open zip");
+        let children = image.children("资料");
+        let paths: Vec<_> = children.iter().map(|entry| &*entry.rel_path).collect();
+        assert_eq!(paths, ["资料/图片.jpg", "资料/视频.mp4"]);
+        for (path, name) in paths.into_iter().zip(names) {
+            assert_eq!(image.read(path, usize::MAX).unwrap(), name);
+        }
     }
 
     #[test]

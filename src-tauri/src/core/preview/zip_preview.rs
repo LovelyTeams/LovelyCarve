@@ -23,7 +23,10 @@ use serde::Serialize;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::core::common::error::Failure;
-use crate::core::evidence::readers::zip_image::{normalize_key, normalize_zip_path, zip_dt_unix};
+use crate::core::evidence::readers::zip_image::{
+    names::{MemberNames, MemberPath},
+    normalize_key, zip_dt_unix,
+};
 
 /// Cap on members walked for aggregate stats. The 128 MiB read cap already
 /// bounds the central-directory size (and thus member count), but a pathological
@@ -114,6 +117,7 @@ pub fn parse(data: &[u8], _real_size: u64, truncated_bytes: bool) -> Result<ZipP
         }
     };
 
+    let names = MemberNames::new(&archive);
     let count = archive.len();
     let scan = count.min(MAX_SCAN);
     if count > MAX_SCAN {
@@ -142,16 +146,11 @@ pub fn parse(data: &[u8], _real_size: u64, truncated_bytes: bool) -> Result<ZipP
                 continue;
             }
         };
-        // `enclosed_name` is the traversal-safe accessor (None for `..` / absolute).
-        let Some(name) = file.enclosed_name() else {
-            continue;
-        };
-        let raw = name.to_string_lossy().replace('\\', "/");
-        let Some(rel) = normalize_zip_path(&raw) else {
+        // Names that lead out of the archive have no path.
+        let Some(MemberPath { path: rel, is_dir }) = names.path(&file) else {
             continue;
         };
 
-        let is_dir = file.is_dir();
         let is_symlink = file.is_symlink();
         let method = file.compression();
         let encrypted = file.encrypted();
@@ -271,7 +270,7 @@ pub fn parse(data: &[u8], _real_size: u64, truncated_bytes: bool) -> Result<ZipP
 
 /// Decompress a single regular-file member up to `max_bytes`. The `member_path`
 /// is the normalised path the preview surfaced; we re-normalise it and match it
-/// against each member's traversal-safe `enclosed_name`. Errors (rather than
+/// against each member's. Errors (rather than
 /// returning garbage) for directories, symlinks, encrypted members, and members
 /// using an uncompiled compression method.
 pub fn read_member(data: &[u8], member_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
@@ -283,20 +282,17 @@ pub fn read_member(data: &[u8], member_path: &str, max_bytes: usize) -> Result<V
 
     // Find the matching index first (the raw borrow must end before by_index).
     let mut target: Option<usize> = None;
+    let names = MemberNames::new(&archive);
     let count = archive.len();
     for index in 0..count {
         let file = match archive.by_index_raw(index) {
             Ok(file) => file,
             Err(_) => continue,
         };
-        let Some(name) = file.enclosed_name() else {
+        let Some(member) = names.path(&file).filter(|member| member.path == want) else {
             continue;
         };
-        let raw = name.to_string_lossy().replace('\\', "/");
-        if normalize_zip_path(&raw).as_deref() != Some(want.as_str()) {
-            continue;
-        }
-        if file.is_dir() {
+        if member.is_dir {
             bail!("该成员是目录，无法预览内容：{want}");
         }
         if file.is_symlink() {
@@ -341,6 +337,7 @@ fn method_label(m: CompressionMethod) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::evidence::readers::zip_image::names::tests::archive;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
@@ -392,6 +389,19 @@ mod tests {
         assert_eq!(a.method, "Stored");
         assert_eq!(a.size, 5);
         assert!(a.crc32.is_some());
+    }
+
+    #[test]
+    fn reads_members_by_their_listed_names() {
+        let names = ["资料/图片.jpg", "资料/视频.mp4"].map(|name| encoding_rs::GBK.encode(name).0);
+        let names: Vec<_> = names.iter().map(|name| &**name).collect();
+        let data = archive(&names);
+        let report = parse(&data, data.len() as u64, false).expect("parse");
+        let paths: Vec<_> = report.entries.iter().map(|entry| &*entry.path).collect();
+        assert_eq!(paths, ["资料/图片.jpg", "资料/视频.mp4"]);
+        for (path, name) in paths.into_iter().zip(names) {
+            assert_eq!(read_member(&data, path, usize::MAX).unwrap(), name);
+        }
     }
 
     #[test]
