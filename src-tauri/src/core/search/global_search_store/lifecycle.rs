@@ -76,6 +76,14 @@ pub fn finish(case_dir: &Path, meta: &GlobalSearchMeta) -> anyhow::Result<()> {
             meta.truncated,
         ],
     )?;
+    if !meta.unindexed.is_empty() {
+        tx.execute(
+            "UPDATE global_search_history
+             SET scope_json = json_set(scope_json, '$.unindexed', json(?2))
+             WHERE search_id = ?1",
+            rusqlite::params![meta.search_id, serde_json::to_string(&meta.unindexed)?],
+        )?;
+    }
     let mut retired = Vec::new();
     if updated == 0 {
         retired.extend(chunks::delete_search_rows(&tx, &meta.search_id)?);

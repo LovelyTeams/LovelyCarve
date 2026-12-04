@@ -13,9 +13,9 @@ use crate::{
         CliError, Output,
     },
     core::{
-        filesystem::tree::unreadable::UnreadableDirectories,
+        casework::case_ledger_volumes::IndexGaps,
         timeline::{
-            timeline_project::unreadable_for_query,
+            timeline_project::gaps_for_query,
             timeline_store::{TimelineQuery, TimelineUnit},
         },
     },
@@ -215,23 +215,24 @@ fn query(
     })
 }
 
-/// `result` and the directories it lacks.
+/// `result` and what it lacks.
 fn output(
     result: &impl Serialize,
     evidence: &Evidence,
-    unreadable: &UnreadableDirectories,
+    gaps: &IndexGaps,
 ) -> Result<Output, CliError> {
-    if unreadable.is_empty() {
+    if *gaps == IndexGaps::default() {
         return crate::cli::json_output(result);
     }
     let mut value = serde_json::to_value(crate::cli::wire::Camel(result))?;
     let mut missing = Unreadable::default();
-    missing.add_indexed(&evidence.alias, unreadable);
+    missing.add_gaps(&evidence.alias, gaps);
     missing.insert_into(&mut value);
     Ok(Output::json(value))
 }
 
-/// What `query` selects, and the directories whose files are missing from it.
+/// What `query` selects, and the volumes and directories whose files are
+/// missing from it.
 async fn selected(
     exec: &Exec,
     evidence: &Evidence,
@@ -241,13 +242,13 @@ async fn selected(
     let Some(case_dir) = exec.case_dir().await else {
         return crate::cli::json_output(result);
     };
-    let image_id = evidence.image_id.clone();
-    let missing = tokio::task::spawn_blocking(move || {
-        unreadable_for_query(std::path::Path::new(&case_dir), &image_id, &query)
+    let image = exec.image(&evidence.image_id).await?;
+    let gaps = tokio::task::spawn_blocking(move || {
+        gaps_for_query(std::path::Path::new(&case_dir), &image, &query)
     })
     .await
     .map_err(crate::cli::internal_error)??;
-    output(result, evidence, &missing)
+    output(result, evidence, &gaps)
 }
 
 pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
@@ -275,14 +276,17 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("timeline_types"))?;
-            let missing = std::mem::take(&mut status.unreadable);
+            let gaps = IndexGaps {
+                unindexed: std::mem::take(&mut status.unindexed),
+                unreadable: std::mem::take(&mut status.unreadable),
+            };
             let result = json!({
                 "evidence": evidence.alias,
                 "status": serde_json::to_value(crate::cli::wire::Camel(status))?,
                 "range": serde_json::to_value(crate::cli::wire::Camel(range))?,
                 "types": serde_json::to_value(crate::cli::wire::Camel(types))?,
             });
-            output(&result, &evidence, &missing)
+            output(&result, &evidence, &gaps)
         }
         TimelineCommand::Build(option) => {
             let evidence = exec.resolve_default(option.evidence.as_deref()).await?;
@@ -293,8 +297,11 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("timeline_start"))?;
-            let missing = std::mem::take(&mut built.unreadable);
-            output(&built, &evidence, &missing)
+            let gaps = IndexGaps {
+                unindexed: std::mem::take(&mut built.unindexed),
+                unreadable: std::mem::take(&mut built.unreadable),
+            };
+            output(&built, &evidence, &gaps)
         }
         TimelineCommand::Ls(events) => {
             let evidence = exec

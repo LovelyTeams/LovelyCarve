@@ -66,6 +66,13 @@ describe('timeline current evidence scope', () => {
     expect(document.querySelector('.tl-table')?.textContent).toContain('test.txt');
   });
 
+  it('names the volumes without a complete index', async () => {
+    ipc.status.mockResolvedValue({ status: 'ready', record_count: 1, meta: null, unindexed: ['part:1'] });
+    imageId.value = 'disk-b'; await settle();
+    const notice = document.querySelector('.tl-notice');
+    expect([notice?.textContent, notice?.getAttribute('title')]).toEqual(['1 个卷没有完整索引', 'part:1']);
+  });
+
   it('disables the initial action while loading and retries failed status reads', async () => {
     let fail!: (error: Error) => void;
     ipc.status.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));

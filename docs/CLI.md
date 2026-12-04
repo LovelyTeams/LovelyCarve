@@ -121,6 +121,8 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 
 **读不出的目录。** 卷里有未删除的目录读不出时，遍历继续，索引、查找、导出等结果缺少该目录中的内容，并用 `unreadableDirs` 给出每个目录的地址 `path` 与读取错误 `error`（最多 20 个），`unreadableDirCount` 给出总数；只算命令范围内的目录，全部读得出时没有这两个字段。`volumes`、`index ls`、`case status` 与 `timeline status` 只列出它们，其余命令以 2 退出。打开这样的目录会重新读取：仍读不出时报告读取错误，源镜像缺失时报告建立索引时的错误。目录自己的 NTFS 文件记录读不出时没有路径，地址写成 `/<别名>/@ntfs:…:<记录号>`。插件分析碰到的记为运行的告警（`DIRECTORY_UNREADABLE`，见[插件与分析结果](#插件与分析结果)）。
 
+**没有完整索引的卷。** `find`、`grep` 与 `timeline` 从卷索引取文件。范围内还没有索引或索引已过期的卷列在 `unindexed`（卷的地址），结果缺少其中的文件，命令以 2 退出；未解锁的加密分区与没有文件系统的分区不算。索引在条目上限处截断的卷，`grep` 与 `timeline` 同样列出，`find` 则以 `resourceLimit` 失败。`timeline status` 与 `search ls` 只列出它们。用 `index build` 构建索引后重新搜索或重建时间线。
+
 `index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断（`truncated` 为真）或缺少读不出的目录时，结果不完整（退出码 2）。
 
 **链接。** `case link` 输出的链接按案件 uid、检材 ID 与节点 ID 指向位置，不含主机路径，例如 `lovelycarve://open?case=<案件 uid>&evidence=<检材 ID>&node=ntfs:part:0:42&offset=256&length=12`；格式与桌面端行为见使用指南的[链接](USAGE.md#链接)。`--json` 结果另给出 `path`、`nodeId`、`offset` 与 `length`。桌面端打开链接时要打开该案件，案件后台进程运行时先 `case close`。
@@ -162,9 +164,10 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | --- | --- |
 | `hash`、`export` | `readFaultsDetected`、`syntheticBytes`（以零填充了读不出的源扇区）、`truncated`、`cancelled` |
 | `export`（目录） | `failedCount`、`failures`（没有导出的文件与目录） |
-| `tree`、`bodyfile`、`timeline build` / `ls` / `stats` / `export` | `unreadableDirCount`、`unreadableDirs`（范围内有目录读不出） |
+| `tree`、`bodyfile` | `unreadableDirCount`、`unreadableDirs`（范围内有目录读不出） |
+| `timeline build` / `ls` / `stats` / `export` | `unindexed`（范围内有卷没有完整索引）、`unreadableDirCount`、`unreadableDirs` |
 | `evidence hash`、`evidence export` | `readFaultsDetected`、`syntheticBytes` |
-| `grep` | `summary.readErrors`（读不出的文件与目录）、`summary.truncated`（搜索本身达到上限）、`unreadableDirs` |
+| `grep` | `summary.readErrors`（读不出的文件与目录）、`summary.truncated`（搜索本身达到上限）、`unindexed`、`unreadableDirs` |
 | `find` | `unindexed`（范围内有卷没有索引）、`unreadableDirCount`、`unreadableDirs` |
 | `index export` | `truncated`（索引在条目上限处截断，没有包含卷的全部条目）、`unreadableDirCount`、`unreadableDirs` |
 | `sqlite query` | `shortenedCells`（长文本被缩短或无效 UTF-8 被替换） |

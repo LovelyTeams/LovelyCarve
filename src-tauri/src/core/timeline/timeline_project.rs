@@ -45,7 +45,8 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::analysis::results::{legacy_store, record_query};
-use crate::core::casework::case_ledger_volumes::indexed_volumes;
+use crate::core::casework::case_ledger_volumes::{indexed_volumes, unindexed_volumes, IndexGaps};
+use crate::core::common::ids::VolumeKey;
 use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::timeline::timeline_store::{
     self, BuildRecord, NewSegment, SegmentKind, TimelineMetaRow, TimelineQuery, TimelineView,
@@ -76,6 +77,10 @@ pub struct TimelineBuildSummary {
     /// The directories whose files have no events.
     #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
     pub unreadable: UnreadableDirectories,
+    /// The volumes without a complete index, whose files do not all have
+    /// events.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unindexed: Vec<VolumeKey>,
 }
 
 /// Timeline projection build state.
@@ -104,6 +109,9 @@ pub struct TimelineStatusInfo {
     /// lack.
     #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
     pub unreadable: UnreadableDirectories,
+    /// The volumes of the loaded image without a complete index.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unindexed: Vec<VolumeKey>,
 }
 
 /// Progress callback with source rows processed, total source rows, and projected rows as
@@ -219,6 +227,7 @@ fn run_rebuild_sources(
                 event_rows: 0,
                 skipped_invalid_time: 0,
                 unreadable: UnreadableDirectories::default(),
+                unindexed: Vec::new(),
             })
         }
         Err(error) => {
@@ -249,6 +258,7 @@ fn build(
         event_rows: 0,
         skipped_invalid_time: 0,
         unreadable: unreadable_directories(&volumes)?,
+        unindexed: image.map_or_else(Vec::new, |image| unindexed_volumes(image, &volumes)),
     };
     let cancelled = || cancel_flag.is_cancelled();
     let mut base = SegmentBuilder::new(segment_meta("base", image_id, ""));
@@ -415,16 +425,21 @@ pub fn remove_run_projection(case_dir: &Path, image_id: &str, run_id: &str) -> a
 
 // ── Build states ──
 
-/// The directories whose files are missing from what `query` selects, because
-/// the volume indexes lack them.
-pub fn unreadable_for_query(
+/// The volumes and directories whose files are missing from what `query`
+/// selects, because the volume indexes lack them.
+pub fn gaps_for_query(
     case_dir: &Path,
-    image_id: &str,
+    image: &EvidenceSession,
     query: &TimelineQuery,
-) -> anyhow::Result<UnreadableDirectories> {
-    let mut volumes = indexed_volumes(case_dir, image_id)?;
+) -> anyhow::Result<IndexGaps> {
+    let mut volumes = indexed_volumes(case_dir, &image.id)?;
+    let mut unindexed = unindexed_volumes(image, &volumes);
+    unindexed.retain(|volume| query.keeps_group(volume, DATA_TYPE_FILE));
     volumes.retain(|volume| query.keeps_group(&volume.volume_key, DATA_TYPE_FILE));
-    unreadable_directories(&volumes)
+    Ok(IndexGaps {
+        unindexed,
+        unreadable: unreadable_directories(&volumes)?,
+    })
 }
 
 /// Compute the evidence timeline's state. The command layer supplies `running_in_process` from
@@ -446,6 +461,7 @@ pub fn compute_status(
             record_count: 0,
             meta: None,
             unreadable: UnreadableDirectories::default(),
+            unindexed: Vec::new(),
         });
     };
     // Without its sources a timeline counts as stale.
@@ -506,6 +522,7 @@ pub fn compute_status(
         record_count,
         meta,
         unreadable,
+        unindexed: Vec::new(),
     })
 }
 

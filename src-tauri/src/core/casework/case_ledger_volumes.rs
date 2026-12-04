@@ -23,6 +23,10 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 use crate::core::casework::case_ledger::{self, evidence_id};
 use crate::core::casework::case_paths;
+use crate::core::catalog::snapshot::volume_snapshot::{browsable_volume_keys, volume_size_for_key};
+use crate::core::common::ids::VolumeKey;
+use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 
 /// What a volume currently serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +252,19 @@ pub struct IndexedVolume {
     pub index: PathBuf,
     /// When the walk behind the index started.
     pub built_at: String,
+    /// Size of the source volume when it was walked.
+    pub source_size: u64,
+    /// The walk stopped at its entry cap.
+    pub truncated: bool,
+}
+
+/// What a read over the volume indexes of an evidence lacks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexGaps {
+    /// The volumes without a complete index.
+    pub unindexed: Vec<VolumeKey>,
+    /// The directories the indexes lack.
+    pub unreadable: UnreadableDirectories,
 }
 
 /// The volumes of an evidence that have an index, by volume key. Reads the
@@ -267,8 +284,31 @@ pub fn indexed_volumes(case_dir: &Path, image_id: &str) -> anyhow::Result<Vec<In
             volume_key: record.volume_key,
             vol_id: record.vol_id,
             built_at: record.built_at,
+            source_size: record.source_size,
+            truncated: record.truncated,
         })
         .collect())
+}
+
+/// The volumes of `image` whose files `indexed` does not list in full: those
+/// without an index, and those whose index is truncated or of an earlier state
+/// of the volume. Offline evidence has no volumes but the indexed ones.
+pub fn unindexed_volumes(image: &EvidenceSession, indexed: &[IndexedVolume]) -> Vec<VolumeKey> {
+    let offline = image.is_index_only();
+    let mut volumes = if offline {
+        let keys = indexed.iter().map(|volume| &*volume.volume_key);
+        keys.map(VolumeKey::from).collect()
+    } else {
+        browsable_volume_keys(image)
+    };
+    volumes.retain(|key| {
+        !indexed.iter().any(|volume| {
+            *key == volume.volume_key
+                && !volume.truncated
+                && (offline || volume.source_size == volume_size_for_key(image, key))
+        })
+    });
+    volumes
 }
 
 /// Deletes a volume's row, of either layout. Returns whether there was one.
@@ -373,6 +413,30 @@ mod tests {
                 .map(|record| record.index_file),
             Some("index-b.lcx".to_string())
         );
+    }
+
+    #[test]
+    fn a_volume_is_indexed_by_a_whole_index_of_its_present_state() {
+        use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+        let (_directory, image) = evidence(&damaged_volume());
+        let size = volume_size_for_key(&image, "part:0");
+        let indexed = |truncated, source_size| IndexedVolume {
+            volume_key: "part:0".into(),
+            vol_id: 0,
+            index: PathBuf::new(),
+            built_at: String::new(),
+            source_size,
+            truncated,
+        };
+        for (indexes, covered) in [
+            (vec![], false),
+            (vec![indexed(true, size)], false),
+            (vec![indexed(false, size + 1)], false),
+            (vec![indexed(false, size)], true),
+        ] {
+            let unindexed = unindexed_volumes(&image, &indexes);
+            assert_eq!(unindexed.is_empty(), covered, "{indexes:?}: {unindexed:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 """Forensic export and read-fault rules: exports never overwrite, a digest over
 synthesized zeroes is incomplete (exit 2), raw bytes over them fail, in one-shot
-commands, batches and the case backend, and results that lack a directory say so."""
+commands, batches and the case backend, and results that lack a directory or a
+volume say so."""
 import hashlib
 import json
 import shutil
@@ -59,6 +60,48 @@ def unreadable_directories(cli, root):
     image.rename(root / "moved.iso")
     assert "exceeds volume" in cli.run(*scope, "ls", broken, expected=1).stderr.replace("\n│ ", " ")
     assert len(cli.json(*scope, "ls", volume)["items"]) >= 2
+
+
+def swap_disk(volume):
+    """A disk whose first partition is swap space and whose second is `volume`."""
+    swap = bytearray(1 << 20)
+    swap[4086:4096] = b"SWAPSPACE2"
+    record = bytearray(512)
+    start = 2048
+    for slot, (kind, size) in enumerate(((0x82, len(swap)), (0x83, len(volume)))):
+        struct.pack_into("<xxxxBxxxII", record, 446 + 16 * slot, kind, start, size // 512)
+        start += size // 512
+    record[510:] = b"\x55\xaa"
+    return record + bytes(2047 * 512) + swap + volume
+
+
+def unindexed_volume(cli, root):
+    """A search or a timeline names the volumes it lacks for want of an index,
+    and ends with status 2. A partition without a file system is none of them."""
+    image, case = root / "disk.raw", root / "unindexed-case"
+    image.write_bytes(swap_disk((REPOSITORY / "src-tauri/vendor/ext4-view/test_data/audit_ext.bin").read_bytes()))
+    cli.run("case", "new", case, "--name", "Unindexed")
+    cli.run("-C", case, "evidence", "add", image, "--as", "ev", "--wait")
+    commands = {"grep": ("grep", "password", "/ev"), "build": ("timeline", "build"), "ls": ("timeline", "ls"), "stats": ("timeline", "stats")}
+    _, rows = cli.batch([
+        request("find", "find", "*"),
+        *(request(key, *command) for key, command in commands.items()),
+        request("wait", "tasks", "wait"),
+        request("rm", "index", "rm", "/ev/part:1", "-y"),
+        *(request(f"{key}-without", *command) for key, command in commands.items()),
+        request("events", "timeline", "ls", "--type", "2"),
+        request("saved", "search", "ls"),
+    ], "-C", case, expected=2)
+    rows = {row["id"]: row for row in rows}
+    assert rows["find"]["result"]["unindexed"] == [] and "warning" not in rows["find"], rows["find"]
+    for key in commands:
+        assert "unindexed" not in rows[key]["result"] and "warning" not in rows[key], rows[key]
+        lacking = rows[f"{key}-without"]
+        assert lacking["result"]["unindexed"] == ["/ev/part:1"], lacking
+        assert lacking["warning"]["details"]["fields"] == {"unindexed": ["/ev/part:1"]}, lacking
+    # Plugin events do not come from the index.
+    assert "unindexed" not in rows["events"]["result"], rows["events"]
+    assert [item.get("unindexed") for item in rows["saved"]["result"]["items"]] == [["/ev/part:1"], None], rows["saved"]
 
 
 def test_integrity(cli, root):
@@ -185,4 +228,5 @@ def test_integrity(cli, root):
     finally:
         cli.run("-C", case, "case", "close")
     unreadable_directories(cli, root)
-    print("CLI integrity tests passed: no-clobber exports, incomplete digests, failed raw reads in one-shot, batch and backend, unreadable directories")
+    unindexed_volume(cli, root)
+    print("CLI integrity tests passed: no-clobber exports, incomplete digests, failed raw reads in one-shot, batch and backend, unreadable directories, volumes without an index")

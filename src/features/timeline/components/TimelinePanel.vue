@@ -113,6 +113,7 @@ onScopeDispose(() => { initGeneration++; });
           </div>
           <div v-else-if="statusInfo?.status === 'stale'" class="ui-alert warn tl-notice"><TriangleAlert :size="14" /><span>{{ tr("有新数据尚未加入时间线") }}</span></div>
           <div v-if="statusInfo?.unreadable" class="ui-alert warn tl-notice" :title="unreadableDirectoryLines(statusInfo.unreadable, tr)"><TriangleAlert :size="14" /><span>{{ tr("{0} 个目录读不出", { 0: statusInfo.unreadable.count.toLocaleString() }) }}</span></div>
+          <div v-if="statusInfo?.unindexed" class="ui-alert warn tl-notice" :title="statusInfo.unindexed.join('\n')"><TriangleAlert :size="14" /><span>{{ tr("{0} 个卷没有完整索引", { 0: statusInfo.unindexed.length }) }}</span></div>
           <div v-if="statusInfo?.meta?.error" class="ui-alert danger tl-notice" role="alert"><CircleAlert :size="14" /><span>{{ statusInfo.meta.error }}</span></div>
 
           <TimelineOverview v-if="statusInfo && statusInfo.status !== 'buildRequired'" v-model:chart-mode="chartMode" v-model:chart-visible="chartVisible" v-model:unit="unit"

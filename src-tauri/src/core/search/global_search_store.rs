@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::casework::case_paths::{self, EvidenceDb};
 use crate::core::casework::evidence_db::{self, StoreSchema};
 use crate::core::common::error::Failure;
+use crate::core::common::ids::VolumeKey;
 
 /// Maximum retained searches per image. Delete older tasks beyond this limit.
 pub const HISTORY_MAX_PER_IMAGE: usize = 20;
@@ -179,6 +180,9 @@ pub struct GlobalSearchMeta {
     pub record_count: u64,
     pub read_errors: u64,
     pub truncated: bool,
+    /// The volumes in scope that had no complete index. Stored with the scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unindexed: Vec<VolumeKey>,
 }
 
 /// Deduplication key for hit paging.
@@ -258,10 +262,12 @@ fn open_reader(case_dir: &Path, image_id: &str) -> anyhow::Result<Option<Connect
 }
 
 const META_COLUMNS: &str = "search_id, keywords_json, regexes_json, codepages_json,
-    match_case, search_deleted, search_empty_space, calc_hash, scope_json,
+    match_case, search_deleted, search_empty_space, calc_hash,
+    json_remove(scope_json, '$.unindexed'),
     status, error, started_ms, finished_ms,
     files_total, files_scanned, matched_file_count, total_matches,
-    record_count, read_errors, truncated";
+    record_count, read_errors, truncated,
+    COALESCE(json_extract(scope_json, '$.unindexed'), '[]')";
 
 // ── Hit persistence ──
 
@@ -429,6 +435,7 @@ fn meta_from_row(row: &rusqlite::Row<'_>, image_id: &str) -> rusqlite::Result<Gl
         record_count: from_sqlite(row.get(17)?),
         read_errors: from_sqlite(row.get(18)?),
         truncated: row.get(19)?,
+        unindexed: decode_json_column(row.get::<_, String>(20)?, 20, "unindexed volumes")?,
     })
 }
 
@@ -530,6 +537,7 @@ pub(crate) mod test_support {
             record_count: 0,
             read_errors: 0,
             truncated: false,
+            unindexed: Vec::new(),
         }
     }
 

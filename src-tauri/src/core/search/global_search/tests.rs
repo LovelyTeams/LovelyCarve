@@ -611,6 +611,57 @@ fn a_search_counts_the_directories_the_index_lacks() {
 }
 
 #[test]
+fn a_search_names_the_volumes_in_scope_without_a_complete_index() {
+    use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+    // `part:0` has no index. Two files are tagged: one in the index there is,
+    // one on `part:0`.
+    let (dir, image) = evidence(&damaged_volume());
+    let case_dir = dir.path().join("case");
+    let mut case = case_with_evidence(&case_dir, "image-1");
+    publish_volume(
+        &mut case,
+        "image-1",
+        "part:1",
+        "2026-01-01T00:00:00.000Z",
+        &[entry("part:1", "p1-a", "a.txt", NodeKind::File, "/a.txt")],
+    );
+    let tags = [("p1-a", "indexed"), ("p0-b", "elsewhere")]
+        .map(|(node_id, tag)| (node_id.to_string(), tag.to_string()));
+    tag_store::save(&case_dir, "image-1", HashMap::from(tags)).expect("tags");
+    let unindexed = |partitions: &[&str], tags: &[&str], tree_nodes: &[&str]| {
+        let texts = |items: &[&str]| items.iter().map(ToString::to_string).collect();
+        let options = keyword_options(GlobalSearchScope {
+            partitions: texts(partitions),
+            tags: texts(tags),
+            tree_nodes: texts(tree_nodes),
+        });
+        let matchers = matchers_for(&options);
+        let params = GlobalSearchParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: "image-1",
+            search_id: "search-1",
+            options: &options,
+            patterns: &options.keys,
+            keyword_count: options.keys.len(),
+            matchers: &matchers,
+            cancel_flag: &CancellationToken::new(),
+            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            tuning: ScanTuning::default(),
+        };
+        let gaps = for_each_source(&params, &mut |_| true).expect("resolve");
+        !gaps.unindexed.is_empty()
+    };
+
+    assert!(unindexed(&[], &[], &[]));
+    assert!(unindexed(&["part:0"], &[], &[]));
+    assert!(!unindexed(&["part:1"], &[], &[]));
+    assert!(!unindexed(&[], &[], &["/a.txt"]));
+    assert!(!unindexed(&[], &["indexed"], &[]));
+    assert!(unindexed(&[], &["elsewhere"], &[]));
+}
+
+#[test]
 fn resolve_encodings_normalizes_and_validates() {
     let encodings =
         resolve_encodings(&["gbk".to_string(), "UTF-16LE".to_string()]).expect("resolve");

@@ -1084,8 +1084,9 @@ SQLite 的历法算法，超出其范围的时间没有桶），内容过滤与 
 新的基础分段与全部运行分段，在一个清单事务里整体替换（幂等）；失败或取消时什么都不发布，原时间线照常
 服务，清单只记下这次的结局。插件运行发布时（`project_published_run`）写出该运行的分段并在同一事务里
 去掉被它替换的运行的分段，移除任务时（`remove_run_projection`）去掉该运行的分段——写路径自动投影；
-重建期间发布的运行保留自己的分段（重建只替换开始时已有的清单行）。重建结果与 `timeline_status` 的 `unreadable` 列出卷索引缺少的目录，其中的文件没有事件；它每次
-从当前的索引求出，不存进清单。`timeline_status`
+重建期间发布的运行保留自己的分段（重建只替换开始时已有的清单行）。重建结果与 `timeline_status` 的
+`unindexed`、`unreadable` 列出没有完整索引的卷与卷索引缺少的目录，其中的文件没有事件；它们每次从当前的索引求出，
+不存进清单。`timeline_status`
 状态机 `buildRequired`/`running`/`stale`/`ready`：上一次重建没有成功、文件水位（投影规则版本 + 各已索引卷的
 「卷键@遍历开始时间」）变了，或清单里投影的运行不等于现有已发布的运行（`records.db` 与旧版 `analysis.db`）
 时为过期；查询面 `timeline_count`（strftime 动态时间桶 + 时区参数化 + 桶分页）/
@@ -1176,6 +1177,12 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 目录列进 `failures`。插件运行把视图（`HostView`）列不出的目录记为运行告警（`RunContext::warn_unlisted`）。
 没有缺少任何目录的结果不带这个字段。CLI 把它们写成 `unreadableDirs`
 （`src-tauri/src/cli/unreadable.rs`），并以状态 2 退出。已删除的目录常常列不出，也没有结果声称覆盖它们，不计入。
+
+**没有完整索引的卷。** 全局搜索与时间线只读案件中已发布的卷索引，所以还要给出范围内没有完整索引的卷
+（`case_ledger_volumes::unindexed_volumes`，与读不出的目录合为 `IndexGaps`）：应当有索引的卷
+（`volume_snapshot::browsable_volume_keys`，即有文件系统且未锁定的分区，或目录与归档检材的 `root`）里，没有发布
+索引、索引截断或源卷大小已变的那些。范围只是若干文件时，只有标签指向的文件不在任何索引中才算缺少。搜索历史把
+它们存在 `scope_json` 里。没有缺少时结果不带 `unindexed`；CLI 把它写成卷的地址，并以状态 2 退出。
 
 查询的含义由测试固定：`volume-index` 的测试逐行在还原出的节点上求值筛选与排序并对照，应用一侧
 （`volume_index/reference_tests.rs`）用随机生成的卷，把索引的回答与 `flat_query` 的谓词和比较器、

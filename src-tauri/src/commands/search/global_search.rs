@@ -163,6 +163,7 @@ pub async fn global_search_start(
         record_count: 0,
         read_errors: 0,
         truncated: false,
+        unindexed: Vec::new(),
     };
     // Register the search as live before writing the running row. The task list reads rows before
     // the live set, so a newly started search cannot be mistaken for an orphan.
@@ -275,6 +276,7 @@ pub async fn global_search_start(
             final_meta.total_matches = summary.total_matches;
             final_meta.read_errors = summary.read_errors;
             final_meta.truncated = summary.truncated;
+            final_meta.unindexed = summary.unindexed.clone();
         }
         Err(error) => {
             final_meta.status = "failed".to_string();

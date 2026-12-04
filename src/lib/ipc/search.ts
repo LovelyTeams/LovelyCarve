@@ -60,6 +60,8 @@ export interface GlobalSearchSummary {
   read_errors: number;
   /** Those directories. */
   unreadable?: UnreadableDirectories;
+  /** The volumes in scope without a complete index, whose files were not all searched. */
+  unindexed?: VolumeKey[];
   truncated: boolean;
 }
 
@@ -114,6 +116,8 @@ export interface GlobalSearchHistoryEntry {
   record_count: number;
   read_errors: number;
   truncated: boolean;
+  /** The volumes in scope that had no complete index. */
+  unindexed?: VolumeKey[];
 }
 
 /**

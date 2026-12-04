@@ -168,6 +168,12 @@ it('offers retry for a completed search read without claiming it had no hits', a
   expect(document.body.textContent).toContain('本次搜索没有命中');
 });
 
+it('names the volumes a search had no complete index of', async () => {
+  ipc.history.mockResolvedValue([{ ...runningTask, status: 'success', unindexed: ['part:1', 'part:3'] }]); await mount();
+  const notice = document.querySelector('.status-banner.warn [title]');
+  expect([notice?.textContent, notice?.getAttribute('title')]).toEqual(['2 个卷没有完整索引', 'part:1\npart:3']);
+});
+
 it('renders an indeterminate fill when a running search has no progress total', async () => {
   ipc.history.mockResolvedValue([runningTask]); await mount();
   expect(document.querySelector('.banner-progress.indeterminate > span')).not.toBeNull();

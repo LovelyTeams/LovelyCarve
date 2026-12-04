@@ -45,10 +45,10 @@ use crate::core::casework::case_ledger;
 use crate::core::casework::case_ledger_volumes::{VolumePublication, VolumeRecord};
 use crate::core::casework::case_paths;
 use crate::core::catalog::snapshot::volume_snapshot::{
-    volume_size_for_key, DEFAULT_MAX_SNAPSHOT_ENTRIES,
+    browsable_volume_keys, volume_size_for_key, DEFAULT_MAX_SNAPSHOT_ENTRIES,
 };
 use crate::core::common::ids::{ImageId, VolumeKey};
-use crate::core::evidence::image::{ImageFormat, PartitionKind};
+use crate::core::evidence::image::ImageFormat;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_all;
 use crate::core::filesystem::tree::unreadable::UnreadableDirectories;

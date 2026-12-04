@@ -320,6 +320,9 @@ impl Meta {
 const READ_FAULTS: &[&str] = &["readFaultsDetected", "syntheticBytes"];
 /// Live directories that could not be read: the result lacks what they hold.
 const UNREADABLE_DIRS: &[&str] = &["unreadableDirCount", "unreadableDirs.path"];
+/// What a result read from the volume indexes lacks: volumes without one, and
+/// the directories they could not list.
+const INDEX_GAPS: &[&str] = &["unindexed", "unreadableDirCount", "unreadableDirs.path"];
 /// A results read over runs that kept warnings, read zero-filled source
 /// bytes, or read upstream results replaced since.
 const RESULT_RUNS: &[&str] = &["runs.warningCount", "runs.syntheticBytes", "runs.stale"];
@@ -336,15 +339,13 @@ pub fn meta_of(path: &str) -> Meta {
         "grep" => Meta::QUERY.incomplete(&[
             "summary.readErrors",
             "summary.truncated",
+            "unindexed",
             "unreadableDirs.path",
         ]),
-        "find" => {
-            Meta::QUERY.incomplete(&["unindexed", "unreadableDirCount", "unreadableDirs.path"])
-        }
-        "tree" | "timeline ls" | "timeline stats" => Meta::QUERY.incomplete(UNREADABLE_DIRS),
-        "bodyfile" | "timeline build" | "timeline export" => {
-            Meta::ACTION.incomplete(UNREADABLE_DIRS)
-        }
+        "find" | "timeline ls" | "timeline stats" => Meta::QUERY.incomplete(INDEX_GAPS),
+        "timeline build" | "timeline export" => Meta::ACTION.incomplete(INDEX_GAPS),
+        "tree" => Meta::QUERY.incomplete(UNREADABLE_DIRS),
+        "bodyfile" => Meta::ACTION.incomplete(UNREADABLE_DIRS),
         "sqlite query" => Meta::QUERY.incomplete(&["shortenedCells"]),
         "evidence hash" => Meta::QUERY.incomplete(READ_FAULTS),
         "evidence export" => Meta::ACTION.incomplete(READ_FAULTS),

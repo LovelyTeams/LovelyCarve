@@ -19,6 +19,23 @@ fn node(id: &str, name: &str, kind: NodeKind) -> FsNode {
 }
 
 #[test]
+fn partitions_without_files_are_not_walked() {
+    assert!(holds_files(PartitionKind::Lvm));
+    for kind in [
+        PartitionKind::Apm,
+        PartitionKind::BiosBoot,
+        PartitionKind::Bsd,
+        PartitionKind::Extended,
+        PartitionKind::Luks,
+        PartitionKind::Mdadm,
+        PartitionKind::Swap,
+        PartitionKind::Unknown,
+    ] {
+        assert!(!holds_files(kind), "{kind:?}");
+    }
+}
+
+#[test]
 fn a_logical_volume_is_indexed_with_its_partition() {
     use crate::core::common::error::{code_of, ErrorCode};
     use crate::core::evidence::partitions::lvm2::test_support::fragmented;

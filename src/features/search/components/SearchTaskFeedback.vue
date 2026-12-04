@@ -22,7 +22,7 @@
               <span v-if="hashOutcome.read_faults > 0">{{ tr("{0} 个文件含坏扇区补零，未保存 MD5", { 0: hashOutcome.read_faults.toLocaleString() }) }}</span>
             </div>
             <div
-              v-if="selectedTask.truncated || selectedTask.read_errors > 0"
+              v-if="selectedTask.truncated || selectedTask.read_errors > 0 || selectedTask.unindexed"
               class="status-banner warn"
               role="alert"
             >
@@ -31,6 +31,7 @@
               <span v-if="selectedTask.read_errors > 0">
                 {{ selectedTask.read_errors.toLocaleString() }} {{ tr("个对象读取失败已跳过") }}
               </span>
+              <span v-if="selectedTask.unindexed" :title="selectedTask.unindexed.join('\n')">{{ tr("{0} 个卷没有完整索引", { 0: selectedTask.unindexed.length }) }}</span>
             </div>
             <div v-if="selectedTask.status === 'failed'" class="status-banner error" role="alert">
               <CircleAlert :size="13" />

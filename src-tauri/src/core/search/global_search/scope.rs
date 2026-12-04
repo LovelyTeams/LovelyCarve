@@ -49,7 +49,7 @@ pub(super) fn resolve_sources(
     params: &GlobalSearchParams<'_>,
 ) -> anyhow::Result<(Vec<ScanSource>, u64)> {
     let mut sources: Vec<ScanSource> = Vec::new();
-    let _unreadable = for_each_source(params, &mut |source| {
+    let _gaps = for_each_source(params, &mut |source| {
         sources.push(source);
         true
     })?;
@@ -61,12 +61,12 @@ pub(super) fn resolve_sources(
 /// order; `emit` returns `false` to stop early. File rows come from the
 /// current index of every volume the ledger lists, unallocated space from the
 /// partitions' virtual nodes. The caller plans and scans the sources as they
-/// arrive, so a whole volume's rows are never held at once. Returns the
-/// directories in scope whose files the indexes lack.
+/// arrive, so a whole volume's rows are never held at once. Returns what the
+/// scope lacks because the indexes do.
 pub(super) fn for_each_source(
     params: &GlobalSearchParams<'_>,
     emit: &mut dyn FnMut(ScanSource) -> bool,
-) -> anyhow::Result<UnreadableDirectories> {
+) -> anyhow::Result<IndexGaps> {
     let options = params.options;
 
     let tag_allowed: Option<HashSet<String>> = if options.scope.tags.is_empty() {
@@ -83,8 +83,13 @@ pub(super) fn for_each_source(
 
     // A published index never changes: it is opened read-only, and no writer
     // is waited for.
-    let mut indexes: Vec<(IndexedVolume, IndexReader)> = Vec::new();
-    for volume in indexed_volumes(params.case_dir, params.image_id)? {
+    let volumes = indexed_volumes(params.case_dir, params.image_id)?;
+    let mut gaps = IndexGaps {
+        unindexed: unindexed_volumes(params.image, &volumes),
+        ..IndexGaps::default()
+    };
+    let mut indexes: Vec<(IndexedVolume, IndexReader)> = Vec::with_capacity(volumes.len());
+    for volume in volumes {
         let index = volume_index::open(&volume.index)?;
         indexes.push((volume, index));
     }
@@ -108,7 +113,23 @@ pub(super) fn for_each_source(
     }
     let tree_scoped = !options.scope.tree_nodes.is_empty();
 
-    let mut unreadable = UnreadableDirectories::default();
+    // A scope of single files lacks nothing but the files no index has, which
+    // only a tag scope can name.
+    gaps.unindexed.retain(|volume| {
+        let directories = |scope: &FileScope| !scope.directories.is_empty();
+        in_scope(volume)
+            && (!tree_scoped || tree_scopes.get(volume.as_str()).is_some_and(directories))
+    });
+    if let Some(tagged) = tag_allowed.as_ref().filter(|_| !gaps.unindexed.is_empty()) {
+        let mut indexed = true;
+        for node_id in tagged {
+            indexed &= locate(&indexes, node_id)?.is_some();
+        }
+        if indexed {
+            gaps.unindexed.clear();
+        }
+    }
+
     for (volume, index) in &indexes {
         if !in_scope(&volume.volume_key) {
             continue;
@@ -121,7 +142,8 @@ pub(super) fn for_each_source(
         // A tag scope names the files themselves.
         if tag_allowed.is_none() {
             let below = tree_scope.map(|scope| scope.directories.as_slice());
-            unreadable.extend(volume_index::unreadable(index, below)?);
+            gaps.unreadable
+                .extend(volume_index::unreadable(index, below)?);
         }
         let flow = volume_index::visit_files(index, tree_scope, &mut |file| {
             if file.deleted && !options.search_deleted {
@@ -150,7 +172,7 @@ pub(super) fn for_each_source(
             })
         })?;
         if flow.is_break() {
-            return Ok(unreadable);
+            return Ok(gaps);
         }
     }
 
@@ -178,7 +200,7 @@ pub(super) fn for_each_source(
                     source_kind: "unallocated",
                 };
                 if !emit(source) {
-                    return Ok(unreadable);
+                    return Ok(gaps);
                 }
             }
         }
@@ -196,43 +218,54 @@ pub(super) fn for_each_source(
                 source_kind: "diskgap",
             };
             if !emit(source) {
-                return Ok(unreadable);
+                return Ok(gaps);
             }
         }
     }
 
-    Ok(unreadable)
+    Ok(gaps)
 }
 
-/// Locates one item of a tree-node scope and adds it to the scope of the
-/// volume that holds it: a file as itself, anything else as a directory.
-/// The item is a node id (a ticked tree node) or a path within a volume
-/// starting with `/` (typed, compared without case; when several volumes
-/// have the path, the first in volume key order). Every indexed volume is
-/// looked at: an item on a volume outside the partition scope is simply not
-/// scanned. An item no volume holds is an error, since the ticks come from
-/// this tree and a miss means the index is out of date.
-pub(super) fn resolve_tree_node(
-    indexes: &[(IndexedVolume, IndexReader)],
+/// The indexed volume that holds a node, and the node's row there. The node is
+/// given by its id or by its path within a volume starting with `/`, compared
+/// without case; when several volumes have the path, the first in volume key
+/// order.
+fn locate<'a>(
+    indexes: &'a [(IndexedVolume, IndexReader)],
     node_or_path: &str,
-    tree_scopes: &mut HashMap<String, FileScope>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<(&'a IndexedVolume, NodeRow)>> {
     for (volume, index) in indexes {
         let row = if node_or_path.starts_with('/') {
             volume_index::node_row_by_path(index, node_or_path)?
         } else {
             volume_index::node_row(index, node_or_path)?
         };
-        let Some(row) = row else {
-            continue;
-        };
-        let scope = tree_scopes.entry(volume.volume_key.clone()).or_default();
-        if row.kind == "file" {
-            scope.files.insert(row.nid);
-        } else {
-            scope.directories.push(row.nid);
+        if let Some(row) = row {
+            return Ok(Some((volume, row)));
         }
-        return Ok(());
     }
-    anyhow::bail!("树节点不在文件索引中（索引可能已过期）：{node_or_path}")
+    Ok(None)
+}
+
+/// Adds one item of a tree-node scope, a ticked node or a typed path, to the
+/// scope of the volume that holds it: a file as itself, anything else as a
+/// directory. Every indexed volume is looked at: an item on a volume outside
+/// the partition scope is simply not scanned. An item no volume holds is an
+/// error, since the ticks come from this tree and a miss means the index is
+/// out of date.
+pub(super) fn resolve_tree_node(
+    indexes: &[(IndexedVolume, IndexReader)],
+    node_or_path: &str,
+    tree_scopes: &mut HashMap<String, FileScope>,
+) -> anyhow::Result<()> {
+    let Some((volume, row)) = locate(indexes, node_or_path)? else {
+        anyhow::bail!("树节点不在文件索引中（索引可能已过期）：{node_or_path}");
+    };
+    let scope = tree_scopes.entry(volume.volume_key.clone()).or_default();
+    if row.kind == "file" {
+        scope.files.insert(row.nid);
+    } else {
+        scope.directories.push(row.nid);
+    }
+    Ok(())
 }

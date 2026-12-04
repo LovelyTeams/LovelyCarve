@@ -133,7 +133,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [--encoding <编码>…] [--no-deleted] [--limit <limit>]`
   在文件内容中搜索关键词或正则
-  (exit 2 when set: summary.readErrors, summary.truncated, unreadableDirs.path)
+  (exit 2 when set: summary.readErrors, summary.truncated, unindexed, unreadableDirs.path)
 - `journal <路径> [--limit <limit>] [--cursor <游标>]`
   文件系统日志：NTFS USN 与 ext4 jbd2
 - `inspect <路径> [--as <auto|sqlite|realm|zip|csv|binary|gguf|vim-swap|kdbx|evtx|registry|plist>] [--delimiter <字符>] [--passphrase[=<@文件>]] [--raw-key[=<@文件>]] [--cipher-compat <版本>] [--cipher-page-size <字节>] [--kdf-iter <次数>] [--password[=<@文件>]] [--keyfile <文件>] [--transformed-key[=<@文件>]]`
@@ -170,16 +170,16 @@ Each entry is a command's synopsis and its description. Positional arguments com
   构建状态、时间范围与事件类型（默认）
 - `timeline build [--evidence <别名>]`
   构建或重建时间线
-  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
+  (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `timeline ls [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] [--offset <offset>] [--limit <limit>] [--desc]`
   分页列出事件
-  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
+  (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `timeline stats [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] [--by <year|month|day|hour|minute|second>] [--utc-offset <utc-offset>] [--limit <limit>]`
   按时间桶统计事件数
-  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
+  (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `timeline export [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] -o|--output <文件>`
   把事件导出为 CSV
-  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
+  (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `carve ls [--evidence <别名>]`
   列出检材的恢复扫描（默认）
 - `carve formats`

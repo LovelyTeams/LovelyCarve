@@ -57,7 +57,7 @@ lovelycarve-cli -C "<case-dir>" index ls
 
 A partition's index also holds the logical volumes, APFS volumes and btrfs subvolumes inside it; they have no index of their own, and `index build` / `index rm` on an address inside one act on the partition's index.
 
-Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable.
+Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable. `grep` and `timeline` read the indexes too: they list the volumes in scope without a complete one in `unindexed` (exit 2). Build them with `index build`, then search again or rebuild the timeline.
 
 Live directories that could not be read are listed in `unreadableDirs` (`path`, `error`; at most 20, with the total in `unreadableDirCount`). `volumes` and `index ls` only list them; results that lack what they hold (`tree`, `find`, `grep`, `bodyfile`, `index export`, `timeline`) end with exit 2. Rebuilding does not repair them: report each one, and do not read an absence below it. `ls` on such a directory reads it again and fails with the reason.
 

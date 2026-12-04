@@ -330,33 +330,47 @@ fn status_lifecycle_build_required_running_ready_stale() {
 }
 
 #[test]
-fn a_timeline_names_the_directories_its_files_are_missing_from() {
+fn a_timeline_names_what_the_volume_indexes_lack() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut case = case_with_evidence(dir.path(), EID);
     let (_image_dir, image) = evidence(&damaged_volume());
-    publish_walk(&mut case, EID, &image, "part:0");
+    let image = Arc::new(EvidenceSession::open_with_id(EID, &image.path).expect("open image"));
+    let build = || {
+        let cancel = CancellationToken::new();
+        run_rebuild_with_image(dir.path(), &image, &cancel, &|_, _, _| {}).expect("rebuild")
+    };
+    // What a query misses: volumes and directories. Only one that selects the
+    // files of the volume misses any.
+    let gaps = || {
+        [
+            ("part:0", DATA_TYPE_FILE),
+            ("part:0", DATA_TYPE_PLUGIN_EVENT),
+            ("part:1", DATA_TYPE_FILE),
+        ]
+        .map(|(from_app, data_type)| {
+            let query = TimelineQuery {
+                from_apps: vec![from_app.into()],
+                data_types: vec![data_type],
+                ..TimelineQuery::default()
+            };
+            let gaps = gaps_for_query(dir.path(), &image, &query).expect("query");
+            (gaps.unindexed.len(), gaps.unreadable.count)
+        })
+    };
 
-    let summary = rebuild(dir.path());
+    assert_eq!(build().unindexed, ["part:0"]);
+    assert_eq!(gaps(), [(1, 0), (0, 0), (0, 0)]);
+
+    publish_walk(&mut case, EID, &image, "part:0");
+    let summary = build();
     assert_eq!(summary.status, "success");
+    assert!(summary.unindexed.is_empty());
     assert_eq!(summary.unreadable.count, 1);
     assert_eq!(summary.unreadable.directories[0].path, "/broken");
+    assert_eq!(gaps(), [(0, 1), (0, 0), (0, 0)]);
     let status = compute_status(dir.path(), EID, false).expect("status");
     assert_eq!(status.status, TimelineStatus::Ready);
     assert_eq!(status.unreadable, summary.unreadable);
-    // Only a query that selects the files of the volume misses them.
-    for (from_app, data_type, missing) in [
-        ("part:0", DATA_TYPE_FILE, 1),
-        ("part:0", DATA_TYPE_PLUGIN_EVENT, 0),
-        ("part:1", DATA_TYPE_FILE, 0),
-    ] {
-        let query = TimelineQuery {
-            from_apps: vec![from_app.into()],
-            data_types: vec![data_type],
-            ..TimelineQuery::default()
-        };
-        let found = unreadable_for_query(dir.path(), EID, &query).expect("query");
-        assert_eq!(found.count, missing, "{from_app} {data_type}");
-    }
 
     // An index that lacks nothing takes its place.
     publish(&mut case, "2026-02-01T00:00:00.000Z");

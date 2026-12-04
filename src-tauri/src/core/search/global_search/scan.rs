@@ -97,7 +97,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         stats: ScanStats::default(),
     };
     let first_error = std::sync::Mutex::new(None::<anyhow::Error>);
-    let unreadable = std::sync::Mutex::new(UnreadableDirectories::default());
+    let gaps = std::sync::Mutex::new(IndexGaps::default());
     let plan_ms = AtomicU64::new(0);
     let (tx, rx) = sync_channel::<SourceOutcome>(workers.saturating_mul(8).max(8));
 
@@ -122,7 +122,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         {
             let pool = &pool;
             let first_error = &first_error;
-            let unreadable = &unreadable;
+            let gaps = &gaps;
             let plan_ms = &plan_ms;
             scope.spawn(move || {
                 // Closing the queue is what lets the workers finish.
@@ -131,7 +131,7 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
                 drop(closing);
                 plan_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 match planned {
-                    Ok(found) => *recover_poison(unreadable.lock()) = found,
+                    Ok(found) => *recover_poison(gaps.lock()) = found,
                     Err(error) => fail_scan(first_error, pool, error),
                 }
             });
@@ -254,8 +254,8 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
     }
 
     let files_scanned = pool.files_scanned.load(Ordering::Relaxed);
-    let unreadable = recover_poison(unreadable.into_inner());
-    read_errors += unreadable.count;
+    let gaps = recover_poison(gaps.into_inner());
+    read_errors += gaps.unreadable.count;
     let record_count = next_ordinal;
     let status = if cancelled { "cancelled" } else { "success" };
     Ok(GlobalSearchSummary {
@@ -271,7 +271,8 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
         files_scanned,
         files_total,
         read_errors,
-        unreadable,
+        unreadable: gaps.unreadable,
+        unindexed: gaps.unindexed,
         truncated,
     })
 }
@@ -279,12 +280,12 @@ pub fn run_global_search(params: &GlobalSearchParams<'_>) -> anyhow::Result<Glob
 /// The planner: resolve the scope in row order, plan the sources a chunk at a
 /// time and queue their batches. It runs ahead of the scan at its own speed
 /// and stops early once the scan is cancelled or stopped; the caller closes
-/// the queue. Returns the directories in scope that could not be read.
+/// the queue. Returns what the scope lacks because the indexes do.
 fn plan_sources(
     params: &GlobalSearchParams<'_>,
     pool: &ScanPool<'_>,
     layout: ScanLayout,
-) -> anyhow::Result<UnreadableDirectories> {
+) -> anyhow::Result<IndexGaps> {
     let guard = hole_guard(params.matchers);
     let mut session = FsSession::new(params.image);
     let mut queue_chunk = |sources: Vec<ScanSource>| {
@@ -296,7 +297,7 @@ fn plan_sources(
         pool.queue.push(chunk);
     };
     let mut pending: Vec<ScanSource> = Vec::with_capacity(PLAN_CHUNK_SOURCES);
-    let unreadable = for_each_source(params, &mut |source| {
+    let gaps = for_each_source(params, &mut |source| {
         pending.push(source);
         if pending.len() < PLAN_CHUNK_SOURCES {
             return true;
@@ -310,7 +311,7 @@ fn plan_sources(
     if !pending.is_empty() && pool.keep_going() {
         queue_chunk(pending);
     }
-    Ok(unreadable)
+    Ok(gaps)
 }
 
 /// Write a whole buffer and clear it only on success. A failed write leaves

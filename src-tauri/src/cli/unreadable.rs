@@ -1,6 +1,7 @@
 //! What a result lacks because live directories could not be read: how many,
-//! and the first of them by the address each is read by. A result that covers
-//! everything carries neither field.
+//! and the first of them by the address each is read by. One read from the
+//! volume indexes also names the volumes without a complete index. A result
+//! that covers everything carries none of these fields.
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
@@ -15,7 +16,10 @@ use super::{
     workspace::Target,
     CliError,
 };
-use crate::core::filesystem::tree::unreadable::{UnreadableDirectories, UnreadableDirectory};
+use crate::core::{
+    casework::case_ledger_volumes::IndexGaps,
+    filesystem::tree::unreadable::{UnreadableDirectories, UnreadableDirectory},
+};
 
 /// Addresses for the paths a walk reports below the directory it starts at.
 pub struct WalkPaths {
@@ -49,11 +53,12 @@ impl WalkPaths {
     }
 }
 
-/// The live directories a result lacks.
+/// The live directories, and the volumes, a result lacks.
 #[derive(Default)]
 pub struct Unreadable {
     count: u64,
     directories: Vec<Value>,
+    unindexed: Vec<String>,
 }
 
 impl Unreadable {
@@ -90,11 +95,22 @@ impl Unreadable {
         });
     }
 
+    /// Adds what a read over the volume indexes of the evidence `alias` lacks.
+    pub fn add_gaps(&mut self, alias: &str, gaps: &IndexGaps) {
+        self.add_indexed(alias, &gaps.unreadable);
+        let volumes = gaps.unindexed.iter();
+        self.unindexed
+            .extend(volumes.map(|volume| index_address(alias, volume)));
+    }
+
     /// Writes the fields into a result or a row that lacks something.
     pub fn insert_into(self, result: &mut Value) {
         if self.count > 0 {
             result["unreadableDirCount"] = json!(self.count);
             result["unreadableDirs"] = json!(self.directories);
+        }
+        if !self.unindexed.is_empty() {
+            result["unindexed"] = json!(self.unindexed);
         }
     }
 }

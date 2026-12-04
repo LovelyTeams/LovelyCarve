@@ -30,6 +30,7 @@ use serde::Serialize;
 
 use crate::app::error::AppError;
 use crate::commands::quote_csv_field;
+use crate::core::casework::case_ledger_volumes::{indexed_volumes, unindexed_volumes};
 use crate::core::timeline::timeline_project::{
     self, compute_status, TimelineBuildSummary, TimelineStatusInfo,
 };
@@ -91,10 +92,17 @@ pub async fn timeline_status(
 ) -> Result<TimelineStatusInfo, AppError> {
     let case_dir = active_case_dir(&state).await?;
     let running = state.timeline_builds.lock().contains_key(image_id.as_str());
-    tokio::task::spawn_blocking(move || compute_status(&case_dir, &image_id, running))
-        .await
-        .map_err(|err| AppError::task_panicked("timeline_status", err))?
-        .map_err(|err| AppError::from(err.context("读取时间线状态失败")))
+    let image = state.images.lock().await.get(&image_id).cloned();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<TimelineStatusInfo> {
+        let mut status = compute_status(&case_dir, &image_id, running)?;
+        if let Some(image) = image.filter(|_| status.meta.is_some()) {
+            status.unindexed = unindexed_volumes(&image, &indexed_volumes(&case_dir, &image_id)?);
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|err| AppError::task_panicked("timeline_status", err))?
+    .map_err(|err| AppError::from(err.context("读取时间线状态失败")))
 }
 
 /// Start a rebuild and wait for it to finish. Cancel through

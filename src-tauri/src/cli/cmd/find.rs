@@ -21,7 +21,11 @@ use crate::{
         search::global_search::{global_search_hits_page, global_search_start},
     },
     core::{
-        catalog::volume_index::{self, FileFilter},
+        casework::case_ledger_volumes::IndexGaps,
+        catalog::{
+            snapshot::volume_snapshot::browsable_volume_keys,
+            volume_index::{self, FileFilter},
+        },
         filesystem::{
             meta_addr::{IS_DELETE_DELETED, IS_DELETE_LIVE},
             tree::unreadable::UnreadableDirectories,
@@ -243,13 +247,18 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
         )
         .await
         .map_err(operation("filedb_volumes"))?;
+        // A partition that is locked or has no file system has nothing to find.
+        let image = exec.image(&evidence.image_id).await?;
+        let browsable = browsable_volume_keys(&image);
         let mut paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
         for volume in volumes {
             if only.as_ref().is_some_and(|only| *only != volume.volume_key) {
                 continue;
             }
             if volume.indexes.is_empty() {
-                unindexed.push(paths.address(&volume.volume_key, "").await?);
+                if browsable.iter().any(|key| *key == volume.volume_key) {
+                    unindexed.push(paths.address(&volume.volume_key, "").await?);
+                }
                 continue;
             }
             // A logical volume is in its partition's index, which the
@@ -376,7 +385,11 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
         .await
         .map_err(operation("global_search_start"))?;
         read_errors += summary.read_errors;
-        missing.add_indexed(&evidence.alias, &std::mem::take(&mut summary.unreadable));
+        let gaps = IndexGaps {
+            unindexed: std::mem::take(&mut summary.unindexed),
+            unreadable: std::mem::take(&mut summary.unreadable),
+        };
+        missing.add_gaps(&evidence.alias, &gaps);
         let mut paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
         let mut collected = 0u64;
         let found = loop {

@@ -407,6 +407,7 @@ fn finish_writes_every_counter() {
         record_count: 1,
         read_errors: 1,
         truncated: true,
+        unindexed: vec!["part:1".into()],
         ..running
     };
     finish(dir.path(), &finished).expect("finish");

@@ -4,12 +4,16 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli::{
-    exec::Exec,
-    render,
-    types::{parse_host_path, HostPath},
-    workspace::Evidence,
-    CliError, Output,
+use crate::{
+    cli::{
+        exec::Exec,
+        render,
+        types::{parse_host_path, HostPath},
+        unreadable::Unreadable,
+        workspace::Evidence,
+        CliError, Output,
+    },
+    core::casework::case_ledger_volumes::IndexGaps,
 };
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -179,9 +183,16 @@ pub async fn run(exec: &Exec, args: SearchArgs) -> Result<Output, CliError> {
                 )
                 .await
                 .map_err(operation("global_search_history_list"))?;
-                for meta in history {
+                for mut meta in history {
+                    let gaps = IndexGaps {
+                        unindexed: std::mem::take(&mut meta.unindexed),
+                        ..IndexGaps::default()
+                    };
                     let mut value = serde_json::to_value(crate::cli::wire::Camel(meta))?;
                     value["evidence"] = json!(evidence.alias);
+                    let mut missing = Unreadable::default();
+                    missing.add_gaps(&evidence.alias, &gaps);
+                    missing.insert_into(&mut value);
                     items.push(value);
                 }
             }

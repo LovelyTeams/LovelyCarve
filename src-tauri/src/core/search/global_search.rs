@@ -12,7 +12,8 @@
 //!   takes the nodes `tag_store` tags with a selected tag; a tree-node scope
 //!   resolves a directory (a logical volume's root included) to the
 //!   half-open `full_path_low` prefix subtree on the index that holds it,
-//!   like the flat file list's Subtree scope.
+//!   like the flat file list's Subtree scope. The summary names the volumes in
+//!   scope without a complete index: files of theirs are not searched.
 //! - **Deleted files.** Include deleted rows by default. `search_deleted=false` excludes
 //!   `is_delete=1`.
 //! - **Unallocated space.** With `search_empty_space=true`, scan unallocated cluster nodes
@@ -55,9 +56,12 @@ use anyhow::Context;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::casework::case_ledger_volumes::{indexed_volumes, IndexedVolume};
+use crate::core::casework::case_ledger_volumes::{
+    indexed_volumes, unindexed_volumes, IndexGaps, IndexedVolume,
+};
 use crate::core::casework::tag_store;
-use crate::core::catalog::volume_index::{self, FileScope, IndexReader};
+use crate::core::catalog::volume_index::{self, FileScope, IndexReader, NodeRow};
+use crate::core::common::ids::VolumeKey;
 use crate::core::evidence::image::ImageFormat;
 use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -211,6 +215,10 @@ pub struct GlobalSearchSummary {
     /// Those directories.
     #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
     pub unreadable: UnreadableDirectories,
+    /// The volumes in scope without a complete index, whose files were not
+    /// all searched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unindexed: Vec<VolumeKey>,
     pub truncated: bool,
 }
 

@@ -3,46 +3,6 @@ use super::*;
 use crate::core::common::ids::VolumeKey;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 
-/// Volume keys worth snapshotting on an image: the supported partition roots,
-/// or the single synthetic `"root"` for docker / folder / tar / zip / 7z / AD1 evidence.
-/// Locked encrypted partitions are skipped and snapshot after they are
-/// unlocked instead. A multi-device filesystem is indexed once, through the
-/// partition that opens it; its other member devices are skipped.
-pub(super) fn browsable_volume_keys(image: &Arc<EvidenceSession>) -> Vec<String> {
-    if image.docker.is_some()
-        || image.folder.is_some()
-        || image.tar.is_some()
-        || image.zip.is_some()
-        || image.sevenz.is_some()
-        || image.ad1.is_some()
-    {
-        return vec!["root".to_string()];
-    }
-    image
-        .partitions
-        .iter()
-        .filter(|partition| {
-            partition.opens_volume()
-                && snapshot_supported_partition(image, partition.kind, partition.id)
-        })
-        .map(|partition| format!("part:{}", partition.id))
-        .collect()
-}
-
-pub(super) fn snapshot_supported_partition(
-    image: &EvidenceSession,
-    kind: PartitionKind,
-    partition_id: u8,
-) -> bool {
-    if let Some(plaintext) = image.decrypted_session_for_node(&format!("part:{partition_id}")) {
-        return plaintext
-            .partitions
-            .iter()
-            .any(|partition| snapshot_supported_plain_partition(partition.kind));
-    }
-    snapshot_supported_plain_partition(kind)
-}
-
 /// Index just the newly unlocked native volume under its original evidence identity.
 pub(crate) async fn snapshot_unlocked_volume(
     app: &AppHandle,
@@ -80,69 +40,6 @@ pub(crate) async fn snapshot_unlocked_volume(
             task_id,
         );
     }
-}
-
-pub(super) fn snapshot_supported_plain_partition(kind: PartitionKind) -> bool {
-    matches!(
-        kind,
-        PartitionKind::Ext4
-            | PartitionKind::Btrfs
-            | PartitionKind::Fat32
-            | PartitionKind::Fat12
-            | PartitionKind::Fat16
-            | PartitionKind::ExFat
-            | PartitionKind::Cdfs
-            | PartitionKind::Squashfs
-            | PartitionKind::Cramfs
-            | PartitionKind::Ubifs
-            | PartitionKind::Jffs2
-            | PartitionKind::Yaffs2
-            | PartitionKind::Yaffs1
-            | PartitionKind::Erofs
-            | PartitionKind::F2fs
-            | PartitionKind::Qnx4
-            | PartitionKind::Qnx6
-            | PartitionKind::QnxEtfs
-            | PartitionKind::QnxEfs
-            | PartitionKind::Udf
-            | PartitionKind::Hfs
-            | PartitionKind::Mfs
-            | PartitionKind::Littlefs
-            | PartitionKind::Spiffs
-            | PartitionKind::Hammer
-            | PartitionKind::Hammer2
-            | PartitionKind::Jfs
-            | PartitionKind::Reiserfs
-            | PartitionKind::Reiser4
-            | PartitionKind::Amiga
-            | PartitionKind::Befs
-            | PartitionKind::Gfs1
-            | PartitionKind::Gfs2
-            | PartitionKind::Ocfs1
-            | PartitionKind::Ocfs2
-            | PartitionKind::Nilfs2
-            | PartitionKind::Bcachefs
-            | PartitionKind::Vmfs
-            | PartitionKind::Hpfs
-            | PartitionKind::Vxfs
-            | PartitionKind::AixJfs
-            | PartitionKind::UnixwareBfs
-            | PartitionKind::Xdvdfs
-            | PartitionKind::Fatx
-            | PartitionKind::Minix
-            | PartitionKind::Minifs
-            | PartitionKind::Romfs
-            | PartitionKind::Ubi
-            | PartitionKind::ApfsContainer
-            | PartitionKind::HfsPlus
-            | PartitionKind::HfsX
-            | PartitionKind::Lvm
-            | PartitionKind::Ntfs
-            | PartitionKind::Refs
-            | PartitionKind::Ufs
-            | PartitionKind::Xfs
-            | PartitionKind::Zfs
-    )
 }
 
 /// Register `image` into the active case (if any) as evidence (ledger row +
@@ -219,7 +116,7 @@ pub(crate) async fn register_and_snapshot(
                     state.tasks.clone(),
                     Arc::clone(&state.active_case),
                     Arc::clone(&image),
-                    volume_key.into(),
+                    volume_key,
                     token_id,
                 );
             }
@@ -245,7 +142,7 @@ pub(crate) async fn register_and_snapshot(
                     Arc::clone(&state.active_case),
                     state.tasks.clone(),
                     Arc::clone(&image),
-                    volume_key.into(),
+                    volume_key,
                     token_id,
                     false,
                 );
