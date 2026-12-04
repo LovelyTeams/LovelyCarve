@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 
-use super::{entry_timestamps, FatVolume};
+use super::{entry_timestamps, listed_name, FatVolume};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, FsStat, Mactb};
+use crate::core::filesystem::volumes::fat_names;
 use crate::core::filesystem::volumes::file_layout::{FileLayout, FileLayouts};
 
 /// Source FAT metadata; attributes are FAT flags, not POSIX mode bits.
@@ -35,9 +36,12 @@ impl FatVolume {
     pub fn volume_metadata(&self) -> Result<FatVolumeMetadata> {
         self.with_fs(|fs| {
             let label = fs
-                .read_volume_label_from_root_dir()
-                .map_err(|error| anyhow!("FAT volume label: {error}"))?
-                .unwrap_or_else(|| fs.volume_label());
+                .read_volume_label_from_root_dir_as_bytes()
+                .map_err(|error| anyhow!("FAT volume label: {error}"))?;
+            let label = match &label {
+                Some(label) => label.trim_ascii_end(),
+                None => fs.volume_label_as_bytes(),
+            };
             Ok(FatVolumeMetadata {
                 format: match fs.fat_type() {
                     fatfs::FatType::Fat12 => "FAT12",
@@ -45,7 +49,7 @@ impl FatVolume {
                     fatfs::FatType::Fat32 => "FAT32",
                 }
                 .to_string(),
-                label,
+                label: fat_names::decode(label),
                 serial_number: fs.volume_id(),
                 cluster_size: fs.cluster_size(),
             })
@@ -68,8 +72,8 @@ impl FatVolume {
                     .base_offset
                     .checked_add(entry.entry_offset())
                     .ok_or_else(|| anyhow!(Failure::corrupt("FAT entry offset overflow")))?,
-                name: entry.file_name(),
-                short_name: entry.short_file_name(),
+                name: listed_name(&entry),
+                short_name: fat_names::decode(entry.short_file_name_as_bytes()),
                 attributes: entry.attributes().bits(),
                 size: entry.len(),
                 timestamps: entry_timestamps(&entry),

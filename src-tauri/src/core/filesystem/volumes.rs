@@ -21,6 +21,7 @@ mod ext4_tests;
 pub mod ext4_xattr;
 pub mod fat;
 pub mod fat_deleted;
+mod fat_names;
 mod file_layout;
 pub mod folder;
 pub mod hfsplus;

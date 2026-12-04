@@ -384,28 +384,31 @@ fn fat_finds_the_listed_name_before_the_first_alias_or_other_case() {
     }
 }
 
-#[test]
-fn fat_tells_names_apart_that_differ_in_case_only() {
+/// Asserts that the files in two directories read their own content, which is their
+/// path, and that each directory lists its own files. `record` writes a name.
+fn assert_names_stay_apart(
+    directories: [(&str, [&str; 2]); 2],
+    record: fn(&str, u8, u16, usize) -> Vec<u8>,
+) {
     for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
         let mut fixture = Fixture::new(format, 512);
         let mut root = Vec::new();
         let mut files = Vec::new();
-        for (cluster, directory, names) in [(10, "a", ["x", "X"]), (11, "A", ["y", "Y"])] {
+        for (cluster, (directory, names)) in (10..).zip(directories) {
             let mut listing = Vec::new();
             for name in names {
                 let path = format!("/{directory}/{name}");
                 let content = 20 + files.len() as u16;
-                let short = format!("{content}");
-                listing.extend(records(name, &short, 0x20, content, path.len()));
+                listing.extend(record(name, 0x20, content, path.len()));
                 fixture.write(content.into(), path.as_bytes());
                 files.push(path);
             }
             let deleted = listing.len();
-            listing.extend(records("", &format!("X{directory}"), 0x20, 0, 0));
+            listing.extend(records("", &format!("X{cluster}"), 0x20, 0, 0));
             listing[deleted] = 0xe5;
             fixture.write(cluster.into(), &listing);
             fixture.set_link(cluster.into(), 0xffffffff);
-            root.extend(records(directory, &format!("{cluster}"), 0x10, cluster, 0));
+            root.extend(record(directory, 0x10, cluster, 0));
         }
         fixture.write_root(&root);
         let (_temporary, volume) = fixture.open();
@@ -416,11 +419,50 @@ fn fat_tells_names_apart_that_differ_in_case_only() {
                 assert_eq!(volume.read_file(path, 99).unwrap(), path.as_bytes());
             }
         }
-        for (directory, expected) in [("/a", ["x", "X", "_a"]), ("/A", ["y", "Y", "_A"])] {
-            let nodes = volume.children_with_deleted(directory).unwrap();
-            let names: Vec<_> = nodes.into_iter().map(|node| node.name).collect();
-            assert_eq!(names, expected);
+        for (cluster, (directory, [first, second])) in (10..).zip(directories) {
+            let nodes = volume.children_with_deleted(&format!("/{directory}"));
+            let names = nodes.unwrap().into_iter().map(|node| node.name);
+            let expected = [first, second, &format!("_{cluster}")];
+            assert_eq!(names.collect::<Vec<_>>(), expected);
         }
+    }
+}
+
+#[test]
+fn fat_tells_names_apart_that_differ_in_case_only() {
+    assert_names_stay_apart(
+        [("a", ["x", "X"]), ("A", ["y", "Y"])],
+        |name, attributes, cluster, size| {
+            records(name, &cluster.to_string(), attributes, cluster, size)
+        },
+    );
+}
+
+#[test]
+fn fat_tells_short_names_apart_that_are_not_ascii() {
+    assert_names_stay_apart(
+        [("图片", ["录音", "视频"]), ("视频", ["图片", "照片"])],
+        |name, attributes, cluster, size| {
+            let mut record = records("", "", attributes, cluster, size);
+            let name = encoding_rs::GBK.encode(name).0;
+            record[..name.len()].copy_from_slice(&name);
+            record
+        },
+    );
+}
+
+#[test]
+fn fat_takes_replacement_characters_for_themselves_only() {
+    let mut fixture = Fixture::new(Format::Fat12, 512);
+    let mut record = records("", "", 0x20, 0, 0);
+    record[..3].copy_from_slice(b"\xcd\xbcA");
+    fixture.write_root(&record);
+    let (_temporary, volume) = fixture.open();
+    for _ in 0..3 {
+        *volume.layouts.lock() = FileLayouts::default();
+        assert_eq!(volume.file_metadata("/图A").unwrap().name, "图A");
+        assert_eq!(volume.file_metadata("/图a").unwrap().name, "图A");
+        assert!(volume.file_metadata("/\u{fffd}\u{fffd}A").is_err());
     }
 }
 

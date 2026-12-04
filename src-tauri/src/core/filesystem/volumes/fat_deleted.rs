@@ -21,6 +21,7 @@ use chrono::NaiveDate;
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, Mactb};
+use crate::core::filesystem::volumes::fat_names;
 
 mod directory;
 pub use directory::read_dir_bytes;
@@ -338,18 +339,12 @@ fn reassemble_name(lfn_parts: &[(u8, [u16; 13])], short_slot: &[u8]) -> String {
 
 /// Decode the short 8.3 name, substituting `_` for the deleted first char.
 fn short_name_8_3(slot: &[u8]) -> String {
-    let mut raw = [0u8; 11];
-    raw.copy_from_slice(&slot[0..11]);
-    if raw[0] == SLOT_DELETED {
-        raw[0] = b'_';
-    }
-    let base = String::from_utf8_lossy(&raw[0..8]).trim_end().to_string();
-    let ext = String::from_utf8_lossy(&raw[8..11]).trim_end().to_string();
-    let base: String = base.chars().filter(|c| !c.is_control()).collect();
-    let ext: String = ext.chars().filter(|c| !c.is_control()).collect();
-    if base.is_empty() {
-        return String::new();
-    }
+    let readable = |name: String| -> String {
+        let name = name.trim_end().chars();
+        name.filter(|c| !c.is_control()).collect()
+    };
+    let base = readable(fat_names::decode_deleted(&slot[1..8]));
+    let ext = readable(fat_names::decode(&slot[8..11]));
     if ext.is_empty() {
         base
     } else {

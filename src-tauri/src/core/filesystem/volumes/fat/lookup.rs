@@ -9,6 +9,7 @@ use fatfs::{DefaultTimeProvider, DetachedDirEntry, LossyOemCpConverter, StdIoWra
 
 use super::{FatVolume, PartitionCursor};
 use crate::core::common::error::Failure;
+use crate::core::filesystem::volumes::fat_names;
 
 type Storage = StdIoWrapper<PartitionCursor>;
 type FileSystem = fatfs::FileSystem<Storage>;
@@ -99,12 +100,16 @@ impl OpenDirectory {
         if let Some(entry) = self.entries.get(name) {
             return Ok(entry.attach(fs));
         }
-        let listed = |entry: &Entry<'_>| entry.file_name() == name;
-        // What cannot be decoded in a long name is listed as replacement characters,
-        // which `eq_name` does not match.
+        let listed = |entry: &Entry<'_>| listed_name(entry) == name;
+        // Damaged names are listed with replacement characters. `eq_name` does not match
+        // them in long names, and in short ones takes them for any byte.
         let damaged = name.contains(char::REPLACEMENT_CHARACTER);
         let found = self.first(fs, |entry| {
-            entry.eq_name(name) || (damaged && listed(entry))
+            if damaged || undecoded_name(entry).is_some() {
+                listed_name(entry).to_uppercase() == name.to_uppercase()
+            } else {
+                entry.eq_name(name)
+            }
         })?;
         // Names in a damaged directory can differ in case only, so the entry listed as
         // `name` may be behind this one.
@@ -143,7 +148,7 @@ impl OpenDirectory {
             let mut entries = Entries::new();
             let readable = self.open(fs).iter().map_while(Result::ok);
             for entry in readable.take_while(|_| !volume.image.read_faults_collected()) {
-                let name = entry.file_name();
+                let name = listed_name(&entry);
                 entries.entry(name).or_insert_with(|| entry.detach());
             }
             entries
@@ -162,6 +167,21 @@ impl OpenDirectory {
         });
         directory
     }
+}
+
+/// The name `entry` is listed under.
+pub(super) fn listed_name(entry: &Entry<'_>) -> String {
+    match undecoded_name(entry) {
+        Some(name) => fat_names::decode(name),
+        None => entry.file_name(),
+    }
+}
+
+/// The short name of an entry without a long one if it is not ASCII, which is all that
+/// `fatfs` decodes.
+fn undecoded_name<'entry>(entry: &'entry Entry<'_>) -> Option<&'entry [u8]> {
+    let name = entry.short_file_name_as_bytes();
+    (entry.long_file_name_as_ucs2_units().is_none() && !name.is_ascii()).then_some(name)
 }
 
 /// Runs `read` without reporting the unreadable sectors it meets. It does not get the

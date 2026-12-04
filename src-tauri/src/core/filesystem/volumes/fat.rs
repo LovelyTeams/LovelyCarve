@@ -20,7 +20,7 @@ use chrono::NaiveDate;
 use parking_lot::Mutex;
 
 mod lookup;
-use lookup::OpenDirectory;
+use lookup::{listed_name, OpenDirectory};
 mod read;
 pub use read::{FatFileMetadata, FatVolumeMetadata};
 #[cfg(test)]
@@ -144,7 +144,7 @@ impl FatVolume {
             let mut out = Vec::new();
             for entry in dir.iter() {
                 let entry = entry.map_err(|err| anyhow!("FAT dir entry under {path}: {err}"))?;
-                let name = entry.file_name();
+                let name = listed_name(&entry);
                 if name == "." || name == ".." || name.is_empty() {
                     continue;
                 }
