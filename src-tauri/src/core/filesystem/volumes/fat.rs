@@ -5,7 +5,7 @@
 //! transient cursor against the partition slice (mirrors `core::ntfs_volume`).
 //! The volume keeps what it would otherwise read again for every directory,
 //! every file and every range of a file: the allocation table, the directories
-//! files are read from, and where files lie.
+//! on the path used last, and where files lie.
 //!
 //! Node IDs encode the absolute UTF-8 path inside the volume as hex bytes:
 //! `fat:part:{N}:{hex(/path/to/entry)}`. The empty-hex form denotes the
@@ -82,7 +82,7 @@ pub struct FatVolume {
     boot_sector_override: Option<[u8; BOOT_SECTOR_LEN]>,
     /// See [`Self::allocation()`].
     allocation: OnceLock<Traced<(FatGeom, FatTable)>>,
-    /// The root directory and those below it that files were looked up in.
+    /// The root directory and those below it on the path that was looked up last.
     root: Mutex<OpenDirectory>,
     layouts: Mutex<FileLayouts<FatFileMetadata>>,
 }

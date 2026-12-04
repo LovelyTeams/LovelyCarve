@@ -1,6 +1,6 @@
 //! Finding files and directories by path. A directory that is used again keeps its
-//! entries, so reading its files one after the other does not scan it for each of
-//! them.
+//! entries, so reading its files or listing its subdirectories one after the other
+//! does not scan it for each of them.
 
 use std::collections::HashMap;
 
@@ -57,7 +57,7 @@ impl FatVolume {
         fs: &'fs FileSystem,
         path: &str,
     ) -> Result<(Directory<'fs>, u32), Error> {
-        let mut root = OpenDirectory::default();
+        let mut root = self.root.lock();
         let directory = root.descend(self, fs, path)?;
         let entry = directory.entry.as_ref().map(|entry| entry.attach(fs));
         let cluster = entry.and_then(|entry| entry.first_cluster());

@@ -527,6 +527,32 @@ fn fat_keeps_the_directory_whose_files_are_read_one_after_the_other() {
 }
 
 #[test]
+fn fat_keeps_the_directory_whose_subdirectories_are_listed_one_after_the_other() {
+    for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+        let mut fixture = Fixture::new(format, 512);
+        fixture.write_root(&records("", "A", 0x10, 10, 0));
+        let mut listing = Vec::new();
+        for directory in 20..36 {
+            listing.extend(records("", &directory.to_string(), 0x10, directory, 0));
+            fixture.set_link(directory.into(), 0xffffffff);
+        }
+        fixture.write(10, &listing);
+        let (disk, volume) = fixture.open_damaged(usize::MAX);
+        for directory in 20..36 {
+            let nodes = volume.children_with_deleted_strict(&format!("/A/{directory}"));
+            assert!(nodes.unwrap().is_empty());
+            if directory == 21 {
+                disk.reads.lock().clear();
+            }
+        }
+        let reads = disk.reads.lock();
+        for directory in [fixture.root_sector * 512, fixture.cluster_offset(10)] {
+            assert!(!reads.contains(&(directory / 512)));
+        }
+    }
+}
+
+#[test]
 fn fat_reads_report_the_unreadable_sectors_on_their_way_every_time() {
     let fixture = two_cluster_directory(Format::Fat16);
     let [first, second] = [341, 9].map(|cluster| fixture.cluster_offset(cluster) / 512);
