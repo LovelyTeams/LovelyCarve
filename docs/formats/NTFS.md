@@ -21,8 +21,8 @@ NTFS 由 vendored `ntfs` crate 加本地取证适配层读取，不加载 libfsn
 | 文件属性链与 ADS | 支持 | 按类型、原始 UTF-16 名称和连续 VCN 连接；instance 仅定位记录内属性 | 不同 instance、填充名称偏移、相邻不同 ADS |
 | 驻留 / 非驻留 / 碎片 / 稀疏 / 未初始化尾部 | 支持 | `DataStream`，零 LCN 差值仍为分配簇；短读失败 | 稀疏、碎片、尾部、短读、损坏头和 runlist |
 | 原始属性、类型/flags/name/size、映射段 | 支持 | `read_attribute_value`、`record_metadata.attributes.extents`；未知类型保留数值 | 驻留值、稀疏与已分配映射；压缩映射表示存储字节 |
-| LZNT1 | 支持 | 完整/流式/范围/ADS/采样统一解码；压缩单元解满后忽略簇对齐填充 | Windows `RtlCompressBuffer` 生成的固定向量、末尾单字节填充回归 |
-| WOF XPRESS-Huffman 4K / 8K / 16K | 支持 | `WofCompressedData` + WOF 文件 provider；同一逻辑读取入口 | Windows 原生 codec 向量、压缩/存储混合块 |
+| LZNT1 | 支持 | 完整/流式/范围/ADS/采样统一解码；压缩单元解满后，以及结束标记之后，忽略簇对齐填充 | Windows `RtlCompressBuffer` 生成的固定向量、末尾填充回归 |
+| WOF XPRESS-Huffman 4K / 8K / 16K | 支持 | `WofCompressedData` + WOF 文件 provider；同一逻辑读取入口；vendored `ntfs` 的 `XpressDecoder` | Windows 原生 codec 向量、压缩/存储混合块；随机数据与损坏数据对照 `ms-compress` |
 | WOF LZX 32K | 支持 | WIM 变种 LZX，含最后一个不足 32K 的块 | wimlib C oracle 向量与跨块读取 |
 | WOF offset table / 64 位 offsets | 支持 | N−1 个相对偏移、末端隐式边界；按需每次读入 16384 项并缓存；一次读取中相邻块的存储字节一次读入（至多 2 MiB），整块解压进目标缓冲区，只读到一部分的块缓存一个 | 32 位表覆盖；64 位分支尚无 >4 GiB 固定样本 |
 | 默认流和 ADS 随机读取 | 支持 | `read_range` / `read_data_stream_range`；`ntfs-ads:` 接入 `FsSession` 直接范围读取 | ADS 跨属性边界、LZNT1、WOF 跨块 |
@@ -52,10 +52,13 @@ NTFS 由 vendored `ntfs` crate 加本地取证适配层读取，不加载 libfsn
 just run-example probe_ntfs_metadata '<镜像路径>' <分区ID> <MFT记录号>
 just run-example probe_ntfs_metadata --mft '<导出的 $MFT>' <MFT记录号>
 just run-example probe_ntfs_stream '<镜像路径>' <分区ID> <MFT记录号> '<独立对照文件>'
+just run-example-fast bench_ntfs '<镜像路径>' --volume part:<分区ID>
 ```
 
 元数据探针也接受卷内路径代替 MFT 记录号。流读取探针对超过 16 MiB 的文件使用临时文件
 比对完整流、范围读取和前 16 MiB 的有界读取，避免把整个大文件放入内存；可选对照文件按长度和 SHA-256 核对。
+`bench_ntfs` 给出扫描、列目录、整文件、文件头、定位读取、命名流与 USN 日志各项的耗时和内容摘要，
+`--only <项,…>` 选取其中几项；改动读取路径前后各跑一次，摘要应当相同。
 
 `read_attribute_value(record, instance, budget)` 读取物理属性内的值。
 非驻留压缩值仍是编码后的存储，不能当作已解码正文；文件正文必须走
@@ -76,6 +79,16 @@ just run-example probe_ntfs_stream '<镜像路径>' <分区ID> <MFT记录号> '<
 没有可恢复子项时返回空列表。现存目录缺失或损坏索引、父记录不可读仍报错，
 不会因快照里存在引用该父记录的删除子项而隐藏错误。
 
+## 读取方式
+
+- **整卷扫描**（卷索引、删除记录快照）每次读入 4 MiB 的 `$MFT`：同一时刻只有一个线程按 `$MFT` 的顺序读，至多 12 个
+  线程解析，结果按记录顺序合并。读不出或含坏扇区的一段改为逐条读取，坏扇区只影响它所在的记录。
+- **列目录**先读完目录索引，再按记录号的顺序读取各条目的文件记录，相近的记录一次读入。
+- **定位读取**：流第一次打开时沿运行列表读取；再次打开，或在一次打开中第二次跳转时，把运行列表映射成有序表，
+  之后按二分查找定位。压缩流、驻留流与运行列表损坏的流没有映射，仍沿运行列表读取。
+- **压缩文件**：LZNT1 压缩单元按运行读入，由 `ms-compress` 解码，WOF 的 LZX 块同样如此。WOF 的 XPRESS 块由
+  `XpressDecoder` 解码，它交替解两个块，填上单个块逐符号解码时的等待；一次读取达到 512 KiB 时，解码分给至多 4 个线程。
+
 ## 验证边界
 
 - 严格 reader 对损坏属性/USA/BAAD 返回具体错误；未提供 libfsntfs 损坏条目的部分恢复对象。
@@ -92,8 +105,8 @@ just run-example probe_ntfs_stream '<镜像路径>' <分区ID> <MFT记录号> '<
   扩展记录独立寻址，不把缺失的 volume 数据拼成空文件。
 - 核心返回完整的安全描述符原始字节，并检查 SID/ACL 边界；未实现宿主权限应用、
   SDDL 美化或专用权限 GUI。
-- WOF 解码使用 `ms-compress`，只启用 std / xpress / lzx 特性，发行 profile 对其使用
-  `opt-level=3`；来源与许可见第三方声明。
+- `ms-compress` 只启用 std / lznt1 / lzx 特性，测试另用它的 xpress 作对照；发行 profile 对它和
+  vendored `ntfs` 使用 `opt-level=3`。来源与许可见第三方声明。
 - vendor 的 `--no-default-features` 测试依赖 std 夹具，不作为 no_std 读取的验证结果。
 
 ## 测试

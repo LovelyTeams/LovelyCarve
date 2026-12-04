@@ -113,10 +113,10 @@ fn local_reparse_is_not_blocked_by_an_unrelated_stale_list() {
         0x8000_0023
     );
     let mut edges = Vec::new();
-    volume.collect_record_edges(&mut fs, 16, &mut edges, &mut Vec::new());
+    volume.collect_record_edges(&mut fs, &file, &mut edges, &mut Vec::new());
     assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].node.name, "socket");
-    assert_eq!(edges[0].node.kind, NodeKind::File);
+    assert_eq!(edges[0].name, "socket");
+    assert_eq!(edges[0].kind, NodeKind::File);
 }
 
 #[test]

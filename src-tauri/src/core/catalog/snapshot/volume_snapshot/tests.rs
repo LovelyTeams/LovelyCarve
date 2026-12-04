@@ -2,21 +2,7 @@
 
 use super::test_support::{walk, walked_listings, WalkedListings};
 use super::*;
-
-fn node(id: &str, name: &str, kind: NodeKind) -> FsNode {
-    FsNode {
-        id: id.to_string(),
-        name: name.to_string(),
-        parent_id: None,
-        kind,
-        size: 0,
-        deleted: false,
-        inode: None,
-        timestamps: Mactb::default(),
-        link_target: None,
-        has_snapshot: false,
-    }
-}
+use crate::core::filesystem::volumes::ntfs::{NtfsNameTimes, NtfsSource};
 
 #[test]
 fn partitions_without_files_are_not_walked() {
@@ -135,22 +121,19 @@ fn a_walk_cut_short_names_the_directories_it_did_not_list() {
     assert!(!outcome.truncated && outcome.unlisted.is_empty());
 }
 
-fn edge(
-    record: u64,
-    parent: u64,
-    name: &str,
-    kind: NodeKind,
-    deleted: bool,
-    parent_id: &str,
-) -> NtfsTreeEdge {
-    let mut node = node(&format!("ntfs:part:0:{record}"), name, kind);
-    node.parent_id = Some(parent_id.to_string());
-    node.deleted = deleted;
-    node.inode = Some(record);
+fn edge(record: u64, parent: u64, name: &str, kind: NodeKind, deleted: bool) -> NtfsTreeEdge {
     NtfsTreeEdge {
         record_number: record,
         parent_record_number: parent,
-        node,
+        name: name.to_string(),
+        kind,
+        size: record * 10,
+        deleted,
+        times: NtfsNameTimes {
+            modified: 133_932_133_230_000_000 + record,
+            ..NtfsNameTimes::default()
+        },
+        link_target: (kind == NodeKind::Symlink).then(|| format!("target of {name}")),
     }
 }
 
@@ -172,9 +155,9 @@ fn emitted_tree_with_lost(
 ) -> (WalkedListings, WalkOutcome, Vec<LostDirectory>) {
     let mut rows: Vec<SnapshotEntry> = Vec::new();
     let (outcome, lost) = emit_tree(
-        edges,
+        &edges,
         ads,
-        "part:0",
+        NtfsSource::Partition(0),
         &mut rows,
         DEFAULT_MAX_SNAPSHOT_ENTRIES,
         5,
@@ -188,29 +171,11 @@ fn emitted_tree_with_lost(
 
 #[test]
 fn live_entries_without_a_listed_parent_name_a_lost_directory() {
-    let dir = |record, parent, name: &str| {
-        edge(
-            record,
-            parent,
-            name,
-            NodeKind::Dir,
-            false,
-            &format!("ntfs:part:0:{parent}"),
-        )
-    };
-    let file = |record, parent, deleted| {
-        edge(
-            record,
-            parent,
-            "file",
-            NodeKind::File,
-            deleted,
-            &format!("ntfs:part:0:{parent}"),
-        )
-    };
+    let dir = |record, parent, name: &str| edge(record, parent, name, NodeKind::Dir, false);
+    let file = |record, parent, deleted| edge(record, parent, "file", NodeKind::File, deleted);
     let edges = vec![
-        edge(64, 5, "kept", NodeKind::Dir, false, "part:0"),
-        edge(65, 5, "gone", NodeKind::Dir, true, "part:0"),
+        edge(64, 5, "kept", NodeKind::Dir, false),
+        edge(65, 5, "gone", NodeKind::Dir, true),
         file(100, 64, false),
         // Record 900 could not be read: `inner` and what it holds go with it.
         dir(901, 900, "inner"),
@@ -223,7 +188,7 @@ fn live_entries_without_a_listed_parent_name_a_lost_directory() {
         dir(801, 802, "ring"),
         dir(802, 801, "ring"),
         // A live file of a directory that is marked deleted.
-        edge(66, 5, "reused", NodeKind::Dir, true, "part:0"),
+        edge(66, 5, "reused", NodeKind::Dir, true),
         file(300, 66, false),
     ];
     let (listings, outcome, lost) = emitted_tree_with_lost(edges, Vec::new());
@@ -251,15 +216,15 @@ fn tree_snapshot_rebuilds_from_edges() {
     // that is also named under root. One orphan points at a parent that is
     // unreachable from root and must not surface.
     let edges = vec![
-        edge(64, 5, "etc", NodeKind::Dir, false, "part:0"),
-        edge(65, 5, "aaa.txt", NodeKind::File, false, "part:0"),
-        edge(100, 64, "hosts", NodeKind::File, false, "ntfs:part:0:64"),
-        edge(101, 64, "old.txt", NodeKind::File, true, "ntfs:part:0:64"),
-        edge(200, 5, "link_a", NodeKind::File, false, "part:0"),
-        edge(200, 64, "link_b", NodeKind::File, false, "ntfs:part:0:64"),
-        edge(300, 999, "orphan", NodeKind::File, false, "ntfs:part:0:999"),
+        edge(64, 5, "etc", NodeKind::Dir, false),
+        edge(65, 5, "aaa.txt", NodeKind::File, false),
+        edge(100, 64, "hosts", NodeKind::File, false),
+        edge(101, 64, "old.txt", NodeKind::File, true),
+        edge(200, 5, "link_a", NodeKind::File, false),
+        edge(200, 64, "link_b", NodeKind::Symlink, false),
+        edge(300, 999, "orphan", NodeKind::File, false),
     ];
-    let (snap, built, lost) = emitted_tree_with_lost(edges, Vec::new());
+    let (snap, built, lost) = emitted_tree_with_lost(edges.clone(), Vec::new());
     assert!(!built.truncated);
     // Six reachable edges; the orphan under parent 999 names a lost directory.
     assert_eq!(built.entry_count, 6);
@@ -306,18 +271,33 @@ fn tree_snapshot_rebuilds_from_edges() {
         .find(|e| e.path == "/etc/link_b")
         .unwrap();
     assert_eq!(link_b.node.id, "ntfs:part:0:200");
+
+    // Every row carries exactly the node of its own edge, whatever the row
+    // before it held (a link target, a time the next one lacks).
+    for edge in edges.iter().filter(|edge| edge.record_number != 300) {
+        let row = snap
+            .entries
+            .iter()
+            .find(|row| row.node.name == edge.name)
+            .expect("row");
+        assert_eq!(
+            format!("{:?}", row.node),
+            format!("{:?}", edge.node(NtfsSource::Partition(0)))
+        );
+        assert_eq!(Some(&row.parent), row.node.parent_id.as_ref());
+    }
 }
 
 #[test]
 fn tree_snapshot_stops_at_the_entry_cap() {
     for scan_truncated in [false, true] {
         let edges = [(64, "a.txt"), (65, "b.txt"), (66, "c.txt")]
-            .map(|(record, name)| edge(record, 5, name, NodeKind::File, false, "part:0"));
+            .map(|(record, name)| edge(record, 5, name, NodeKind::File, false));
         let mut rows: Vec<SnapshotEntry> = Vec::new();
         let (outcome, lost) = emit_tree(
-            edges.into(),
+            &edges,
             Vec::new(),
-            "part:0",
+            NtfsSource::Partition(0),
             &mut rows,
             if scan_truncated { 100 } else { 2 },
             5,
@@ -344,7 +324,7 @@ fn tree_snapshot_stops_at_the_entry_cap() {
 #[test]
 fn tree_snapshot_bakes_ads_pseudo_rows() {
     // root (5) → "hosts" file (record 64) carrying one named ADS.
-    let edges = vec![edge(64, 5, "hosts", NodeKind::File, false, "part:0")];
+    let edges = vec![edge(64, 5, "hosts", NodeKind::File, false)];
     let ads = vec![NtfsAdsStream {
         record_number: 64,
         name: "secret".to_string(),
@@ -389,7 +369,7 @@ fn tree_snapshot_bakes_root_directory_ads() {
     // top-level pseudo-row under the volume root key. (Regression: directory
     // ADS, especially the root's, were previously dropped by the scan + the
     // File-only gate in the builder.)
-    let edges = vec![edge(64, 5, "readme.txt", NodeKind::File, false, "part:0")];
+    let edges = vec![edge(64, 5, "readme.txt", NodeKind::File, false)];
     let ads = vec![NtfsAdsStream {
         record_number: 5,
         name: "多个密码记录.txt".to_string(),

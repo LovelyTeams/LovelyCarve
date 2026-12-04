@@ -60,7 +60,6 @@ use crate::core::filesystem::volumes::fat::FatVolume;
 use crate::core::filesystem::volumes::folder as folder_volume;
 use crate::core::filesystem::volumes::hfsplus::HfsPlusVolume;
 use crate::core::filesystem::volumes::lvm::{parse_lvm_id, LvmVolume};
-use crate::core::filesystem::volumes::ntfs::parse_ntfs_ads_id;
 use crate::core::filesystem::volumes::refs::{
     open_refs_source, parse_refs_snap_id, RefsSource, RefsVolume,
 };

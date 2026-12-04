@@ -9,10 +9,13 @@
 mod backing;
 mod deleted;
 mod models;
+pub(crate) use models::NodeIdWriter;
 pub use models::{NtfsDeletedRaw, NtfsDeletedSnapshot, NtfsSource};
 mod data_stream;
 mod directory;
+mod filetime;
 mod forensic_metadata;
+mod layout;
 mod logical_stream;
 mod lznt1;
 mod mft_metadata;
@@ -29,14 +32,15 @@ pub use forensic_metadata::{
 pub use mft_metadata::{NtfsMftMetadataFile, NtfsMftVolumeMetadata};
 mod metadata;
 mod read;
+mod records;
 mod scan;
 use backing::*;
+pub use filetime::NtfsNameTimes;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use anyhow::{anyhow, Result};
-use chrono::{TimeZone, Utc};
 use ntfs::structured_values::{NtfsFileName, NtfsFileNamespace, NtfsStandardInformation};
 use ntfs::{Ntfs, NtfsAttributeFlags, NtfsAttributeType, NtfsFileFlags, NtfsReadSeek, NtfsTime};
 use serde::{Deserialize, Serialize};
@@ -72,15 +76,52 @@ pub struct NtfsDataStream {
 }
 
 /// One `$FILE_NAME` edge discovered during a full MFT scan: the child record
-/// linked to the parent directory it is named under, plus a ready-to-serve
-/// [`FsNode`]. A hard-linked record produces one edge per distinct parent/name,
+/// linked to the parent directory it is named under, with what its [`FsNode`]
+/// is made of. A hard-linked record produces one edge per distinct parent/name,
 /// mirroring what a per-directory index walk would surface. The bulk output
-/// of [`NtfsVolume::scan_tree_edges`].
-#[derive(Debug)]
+/// of [`NtfsVolume::scan_tree_edges`], which a volume has millions of: ids and
+/// times stay numbers until the node is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NtfsTreeEdge {
     pub record_number: u64,
     pub parent_record_number: u64,
-    pub node: FsNode,
+    pub name: String,
+    pub kind: NodeKind,
+    pub size: u64,
+    pub deleted: bool,
+    pub times: NtfsNameTimes,
+    pub link_target: Option<String>,
+}
+
+impl NtfsTreeEdge {
+    /// The node a listing of the parent directory holds for this edge.
+    pub fn node(&self, source: NtfsSource) -> FsNode {
+        FsNode {
+            id: source.node_id(self.record_number),
+            name: self.name.clone(),
+            parent_id: Some(source.directory_id(self.parent_record_number)),
+            kind: self.kind,
+            size: self.size,
+            deleted: self.deleted,
+            inode: Some(self.record_number),
+            timestamps: self.times.mactb(),
+            link_target: self.link_target.clone(),
+            has_snapshot: false,
+        }
+    }
+
+    /// Writes [`Self::node`] into `node`, reusing its strings. The parent id
+    /// and the snapshot flag are the caller's.
+    pub(crate) fn write_node(&self, ids: &NodeIdWriter, node: &mut FsNode) {
+        ids.write(self.record_number, &mut node.id);
+        node.name.clone_from(&self.name);
+        node.kind = self.kind;
+        node.size = self.size;
+        node.deleted = self.deleted;
+        node.inode = Some(self.record_number);
+        self.times.write_to(&mut node.timestamps);
+        node.link_target.clone_from(&self.link_target);
+    }
 }
 
 /// One named Alternate Data Stream (ADS) discovered during a full MFT scan,
@@ -107,10 +148,6 @@ pub(crate) fn is_surfaced_ads_name(name: &str) -> bool {
     !name.is_empty() && name != "Zone.Identifier"
 }
 
-/// Poll cancellation and report progress every N records during a full MFT
-/// scan. A power of two so the modulo folds to a mask.
-const SCAN_CHECK_EVERY: u64 = 4_096;
-
 fn missing_stream_error(record_number: u64, stream_name: &str) -> anyhow::Error {
     let message = if stream_name.is_empty() {
         format!("NTFS file {record_number} has no $DATA attribute")
@@ -133,6 +170,7 @@ pub struct NtfsVolume<'a> {
     backing: PartitionBacking<'a>,
     source: NtfsSource,
     ntfs: Ntfs,
+    layouts: parking_lot::Mutex<layout::StreamLayouts>,
 }
 
 impl<'a> NtfsVolume<'a> {
@@ -187,6 +225,7 @@ impl<'a> NtfsVolume<'a> {
             backing,
             source,
             ntfs,
+            layouts: Default::default(),
         })
     }
 
@@ -268,26 +307,6 @@ impl<'a> NtfsVolume<'a> {
         }
         (span > 0).then(|| span / record_size)
     }
-
-    fn node_id(&self, record: u64) -> String {
-        match self.source {
-            NtfsSource::Partition(part) => format!("ntfs:part:{part}:{record}"),
-            NtfsSource::Lvm { part_id, lv_index } => {
-                format!("ntfs:lvm:{part_id}:{lv_index}:{record}")
-            }
-        }
-    }
-
-    fn parent_id(&self, record: u64) -> String {
-        if record == ROOT_RECORD {
-            match self.source {
-                NtfsSource::Partition(part) => format!("part:{part}"),
-                NtfsSource::Lvm { part_id, lv_index } => format!("lvm:{part_id}:{lv_index}"),
-            }
-        } else {
-            self.node_id(record)
-        }
-    }
 }
 
 pub fn parse_ntfs_id(id: &str) -> Option<(NtfsSource, u64)> {
@@ -365,29 +384,11 @@ fn reject_unreadable_attribute(flags: NtfsAttributeFlags, record_number: u64) ->
 }
 
 fn file_name_timestamps(name: &NtfsFileName) -> Mactb {
-    Mactb {
-        modified: ntfs_time_to_rfc3339(name.modification_time()),
-        accessed: ntfs_time_to_rfc3339(name.access_time()),
-        created: ntfs_time_to_rfc3339(name.creation_time()),
-        mft_changed: ntfs_time_to_rfc3339(name.mft_record_modification_time()),
-        birth: ntfs_time_to_rfc3339(name.creation_time()),
-    }
+    NtfsNameTimes::of(name).mactb()
 }
 
 fn ntfs_time_to_rfc3339(time: NtfsTime) -> Option<String> {
-    // NtfsTime stores 100ns intervals since 1601-01-01 UTC; convert to a
-    // chrono::DateTime via the well-known FILETIME -> Unix epoch offset.
-    const FILETIME_UNIX_OFFSET_SECS: i64 = 11_644_473_600;
-    let raw = time.nt_timestamp();
-    if raw == 0 {
-        return None;
-    }
-    let secs_since_filetime = (raw / 10_000_000) as i64;
-    let nanos = ((raw % 10_000_000) * 100) as u32;
-    let unix_secs = secs_since_filetime.checked_sub(FILETIME_UNIX_OFFSET_SECS)?;
-    Utc.timestamp_opt(unix_secs, nanos)
-        .single()
-        .map(|dt| dt.to_rfc3339())
+    filetime::rfc3339(time.nt_timestamp())
 }
 
 #[cfg(test)]

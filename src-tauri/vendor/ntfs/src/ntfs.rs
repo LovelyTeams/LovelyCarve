@@ -9,6 +9,7 @@ use crate::boot_sector::BootSector;
 use crate::error::{NtfsError, Result};
 use crate::file::{KnownNtfsFileRecordNumber, NtfsFile};
 use crate::io::{Read, Seek};
+use crate::mft::MftMap;
 use crate::structured_values::{NtfsVolumeInformation, NtfsVolumeName};
 use crate::types::NtfsPosition;
 use crate::upcase_table::UpcaseTable;
@@ -31,7 +32,7 @@ pub struct Ntfs {
     /// Table of Unicode uppercase characters (only required for case-insensitive comparisons).
     upcase_table: Option<UpcaseTable>,
     #[cfg(feature = "std")]
-    pub(crate) mft_map: std::sync::OnceLock<crate::mft::MftMap>,
+    mft_map: std::sync::OnceLock<MftMap>,
 }
 
 impl Ntfs {
@@ -87,29 +88,36 @@ impl Ntfs {
     ///
     /// The first few NTFS files have fixed indexes and contain filesystem
     /// management information (see the [`KnownNtfsFileRecordNumber`] enum).
+    ///
+    /// Reading many consecutive files is faster through [`NtfsFileRecords`].
+    ///
+    /// [`NtfsFileRecords`]: crate::NtfsFileRecords
     pub fn file<'n, T>(&'n self, fs: &mut T, file_record_number: u64) -> Result<NtfsFile<'n>>
+    where
+        T: Read + Seek,
+    {
+        self.with_mft_map(fs, |map, fs| map.read(self, fs, file_record_number))
+    }
+
+    /// Runs `read` with the run map of the MFT, which is built on first use.
+    pub(crate) fn with_mft_map<T, R>(
+        &self,
+        fs: &mut T,
+        read: impl FnOnce(&MftMap, &mut T) -> Result<R>,
+    ) -> Result<R>
     where
         T: Read + Seek,
     {
         #[cfg(feature = "std")]
         {
             if let Some(map) = self.mft_map.get() {
-                return map.read(self, fs, file_record_number);
+                return read(map, fs);
             }
             let map = crate::mft::build(self, fs)?;
-            match self.mft_map.set(map) {
-                Ok(()) => self
-                    .mft_map
-                    .get()
-                    .ok_or(NtfsError::InvalidMftMap {
-                        reason: "MFT cache unavailable",
-                    })?
-                    .read(self, fs, file_record_number),
-                Err(map) => map.read(self, fs, file_record_number),
-            }
+            read(self.mft_map.get_or_init(|| map), fs)
         }
         #[cfg(not(feature = "std"))]
-        crate::mft::build(self, fs)?.read(self, fs, file_record_number)
+        read(&crate::mft::build(self, fs)?, fs)
     }
 
     /// Returns the size of a File Record of this NTFS filesystem, in bytes.

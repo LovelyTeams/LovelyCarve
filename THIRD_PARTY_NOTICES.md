@@ -861,10 +861,10 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-## NTFS WOF codecs (ms-compress 0.2.0)
+## NTFS LZNT1 and WOF LZX codecs (ms-compress 0.2.0)
 
 Source: https://github.com/CaddyGlow/ms-compress. Registry checksum is pinned in
-`src-tauri/Cargo.lock`. Only std/xpress/lzx are enabled. The package declares
+`src-tauri/Cargo.lock`. Only std/lznt1/lzx are enabled, and xpress in tests. The package declares
 LGPL-2.1-only AND LGPL-2.1-or-later AND Zlib AND Apache-2.0 AND MIT;
 selected LZX/XPRESS sources derive from wimlib, and LZX includes CAB/Delta helpers.
 The unmodified source and dependency manifests form part of the corresponding

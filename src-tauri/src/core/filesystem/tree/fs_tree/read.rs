@@ -60,11 +60,6 @@ impl<'a> FsSession<'a> {
             return open_refs_source(image, source)?.read_named_stream(&path, &stream, max_bytes);
         }
 
-        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-            return open_ntfs_for_source(image, source)?
-                .read_data_stream(record, &stream, max_bytes);
-        }
-
         if let Some(volume) = self.volume(node_id)? {
             return volume.read_file(node_id, max_bytes);
         }
@@ -127,11 +122,6 @@ impl<'a> FsSession<'a> {
 
         if let Some((source, path, stream)) = parse_refs_snap_id(node_id) {
             return open_refs_source(image, source)?.named_stream_stat(&path, &stream, node_id);
-        }
-
-        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-            return open_ntfs_for_source(image, source)?
-                .named_stream_stat(record, &stream, node_id);
         }
 
         if let Some(volume) = self.volume(node_id)? {

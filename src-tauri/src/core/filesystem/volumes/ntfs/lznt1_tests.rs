@@ -1,5 +1,13 @@
 use super::*;
 
+/// The decoded bytes of `input`, at most `limit` of them.
+fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let mut output = vec![0; limit];
+    let length = super::decompress(input, &mut output)?;
+    output.truncate(length);
+    Ok(output)
+}
+
 #[test]
 fn matches_windows_compressed_fixture_across_adaptive_token_boundaries() {
     let expected: Vec<u8> = (0..16384)
@@ -26,6 +34,9 @@ fn decodes_literals_overlapping_matches_and_raw_blocks() {
     two_blocks.extend_from_slice(&[2, 0x30, b'B', b'C', b'D', 0, 0]);
     let mut expected = vec![b'A'; 4096];
     expected.extend_from_slice(b"BCD");
+    assert_eq!(decompress(&two_blocks, 8192).unwrap(), expected);
+    // What the clusters held before the file was written does not matter.
+    two_blocks.extend_from_slice(b"left over");
     assert_eq!(decompress(&two_blocks, 8192).unwrap(), expected);
 }
 

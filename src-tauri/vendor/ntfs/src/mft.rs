@@ -6,14 +6,22 @@ use crate::structured_values::NtfsAttributeList;
 use crate::{Ntfs, NtfsAttribute, NtfsAttributeType, NtfsError, NtfsFile, Result};
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
+use core::ops::Range;
 
 #[derive(Debug)]
 pub(crate) struct MftMap {
     length: u64,
+    /// `(MFT offset, filesystem position, size)` in bytes, in MFT order and
+    /// without gaps.
     runs: Vec<(u64, u64, u64)>,
 }
 
 impl MftMap {
+    /// The MFT bytes the runs cover.
+    fn mapped(&self) -> u64 {
+        self.runs.last().map_or(0, |run| run.0 + run.2)
+    }
+
     fn append<T: Read + Seek>(
         &mut self,
         ntfs: &Ntfs,
@@ -28,7 +36,7 @@ impl MftMap {
                 .ok_or(NtfsError::InvalidFileRecordNumber {
                     file_record_number: 0,
                 })?;
-        if logical != self.runs.last().map_or(0, |run| run.0 + run.2) {
+        if logical != self.mapped() {
             return Err(NtfsError::InvalidMftMap {
                 reason: "discontinuous MFT extents",
             });
@@ -57,13 +65,56 @@ impl MftMap {
         Ok(())
     }
 
-    fn can_read(&self, number: u64, size: u32) -> bool {
-        number
-            .checked_add(1)
-            .and_then(|end| end.checked_mul(u64::from(size)))
-            .is_some_and(|end| {
-                end <= self.length && end <= self.runs.last().map_or(0, |run| run.0 + run.2)
+    /// Checks that the MFT holds all of the File Records `numbers`.
+    fn ensure_mapped(&self, numbers: &Range<u64>, size: u32) -> Result<()> {
+        let held = numbers
+            .end
+            .checked_mul(u64::from(size))
+            .is_some_and(|end| end <= self.length && end <= self.mapped());
+        if held {
+            Ok(())
+        } else {
+            Err(NtfsError::InvalidFileRecordNumber {
+                file_record_number: numbers.start,
             })
+        }
+    }
+
+    /// Reads the File Records `numbers` into `data`, which they fill, with one
+    /// read for every piece the MFT stores them in. `piece` is called with the
+    /// place in `data` and the filesystem position each piece starts at.
+    pub(crate) fn read_records<T: Read + Seek>(
+        &self,
+        ntfs: &Ntfs,
+        fs: &mut T,
+        numbers: Range<u64>,
+        data: &mut [u8],
+        mut piece: impl FnMut(usize, NonZeroU64),
+    ) -> Result<()> {
+        self.ensure_mapped(&numbers, ntfs.file_record_size())?;
+        let start = numbers.start * u64::from(ntfs.file_record_size());
+        let mut index = self.runs.partition_point(|run| run.0 + run.2 <= start);
+        let mut filled = 0;
+        while filled < data.len() {
+            let &(logical, physical, size) =
+                self.runs.get(index).ok_or(NtfsError::InvalidMftMap {
+                    reason: "unmapped MFT record",
+                })?;
+            let inside = start + filled as u64 - logical;
+            let position = physical
+                .checked_add(inside)
+                .and_then(NonZeroU64::new)
+                .ok_or(NtfsError::InvalidMftMap {
+                    reason: "MFT offset overflow",
+                })?;
+            let count = (size - inside).min((data.len() - filled) as u64) as usize;
+            piece(filled, position);
+            fs.seek(SeekFrom::Start(position.get()))?;
+            fs.read_exact(&mut data[filled..filled + count])?;
+            filled += count;
+            index += 1;
+        }
+        Ok(())
     }
 
     pub(crate) fn read<'n, T: Read + Seek>(
@@ -72,46 +123,16 @@ impl MftMap {
         fs: &mut T,
         number: u64,
     ) -> Result<NtfsFile<'n>> {
-        if !self.can_read(number, ntfs.file_record_size()) {
-            return Err(NtfsError::InvalidFileRecordNumber {
-                file_record_number: number,
-            });
-        }
-        let mut logical = number * u64::from(ntfs.file_record_size());
+        let numbers = number..number.saturating_add(1);
+        self.ensure_mapped(&numbers, ntfs.file_record_size())?;
         let mut data = vec![0; ntfs.file_record_size() as usize];
-        let mut filled = 0;
         let mut first = None;
-        for &(start, physical, size) in &self.runs {
-            if logical < start || logical >= start + size {
-                continue;
-            }
-            let inside = logical - start;
-            let position = physical
-                .checked_add(inside)
-                .ok_or(NtfsError::InvalidMftMap {
-                    reason: "MFT offset overflow",
-                })?;
+        self.read_records(ntfs, fs, numbers, &mut data, |_, position| {
             first.get_or_insert(position);
-            let count = (size - inside).min((data.len() - filled) as u64) as usize;
-            fs.seek(SeekFrom::Start(position))?;
-            fs.read_exact(&mut data[filled..filled + count])?;
-            filled += count;
-            logical += count as u64;
-            if filled == data.len() {
-                break;
-            }
-        }
-        let position =
-            first
-                .and_then(NonZeroU64::new)
-                .ok_or(NtfsError::InvalidFileRecordNumber {
-                    file_record_number: number,
-                })?;
-        if filled != data.len() {
-            return Err(NtfsError::InvalidMftMap {
-                reason: "unmapped MFT record",
-            });
-        }
+        })?;
+        let position = first.ok_or(NtfsError::InvalidFileRecordNumber {
+            file_record_number: number,
+        })?;
         NtfsFile::from_record_data(ntfs, data, position, number)
     }
 }
@@ -173,9 +194,9 @@ pub(crate) fn build<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T) -> Result<MftMap> {
         map.append(ntfs, fs, &attribute, entry.lowest_vcn().value() as u64)?;
     }
     if map.length == 0 {
-        map.length = map.runs.last().map_or(0, |run| run.0 + run.2);
+        map.length = map.mapped();
     }
-    if map.runs.last().map_or(0, |run| run.0 + run.2) < map.length {
+    if map.mapped() < map.length {
         return Err(NtfsError::InvalidMftMap {
             reason: "incomplete MFT run map",
         });

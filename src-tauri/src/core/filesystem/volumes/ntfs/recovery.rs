@@ -281,6 +281,7 @@ impl<'a> NtfsVolume<'a> {
             backing,
             source: NtfsSource::Partition(partition.id),
             ntfs,
+            layouts: Default::default(),
         })
     }
 }

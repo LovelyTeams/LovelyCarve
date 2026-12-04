@@ -13,34 +13,41 @@ const DAYS_BEFORE_1970: i64 = 719_468;
 /// `to_rfc3339` writes it: with the shortest of 0, 3, 6 and 9 fraction digits
 /// that loses nothing. `None` when there is no such time.
 pub fn rfc3339(seconds: i64, nanoseconds: u32) -> Option<String> {
+    let mut text = String::new();
+    push_rfc3339(seconds, nanoseconds, &mut text).then_some(text)
+}
+
+/// Appends [`rfc3339`] to `text`, for callers that reuse their strings.
+/// `false`, with nothing appended, when there is no such time.
+pub fn push_rfc3339(seconds: i64, nanoseconds: u32, text: &mut String) -> bool {
     let (year, month, day) = civil_date(seconds.div_euclid(SECONDS_PER_DAY));
     if !(0..=9999).contains(&year) || nanoseconds >= 1_000_000_000 {
         // Signed years and leap seconds.
-        return Utc
-            .timestamp_opt(seconds, nanoseconds)
-            .single()
-            .map(|time| time.to_rfc3339());
+        let Some(time) = Utc.timestamp_opt(seconds, nanoseconds).single() else {
+            return false;
+        };
+        text.push_str(&time.to_rfc3339());
+        return true;
     }
     let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY) as u32;
-    let mut text = *b"0000-00-00T00:00:00.000000000+00:00";
-    put(&mut text[0..4], year as u32);
-    put(&mut text[5..7], month);
-    put(&mut text[8..10], day);
-    put(&mut text[11..13], second_of_day / 3_600);
-    put(&mut text[14..16], second_of_day / 60 % 60);
-    put(&mut text[17..19], second_of_day % 60);
-    put(&mut text[20..29], nanoseconds);
+    let mut bytes = *b"0000-00-00T00:00:00.000000000+00:00";
+    put(&mut bytes[0..4], year as u32);
+    put(&mut bytes[5..7], month);
+    put(&mut bytes[8..10], day);
+    put(&mut bytes[11..13], second_of_day / 3_600);
+    put(&mut bytes[14..16], second_of_day / 60 % 60);
+    put(&mut bytes[17..19], second_of_day % 60);
+    put(&mut bytes[20..29], nanoseconds);
     let seconds_end = match nanoseconds {
         0 => 19,
         fraction if fraction % 1_000_000 == 0 => 23,
         fraction if fraction % 1_000 == 0 => 26,
         _ => 29,
     };
-    text.copy_within(29.., seconds_end);
+    bytes.copy_within(29.., seconds_end);
     // ASCII by construction.
-    std::str::from_utf8(&text[..seconds_end + 6])
-        .ok()
-        .map(str::to_owned)
+    text.push_str(std::str::from_utf8(&bytes[..seconds_end + 6]).unwrap_or_default());
+    true
 }
 
 /// Writes `value` in decimal, right-aligned in `digits`.

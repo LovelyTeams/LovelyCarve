@@ -196,6 +196,23 @@ impl<'n, 'f> NtfsAttributeListNonResidentAttributeValue<'n, 'f> {
         self.ntfs
     }
 
+    /// Reads like [`NtfsReadSeek::read`], but at most up to the end of a Data Run.
+    pub fn read_run<T>(&mut self, fs: &mut T, buf: &mut [u8]) -> Result<usize>
+    where
+        T: Read + Seek,
+    {
+        let mut bytes_read = 0usize;
+
+        // Read from the current Data Run or the next one that has data,
+        // which may be the first one of the next connected attribute.
+        while !buf.is_empty()
+            && !self.stream_state.read_data_run(fs, buf, &mut bytes_read)?
+            && (self.next_data_run()? || self.next_attribute(fs)?)
+        {}
+
+        Ok(bytes_read)
+    }
+
     /// Rewinds this value reader to the very beginning.
     fn rewind<T>(&mut self, fs: &mut T) -> Result<()>
     where
@@ -219,25 +236,10 @@ impl<'n, 'f> NtfsReadSeek for NtfsAttributeListNonResidentAttributeValue<'n, 'f>
         let mut bytes_read = 0usize;
 
         while bytes_read < buf.len() {
-            // Read from the current Data Run if there is one.
-            if self.stream_state.read_data_run(fs, buf, &mut bytes_read)? {
-                // We read something, so check the loop condition again if we need to read more.
-                continue;
-            }
-
-            // Move to the next Data Run of the current attribute.
-            if self.next_data_run()? {
-                // We got another Data Run of the current attribute, so read again.
-                continue;
-            }
-
-            // Move to the first Data Run of the next connected attribute.
-            if self.next_attribute(fs)? {
-                // We got another attribute, so read again.
-                continue;
-            } else {
+            match self.read_run(fs, &mut buf[bytes_read..])? {
                 // We read everything we could.
-                break;
+                0 => break,
+                read => bytes_read += read,
             }
         }
 

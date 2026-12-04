@@ -89,17 +89,17 @@ pub(super) fn scan_volume(
         // Keep record identities even when the parent chain has been lost.
         let parents = edges
             .iter()
-            .filter(|edge| edge.node.kind == NodeKind::Dir)
+            .filter(|edge| edge.kind == NodeKind::Dir)
             .map(|edge| {
                 (
                     edge.record_number,
-                    (edge.parent_record_number, edge.node.name.clone()),
+                    (edge.parent_record_number, edge.name.clone()),
                 )
             })
             .collect::<std::collections::HashMap<_, _>>();
         for edge in edges {
             check_cancel(cancel)?;
-            let mut names = vec![edge.node.name.clone()];
+            let mut names = vec![edge.name.clone()];
             let mut parent = edge.parent_record_number;
             let mut seen = HashSet::new();
             while parent != 5 && seen.insert(parent) && names.len() < 64 {
@@ -113,24 +113,25 @@ pub(super) fn scan_volume(
             // Zero-length system default streams have no body to restore;
             // their named streams are not ordinary file recovery candidates.
             if recovered.reconstruction.is_some()
-                && edge.node.kind == NodeKind::File
-                && edge.node.size == 0
+                && edge.kind == NodeKind::File
+                && edge.size == 0
                 && (edge.record_number < 16 || seen.contains(&11))
             {
                 continue;
             }
             names.reverse();
-            if edge.node.kind == NodeKind::Dir && directories.len() < MAX_CANDIDATES {
+            let node = edge.node(volume.source());
+            if node.kind == NodeKind::Dir && directories.len() < MAX_CANDIDATES {
                 directories.push(RecoveryDirectory {
                     source_path: None,
                     source_node: None,
                     volume_index,
                     path: format!("/{}", names.join("/")),
-                    node: edge.node.clone(),
+                    node: node.clone(),
                 });
             }
             add_candidate(
-                edge.node,
+                node,
                 None,
                 format!("/{}", names.join("/")),
                 volume_index,

@@ -29,6 +29,8 @@ pub enum NtfsError {
     },
     #[error("Invalid NTFS MFT mapping: {reason}")]
     InvalidMftMap { reason: &'static str },
+    #[error("Invalid XPRESS data: {reason}")]
+    InvalidXpressData { reason: &'static str },
     #[error("The NTFS file at byte position {position:#x} has no attribute of type {ty:?}, but it was expected")]
     AttributeNotFound {
         position: NtfsPosition,

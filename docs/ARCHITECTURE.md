@@ -187,7 +187,7 @@ RAID 检测（`evidence/raid`）分七步：读取各检材的 LVM PV 并物化�
 
 无元数据 RAID 按等大小分组后，每块成员的奇偶采样行、占用采样和数据偏移探测每组只读取一次：各成员并行读取，同一成员按偏移升序读取以复用其 64 KiB 块缓存；子集排序、奇偶投票、陈旧成员判定和偏移推导都在内存中计算，不再为每项检查和每个候选子集重读、重解压成员。数据偏移探测保留小偏移候选，并以 512 KiB 步长扫描各成员前 256 MiB；只有命中 MBR、NTFS 或 ext4 签名的偏移才进入重组搜索，偏移候选总数最多 32 个，随后仍须通过文件系统结构和目录／MFT 验证。ext4 验证最多检查 256 个 inode 和 24 个目录，继续进入共享目录的子树并核对 `.`／`..`，不要求根下存在三个目录；备份超级块及已知文件格式的正文签名优先用于区分早期目录同样可读的布局，文件扩展名与签名不一致只是不贡献分数。此路径覆盖 mdadm 头被清空而数据区仍在大预留区之后的 NAS 检材。`just run-example probe_raid --member-signatures <image>...` 可只读检查成员头尾和该范围内的 ext4 签名；真实 NAS 回归可设置 `LOVELYCARVE_NAS_FIXTURE_DIR` 后运行 `just test real_nas_erased_mdadm -- --ignored`。
 
-读者入口保留公共模型、打开方式和源身份；具体实现按职责放在入口同名目录。Btrfs 分为 open/devices/chunks/directory/data/tree/codec，NTFS 分为 backing/directory/deleted/scan/read/metadata/models 与 logical_stream/data_stream/lznt1/wof/reparse/forensic_metadata/security/mft_metadata/recovery，ZFS 分为 directory/read；`fs_dispatch` 保留 Volume/FsAdapter 契约和原注册顺序，各特殊卷适配在 ntfs/ext4/btrfs/zfs 子模块。RAID 的 manual/detect/members/progress/mdadm_super/md_array/firmware/imsm/imsm_identity/imsm_array/ddf/ddf_geometry/ddf_array/lvm_meta/lvm_stack/probe/xfs_probe、读取器 source/（striped/mirror/raid10/linear/parity_layout/gf256/rebuild/traced/build）与 heuristic 的 samples/search/parity/validation/ext4_probe/ext4_anchor/ntfs_probe/output 分开，原探测优先级、搜索预算和取消检查不变。
+读者入口保留公共模型、打开方式和源身份；具体实现按职责放在入口同名目录。Btrfs 分为 open/devices/chunks/directory/data/tree/codec，NTFS 分为 backing/records/directory/deleted/scan/read/layout/metadata/models/filetime 与 logical_stream/data_stream/lznt1/wof/reparse/forensic_metadata/security/mft_metadata/recovery，ZFS 分为 directory/read；`fs_dispatch` 保留 Volume/FsAdapter 契约和原注册顺序，各特殊卷适配在 ntfs/ext4/btrfs/zfs 子模块。RAID 的 manual/detect/members/progress/mdadm_super/md_array/firmware/imsm/imsm_identity/imsm_array/ddf/ddf_geometry/ddf_array/lvm_meta/lvm_stack/probe/xfs_probe、读取器 source/（striped/mirror/raid10/linear/parity_layout/gf256/rebuild/traced/build）与 heuristic 的 samples/search/parity/validation/ext4_probe/ext4_anchor/ntfs_probe/output 分开，原探测优先级、搜索预算和取消检查不变。
 
 插件 client 保留请求句柄和实例存活状态，process/connection/router/host_requests 分别负责启动、握手、消息路由和反向 RPC；`run_context` 服务一次运行的 `run.*` / `file.*` / `view.*` 调用，`view` 实现系统视图与检材视图。Dokan 入口保留挂载会话和引用计数，filesystem/callbacks/paths/read 负责上下文、只读回调、路径和读取缓存。ReFS 通过本地 `refs-reader` crate 解析只读卷，filesystem 的 refs/backing/walk 分别负责节点适配、证据范围读取和可取消遍历；目录缓存随卷释放。普通文件、ADS 与快照版本按同一 extent 映射随机读取；platform/ffi 的旧实现只在显式 `refs-dll-oracle` 验证功能下编译。XLSX 预览分为 workbook/format/style，案件状态将检材登记和卷发布分别放在 case/evidence.rs、case/volumes.rs。相关原有测试与实现同域。
 
@@ -1120,7 +1120,7 @@ from_apps/data_types/pairs/text/show_delete），两级勾选按 `(from_app, typ
 格式版本，自然序是格式的一部分。格式细节见该 crate 的 `README.md`。
 
 **构建。** `volume_index::walk_volume_index` 把卷遍历（`core::catalog::snapshot::volume_snapshot::walk_volume`）
-给出的行直接交给构建器，不经过中间文件。遍历经 `RowSink` 逐行推送：NTFS 扫描 MFT 记录后重建目录树，
+给出的行直接交给构建器，不经过中间文件。遍历经 `RowSink` 逐行推送：NTFS 成批读入 `$MFT`、多线程解析后重建目录树，
 APFS、Btrfs、ReFS 各有单遍快路径，其余文件系统逐目录枚举；快路径中途失败时接收端 `restart` 丢弃已收
 的行，改由通用遍历从头再来。已删除的目录只记录、不展开。遍历受条目上限
 （`DEFAULT_MAX_SNAPSHOT_ENTRIES`）约束，达到上限的索引标记 `truncated`，并记下没有列完的目录。未删除的

@@ -38,6 +38,10 @@ impl RowSink for IndexSink {
         push_entry(&mut self.builder, entry)
     }
 
+    fn reserve(&mut self, rows: usize) {
+        self.builder.reserve(rows);
+    }
+
     fn restart(&mut self) -> anyhow::Result<()> {
         self.builder = IndexBuilder::new(self.identity.clone());
         Ok(())

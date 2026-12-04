@@ -1,6 +1,59 @@
 //! Directory traversal and filesystem node projection.
+use ntfs::NtfsFile;
+
+use super::records::RecordWindow;
 use super::*;
 use crate::core::common::error::Failure;
+
+/// The records of a directory's entries are read together where they lie in the
+/// same piece of the `$MFT` and not far apart.
+const LISTING_PIECE_BYTES: u64 = 32 * 1024;
+const LISTING_GAP: u64 = 8;
+
+/// A directory index entry.
+struct Listed {
+    record: u64,
+    sequence: u16,
+    /// As stored. Names that differ in damaged characters read alike.
+    name: Vec<u8>,
+    /// What the index tells about the file.
+    node: FsNode,
+    /// Whether the file record was read and still belongs to the entry.
+    confirmed: bool,
+}
+
+impl Listed {
+    /// Completes the node from `file`, the file record the entry refers to.
+    fn confirm(&mut self, fs: &mut PartitionReader<'_>, file: &NtfsFile<'_>) {
+        if self.sequence != 0 && self.sequence != file.sequence_number() {
+            tracing::debug!("NTFS record {} was reused since it was listed", self.record);
+            return;
+        }
+        self.confirmed = true;
+        match super::reparse::read_link(file, fs) {
+            Ok(Some(target)) => {
+                self.node.kind = NodeKind::Symlink;
+                self.node.size = 0;
+                self.node.link_target = Some(target);
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!("NTFS reparse record {}: {err}", self.record),
+        }
+        if self.node.kind != NodeKind::File {
+            return;
+        }
+        if let Some(Ok(item)) = file.data(fs, "") {
+            if let Ok(attribute) = item.to_attribute() {
+                self.node.size = attribute.value_length();
+            }
+        }
+    }
+}
+
+/// Directories first, then by case-insensitive name.
+fn sort_listing(nodes: &mut [FsNode]) {
+    nodes.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
+}
 
 impl<'a> NtfsVolume<'a> {
     /// Resolve exact evidence names, preserving case-distinct directories.
@@ -59,8 +112,8 @@ impl<'a> NtfsVolume<'a> {
             .directory_index(&mut fs)
             .map_err(|err| anyhow!("NTFS directory index: {err}"))?;
         let mut iter = index.entries();
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let parent_id = self.source.directory_id(record_number);
+        let mut listed = Vec::new();
 
         while let Some(entry) = iter.next(&mut fs) {
             let entry = match entry {
@@ -82,67 +135,78 @@ impl<'a> NtfsVolume<'a> {
             if matches!(key.namespace(), NtfsFileNamespace::Dos) {
                 continue;
             }
-            let child_file = match entry.to_file(&self.ntfs, &mut fs) {
-                Ok(child) => child,
-                Err(err) => {
-                    tracing::debug!("NTFS to_file failed: {err}");
-                    continue;
-                }
-            };
-            let child_record = child_file.file_record_number();
             let name = key.name().to_string_lossy();
-            if !seen.insert((child_record, key.name().0.to_vec())) {
-                continue;
-            }
             if name == "." {
                 continue;
             }
-            let link_target = match super::reparse::read_link(&child_file, &mut fs) {
-                Ok(target) => target,
-                Err(err) => {
-                    tracing::warn!("NTFS reparse record {child_record}: {err}");
-                    None
-                }
-            };
-            let kind = if link_target.is_some() {
-                NodeKind::Symlink
-            } else if key.is_directory() {
-                NodeKind::Dir
+            let reference = entry.file_reference();
+            let record = reference.file_record_number();
+            let (kind, size) = if key.is_directory() {
+                (NodeKind::Dir, 0)
             } else {
-                NodeKind::File
+                (NodeKind::File, key.data_size())
             };
-            let size = if matches!(kind, NodeKind::File) {
-                let mut size = key.data_size();
-                if let Some(Ok(item)) = child_file.data(&mut fs, "") {
-                    if let Ok(attribute) = item.to_attribute() {
-                        size = attribute.value_length();
-                    }
-                }
-                size
-            } else {
-                0
-            };
-            out.push(FsNode {
-                id: self.node_id(child_record),
-                name,
-                parent_id: Some(self.parent_id(record_number)),
-                kind,
-                size,
-                deleted: false,
-                inode: Some(child_record),
-                timestamps: file_name_timestamps(&key),
-                link_target,
-                has_snapshot: false,
+            listed.push(Listed {
+                record,
+                sequence: reference.sequence_number(),
+                name: key.name().0.to_vec(),
+                node: FsNode {
+                    id: self.source.node_id(record),
+                    name,
+                    parent_id: Some(parent_id.clone()),
+                    kind,
+                    size,
+                    deleted: false,
+                    inode: Some(record),
+                    timestamps: file_name_timestamps(&key),
+                    link_target: None,
+                    has_snapshot: false,
+                },
+                confirmed: false,
             });
         }
 
-        out.sort_by(|a, b| {
-            let ak = u8::from(a.kind != NodeKind::Dir);
-            let bk = u8::from(b.kind != NodeKind::Dir);
-            ak.cmp(&bk)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        self.confirm_listed(&mut fs, &mut listed);
+        let mut seen = HashSet::with_capacity(listed.len());
+        let mut out: Vec<FsNode> = listed
+            .into_iter()
+            .filter_map(|entry| {
+                (entry.confirmed && seen.insert((entry.record, entry.name))).then_some(entry.node)
+            })
+            .collect();
+        sort_listing(&mut out);
         Ok(out)
+    }
+
+    /// Completes the nodes of `listed` from their file records.
+    ///
+    /// The entries come by name while the records lie anywhere in the `$MFT`.
+    /// Reading those in order, neighbours together, spares hard disks and
+    /// compressed images from going back and forth.
+    fn confirm_listed(&self, fs: &mut PartitionReader<'_>, listed: &mut [Listed]) {
+        let record_size = u64::from(self.ntfs.file_record_size().max(1));
+        let piece = (LISTING_PIECE_BYTES / record_size).max(1);
+        let mut order: Vec<(u64, usize)> = listed
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.record, index))
+            .collect();
+        order.sort_unstable();
+        let mut window = RecordWindow::new(&self.ntfs);
+        for together in order.chunk_by(|(before, _), (after, _)| {
+            after - before <= LISTING_GAP && after / piece == before / piece
+        }) {
+            let (Some(&(first, _)), Some(&(last, _))) = (together.first(), together.last()) else {
+                continue;
+            };
+            window.read(fs, first..last + 1);
+            for &(record, index) in together {
+                let entry = &mut listed[index];
+                if let Err(err) = window.with_file(fs, record, |fs, file| entry.confirm(fs, file)) {
+                    tracing::debug!("NTFS index entry without its file record: {err}");
+                }
+            }
+        }
     }
 
     /// Directory listing that also attaches every cached deleted MFT record
@@ -165,12 +229,7 @@ impl<'a> NtfsVolume<'a> {
                 }
                 out.push(self.fs_node_from_deleted(raw, record_number));
             }
-            out.sort_by(|a, b| {
-                let ak = u8::from(a.kind != NodeKind::Dir);
-                let bk = u8::from(b.kind != NodeKind::Dir);
-                ak.cmp(&bk)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
+            sort_listing(&mut out);
         }
 
         Ok(out)

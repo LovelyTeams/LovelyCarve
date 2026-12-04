@@ -10,10 +10,10 @@ pub(super) struct DataStream<'n, 'f> {
     length: u64,
     initialized: u64,
     position: u64,
-    cluster_size: usize,
     unit_size: Option<usize>,
     cached_unit: Option<u64>,
     decoded: Vec<u8>,
+    stored: Vec<u8>,
 }
 
 #[cfg(test)]
@@ -80,10 +80,10 @@ impl<'n, 'f> DataStream<'n, 'f> {
             length,
             initialized,
             position: 0,
-            cluster_size: cluster_size as usize,
             unit_size,
             cached_unit: None,
             decoded: Vec::new(),
+            stored: Vec::new(),
         })
     }
 
@@ -156,56 +156,44 @@ impl<'n, 'f> DataStream<'n, 'f> {
         self.value.seek(fs, SeekFrom::Start(start))?;
         let mapped = self.value.len().saturating_sub(start).min(unit_size as u64) as usize;
         ensure!(mapped != 0, "missing NTFS compression unit {unit}");
-        let mut stored = Vec::with_capacity(unit_size);
-        let mut cluster = vec![0; self.cluster_size];
-        let mut sparse = false;
-        for _ in 0..mapped / self.cluster_size {
-            // A raw value advances to the next run on its next read, so read
-            // one byte before querying the backing position at a run boundary.
+        self.cached_unit = None;
+
+        // The clusters in use come first, sparse ones fill up the unit.
+        self.stored.resize(mapped, 0);
+        let mut filled = 0;
+        let mut allocated = 0;
+        while filled < mapped {
+            let read = self.value.read_run(fs, &mut self.stored[filled..])?;
             ensure!(
-                self.value.read(fs, &mut cluster[..1])? == 1,
+                read != 0,
                 Failure::corrupt(format!("truncated NTFS compression unit {unit}"))
             );
-            let allocated = self.value.data_position().value().is_some();
-            ensure!(
-                !sparse || !allocated,
-                "allocated NTFS clusters after sparse unit padding"
-            );
-            let mut filled = 1;
-            while filled < cluster.len() {
-                let read = self.value.read(fs, &mut cluster[filled..])?;
+            if self.value.data_position().value().is_some() {
                 ensure!(
-                    read != 0,
-                    Failure::corrupt(format!("truncated NTFS compression unit {unit}"))
+                    allocated == filled,
+                    "allocated NTFS clusters after sparse unit padding"
                 );
-                filled += read;
+                allocated += read;
             }
-            if allocated {
-                stored.extend_from_slice(&cluster);
-            } else {
-                sparse = true;
-            }
+            filled += read;
         }
+
         let required = self.initialized.saturating_sub(start).min(unit_size as u64) as usize;
-        let mut decoded = if stored.is_empty() {
-            vec![0; unit_size]
-        } else if sparse {
-            let decoded = super::lznt1::decompress(&stored, unit_size)
+        if allocated == mapped {
+            ensure!(mapped >= required, "short raw NTFS compression unit {unit}");
+            std::mem::swap(&mut self.decoded, &mut self.stored);
+            self.decoded.resize(unit_size, 0);
+        } else {
+            let stored = &self.stored[..allocated];
+            self.decoded.resize(unit_size, 0);
+            let length = super::lznt1::decompress(stored, &mut self.decoded)
                 .map_err(|error| anyhow!("NTFS LZNT1 compression unit {unit}: {error:#}"))?;
             ensure!(
-                decoded.len() >= required || stored.iter().all(|byte| *byte == 0),
+                length >= required || stored.iter().all(|byte| *byte == 0),
                 "short decoded NTFS compression unit {unit}"
             );
-            decoded
-        } else {
-            stored
-        };
-        ensure!(
-            decoded.len() >= required || sparse,
-            "short raw NTFS compression unit {unit}"
-        );
-        decoded.resize(unit_size, 0);
-        self.decoded = decoded;
+            self.decoded[length..].fill(0);
+        }
         self.cached_unit = Some(unit);
         Ok(())
     }

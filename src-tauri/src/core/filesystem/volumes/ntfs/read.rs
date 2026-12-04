@@ -155,7 +155,8 @@ impl<'a> NtfsVolume<'a> {
     /// `offset` and returns the bytes read, fewer than `buffer.len()` only at
     /// end of stream. Reads that continue where the previous one stopped do
     /// not seek, so a caller walking a file block by block resolves the
-    /// record and its data runs once instead of once per block.
+    /// record and its data runs once instead of once per block. A caller that
+    /// jumps around has the runs looked up (see [`super::layout`]).
     pub fn with_range_reader(
         &self,
         record_number: u64,
@@ -184,6 +185,12 @@ impl<'a> NtfsVolume<'a> {
         run: &mut dyn FnMut(u64, RangeRead<'_>) -> Result<()>,
     ) -> Result<()> {
         let mut fs = self.reader();
+        if let Some(layout) = self.layout_if_reopened(record_number, stream_name) {
+            fs.direct = true;
+            return run(layout.len(), &mut |offset, buffer| {
+                layout.read_into(&mut fs, offset, buffer)
+            });
+        }
         let file = self
             .ntfs
             .file(&mut fs, record_number)
@@ -211,11 +218,21 @@ impl<'a> NtfsVolume<'a> {
         fs.direct = value.is_plain();
         // Where the stream stands; `None` after a failed seek or read.
         let mut position = Some(0u64);
+        // Set once a read jumps that is not the first one.
+        let mut layout = None;
+        let mut may_map = value.is_plain();
         let mut read_at = |offset: u64, buffer: &mut [u8]| -> Result<usize> {
             let left = usize::try_from(stream_len.saturating_sub(offset)).unwrap_or(usize::MAX);
             let wanted = buffer.len().min(left);
             if wanted == 0 {
                 return Ok(0);
+            }
+            if may_map && position != Some(offset) && position != Some(0) {
+                may_map = false;
+                layout = self.layout(record_number, stream_name);
+            }
+            if let Some(layout) = &layout {
+                return layout.read_into(&mut fs, offset, buffer);
             }
             if position != Some(offset) {
                 position = None;

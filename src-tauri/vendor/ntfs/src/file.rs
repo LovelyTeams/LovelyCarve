@@ -151,18 +151,33 @@ impl<'n> NtfsFile<'n> {
         position: NonZeroU64,
         file_record_number: u64,
     ) -> Result<Self> {
-        let mut record = Record::new(data, position.into());
-        Self::validate_signature(&record)?;
-        record.fixup()?;
-
-        let file = Self {
+        let mut file = Self {
             ntfs,
-            record,
+            record: Record::new(data, position.into()),
             file_record_number,
         };
-        file.validate_sizes()?;
+        file.fixup_and_validate()?;
 
         Ok(file)
+    }
+
+    /// Makes this the File Record stored in `data`, reusing the buffer.
+    /// After an error, the object holds no valid File Record.
+    pub(crate) fn replace_record_data(
+        &mut self,
+        data: &[u8],
+        position: NonZeroU64,
+        file_record_number: u64,
+    ) -> Result<()> {
+        self.record.replace(data, position.into());
+        self.file_record_number = file_record_number;
+        self.fixup_and_validate()
+    }
+
+    fn fixup_and_validate(&mut self) -> Result<()> {
+        Self::validate_signature(&self.record)?;
+        self.record.fixup()?;
+        self.validate_sizes()
     }
 
     /// Returns the allocated size of this NTFS File Record, in bytes.

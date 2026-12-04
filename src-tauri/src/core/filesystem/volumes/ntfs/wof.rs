@@ -3,12 +3,15 @@
 //! A read opens the `WofCompressedData` stream once, takes chunk offsets from a
 //! cached window of the offset table, fetches the stored bytes of consecutive
 //! chunks with one read and decodes every chunk it covers whole straight into
-//! the caller's buffer. Only a chunk read in part is kept decoded for the next
-//! read.
+//! the caller's buffer, on several threads if there are many. Only a chunk read
+//! in part is kept decoded for the next read.
+use std::cell::RefCell;
+
 use super::*;
 use super::{data_stream::DataStream, reparse::ReparsePoint};
 use anyhow::{ensure, Context};
-use ntfs::NtfsAttributeItem;
+use ntfs::{NtfsAttributeItem, XpressChunk, XpressDecoder};
+use rayon::prelude::*;
 
 use crate::core::common::error::Failure;
 
@@ -22,6 +25,17 @@ const MAX_STORED_READ: u64 = if cfg!(test) {
 } else {
     2 * 1024 * 1024
 };
+
+/// Smallest part of a read one parallel job decodes (two chunks in tests).
+/// Hashing and exporting read 1 MiB at a time.
+const MIN_JOB_BYTES: usize = if cfg!(test) { 8 << 10 } else { 256 << 10 };
+/// Most jobs one read is split into.
+const MAX_JOBS: usize = 4;
+
+thread_local! {
+    /// The decoder of a thread. Its tables are large next to most files.
+    static XPRESS: RefCell<Box<XpressDecoder>> = RefCell::default();
+}
 
 pub(super) struct WofStream<'n, 'f> {
     item: NtfsAttributeItem<'n, 'f>,
@@ -291,49 +305,65 @@ impl WofState {
             ensure!(read > 0, Failure::corrupt("truncated WOF compressed chunk"));
             filled += read;
         }
-        let mut written = 0;
+        let wanted = out.len();
+        let mut rest = out;
+        let mut whole = Vec::new();
         for (index, current) in (chunk..next).enumerate() {
-            if written == out.len() {
+            if rest.is_empty() {
                 break;
             }
             let stored = &self.stored
                 [(offsets[index] - base) as usize..(offsets[index + 1] - base) as usize];
             let expected = self.expected(current);
             let inside = (self.position % self.chunk_size as u64) as usize;
-            if inside == 0 && expected <= out.len() - written {
-                decode(
-                    self.algorithm,
-                    self.chunk_size,
-                    stored,
-                    &mut out[written..written + expected],
-                )?;
-                written += expected;
-                self.position += expected as u64;
-            } else {
-                self.decoded.resize(expected, 0);
-                decode(self.algorithm, self.chunk_size, stored, &mut self.decoded)?;
-                self.cached = Some(current);
-                let count = (out.len() - written).min(expected - inside);
-                out[written..written + count]
-                    .copy_from_slice(&self.decoded[inside..inside + count]);
-                written += count;
-                self.position += count as u64;
+            let count = rest.len().min(expected - inside);
+            let (output, behind) = std::mem::take(&mut rest).split_at_mut(count);
+            rest = behind;
+            self.position += count as u64;
+            if count == expected {
+                whole.push(XpressChunk { stored, output });
+                continue;
             }
+            self.decoded.resize(expected, 0);
+            let part = XpressChunk {
+                stored,
+                output: &mut self.decoded,
+            };
+            decode(self.algorithm, self.chunk_size, &mut [part])?;
+            output.copy_from_slice(&self.decoded[inside..inside + count]);
+            self.cached = Some(current);
+        }
+        let written = wanted - rest.len();
+        let jobs = (written / MIN_JOB_BYTES).min(MAX_JOBS);
+        if jobs < 2 {
+            decode(self.algorithm, self.chunk_size, &mut whole)?;
+        } else {
+            let job = whole.len().div_ceil(jobs).max(1);
+            whole
+                .par_chunks_mut(job)
+                .try_for_each(|part| decode(self.algorithm, self.chunk_size, part))?;
         }
         Ok(written)
     }
 }
 
-/// Decode one stored chunk into `out`, exactly its logical length.
-fn decode(algorithm: u32, chunk_size: usize, stored: &[u8], out: &mut [u8]) -> Result<()> {
-    if stored.len() == out.len() {
-        out.copy_from_slice(stored);
-    } else if algorithm == 1 {
-        ms_compress::lzx::decompress_lzx(stored, out, chunk_size).context("WOF LZX decode")?;
-    } else {
-        let produced = ms_compress::decompress_xpress_huffman_buffer(stored, out)
-            .context("WOF XPRESS-Huffman decode")?;
-        ensure!(produced == out.len(), "short WOF XPRESS-Huffman output");
+/// Decode stored chunks into buffers of exactly their logical lengths.
+fn decode(algorithm: u32, chunk_size: usize, chunks: &mut [XpressChunk<'_>]) -> Result<()> {
+    for chunk in chunks.iter_mut() {
+        // A chunk that would not get smaller is stored as it is. Without a
+        // buffer, nothing below decodes it.
+        if chunk.stored.len() == chunk.output.len() {
+            std::mem::take(&mut chunk.output).copy_from_slice(chunk.stored);
+        }
+    }
+    if algorithm != 1 {
+        return XPRESS
+            .with_borrow_mut(|decoder| decoder.decompress(chunks))
+            .context("WOF XPRESS-Huffman decode");
+    }
+    for chunk in chunks.iter_mut().filter(|chunk| !chunk.output.is_empty()) {
+        ms_compress::lzx::decompress_lzx(chunk.stored, chunk.output, chunk_size)
+            .context("WOF LZX decode")?;
     }
     Ok(())
 }

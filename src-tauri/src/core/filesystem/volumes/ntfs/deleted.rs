@@ -1,4 +1,6 @@
 //! Deleted MFT record discovery and captured data runs.
+use std::ops::ControlFlow;
+
 use super::*;
 
 impl<'a> NtfsVolume<'a> {
@@ -9,21 +11,29 @@ impl<'a> NtfsVolume<'a> {
     /// directory listings. System-reserved records (0–15) are skipped.
     /// Returns at most [`DELETED_SCAN_MAX_RESULTS`] entries to bound memory.
     pub fn build_deleted_snapshot(&self) -> Result<NtfsDeletedSnapshot> {
-        let mut fs = self.reader();
         // Record count from $MFT $DATA, falling back to $MFTMirr (P1-3).
         let total_records = self.mft_total_records()?;
 
-        let mut entries = Vec::new();
-        for record_number in SYSTEM_RESERVED_RECORDS..total_records {
-            if entries.len() >= DELETED_SCAN_MAX_RESULTS {
-                break;
-            }
-            entries.extend(
-                self.read_deleted_entries(&mut fs, record_number)
-                    .into_iter()
-                    .take(DELETED_SCAN_MAX_RESULTS - entries.len()),
-            );
-        }
+        let mut entries: Vec<NtfsDeletedRaw> = Vec::new();
+        self.scan_records(
+            SYSTEM_RESERVED_RECORDS..total_records,
+            &CancellationToken::new(),
+            |fs, window| {
+                let mut found = Vec::new();
+                window.for_each(fs, |fs, file| {
+                    self.collect_deleted_entries(fs, file, &mut found);
+                });
+                found
+            },
+            |_, mut found| {
+                entries.append(&mut found);
+                if entries.len() < DELETED_SCAN_MAX_RESULTS {
+                    return ControlFlow::Continue(());
+                }
+                entries.truncate(DELETED_SCAN_MAX_RESULTS);
+                ControlFlow::Break(())
+            },
+        )?;
 
         Ok(NtfsDeletedSnapshot::new(entries))
     }
@@ -32,13 +42,15 @@ impl<'a> NtfsVolume<'a> {
     /// canonical Win32 / combined namespace, falls back to Posix, and drops
     /// pure-DOS 8.3 aliases (they duplicate the Win32 entry — same rule the
     /// per-directory listing applies at [`Self::children`]). One entry per
-    /// distinct (parent, raw name), including multiple names in one directory.
+    /// distinct (parent, raw name), including multiple names in one directory,
+    /// in the order the record holds them.
     pub(super) fn best_filenames_by_parent<T: Read + Seek>(
         &self,
         file: &ntfs::NtfsFile,
         fs: &mut T,
     ) -> Vec<(u64, NtfsFileName)> {
-        let mut best: HashMap<(u64, Vec<u8>), (u8, NtfsFileName)> = HashMap::new();
+        // `(rank, parent, name)`, in attribute order.
+        let mut names: Vec<(u8, u64, NtfsFileName)> = Vec::new();
         let mut iter = file.attributes();
         while let Some(item) = iter.next(fs) {
             let item = match item {
@@ -70,76 +82,84 @@ impl<'a> NtfsVolume<'a> {
                 NtfsFileNamespace::Dos => continue,
             };
             let parent = name.parent_directory_reference().file_record_number();
-            let identity = (parent, name.name().0.to_vec());
-            match best.get(&identity) {
-                Some((existing_rank, _)) if *existing_rank <= rank => {}
-                _ => {
-                    best.insert(identity, (rank, name));
-                }
-            }
+            names.push((rank, parent, name));
         }
-        best.into_iter()
-            .map(|((parent, _), (_, name))| (parent, name))
+        // Nearly every file has a single name left. Of the others, keep the
+        // best one of every identity, then put them back in order.
+        if names.len() > 1 {
+            let mut order: Vec<usize> = (0..names.len()).collect();
+            order.sort_by_key(|&index| {
+                let (rank, parent, name) = &names[index];
+                (*parent, name.name().0, *rank)
+            });
+            order.dedup_by_key(|index| {
+                let (_, parent, name) = &names[*index];
+                (*parent, name.name().0)
+            });
+            order.sort_unstable();
+            let mut kept = order.into_iter().peekable();
+            let mut index = 0;
+            names.retain(|_| {
+                index += 1;
+                kept.next_if_eq(&(index - 1)).is_some()
+            });
+        }
+        names
+            .into_iter()
+            .map(|(_, parent, name)| (parent, name))
             .collect()
     }
 
-    pub(super) fn read_deleted_entries(
+    /// Appends one entry per name of `file` when it is a deleted record.
+    fn collect_deleted_entries(
         &self,
         fs: &mut PartitionReader<'_>,
-        record_number: u64,
-    ) -> Vec<NtfsDeletedRaw> {
-        let file = match self.ntfs.file(fs, record_number) {
-            Ok(file) => file,
-            Err(err) => {
-                tracing::trace!("NTFS MFT record {record_number} unreadable: {err}");
-                return Vec::new();
-            }
-        };
+        file: &ntfs::NtfsFile<'_>,
+        out: &mut Vec<NtfsDeletedRaw>,
+    ) {
         if file.flags().contains(NtfsFileFlags::IN_USE) {
-            return Vec::new();
+            return;
         }
+        let record_number = file.file_record_number();
 
-        let names = self.best_filenames_by_parent(&file, fs);
+        let names = self.best_filenames_by_parent(file, fs);
 
         let is_directory = file.is_directory();
-        let data_size = data_value_length(&file, fs);
+        let data_size = data_value_length(file, fs);
         let size = if is_directory {
             0
         } else {
             data_size.unwrap_or(0)
         };
 
-        let data_runs = if is_directory {
+        let data_runs = if is_directory || names.is_empty() {
             Vec::new()
         } else {
-            self.capture_data_runs(&file, fs, size)
+            self.capture_data_runs(file, fs, size)
         };
 
-        names
-            .into_iter()
-            .filter_map(|(parent_record_number, name)| {
-                let display = name.name().to_string_lossy();
-                if display.is_empty() {
-                    return None;
-                }
-                Some(NtfsDeletedRaw {
-                    record_number,
-                    parent_record_number,
-                    name: display,
-                    is_directory,
-                    size: if is_directory {
-                        0
-                    } else {
-                        data_size.unwrap_or_else(|| name.data_size())
-                    },
-                    modified: ntfs_time_to_rfc3339(name.modification_time()),
-                    accessed: ntfs_time_to_rfc3339(name.access_time()),
-                    created: ntfs_time_to_rfc3339(name.creation_time()),
-                    mft_changed: ntfs_time_to_rfc3339(name.mft_record_modification_time()),
-                    data_runs: data_runs.clone(),
-                })
-            })
-            .collect()
+        for (parent_record_number, name) in names {
+            let display = name.name().to_string_lossy();
+            if display.is_empty() {
+                continue;
+            }
+            out.push(NtfsDeletedRaw {
+                record_number,
+                parent_record_number,
+                name: display,
+                is_directory,
+                size: if is_directory {
+                    0
+                } else {
+                    data_size.unwrap_or_else(|| name.data_size())
+                },
+                modified: ntfs_time_to_rfc3339(name.modification_time()),
+                accessed: ntfs_time_to_rfc3339(name.access_time()),
+                created: ntfs_time_to_rfc3339(name.creation_time()),
+                mft_changed: ntfs_time_to_rfc3339(name.mft_record_modification_time()),
+                data_runs: data_runs.clone(),
+            });
+        }
     }
 
     /// Captures the deleted record's unnamed `$DATA` non-resident runlist as
@@ -231,9 +251,9 @@ impl<'a> NtfsVolume<'a> {
     /// with its surviving siblings (or under root when its parent is unavailable).
     pub fn fs_node_from_deleted(&self, raw: &NtfsDeletedRaw, parent_record: u64) -> FsNode {
         FsNode {
-            id: self.node_id(raw.record_number),
+            id: self.source.node_id(raw.record_number),
             name: raw.name.clone(),
-            parent_id: Some(self.parent_id(parent_record)),
+            parent_id: Some(self.source.directory_id(parent_record)),
             kind: if raw.is_directory {
                 NodeKind::Dir
             } else {

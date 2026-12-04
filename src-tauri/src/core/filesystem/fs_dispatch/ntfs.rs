@@ -20,7 +20,7 @@ impl FsAdapter for NtfsAdapter {
         image: &'a Arc<EvidenceSession>,
         id: &str,
     ) -> Result<Option<Box<dyn Volume + 'a>>> {
-        let Some((source, _record)) = parse_ntfs_id(id) else {
+        let Some((source, _, _)) = parse_ntfs_stream(id) else {
             return Ok(None);
         };
         let volume = open_ntfs_for_source(image, source)?;
@@ -35,7 +35,10 @@ impl Volume for NtfsVol<'_> {
         id: &str,
         opts: ChildrenOptions,
     ) -> Result<Vec<FsNode>> {
-        let record = reparse_ntfs(id)?;
+        let (record, stream) = stream_of(id)?;
+        if !stream.is_empty() {
+            return Ok(Vec::new());
+        }
         if !opts.include_deleted_ntfs {
             return self.volume.children(record);
         }
@@ -44,11 +47,13 @@ impl Volume for NtfsVol<'_> {
             .children_with_deleted(record, snapshot.as_deref())
     }
     fn read_file(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>> {
-        self.volume.read_file(reparse_ntfs(id)?, max_bytes)
+        let (record, stream) = stream_of(id)?;
+        self.volume.read_data_stream(record, &stream, max_bytes)
     }
     fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Option<Vec<u8>>> {
+        let (record, stream) = stream_of(id)?;
         self.volume
-            .read_range(reparse_ntfs(id)?, offset, length)
+            .read_data_stream_range(record, &stream, offset, length)
             .map(Some)
     }
     fn with_range_reader(
@@ -56,15 +61,22 @@ impl Volume for NtfsVol<'_> {
         id: &str,
         run: &mut dyn FnMut(RangeRead<'_>) -> Result<()>,
     ) -> Result<bool> {
+        let (record, stream) = stream_of(id)?;
         self.volume
-            .with_range_reader(reparse_ntfs(id)?, run)
+            .with_stream_reader(record, &stream, run)
             .map(|()| true)
     }
     fn data_ranges(&self, id: &str) -> Result<Option<Vec<(u64, u64)>>> {
-        self.volume.stream_data_ranges(reparse_ntfs(id)?, "")
+        let (record, stream) = stream_of(id)?;
+        self.volume.stream_data_ranges(record, &stream)
     }
     fn file_stat(&self, id: &str, node_id: &str) -> Result<FsStat> {
-        self.volume.file_stat(reparse_ntfs(id)?, node_id)
+        let (record, stream) = stream_of(id)?;
+        if stream.is_empty() {
+            self.volume.file_stat(record, node_id)
+        } else {
+            self.volume.named_stream_stat(record, &stream, node_id)
+        }
     }
     fn stream_file(
         &self,
@@ -72,14 +84,24 @@ impl Volume for NtfsVol<'_> {
         chunk_size: usize,
         visitor: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<u64> {
+        let (record, stream) = stream_of(id)?;
         self.volume
-            .stream_file(reparse_ntfs(id)?, chunk_size, visitor)
+            .stream_data_stream(record, &stream, chunk_size, visitor)
     }
 }
 
-pub(super) fn reparse_ntfs(id: &str) -> Result<u64> {
-    parse_ntfs_id(id)
-        .map(|(_, record)| record)
+/// The volume, file record and data stream a node id stands for: the unnamed
+/// stream of a file, or the named one of an `ntfs-ads:` pseudo-file.
+pub(super) fn parse_ntfs_stream(id: &str) -> Option<(NtfsSource, u64, String)> {
+    match parse_ntfs_id(id) {
+        Some((source, record)) => Some((source, record, String::new())),
+        None => parse_ntfs_ads_id(id),
+    }
+}
+
+fn stream_of(id: &str) -> Result<(u64, String)> {
+    parse_ntfs_stream(id)
+        .map(|(_, record, stream)| (record, stream))
         .ok_or_else(|| anyhow::anyhow!("ntfs id reparse failed: {id}"))
 }
 

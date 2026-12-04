@@ -67,6 +67,19 @@ impl<'n, 'f> NtfsAttributeValue<'n, 'f> {
             Self::AttributeListNonResident(inner) => inner.len(),
         }
     }
+
+    /// Reads like [`NtfsReadSeek::read`], but at most up to the end of a Data Run.
+    /// Afterwards, [`Self::data_position`] tells whether that Data Run is a "sparse" one.
+    pub fn read_run<T>(&mut self, fs: &mut T, buf: &mut [u8]) -> Result<usize>
+    where
+        T: Read + Seek,
+    {
+        match self {
+            Self::Resident(inner) => inner.read(fs, buf),
+            Self::NonResident(inner) => inner.read_run(fs, buf),
+            Self::AttributeListNonResident(inner) => inner.read_run(fs, buf),
+        }
+    }
 }
 
 impl<'n, 'f> NtfsReadSeek for NtfsAttributeValue<'n, 'f> {

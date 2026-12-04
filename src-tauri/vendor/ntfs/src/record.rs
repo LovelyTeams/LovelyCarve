@@ -34,6 +34,13 @@ impl Record {
         &self.data
     }
 
+    /// Makes this the unfixed record stored in `data`, reusing the buffer.
+    pub(crate) fn replace(&mut self, data: &[u8], position: NtfsPosition) {
+        self.data.clear();
+        self.data.extend_from_slice(data);
+        self.position = position;
+    }
+
     pub(crate) fn fixup(&mut self) -> Result<()> {
         let update_sequence_number = self.update_sequence_number()?;
         let array_count = self.update_sequence_array_count()?;

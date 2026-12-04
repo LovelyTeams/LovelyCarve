@@ -13,7 +13,7 @@ Local compatibility changes:
   This allows sparse compression padding to continue in another MFT record.
 - Existing local attribute-list corruption guards terminate malformed lists.
 
-The host owns the pure Rust decoder and its regression fixtures. Validate with
+The host owns the stream readers and their regression fixtures. Validate with
 `just test core::filesystem::volumes::ntfs --lib`; format through `just fmt`.
 
 - Join connected attributes by raw UTF-16 name, type and consecutive VCNs;
@@ -30,6 +30,15 @@ The host owns the pure Rust decoder and its regression fixtures. Validate with
   them. Reparse lookup no longer opens stale references for unrelated deleted
   attributes; matching references retain sequence/name/VCN validation and the
   connected non-resident reader.
+
+- `NtfsFileRecords` reads consecutive file records with one read per physical
+  piece of the `$MFT` and reuses its buffers; `Ntfs::file` finds the piece a
+  record lies in by binary search.
+- `read_run` on attribute values stops at the end of a data run, so a caller can
+  tell stored clusters from sparse ones without reading them one by one.
+- `XpressDecoder` decodes the XPRESS chunks of WOF files, two at a time. It is
+  local code in safe Rust, written from [MS-XCA]; the host tests compare it with
+  `ms-compress`. The minimum Rust version is 1.88 for it.
 
 Reader-level regression: `just test-vendor ntfs`; host capability regressions:
 `just test ntfs --lib`. Full comparison: `docs/formats/NTFS.md`.

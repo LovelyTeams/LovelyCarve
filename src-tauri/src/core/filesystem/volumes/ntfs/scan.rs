@@ -1,23 +1,31 @@
 //! Whole-MFT tree edges and alternate stream discovery.
+use std::ops::ControlFlow;
+
 use super::*;
-use crate::core::common::error::Failure;
+
+/// What some file records contribute to the tree of their volume.
+#[derive(Default)]
+struct TreeRecords {
+    edges: Vec<NtfsTreeEdge>,
+    streams: Vec<NtfsAdsStream>,
+}
 
 impl<'a> NtfsVolume<'a> {
-    /// Sequentially scans every MFT slot once and returns one [`NtfsTreeEdge`]
-    /// per `$FILE_NAME` of every readable record — in-use and deleted alike —
-    /// plus every surfaced named ADS ([`NtfsAdsStream`]) of every in-use file.
-    /// This is the bulk primitive behind a fast whole-volume snapshot: the
-    /// caller rebuilds the directory tree in memory from the parent references
-    /// (see `core::catalog::snapshot::volume_snapshot`) instead of re-opening the volume and
-    /// walking a B-tree directory index per directory, which on an E01 image
-    /// means re-parsing the boot sector and re-reading the 128 KiB `$UpCase`
-    /// table on every single directory.
+    /// Scans every MFT slot once and returns one [`NtfsTreeEdge`] per
+    /// `$FILE_NAME` of every readable record — in-use and deleted alike —
+    /// plus every surfaced named ADS ([`NtfsAdsStream`]) of every in-use file,
+    /// both in record order. This is the bulk primitive behind a fast
+    /// whole-volume snapshot: the caller rebuilds the directory tree in memory
+    /// from the parent references (see
+    /// `core::catalog::snapshot::volume_snapshot`) instead of re-opening the
+    /// volume and walking a B-tree directory index per directory, which on an
+    /// E01 image means re-parsing the boot sector and re-reading the 128 KiB
+    /// `$UpCase` table on every single directory.
     ///
-    /// Scanning stops once `max_edges` edges are collected; the returned flag
-    /// is `true` when that cap was hit so the caller can mark the snapshot
-    /// truncated. `on_progress` receives the running record count every
-    /// [`SCAN_CHECK_EVERY`] records; cancellation is polled at the same cadence
-    /// and surfaces as `Err("snapshot build cancelled")`.
+    /// Scanning stops after the record that reaches `max_edges` edges; the
+    /// returned flag is `true` when records were left out that way, so the
+    /// caller can mark the snapshot truncated. `on_progress` receives the
+    /// running record count. Cancellation ends the scan with an error.
     pub fn scan_tree_edges(
         &self,
         max_edges: usize,
@@ -40,48 +48,61 @@ impl<'a> NtfsVolume<'a> {
         let record_size = self.ntfs.file_record_size().max(1) as u64;
         let total_records = total_bytes / record_size;
 
-        let mut edges = Vec::new();
-        let mut ads = Vec::new();
-        let mut truncated = false;
-        for record_number in 0..total_records {
-            if record_number % SCAN_CHECK_EVERY == 0 {
-                if cancel.is_cancelled() {
-                    anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
-                }
-                on_progress(record_number);
-            }
-            if edges.len() >= max_edges {
-                truncated = true;
-                break;
-            }
-            self.collect_record_edges(&mut fs, record_number, &mut edges, &mut ads);
-        }
-        on_progress(edges.len() as u64);
-        Ok((edges, ads, truncated))
+        on_progress(0);
+        let mut tree = TreeRecords::default();
+        let mut truncated = max_edges == 0 && total_records > 0;
+        let end = if truncated { 0 } else { total_records };
+        self.scan_records(
+            0..end,
+            cancel,
+            |fs, window| {
+                let mut found = TreeRecords::default();
+                window.for_each(fs, |fs, file| {
+                    self.collect_record_edges(fs, file, &mut found.edges, &mut found.streams);
+                });
+                found
+            },
+            |scanned, mut found| {
+                tree.edges.append(&mut found.edges);
+                tree.streams.append(&mut found.streams);
+                on_progress(scanned);
+                let Some(last) = tree.edges.get(max_edges - 1) else {
+                    return ControlFlow::Continue(());
+                };
+                // The record that reached the cap is the last one kept.
+                let last = last.record_number;
+                let edges = tree
+                    .edges
+                    .partition_point(|edge| edge.record_number <= last);
+                tree.edges.truncate(edges);
+                let streams = tree
+                    .streams
+                    .partition_point(|stream| stream.record_number <= last);
+                tree.streams.truncate(streams);
+                truncated = last + 1 < total_records;
+                ControlFlow::Break(())
+            },
+        )?;
+        on_progress(tree.edges.len() as u64);
+        Ok((tree.edges, tree.streams, truncated))
     }
 
     /// Appends one [`NtfsTreeEdge`] per distinct parent/name edge that names
-    /// `record_number` via its `$FILE_NAME` attributes, and one
-    /// [`NtfsAdsStream`] per surfaced named ADS of an in-use file. Unreadable
-    /// records and the `.` self-entry are skipped silently so one bad slot
-    /// never aborts a whole-volume scan.
+    /// `file` via its `$FILE_NAME` attributes, and one [`NtfsAdsStream`] per
+    /// surfaced named ADS of an in-use file. Unreadable attributes and the `.`
+    /// self-entry are skipped silently so one bad slot never aborts a
+    /// whole-volume scan.
     pub(super) fn collect_record_edges(
         &self,
         fs: &mut PartitionReader<'_>,
-        record_number: u64,
+        file: &ntfs::NtfsFile<'_>,
         out: &mut Vec<NtfsTreeEdge>,
         ads_out: &mut Vec<NtfsAdsStream>,
     ) {
-        let file = match self.ntfs.file(fs, record_number) {
-            Ok(file) => file,
-            Err(err) => {
-                tracing::trace!("NTFS MFT record {record_number} unreadable: {err}");
-                return;
-            }
-        };
+        let record_number = file.file_record_number();
         let deleted = !file.flags().contains(NtfsFileFlags::IN_USE);
         let is_directory = file.is_directory();
-        let link_target = match super::reparse::read_link(&file, fs) {
+        let link_target = match super::reparse::read_link(file, fs) {
             Ok(target) => target,
             Err(err) => {
                 tracing::warn!("NTFS reparse record {record_number}: {err}");
@@ -93,9 +114,9 @@ impl<'a> NtfsVolume<'a> {
         let data_size = if is_directory {
             None
         } else {
-            data_value_length(&file, fs)
+            data_value_length(file, fs)
         };
-        for (parent_record, name) in self.best_filenames_by_parent(&file, fs) {
+        for (parent_record_number, name) in self.best_filenames_by_parent(file, fs) {
             let display = name.name().to_string_lossy();
             if display.is_empty() || display == "." {
                 continue;
@@ -112,19 +133,13 @@ impl<'a> NtfsVolume<'a> {
             };
             out.push(NtfsTreeEdge {
                 record_number,
-                parent_record_number: parent_record,
-                node: FsNode {
-                    id: self.node_id(record_number),
-                    name: display,
-                    parent_id: Some(self.parent_id(parent_record)),
-                    kind,
-                    size,
-                    deleted,
-                    inode: Some(record_number),
-                    timestamps: file_name_timestamps(&name),
-                    link_target: link_target.clone(),
-                    has_snapshot: false,
-                },
+                parent_record_number,
+                name: display,
+                kind,
+                size,
+                deleted,
+                times: NtfsNameTimes::of(&name),
+                link_target: link_target.clone(),
             });
         }
 

@@ -8,6 +8,9 @@ const MFT: usize = CLUSTER * 4;
 #[path = "capability_tests.rs"]
 mod capabilities;
 
+#[path = "layout_tests.rs"]
+mod layout;
+
 fn record(image: &mut [u8], number: usize, attributes: &[Vec<u8>]) {
     let record = &mut image[MFT + number * 1024..MFT + (number + 1) * 1024];
     record.fill(0);

@@ -9,6 +9,9 @@ mod directory;
 #[path = "wof_tests.rs"]
 mod wof;
 
+#[path = "records_tests.rs"]
+mod records;
+
 fn named_resident(ty: u32, name: &str, data: &[u8]) -> Vec<u8> {
     let name: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let offset = (24 + name.len()).next_multiple_of(8);
@@ -316,13 +319,14 @@ fn same_parent_hardlinks_and_case_distinct_names_are_preserved() {
     let (_file, image) = open_image(&bytes);
     let volume = NtfsVolume::open(&image, &image.partitions[0]).unwrap();
     let mut edges = Vec::new();
-    volume.collect_record_edges(&mut volume.reader(), 16, &mut edges, &mut Vec::new());
-    let mut names: Vec<_> = edges.iter().map(|edge| edge.node.name.as_str()).collect();
-    names.sort_unstable();
+    let mut fs = volume.reader();
+    let file = volume.ntfs.file(&mut fs, 16).unwrap();
+    volume.collect_record_edges(&mut fs, &file, &mut edges, &mut Vec::new());
+    let names: Vec<_> = edges.iter().map(|edge| edge.name.as_str()).collect();
     assert_eq!(names, ["A.txt", "a.txt"]);
     assert!(edges
         .iter()
-        .all(|edge| edge.parent_record_number == 5 && edge.node.inode == Some(16)));
+        .all(|edge| edge.parent_record_number == 5 && edge.record_number == 16));
 }
 
 #[test]

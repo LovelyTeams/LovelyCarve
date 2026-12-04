@@ -14,11 +14,10 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::image_runs;
 use crate::core::filesystem::range_read;
-use crate::core::filesystem::tree::fs_tree::{open_ntfs_for_source, FsSession, FsStat};
+use crate::core::filesystem::tree::fs_tree::{FsSession, FsStat};
 use crate::core::filesystem::volumes::ad1 as ad1_volume;
 use crate::core::filesystem::volumes::docker as docker_volume;
 use crate::core::filesystem::volumes::folder as folder_volume;
-use crate::core::filesystem::volumes::ntfs::parse_ntfs_ads_id;
 use crate::core::filesystem::volumes::refs::{open_refs_source, parse_refs_snap_id};
 use crate::core::filesystem::volumes::sevenz as sevenz_volume;
 use crate::core::filesystem::volumes::tar as tar_volume;
@@ -124,15 +123,6 @@ where
         );
     }
 
-    if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-        return open_ntfs_for_source(image, source)?.stream_data_stream(
-            record,
-            &stream,
-            chunk_size,
-            |chunk| visitor(chunk),
-        );
-    }
-
     let mut visitor = visitor;
     match crate::core::filesystem::fs_dispatch::dispatch(image, node_id)? {
         Some(volume) => volume.stream_file(node_id, chunk_size, &mut visitor),
@@ -168,11 +158,7 @@ impl FsSession<'_> {
                 .read(image.as_ref(), offset, length)
                 .map(Some);
         }
-        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-            return open_ntfs_for_source(self.image(), source)?
-                .read_data_stream_range(record, &stream, offset, length)
-                .map(Some);
-        }
+
         if let Some(rel) = folder_volume::parse_folder_id(node_id) {
             let folder = self
                 .image()
@@ -221,14 +207,7 @@ impl FsSession<'_> {
             }
             Ok(())
         };
-        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-            open_ntfs_for_source(self.image(), source)?.with_stream_reader(
-                record,
-                &stream,
-                &mut call_once,
-            )?;
-            return Ok(output);
-        }
+
         // The other nodes `read_range_direct` serves before it reaches a
         // volume have no in-place reader.
         if crate::core::filesystem::volumes::lvm::parse_lvm_id(node_id).is_some()
@@ -258,9 +237,6 @@ impl FsSession<'_> {
     /// without touching the image (sparse runs, holes, unwritten tails).
     /// `Ok(None)` means the node does not report its zero ranges.
     pub fn data_ranges(&mut self, node_id: &str) -> anyhow::Result<Option<Vec<(u64, u64)>>> {
-        if let Some((source, record, stream)) = parse_ntfs_ads_id(node_id) {
-            return open_ntfs_for_source(self.image(), source)?.stream_data_ranges(record, &stream);
-        }
         if crate::core::filesystem::volumes::lvm::parse_lvm_id(node_id).is_some()
             || folder_volume::parse_folder_id(node_id).is_some()
             || ad1_volume::parse_ad1_id(node_id).is_some()

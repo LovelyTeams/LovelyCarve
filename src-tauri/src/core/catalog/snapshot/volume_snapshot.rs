@@ -15,7 +15,7 @@
 //! `FsNode.parent_id` — so a listing served from the index is byte-for-byte
 //! what a live `children_for_image` call would have returned.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -62,6 +62,10 @@ pub struct SnapshotEntry {
 pub trait RowSink {
     /// Takes one row. An error ends the walk.
     fn push(&mut self, entry: &SnapshotEntry) -> anyhow::Result<()>;
+
+    /// Says that about `rows` rows are coming, so that a sink that keeps them
+    /// can make room at once. Walks that do not know leave it out.
+    fn reserve(&mut self, _rows: usize) {}
 
     /// Forgets every row pushed so far.
     fn restart(&mut self) -> anyhow::Result<()>;
@@ -264,8 +268,9 @@ impl Drop for PartialOutput<'_> {
 mod build;
 pub use build::walk_volume;
 mod listing;
+mod ntfs_tree;
 #[cfg(test)]
-use build::*;
+use ntfs_tree::*;
 
 /// Walked rows as listings, for comparing a walk with the live tree.
 #[cfg(test)]

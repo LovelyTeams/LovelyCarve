@@ -48,7 +48,7 @@ use crate::core::filesystem::volumes::hfsplus::{open_hfsplus_source, parse_hfspl
 use crate::core::filesystem::volumes::jffs2::{open_jffs2_source, parse_jffs2_id};
 use crate::core::filesystem::volumes::minifs::{open_minifs_source, parse_minifs_id};
 use crate::core::filesystem::volumes::ntfs::NtfsSource;
-use crate::core::filesystem::volumes::ntfs::{parse_ntfs_id, NtfsVolume};
+use crate::core::filesystem::volumes::ntfs::{parse_ntfs_ads_id, parse_ntfs_id, NtfsVolume};
 use crate::core::filesystem::volumes::refs::{parse_refs_id, parse_refs_snap_id};
 use crate::core::filesystem::volumes::rom_images::{
     open_aix_jfs_source, open_hpfs_source, open_vxfs_source, parse_aix_jfs_id, parse_hpfs_id,
@@ -359,7 +359,7 @@ pub(crate) fn volume_root_key(id: &str) -> Option<String> {
     if let Some((partition, _)) = parse_romfs_id(id) {
         return Some(format!("romfs:part:{partition}"));
     }
-    if let Some((source, _)) = parse_ntfs_id(id) {
+    if let Some((source, _, _)) = parse_ntfs_stream(id) {
         return Some(ntfs_root_key(source));
     }
     if let Some((source, _)) = parse_ext4_id(canonical_ext4_id(id)) {
