@@ -4,11 +4,11 @@
 //! exFAT directory entries come in 32-byte typed slots forming an *entry set*:
 //! a File entry (`0x85`) names a `secondary_count`, followed by one Stream
 //! Extension (`0xC0`) carrying the data location and N File Name entries
-//! (`0xC1`) carrying 15 UTF-16 chars each. Clearing the high bit of the type
-//! byte (→ `0x05` / `0x40` / `0x41`) marks the set deleted (TSK
-//! `exfatfs_dent.c`). The Stream Extension's `NoFatChain` flag (bit 1) means
-//! the file is contiguous: `first_cluster` + `data_length` give a single run
-//! with no FAT traversal (`exfatfs_meta.c`).
+//! (`0xC1`) carrying 15 UTF-16 chars each. Vendor entries (`0xE0` / `0xE1`) may
+//! follow the names. Clearing the high bit of the type byte (→ `0x05` / `0x40` /
+//! `0x41`) marks the set deleted (TSK `exfatfs_dent.c`). The Stream Extension's
+//! `NoFatChain` flag (bit 1) means the file is contiguous: `first_cluster` +
+//! `data_length` give a single run with no FAT traversal (`exfatfs_meta.c`).
 
 use std::sync::Arc;
 

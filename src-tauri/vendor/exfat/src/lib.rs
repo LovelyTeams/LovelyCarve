@@ -150,10 +150,15 @@ impl<P: DiskPartition> Root<P> {
 
             if ty.is_end_marker() {
                 break;
-            } else if !ty.is_regular() {
+            } else if ty.is_remnant() {
                 continue;
             } else if ty.type_category() != EntryType::PRIMARY {
                 return Err(RootError::NotPrimaryEntry(entry.index(), entry.cluster()));
+            } else if ty.is_benign() {
+                reader
+                    .skip_secondary_entries(&entry)
+                    .map_err(RootError::ReadEntryFailed)?;
+                continue;
             }
 
             // Parse primary entry.

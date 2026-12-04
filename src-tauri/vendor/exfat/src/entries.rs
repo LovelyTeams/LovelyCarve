@@ -57,6 +57,19 @@ impl<D: DiskPartition, P: AsRef<Params>> EntriesReader<D, P> {
             data: entry,
         })
     }
+
+    /// Reads past the secondary entries of `primary`.
+    pub fn skip_secondary_entries(&mut self, primary: &RawEntry) -> Result<(), ReaderError> {
+        for _ in 0..primary.data[1] {
+            let entry = self.read()?;
+
+            if !entry.ty().is_secondary() {
+                return Err(ReaderError::NotSecondaryEntry(entry.index, entry.cluster));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// Represents a raw directory entry.
@@ -130,28 +143,30 @@ impl FileEntry {
         let stream = StreamEntry::load(stream, attributes)?;
 
         // Read file names.
-        let name_count = secondary_count - 1;
+        let name_count = stream.name_length.div_ceil(15);
         let mut names: Vec<RawEntry> = Vec::with_capacity(name_count);
 
-        for i in 0..name_count {
+        for i in 0..secondary_count - 1 {
             // Read file name.
             let entry = match reader.read() {
                 Ok(v) => v,
                 Err(e) => return Err(FileEntryError::ReadFileNameFailed(i, e)),
             };
 
-            // Check if the entry is a file name.
+            // Check if the entry is a file name. Benign entries, such as those of
+            // vendors, can only follow the last one.
             let ty = entry.ty();
 
-            if !ty.is_critical_secondary(1) {
+            if names.len() == name_count && ty.is_secondary() && ty.is_benign() {
+                continue;
+            } else if !ty.is_critical_secondary(1) {
                 return Err(FileEntryError::NotFileName(entry.index, entry.cluster));
             }
 
             names.push(entry);
         }
 
-        // TODO: Use div_ceil when https://github.com/rust-lang/rust/issues/88581 stabilized.
-        if names.len() != (stream.name_length + 15 - 1) / 15 {
+        if names.len() != name_count {
             return Err(FileEntryError::WrongFileNames(raw.index, raw.cluster));
         }
 
@@ -301,6 +316,13 @@ impl EntryType {
         self.0 == 0
     }
 
+    /// Whether the entry, found between entry sets, is what remains of one: it is
+    /// not in use, or it is a vendor entry. Linux before 6.3 leaves those in use
+    /// when it deletes or renames their file.
+    pub fn is_remnant(self) -> bool {
+        !self.is_regular() || matches!(self.0, 0xe0 | 0xe1)
+    }
+
     pub fn type_code(self) -> u8 {
         self.0 & 0x1f
     }
@@ -313,11 +335,17 @@ impl EntryType {
         (self.0 & 0x40) >> 6
     }
 
+    /// Whether the entry can be ignored by those who do not know its type.
+    pub fn is_benign(self) -> bool {
+        self.type_importance() != Self::CRITICAL
+    }
+
+    pub fn is_secondary(self) -> bool {
+        self.is_regular() && self.type_category() == Self::SECONDARY
+    }
+
     pub fn is_critical_secondary(self, code: u8) -> bool {
-        self.is_regular()
-            && self.type_importance() == Self::CRITICAL
-            && self.type_category() == Self::SECONDARY
-            && self.type_code() == code
+        self.is_secondary() && self.type_importance() == Self::CRITICAL && self.type_code() == code
     }
 }
 
@@ -407,6 +435,9 @@ impl Display for ClusterAllocation {
 pub enum ReaderError {
     #[error("cannot read entry #{0} on cluster #{1}")]
     ReadFailed(usize, usize, #[source] std::io::Error),
+
+    #[error("entry #{0} on cluster #{1} is not a secondary entry")]
+    NotSecondaryEntry(usize, usize),
 }
 
 /// Represents an error for [`load()`][FileEntry::load()].

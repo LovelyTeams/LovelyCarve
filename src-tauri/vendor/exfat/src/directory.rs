@@ -60,8 +60,14 @@ impl<D> Directory<D> {
 }
 
 impl<D: DiskPartition> Directory<D> {
-    fn clusters(&self) -> Result<ClustersReader<&Arc<D>, &Arc<Params>>, DirectoryError> {
+    /// The clusters of the directory. An empty directory may have none.
+    fn clusters(&self) -> Result<Option<ClustersReader<&Arc<D>, &Arc<Params>>>, DirectoryError> {
         let alloc = self.stream.allocation();
+
+        if alloc.first_cluster() == 0 {
+            return Ok(None);
+        }
+
         ClustersReader::new(
             &self.disk,
             &self.params,
@@ -70,17 +76,22 @@ impl<D: DiskPartition> Directory<D> {
             Some(alloc.data_length()),
             Some(self.stream.no_fat_chain()),
         )
+        .map(Some)
         .map_err(|e| DirectoryError::CreateClustersReaderFailed(alloc.clone(), e))
     }
 
     /// The clusters of the directory as partition offset and length.
     pub fn extents(&self) -> Result<Vec<(u64, u64)>, DirectoryError> {
-        Ok(self.clusters()?.extents().collect())
+        let clusters = self.clusters()?;
+        Ok(clusters.iter().flat_map(ClustersReader::extents).collect())
     }
 
     pub fn open(&self) -> Result<Vec<Item<D>>, DirectoryError> {
         // Create an entries reader.
-        let mut reader = EntriesReader::new(self.clusters()?);
+        let Some(clusters) = self.clusters()? else {
+            return Ok(Vec::new());
+        };
+        let mut reader = EntriesReader::new(clusters);
 
         // Read file entries.
         let mut items: Vec<Item<D>> = Vec::new();
@@ -97,14 +108,19 @@ impl<D: DiskPartition> Directory<D> {
 
             if ty.is_end_marker() {
                 break;
-            } else if !ty.is_regular() {
+            } else if ty.is_remnant() {
                 continue;
             } else if ty.type_category() != EntryType::PRIMARY {
                 return Err(DirectoryError::NotPrimaryEntry(
                     entry.index(),
                     entry.cluster(),
                 ));
-            } else if ty.type_importance() != EntryType::CRITICAL || ty.type_code() != 5 {
+            } else if ty.is_benign() {
+                reader
+                    .skip_secondary_entries(&entry)
+                    .map_err(DirectoryError::ReadEntryFailed)?;
+                continue;
+            } else if ty.type_code() != 5 {
                 return Err(DirectoryError::NotFileEntry(entry.index(), entry.cluster()));
             }
 

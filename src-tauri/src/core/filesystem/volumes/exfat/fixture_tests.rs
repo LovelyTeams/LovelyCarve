@@ -98,6 +98,16 @@ fn entry_set(name: &str, attributes: u8, cluster: u32, length: u64) -> Vec<u8> {
     set
 }
 
+/// `set` with a Vendor Extension and a Vendor Allocation entry at its end.
+fn with_vendor_entries(mut set: Vec<u8>) -> Vec<u8> {
+    let mut entries = [0; 64];
+    entries[0] = 0xe0;
+    entries[32..34].copy_from_slice(&[0xe1, 1]);
+    set[1] += 2;
+    set.extend(entries);
+    set
+}
+
 /// Five files and an unused entry, which fill a cluster of a directory.
 fn full_cluster() -> Vec<u8> {
     let files = ["0", "1", "2", "3", "4"].map(|name| entry_set(name, 0x20, 5, 4));
@@ -301,6 +311,55 @@ fn exfat_directories_without_an_end_marker_end_with_their_clusters() {
     let (_temporary, volume) = open(&bytes);
     assert!(volume.unwrap().children("/A").is_err());
     bytes[root_end - 32..root_end].copy_from_slice(file);
+    let (_temporary, volume) = open(&bytes);
+    assert!(volume.is_err());
+}
+
+#[test]
+fn exfat_benign_entries_and_directories_without_clusters_are_read() {
+    let file = |name, cluster| with_vendor_entries(entry_set(name, 0x20, cluster, 4));
+    let deleted = |name, entries| {
+        let mut set = file(name, 6);
+        for entry in set.chunks_exact_mut(32).take(entries) {
+            entry[0] &= 0x7f;
+        }
+        set
+    };
+    let mut volume_guid = vec![0; 32];
+    volume_guid[0] = 0xa0;
+    let extended = with_vendor_entries(entry_set("A", 0x10, 12, 512));
+    let empty = entry_set("E", 0x10, 0, 0);
+    // Linux before 6.3 deletes a file without its vendor entries.
+    let files = [file("a", 5), deleted("b", 5), deleted("c", 3)];
+    let mut bytes = fixture(true, 1100);
+    let (root, directory) = (HEAP * 512 + 224, (HEAP + 10) * 512);
+    bytes[root..root + 288].copy_from_slice(&[volume_guid, extended, empty].concat());
+    bytes[directory..directory + 480].copy_from_slice(&files.concat());
+
+    let (temporary, volume) = open(&bytes);
+    let volume = volume.unwrap();
+    for (path, expected) in [
+        ("", &[("A", false), ("E", false), (NAME, false)][..]),
+        ("/A", &[("a", false), ("b", true), ("c", true)]),
+        ("/E", &[]),
+    ] {
+        let nodes = volume.children_with_deleted_strict(path).unwrap();
+        let listed = nodes.iter().map(|node| (node.name.as_str(), node.deleted));
+        assert_eq!(listed.collect::<Vec<_>>(), expected);
+    }
+    let image = Arc::new(EvidenceSession::open(temporary.path()).unwrap());
+    let mut session = FsSession::new(&image);
+    let nodes = volume.children_with_deleted_strict("/A").unwrap();
+    for (node, content) in nodes.iter().zip([0x11, 0x22, 0x22]) {
+        let read = session.read_range_direct(&node.id, 0, 9).unwrap();
+        assert_eq!(read.unwrap(), [content; 4]);
+    }
+
+    // Critical entries have to be known.
+    bytes[directory + 96] = 0xc2;
+    let (_temporary, volume) = open(&bytes);
+    assert!(volume.unwrap().children("/A").is_err());
+    bytes[root] = 0x84;
     let (_temporary, volume) = open(&bytes);
     assert!(volume.is_err());
 }
