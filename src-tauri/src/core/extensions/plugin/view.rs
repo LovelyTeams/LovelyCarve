@@ -10,7 +10,8 @@
 //! by `stat` / `open`, with absolute targets resolved against the view root
 //! — so `/etc/os-release` → `../usr/lib/os-release` and links into another
 //! mounted volume work as on the running system. `..` is only honoured
-//! inside link targets and never leaves the view.
+//! inside link targets and never leaves the view. The view keeps the live
+//! directories it could not list for its run to report.
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -30,6 +31,10 @@ use crate::core::{
         tree::fs_tree::{FsNode, FsSession, Mactb, NodeKind},
     },
 };
+
+mod unlisted;
+
+use unlisted::{UnlistedDirectories, UnlistedDirectory};
 
 /// Symbolic links followed while resolving one path.
 const MAX_LINK_HOPS: usize = 16;
@@ -57,6 +62,7 @@ pub struct HostView {
     mounts: Vec<Mount>,
     image: Arc<EvidenceSession>,
     directories: Mutex<DirectoryCache>,
+    unlisted: Mutex<UnlistedDirectories>,
 }
 
 /// Where a resolved path lands.
@@ -66,6 +72,8 @@ pub enum Located {
     Virtual,
     Node {
         node: Box<FsNode>,
+        /// Neither the node nor a directory above it is deleted.
+        live: bool,
         /// Volume key.
         root: String,
         /// Path inside the volume.
@@ -175,7 +183,8 @@ impl HostView {
             info,
             mounts,
             image,
-            directories: Mutex::new(DirectoryCache::default()),
+            directories: Mutex::default(),
+            unlisted: Mutex::default(),
         }
     }
 
@@ -242,7 +251,9 @@ impl HostView {
                 return Ok(None);
             };
             let found = if position.node.kind == NodeKind::Dir {
-                pick(&self.children(&position.node.id)?, &component)
+                let directory = &stack[..stack.len() - 1];
+                let children = self.children(&position.node, position.live, directory)?;
+                pick(&children, &component)
             } else {
                 None
             };
@@ -274,11 +285,7 @@ impl HostView {
                     continue;
                 }
             }
-            current = Some(Position {
-                root_path: join(&position.root_path, &found.name),
-                root: position.root,
-                node: found,
-            });
+            current = Some(position.child(found));
         }
         let view_path = stack.join("/");
         Ok(Some(Resolved {
@@ -286,6 +293,7 @@ impl HostView {
             located: match current {
                 Some(position) => Located::Node {
                     node: Box::new(position.node),
+                    live: position.live,
                     root: position.root,
                     root_path: position.root_path,
                 },
@@ -327,10 +335,12 @@ impl HostView {
         let resolved = self
             .resolve(path)?
             .ok_or_else(|| path_error("VIEW_PATH_NOT_FOUND", path, "does not exist"))?;
+        let parent = components(&resolved.view_path);
         let mut nodes = match &resolved.located {
             Located::Virtual => Vec::new(),
-            Located::Node { node, .. } if node.kind == NodeKind::Dir => {
-                self.children(&node.id)?.iter().map(node_info).collect()
+            Located::Node { node, live, .. } if node.kind == NodeKind::Dir => {
+                let children = self.children(node, *live, &parent)?;
+                children.iter().map(node_info).collect()
             }
             Located::Node { .. } => {
                 return Err(path_error(
@@ -340,7 +350,6 @@ impl HostView {
                 ))
             }
         };
-        let parent = components(&resolved.view_path);
         for mount in self.mounts.iter().filter(|mount| mount.listed) {
             if mount.path.len() != parent.len() + 1
                 || !mount
@@ -389,6 +398,7 @@ impl HostView {
                 node,
                 root,
                 root_path,
+                ..
             } if node.kind == NodeKind::File => Ok(Some(LocatedFile {
                 view_path: resolved.view_path,
                 node: *node,
@@ -412,9 +422,19 @@ impl HostView {
             walked += 1;
             let entries = match self.entries(&directory) {
                 Ok(entries) => entries,
-                // A directory that vanished or cannot be listed is skipped;
-                // the walk reports what it could read.
-                Err(PluginError::Rpc { code, .. }) if code.starts_with("VIEW_") => continue,
+                // The scan goes on without a directory it cannot list, which
+                // `children` kept.
+                Err(PluginError::Rpc { code, .. }) if code.starts_with("VIEW_") => {
+                    // HFS+ allows a slash in a name. No path leads there.
+                    if code == "VIEW_PATH_NOT_FOUND" {
+                        self.unlisted.lock().push(UnlistedDirectory {
+                            path: directory,
+                            node_id: None,
+                            error: "无法按视图路径打开".to_owned(),
+                        });
+                    }
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             for entry in entries {
@@ -488,6 +508,7 @@ impl HostView {
                 link_target: None,
                 has_snapshot: false,
             },
+            live: true,
             root: mount.root.clone(),
             root_path: mount.node_path.clone(),
         }
@@ -503,42 +524,63 @@ impl HostView {
             return Ok(None);
         };
         let mut position = self.mount_position(mount, &stack[..depth]);
-        for component in &stack[depth..] {
+        for (index, component) in stack.iter().enumerate().skip(depth) {
             if position.node.kind != NodeKind::Dir {
                 return Ok(None);
             }
-            let children = self.children(&position.node.id)?;
+            let children = self.children(&position.node, position.live, &stack[..index])?;
             let Some(found) = pick(&children, component) else {
                 return Ok(None);
             };
-            position = Position {
-                root_path: join(&position.root_path, &found.name),
-                root: position.root,
-                node: found,
-            };
+            position = position.child(found);
         }
         Ok(Some(position))
     }
 
-    fn children(&self, node_id: &str) -> Result<Arc<Vec<FsNode>>> {
-        if let Some(nodes) = self.directories.lock().get(node_id) {
+    /// The entries of `directory`, found at `path` in the view. One that
+    /// cannot be listed is kept in `unlisted`, unless it is not `live`: what
+    /// is left of a deleted directory often cannot be.
+    fn children(
+        &self,
+        directory: &FsNode,
+        live: bool,
+        path: &[String],
+    ) -> Result<Arc<Vec<FsNode>>> {
+        if let Some(nodes) = self.directories.lock().get(&directory.id) {
             return Ok(nodes);
         }
-        let nodes = Arc::new(
-            FsSession::new(&self.image)
-                .children(node_id)
-                .map_err(|error| {
-                    tracing::debug!(%node_id, "plugin view listing failed: {error:#}");
-                    PluginError::Rpc {
-                        code: "VIEW_LIST_FAILED".to_owned(),
-                        message: "the directory could not be listed".to_owned(),
-                    }
-                })?,
-        );
+        let nodes = match FsSession::new(&self.image).children(&directory.id) {
+            Ok(nodes) => Arc::new(nodes),
+            Err(error) => {
+                let path = match path {
+                    [] => "/".to_owned(),
+                    path => path.join("/"),
+                };
+                let error = format!("{error:#}");
+                let message = format!("{path}: {error}");
+                if live {
+                    self.unlisted.lock().push(UnlistedDirectory {
+                        path,
+                        node_id: Some(directory.id.clone()),
+                        error,
+                    });
+                }
+                return Err(PluginError::Rpc {
+                    code: "VIEW_LIST_FAILED".to_owned(),
+                    message,
+                });
+            }
+        };
         self.directories
             .lock()
-            .insert(node_id.to_owned(), Arc::clone(&nodes));
+            .insert(directory.id.clone(), Arc::clone(&nodes));
         Ok(nodes)
+    }
+
+    /// The live directories that could not be listed, each once: those met
+    /// since the last call.
+    pub(super) fn take_unlisted(&self) -> Vec<UnlistedDirectory> {
+        self.unlisted.lock().take()
     }
 }
 
@@ -546,8 +588,22 @@ impl HostView {
 #[derive(Clone, Debug)]
 struct Position {
     node: FsNode,
+    /// See [`Located::Node`].
+    live: bool,
     root: String,
     root_path: String,
+}
+
+impl Position {
+    /// The position of `node`, an entry of this directory.
+    fn child(self, node: FsNode) -> Self {
+        Self {
+            live: self.live && !node.deleted,
+            root_path: join(&self.root_path, &node.name),
+            root: self.root,
+            node,
+        }
+    }
 }
 
 /// A find in progress: the directories still to walk.
@@ -607,7 +663,7 @@ fn pick(children: &[FsNode], name: &str) -> Option<FsNode> {
 }
 
 fn checked_components(path: &str) -> Result<Vec<String>> {
-    if path.len() > MAX_PATH_BYTES || path.contains('\\') || path.contains('\0') {
+    if path.len() > MAX_PATH_BYTES || path.contains('\0') {
         return Err(path_error("VIEW_PATH_INVALID", path, "is not a view path"));
     }
     let parts = components(path);

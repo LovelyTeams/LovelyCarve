@@ -119,7 +119,7 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 
 **检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`partial` 表示卷里有目录读不出，索引缺少其中的内容；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
 
-**读不出的目录。** 卷里有未删除的目录读不出时，遍历继续，索引、查找、导出等结果缺少该目录中的内容，并用 `unreadableDirs` 给出每个目录的地址 `path` 与读取错误 `error`（最多 20 个），`unreadableDirCount` 给出总数；只算命令范围内的目录，全部读得出时没有这两个字段。`volumes`、`index ls`、`case status` 与 `timeline status` 只列出它们，其余命令以 2 退出。打开这样的目录会重新读取：仍读不出时报告读取错误，源镜像缺失时报告建立索引时的错误。目录自己的 NTFS 文件记录读不出时没有路径，地址写成 `/<别名>/@ntfs:…:<记录号>`。
+**读不出的目录。** 卷里有未删除的目录读不出时，遍历继续，索引、查找、导出等结果缺少该目录中的内容，并用 `unreadableDirs` 给出每个目录的地址 `path` 与读取错误 `error`（最多 20 个），`unreadableDirCount` 给出总数；只算命令范围内的目录，全部读得出时没有这两个字段。`volumes`、`index ls`、`case status` 与 `timeline status` 只列出它们，其余命令以 2 退出。打开这样的目录会重新读取：仍读不出时报告读取错误，源镜像缺失时报告建立索引时的错误。目录自己的 NTFS 文件记录读不出时没有路径，地址写成 `/<别名>/@ntfs:…:<记录号>`。插件分析碰到的记为运行的告警（`DIRECTORY_UNREADABLE`，见[插件与分析结果](#插件与分析结果)）。
 
 `index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断（`truncated` 为真）或缺少读不出的目录时，结果不完整（退出码 2）。
 

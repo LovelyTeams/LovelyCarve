@@ -8,6 +8,7 @@
 //! a handle of one run is never valid in another. Reads are wrapped in the
 //! evidence's read-fault collection: bytes the backend had to synthesize
 //! (bad sectors) are reported with the run instead of passing as evidence.
+//! So are the live directories its view could not list, as run warnings.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -156,6 +157,13 @@ impl RunContext {
         self
     }
 
+    /// Counts the faults met before the context existed, while the run's
+    /// inputs were looked for.
+    pub fn with_read_faults(self, report: ReadFaultReport) -> Self {
+        self.faults.lock().extend(report.bad_regions);
+        self
+    }
+
     /// The upstream runs the run read and how many records of each.
     pub fn upstream_audit(
         &self,
@@ -200,9 +208,28 @@ impl RunContext {
     }
 
     /// Warns from the host side (for example an input that vanished).
-    pub fn host_warning(&self, code: &str, message: &str, path: Option<&str>) {
-        if let Err(error) = self.writer.lock().warn(code, message, path, None) {
+    pub fn host_warning(
+        &self,
+        code: &str,
+        message: &str,
+        path: Option<&str>,
+        node_id: Option<&str>,
+    ) {
+        if let Err(error) = self.writer.lock().warn(code, message, path, node_id) {
             tracing::warn!(run_id = %self.run_id, "run warning not stored: {error:#}");
+        }
+    }
+
+    /// Warns of the live directories the view could not list since the last
+    /// call: the run goes on without what they hold.
+    pub fn warn_unlisted(&self) {
+        for directory in self.view.iter().flat_map(|view| view.take_unlisted()) {
+            self.host_warning(
+                "DIRECTORY_UNREADABLE",
+                &directory.error,
+                Some(&directory.path),
+                directory.node_id.as_deref(),
+            );
         }
     }
 
@@ -428,7 +455,7 @@ impl RunContext {
                 refused: None,
             }),
             Err(reason) => {
-                self.host_warning("blob_refused", &format!("{mime}: {reason}"), None);
+                self.host_warning("blob_refused", &format!("{mime}: {reason}"), None, None);
                 Ok(BlobAck {
                     blob_id: None,
                     refused: Some(reason),
@@ -615,9 +642,17 @@ impl RunContext {
 
     // ── view.* ─────────────────────────────────────────────────────────────
 
+    /// Looks at the run's view with fault collection active and warns of the
+    /// directories it could not list.
+    fn look<T>(&self, look: impl FnOnce() -> Result<T>) -> Result<T> {
+        let found = self.collect(look);
+        self.warn_unlisted();
+        found
+    }
+
     pub fn view_stat(&self, request: &ViewPath) -> Result<Option<NodeInfo>> {
         self.check_cancelled()?;
-        self.collect(|| self.view(&request.view_id)?.stat(&request.path))
+        self.look(|| self.view(&request.view_id)?.stat(&request.path))
     }
 
     pub fn view_list(&self, request: &ViewList) -> Result<NodePage> {
@@ -628,7 +663,7 @@ impl RunContext {
                 message: format!("view.list limit must be 1..={}", protocol::MAX_LIST_PAGE),
             });
         }
-        self.collect(|| {
+        self.look(|| {
             self.view(&request.view_id)?
                 .list(&request.path, request.skip, request.limit)
         })
@@ -637,7 +672,7 @@ impl RunContext {
     pub fn view_open(&self, request: &ViewPath) -> Result<Option<FileInfo>> {
         self.check_cancelled()?;
         let view = self.view(&request.view_id)?;
-        let Some(file) = self.collect(|| view.locate_file(&request.path))? else {
+        let Some(file) = self.look(|| view.locate_file(&request.path))? else {
             return Ok(None);
         };
         self.register_node(
@@ -673,7 +708,7 @@ impl RunContext {
                 (self.issue('c'), FindScan::new(&request.patterns)?)
             }
         };
-        let paths = self.collect(|| view.find_page(&mut scan))?;
+        let paths = self.look(|| view.find_page(&mut scan))?;
         let visited = scan.visited;
         let next = if scan.is_complete() {
             None

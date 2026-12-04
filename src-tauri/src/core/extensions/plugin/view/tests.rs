@@ -3,7 +3,11 @@ use std::path::Path;
 use super::*;
 use crate::core::{
     analysis::identify::systems::SystemMount,
-    filesystem::{fs_all, tree::fs_tree},
+    filesystem::{
+        fs_all,
+        tree::fs_tree,
+        volumes::exfat::test_support::{damaged_volume, evidence},
+    },
 };
 
 /// A tar evidence: a Linux root file system with relative, absolute and
@@ -217,4 +221,123 @@ fn evidence_views_show_every_volume_as_a_directory() {
         view.locate_file("root/rootfs/etc"),
         Err(PluginError::Rpc { code, .. }) if code == "VIEW_NOT_A_FILE"
     ));
+}
+
+/// Every path of `view` matching `pattern`.
+fn find(view: &HostView, pattern: &str) -> Vec<String> {
+    let mut scan = FindScan::new(&[pattern.to_owned()]).expect("scan");
+    let mut paths = Vec::new();
+    while !scan.is_complete() {
+        paths.extend(view.find_page(&mut scan).expect("page"));
+    }
+    paths.sort();
+    paths
+}
+
+#[test]
+fn live_directories_that_cannot_be_listed_are_kept_once() {
+    let (_directory, image) = evidence(&damaged_volume());
+    let view = || HostView::evidence("view-3".to_owned(), String::new(), Arc::clone(&image));
+    let broken = child(&image, "part:0", "broken");
+    let reported = fs_tree::children_for_image(&image, &broken).expect_err("unreadable");
+    let error = format!("{reported:#}");
+
+    let damaged = view();
+    assert_eq!(
+        find(&damaged, "**/*.txt"),
+        vec!["part:0/fine/inner.txt", "part:0/kept.txt"]
+    );
+    assert_eq!(
+        damaged.take_unlisted(),
+        vec![UnlistedDirectory {
+            path: "part:0/broken".to_owned(),
+            node_id: Some(broken.clone()),
+            error: error.clone(),
+        }]
+    );
+    // Whoever goes there is told why. It is no news to the run.
+    for (path, failed) in [
+        ("part:0/broken", damaged.list("part:0/broken", 0, 1).err()),
+        ("part:0/BROKEN", damaged.stat("part:0/BROKEN/a.txt").err()),
+    ] {
+        let Some(PluginError::Rpc { code, message }) = failed else {
+            panic!("{path}: {failed:?}");
+        };
+        assert_eq!(code, "VIEW_LIST_FAILED");
+        assert_eq!(message, format!("{path}: {error}"));
+    }
+    assert_eq!(damaged.take_unlisted(), vec![]);
+
+    // What is left of a deleted directory, or below one, is no gap.
+    let root = fs_tree::children_for_image(&image, "part:0").expect("root");
+    let below = root.iter().filter(|node| node.id == broken).cloned();
+    let seen = |deleted: &str, entries: Vec<FsNode>| {
+        let view = view();
+        let mut root = root.clone();
+        for node in root.iter_mut().filter(|node| node.name == deleted) {
+            node.deleted = true;
+        }
+        let fine = child(&image, "part:0", "fine");
+        let mut directories = view.directories.lock();
+        directories.insert("part:0".to_owned(), Arc::new(root));
+        directories.insert(fine, Arc::new(entries));
+        drop(directories);
+        view
+    };
+    for (view, path) in [
+        (seen("broken", Vec::new()), "part:0/broken"),
+        (seen("fine", below.collect()), "part:0/fine/broken"),
+    ] {
+        assert!(view.list(path, 0, 10).is_err(), "{path}");
+        assert_eq!(view.take_unlisted(), vec![], "{path}");
+    }
+}
+
+#[test]
+fn names_hold_whatever_the_file_system_allows() {
+    // ext2 allows a backslash.
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/vendor/vmdk/tests/data/dfvfs_ext2.vmdk"
+    );
+    let mut disk = std::fs::read(fixture).expect("fixture");
+    let name = b"a_directory";
+    while let Some(at) = disk.windows(name.len()).position(|bytes| bytes == name) {
+        disk[at + 1] = b'\\';
+    }
+    let directory = tempfile::tempdir().expect("evidence");
+    let path = directory.path().join("disk.vmdk");
+    std::fs::write(&path, disk).expect("disk");
+    let image = Arc::new(EvidenceSession::open(&path).expect("open disk"));
+    let view = HostView::evidence("view-4".to_owned(), String::new(), Arc::clone(&image));
+    assert_eq!(
+        find(&view, "**/another_file"),
+        vec!["part:0/a\\directory/another_file"]
+    );
+    assert!(view
+        .locate_file("part:0/a\\directory/another_file")
+        .expect("locate")
+        .is_some());
+
+    // HFS+ allows a slash, which no path can tell from a separator. Every HFS+
+    // volume has a directory with NULs in its name, for hard links: no gap.
+    let mut root = fs_tree::children_for_image(&image, "part:0").expect("root");
+    for node in &mut root {
+        match node.name.as_str() {
+            "a\\directory" => node.name = "a/directory".to_owned(),
+            "lost+found" => node.name = "\0\0\0\0HFS+ Private Data".to_owned(),
+            _ => {}
+        }
+    }
+    let view = HostView::evidence("view-5".to_owned(), String::new(), image);
+    view.directories
+        .lock()
+        .insert("part:0".to_owned(), Arc::new(root));
+    assert!(find(&view, "**/another_file").is_empty());
+    let unlisted = view.take_unlisted();
+    assert_eq!(unlisted.len(), 1, "{unlisted:?}");
+    assert_eq!(
+        (unlisted[0].path.as_str(), &unlisted[0].node_id),
+        ("part:0/a/directory", &None)
+    );
 }

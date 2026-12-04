@@ -635,9 +635,11 @@ fn render_try(value: &Value) -> String {
             render::cell(&value["warningCount"])
         ));
         for warning in warnings {
+            let path = warning["path"].as_str();
             out.push_str(&format!(
-                "- {}：{}\n",
+                "- {}：{}{}\n",
                 render::cell(&warning["code"]),
+                path.map(|path| format!("{path}：")).unwrap_or_default(),
                 render::cell(&warning["message"])
             ));
         }

@@ -1168,7 +1168,8 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 `core::filesystem::tree::unreadable::UnreadableDirectories` 给出它们：总数与前 20 个的卷、路径、节点 id 和读取
 错误。由遍历或索引得到的结果都带上自己范围内的目录：卷快照的状态与任务（`SnapshotRef`、
 `TaskCount::UnreadableDirs`）、文件全显、全局搜索、时间线、mactime 导出与目录统计；目录导出把没能导出的文件与
-目录列进 `failures`。没有缺少任何目录的结果不带这个字段。CLI 把它们写成 `unreadableDirs`
+目录列进 `failures`。插件运行把视图（`HostView`）列不出的目录记为运行告警（`RunContext::warn_unlisted`）。
+没有缺少任何目录的结果不带这个字段。CLI 把它们写成 `unreadableDirs`
 （`src-tauri/src/cli/unreadable.rs`），并以状态 2 退出。已删除的目录常常列不出，也没有结果声称覆盖它们，不计入。
 
 查询的含义由测试固定：`volume-index` 的测试逐行在还原出的节点上求值筛选与排序并对照，应用一侧

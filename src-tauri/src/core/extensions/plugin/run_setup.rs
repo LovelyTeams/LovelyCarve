@@ -156,13 +156,13 @@ pub fn prepare_run(
         label: target.label.clone(),
     };
 
-    let inputs = match &view {
-        Some(view) if !patterns.is_empty() => find_inputs(view, &patterns, cancel)?,
-        Some(_) => Vec::new(),
+    let (inputs, read_faults) = plan.image.collect_read_faults(|| match &view {
+        Some(view) if !patterns.is_empty() => find_inputs(view, &patterns, cancel),
+        Some(_) => Ok(Vec::new()),
         None => {
             let stat = fs_tree::file_stat(plan.image, &run_target.id)
                 .with_context(|| format!("无法读取目标文件 {}", run_target.label))?;
-            vec![FoundInput {
+            Ok(vec![FoundInput {
                 view_path: None,
                 node: FsNode {
                     id: run_target.id.clone(),
@@ -178,9 +178,10 @@ pub fn prepare_run(
                 },
                 root: None,
                 root_path: Some(run_target.label.clone()),
-            }]
+            }])
         }
-    };
+    });
+    let inputs = inputs?;
     if cancel.is_cancelled() {
         anyhow::bail!(Failure::cancelled("任务已取消"));
     }
@@ -273,12 +274,15 @@ pub fn prepare_run(
             progress,
         )
         .with_upstream(upstream)
-        .with_services(manifest.requires_services.iter().cloned()),
+        .with_services(manifest.requires_services.iter().cloned())
+        .with_read_faults(read_faults),
     );
+    context.warn_unlisted();
     for run in skipped {
         context.host_warning(
             "UPSTREAM_SKIPPED",
             &format!("运行 {} 的记录不符合读取声明：{}", run.run_id, run.reason),
+            None,
             None,
         );
     }
@@ -292,7 +296,7 @@ pub fn prepare_run(
             Ok(file) => files.push(file),
             // An input that cannot be opened is reported, not fatal.
             Err(error) => {
-                context.host_warning("INPUT_UNAVAILABLE", &error.to_string(), Some(&path))
+                context.host_warning("INPUT_UNAVAILABLE", &error.to_string(), Some(&path), None)
             }
         }
     }
