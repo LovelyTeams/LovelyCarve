@@ -108,6 +108,7 @@ export function builtinMessage(entry: BuiltinTaskEntry, tr: Translator = sourceT
     ? tr(" · 警告：含 {0} 补零字节（{1} 个坏区）", { 0: formatBytes(count('syntheticBytes')), 1: count('badRegions') })
     : '';
   const truncated = view.flags.includes('truncated');
+  const unreadable = count('unreadableDirs') ? tr("，{0} 个目录读不出", { 0: number('unreadableDirs') }) : '';
   switch (entry.kind) {
     case 'bcpImport':
       if (status === 'success') return tr("{0} 条记录", { 0: number('rows') });
@@ -137,8 +138,8 @@ export function builtinMessage(entry: BuiltinTaskEntry, tr: Translator = sourceT
       const limit = truncated ? tr(" · 已达条目上限，结果不完整") : '';
       if (status === 'success') {
         return view.flags.includes('reused')
-          ? tr("已复用现有索引 · {0} 项", { 0: number('entries') })
-          : `${tr("索引已就绪 · {0} 项", { 0: number('entries') })}${limit}`;
+          ? `${tr("已复用现有索引 · {0} 项", { 0: number('entries') })}${unreadable}`
+          : `${tr("索引已就绪 · {0} 项", { 0: number('entries') })}${unreadable}${limit}`;
       }
       if (status === 'queued') return tr("等待加载");
       if (!active) return '';
@@ -155,7 +156,7 @@ export function builtinMessage(entry: BuiltinTaskEntry, tr: Translator = sourceT
       if (active) {
         return tr("已处理 {0}{1} 项 · {2} 条时间线", { 0: done.toLocaleString(), 1: total > 0 ? ` / ${total.toLocaleString()}` : '', 2: number('rows') });
       }
-      return tr("文件 {0} 条 · 事件 {1} 条", { 0: number('fileRows'), 1: number('eventRows') });
+      return `${tr("文件 {0} 条 · 事件 {1} 条", { 0: number('fileRows'), 1: number('eventRows') })}${unreadable}`;
     case 'carveScan': {
       const limited = truncated ? tr(" · 已达结果上限") : '';
       if (view.stage === 'filesystem') {
@@ -173,7 +174,10 @@ export function builtinMessage(entry: BuiltinTaskEntry, tr: Translator = sourceT
       }
       return active ? tr("正在合并容器文件系统…") : '';
     case 'directoryExport':
-      if (status === 'success') return tr("已导出 {0} 个文件{1}", { 0: number('files'), 1: faults });
+      if (status === 'success') {
+        const failed = count('failed') ? tr(" · 失败 {0}", { 0: number('failed') }) : '';
+        return tr("已导出 {0} 个文件{1}", { 0: number('files'), 1: `${failed}${faults}` });
+      }
       if (status === 'cancel') return tr("导出已取消（保留部分文件）");
       return active ? tr("已导出 {0} 个文件 · {1}", { 0: number('files'), 1: formatBytes(done) }) : '';
     case 'carveRecovery':

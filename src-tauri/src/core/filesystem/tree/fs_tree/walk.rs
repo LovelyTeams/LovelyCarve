@@ -1,5 +1,20 @@
 //! Filesystem session walk operations.
+//!
+//! A walk goes on past a directory it cannot list and returns the live ones
+//! it had to leave out, so that its caller can say what its result lacks.
 use super::*;
+use crate::core::filesystem::tree::unreadable::{UnreadableDirectories, UnreadableDirectory};
+
+/// A walk in progress.
+struct Walk<'w, F> {
+    visit: &'w mut F,
+    prune: &'w dyn Fn(&FsNode) -> bool,
+    /// Directories visited so far. Directory hardlinks and cycles are neither
+    /// descended into nor emitted twice, so stats and scans do not
+    /// double-count a directory reachable through multiple parents.
+    visited: HashSet<String>,
+    unreadable: UnreadableDirectories,
+}
 
 impl<'a> FsSession<'a> {
     /// Stream-walk the whole tree using this walker's cached `children`,
@@ -7,25 +22,23 @@ impl<'a> FsSession<'a> {
     /// early (how a cancellable search aborts enumeration promptly). Every
     /// directory listing reuses the cached volume handle, so enumerating a
     /// large NTFS/ext4 tree opens each volume once rather than once per
-    /// directory. A directory that fails to list is skipped (logged) rather
-    /// than aborting the entire walk.
-    pub fn walk_visit<F>(&mut self, visit: &mut F) -> anyhow::Result<()>
+    /// directory.
+    pub fn walk_visit<F>(&mut self, visit: &mut F) -> anyhow::Result<UnreadableDirectories>
     where
         F: FnMut(&FsWalkEntry) -> anyhow::Result<bool>,
     {
-        let mut visited = HashSet::new();
-        for node in self.children("")? {
-            if !self.walk_visit_node(node, String::new(), visit, &no_prune, &mut visited)? {
-                break;
-            }
-        }
-        Ok(())
+        self.walk_visit_from("", visit)
     }
 
     /// Like [`Self::walk_visit`] but rooted at `start_id`'s children rather
     /// than the image root. An empty `start_id` walks the whole image. Used by
-    /// the mactime timeline export to scope a body-file to one subtree.
-    pub fn walk_visit_from<F>(&mut self, start_id: &str, visit: &mut F) -> anyhow::Result<()>
+    /// the mactime timeline export to scope a body-file to one subtree. A
+    /// start that cannot be listed is an error.
+    pub fn walk_visit_from<F>(
+        &mut self,
+        start_id: &str,
+        visit: &mut F,
+    ) -> anyhow::Result<UnreadableDirectories>
     where
         F: FnMut(&FsWalkEntry) -> anyhow::Result<bool>,
     {
@@ -36,13 +49,22 @@ impl<'a> FsSession<'a> {
     /// node and visits that node before its descendants. Used when the caller
     /// already resolved the logical directory node and wants the root included
     /// in aggregate accounting.
-    pub fn walk_visit_subtree<F>(&mut self, root: FsNode, visit: &mut F) -> anyhow::Result<()>
+    pub fn walk_visit_subtree<F>(
+        &mut self,
+        root: FsNode,
+        visit: &mut F,
+    ) -> anyhow::Result<UnreadableDirectories>
     where
         F: FnMut(&FsWalkEntry) -> anyhow::Result<bool>,
     {
-        let mut visited = HashSet::new();
-        self.walk_visit_node(root, String::new(), visit, &no_prune, &mut visited)
-            .map(|_| ())
+        let mut walk = Walk {
+            visit,
+            prune: &no_prune,
+            visited: HashSet::new(),
+            unreadable: UnreadableDirectories::default(),
+        };
+        self.walk_visit_node(&mut walk, root, "", true)?;
+        Ok(walk.unreadable)
     }
 
     /// Like [`Self::walk_visit_from`] but never descends into a directory for
@@ -53,63 +75,69 @@ impl<'a> FsSession<'a> {
         start_id: &str,
         visit: &mut F,
         prune: &dyn Fn(&FsNode) -> bool,
-    ) -> anyhow::Result<()>
+    ) -> anyhow::Result<UnreadableDirectories>
     where
         F: FnMut(&FsWalkEntry) -> anyhow::Result<bool>,
     {
-        let mut visited = HashSet::new();
+        let mut walk = Walk {
+            visit,
+            prune,
+            visited: HashSet::new(),
+            unreadable: UnreadableDirectories::default(),
+        };
         for node in self.children(start_id)? {
-            if !self.walk_visit_node(node, String::new(), visit, prune, &mut visited)? {
+            if !self.walk_visit_node(&mut walk, node, "", true)? {
                 break;
             }
         }
-        Ok(())
+        Ok(walk.unreadable)
     }
 
-    pub(super) fn walk_visit_node<F>(
+    /// Visits `node` and everything below it. `live` says that no directory
+    /// above it is deleted. `false` ends the walk.
+    fn walk_visit_node<F>(
         &mut self,
+        walk: &mut Walk<'_, F>,
         node: FsNode,
-        parent_path: String,
-        visit: &mut F,
-        prune: &dyn Fn(&FsNode) -> bool,
-        visited: &mut HashSet<String>,
+        parent_path: &str,
+        live: bool,
     ) -> anyhow::Result<bool>
     where
         F: FnMut(&FsWalkEntry) -> anyhow::Result<bool>,
     {
-        let path = if parent_path.is_empty() {
-            format!("/{}", node.name)
-        } else {
-            format!("{parent_path}/{}", node.name)
-        };
+        let path = format!("{parent_path}/{}", node.name);
         let is_dir = node.kind == NodeKind::Dir;
-        let node_id = node.id.clone();
-        // Match the standalone `walk_node`: directory hardlinks/cycles are
-        // neither descended into nor emitted twice, so stats and scans do not
-        // double-count a directory reachable through multiple parents. Files
-        // remain leaves and are emitted for every directory entry.
-        if is_dir && !visited.insert(node_id.clone()) {
+        // Files remain leaves and are emitted for every directory entry.
+        if is_dir && !walk.visited.insert(node.id.clone()) {
             return Ok(true);
         }
-        let entry = FsWalkEntry {
-            node,
-            path: path.clone(),
-        };
-        if !visit(&entry)? {
+        let entry = FsWalkEntry { node, path };
+        if !(walk.visit)(&entry)? {
             return Ok(false);
         }
-        if !is_dir || prune(&entry.node) {
+        if !is_dir || (walk.prune)(&entry.node) {
             return Ok(true);
         }
-        let children = match self.children(&node_id) {
+        let FsWalkEntry { node, path } = entry;
+        let live = live && !node.deleted;
+        let children = match self.children(&node.id) {
             Ok(children) => children,
             Err(err) => {
-                tracing::debug!("skip unreadable directory {node_id}: {err}");
+                tracing::debug!("skip unreadable directory {}: {err:#}", node.id);
+                // What is left of a deleted directory often cannot be listed.
+                if live {
+                    walk.unreadable.push(UnreadableDirectory {
+                        volume_key: String::new(),
+                        path,
+                        node_id: node.id,
+                        error: format!("{err:#}"),
+                    });
+                }
                 return Ok(true);
             }
         };
         for child in children {
-            if !self.walk_visit_node(child, path.clone(), visit, prune, visited)? {
+            if !self.walk_visit_node(walk, child, &path, live)? {
                 return Ok(false);
             }
         }

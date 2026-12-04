@@ -370,6 +370,7 @@ pub fn render(args: &CaseArgs, value: &Value) -> Option<String> {
                         ("文件数", "fileCount"),
                     ],
                 ));
+                out.push_str(&crate::cli::unreadable::render_rows(indexes));
             }
             let analysis = value["analysis"].as_array().map_or(&[][..], Vec::as_slice);
             if !analysis.is_empty() {

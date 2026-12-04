@@ -1049,7 +1049,7 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 （`global_search/hash.rs`）：每个源的读取在 `collect_read_faults` 里进行，遇到合成补零字节的源不产出摘要；
 摘要按批写入 `global_search_digest`（空摘要不覆盖已有值），文件的摘要同时合并进 `facts.db`，写入前核对源检材未变。文件列表在
 重新激活时重读可见行的摘要，补出新值的哈希列随之显示。单个文件读不出来计入 `read_errors`
-（界面显示「N 个对象读取失败已跳过」）并记 warn 日志；没有数据流的文件（`fs_dispatch::MissingDataStream`：
+（界面显示「N 个对象读取失败已跳过」）并记 warn 日志，范围内每个读不出的目录也计一次；没有数据流的文件（`fs_dispatch::MissingDataStream`：
 `$Secure` 等只有命名流或索引的 NTFS 元文件，以及镜像摄于系统更新中途、只剩 `$FILE_NAME` 的记录）按空
 文件处理，不算读取失败，只记 debug 日志。每个检材最多保留 20 个任务，滚动删除；扫描失败同样落 `failed` 终态。重启或收尾落库失败残留的 `running` 行由任务列表查询改判 `failed`
 （启动先登记在跑再落行、列表先读行再取存活集，刚启动的搜索不会被误判）。收尾时任务行已被删除
@@ -1079,7 +1079,8 @@ SQLite 的历法算法，超出其范围的时间没有桶），内容过滤与 
 新的基础分段与全部运行分段，在一个清单事务里整体替换（幂等）；失败或取消时什么都不发布，原时间线照常
 服务，清单只记下这次的结局。插件运行发布时（`project_published_run`）写出该运行的分段并在同一事务里
 去掉被它替换的运行的分段，移除任务时（`remove_run_projection`）去掉该运行的分段——写路径自动投影；
-重建期间发布的运行保留自己的分段（重建只替换开始时已有的清单行）。`timeline_status`
+重建期间发布的运行保留自己的分段（重建只替换开始时已有的清单行）。重建结果与 `timeline_status` 的 `unreadable` 列出卷索引缺少的目录，其中的文件没有事件；它每次
+从当前的索引求出，不存进清单。`timeline_status`
 状态机 `buildRequired`/`running`/`stale`/`ready`：上一次重建没有成功、文件水位（投影规则版本 + 各已索引卷的
 「卷键@遍历开始时间」）变了，或清单里投影的运行不等于现有已发布的运行（`records.db` 与旧版 `analysis.db`）
 时为过期；查询面 `timeline_count`（strftime 动态时间桶 + 时区参数化 + 桶分页）/
@@ -1116,7 +1117,11 @@ from_apps/data_types/pairs/text/show_delete），两级勾选按 `(from_app, typ
 给出的行直接交给构建器，不经过中间文件。遍历经 `RowSink` 逐行推送：NTFS 扫描 MFT 记录后重建目录树，
 APFS、Btrfs、ReFS 各有单遍快路径，其余文件系统逐目录枚举；快路径中途失败时接收端 `restart` 丢弃已收
 的行，改由通用遍历从头再来。已删除的目录只记录、不展开。遍历受条目上限
-（`DEFAULT_MAX_SNAPSHOT_ENTRIES`）约束，达到上限的索引标记 `truncated`。遍历结束后构建器排序并排布各列
+（`DEFAULT_MAX_SNAPSHOT_ENTRIES`）约束，达到上限的索引标记 `truncated`，并记下没有列完的目录。未删除的
+目录列不出时遍历继续，索引记下它的节点 id、路径与读取错误：通用遍历逐目录得到（卷的根目录也算），Btrfs 与
+ReFS 的快路径遇到错误就退回通用遍历；APFS 快路径把打不开（包括未解锁）或扫描出错的卷记在该卷的根目录上；
+NTFS 按 MFT 记录重建目录树，目录自己的记录读不出时，指向它的现存条目在树中没有位置，这个记录只有节点 id、
+没有路径。遍历结束后构建器排序并排布各列
 （`finish_index`，阶段之间检查取消），`write_verified` 把结果写入一个必须不存在的新文件并刷盘，再重新
 打开做一次完整校验；校验失败或写入中断的文件随即删除（`PartialOutput`），已发布的索引原样继续服务。
 文件写不出来时 `write_or_keep` 把排布好的索引留在内存中，回答同样的查询。
@@ -1144,8 +1149,10 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 - 子树里有没有文件由每个目录预存的计数给出，与子树大小无关；
 - 共用同一节点 id 的行（一个硬链接文件的多个名字）在任何排序中并列，按行序给出。
 
-被遍历覆盖的父节点是卷本身或未删除的目录；其它 id（未知节点、文件、遍历不展开的已删除目录）返回
-`None`，由命令层改为实时列出。`children_page` 按「自然序名称，节点 id」以 keyset 游标分页；`child_counts`
+被遍历覆盖的父节点是列出过的卷根目录与未删除目录；其它 id（未知节点、文件、遍历不展开的已删除目录、
+读不出的目录、截断的遍历没有列完的目录）返回 `None`，由命令层改为实时列出，离线检材则报告索引记下的读取
+错误。`volume_index::unreadable` 给出一个索引中读不出的目录，可限定在若干目录之下；没有路径的记录可能属于
+其中任何一个，范围内总是包括它。`children_page` 按「自然序名称，节点 id」以 keyset 游标分页；`child_counts`
 读每个目录的计数，截断的索引把计数标为 `inexact`；`category_summary` 按种类统计。`query_files`
 （`filedb_query_files`）支持名称前缀 / 子串 / 通配（`nameGlob` 在小写名上按完整文件名匹配 `*`、`?` 与
 字符组）、路径前缀 / 子串、扩展名、种类、大小区间与删除状态；条件在分页之前求值，结果按自然序名称
@@ -1156,6 +1163,13 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 `index export` 导出。`filedb_volumes` / `filedb_query_files` 由 CLI 的 `volumes` 与 `find` 调用
 （`filedb_resolve_meta_addr` 经 `rpc`），`src/lib/ipc/filedb.ts` 保留对应的类型化封装；桌面文件列表经
 `fs_children_page` / `fs_flat_page` 读取同一份索引。
+
+**读不出的目录。** 未删除的目录读不出时不能显示为空目录。实时遍历（`FsSession::walk_visit*`）与卷索引都用
+`core::filesystem::tree::unreadable::UnreadableDirectories` 给出它们：总数与前 20 个的卷、路径、节点 id 和读取
+错误。由遍历或索引得到的结果都带上自己范围内的目录：卷快照的状态与任务（`SnapshotRef`、
+`TaskCount::UnreadableDirs`）、文件全显、全局搜索、时间线、mactime 导出与目录统计；目录导出把没能导出的文件与
+目录列进 `failures`。没有缺少任何目录的结果不带这个字段。CLI 把它们写成 `unreadableDirs`
+（`src-tauri/src/cli/unreadable.rs`），并以状态 2 退出。已删除的目录常常列不出，也没有结果声称覆盖它们，不计入。
 
 查询的含义由测试固定：`volume-index` 的测试逐行在还原出的节点上求值筛选与排序并对照，应用一侧
 （`volume_index/reference_tests.rs`）用随机生成的卷，把索引的回答与 `flat_query` 的谓词和比较器、
@@ -1174,7 +1188,8 @@ FAT/ReFS/APFS 等路径型文件系统 `meta_addr = 0`，靠路径判别。`file
 （`commands/filesystem/filesystem_flat.rs`）接受 `keyword`（命中名称或路径）、`sort` / `sortdesc`、
 `skip` / `limit`（默认 100，上限 5000）与表达式过滤 `filter`（`core::catalog::flat_query::FlatFileFilter`：
 名称通配、相对起点的锚定/子串路径、扩展名、类型标签、链接指向、元数据地址、已删除、大小区间与整除、
-三个时间列的显示口径区间、类别扩展名集合），一次返回 `{items, total, truncated}`。
+三个时间列的显示口径区间、类别扩展名集合），一次返回 `{items, total, truncated}`，范围内有目录读不出时另带
+`unreadable`。
 `volume_index::flat_page` 在起点对应的连续行区间上求值：起点为整卷时是全部行，目录起点是该目录的子树。
 筛选只读列——不读路径的条件在区间较大时分多线程判定，读路径的条件沿先序遍历顺带拼出路径，不为每行
 爬一次父链；排序键是从列里读出的数（名称、路径与扩展名用预存的名次），只在数值并列处比较文本，取一页

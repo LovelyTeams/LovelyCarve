@@ -45,20 +45,6 @@ impl Criteria {
         }
     }
 
-    /// Whether the events of (`from_app`, `data_type`) are kept: by the pairs
-    /// when there are any, otherwise by the application and type lists.
-    fn keeps_group(&self, from_app: &str, data_type: i32) -> bool {
-        let query = &self.query;
-        if !query.pairs.is_empty() {
-            return query
-                .pairs
-                .iter()
-                .any(|pair| pair.from_app == from_app && pair.data_type == data_type);
-        }
-        (query.from_apps.is_empty() || query.from_apps.iter().any(|app| app == from_app))
-            && (query.data_types.is_empty() || query.data_types.contains(&data_type))
-    }
-
     fn filters_groups(&self) -> bool {
         let query = &self.query;
         !query.pairs.is_empty() || !query.from_apps.is_empty() || !query.data_types.is_empty()
@@ -143,7 +129,8 @@ impl TimelineView {
     }
 
     fn select(&self, criteria: &Criteria) -> anyhow::Result<Selection<'_>> {
-        let groups = |from_app: &str, data_type: i32| criteria.keeps_group(from_app, data_type);
+        let groups =
+            |from_app: &str, data_type: i32| criteria.query.keeps_group(from_app, data_type);
         let filter = Filter {
             start: criteria.query.start,
             end: criteria.query.end,

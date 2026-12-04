@@ -31,7 +31,9 @@ mod tests;
 mod timestamp;
 
 pub use builder::{extension_of, BuildStats, BuiltIndex, IndexBuilder};
-pub use entry::{DirStats, Entry, EntryFields, EntryKind, IndexIdentity, IndexSummary, TimeField};
+pub use entry::{
+    DirStats, Entry, EntryFields, EntryKind, IndexIdentity, IndexSummary, TimeField, Unreadable,
+};
 pub use error::IndexError;
 pub use format::{FILE_EXTENSION, FORMAT_VERSION, MAX_ROWS};
 pub use natural::natural_cmp;

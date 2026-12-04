@@ -114,10 +114,14 @@ pub enum TaskCount {
     Found,
     /// Files written to the destination.
     Files,
+    /// Files and directories missing from the destination because of an error.
+    Failed,
     /// Source bytes that could not be read and were filled with zeroes.
     SyntheticBytes,
     /// Unreadable source regions met on the way.
     BadRegions,
+    /// Live directories that could not be read.
+    UnreadableDirs,
 }
 
 /// A value from a task's work shown as it is (identifiers the interface

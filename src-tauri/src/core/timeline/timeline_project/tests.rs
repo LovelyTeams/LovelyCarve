@@ -3,12 +3,13 @@ use crate::core::analysis::results::legacy_store::test_support::{persist, Legacy
 use crate::core::analysis::results::record_store::{
     self, NewRun, RecordWriter, RunCompletion, RunTarget,
 };
-use crate::core::casework::case::test_support::{case_with_evidence, publish_volume};
+use crate::core::casework::case::test_support::{case_with_evidence, publish_volume, publish_walk};
 use crate::core::casework::case::CaseState;
 use crate::core::casework::case_paths;
 use crate::core::catalog::volume_index::test_support::entry;
 use crate::core::evidence::image::ReadFaultReport;
 use crate::core::filesystem::tree::fs_tree::NodeKind;
+use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
 use crate::core::timeline::timeline_store::{
     TimelinePageQuery, TimelineQuery, DATA_TYPE_PLUGIN_EVENT,
 };
@@ -326,6 +327,42 @@ fn status_lifecycle_build_required_running_ready_stale() {
     publish(&mut case, "2026-02-01T00:00:00.000Z");
     let status = compute_status(dir.path(), EID, false).expect("status");
     assert_eq!(status.status, TimelineStatus::Stale);
+}
+
+#[test]
+fn a_timeline_names_the_directories_its_files_are_missing_from() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut case = case_with_evidence(dir.path(), EID);
+    let (_image_dir, image) = evidence(&damaged_volume());
+    publish_walk(&mut case, EID, &image, "part:0");
+
+    let summary = rebuild(dir.path());
+    assert_eq!(summary.status, "success");
+    assert_eq!(summary.unreadable.count, 1);
+    assert_eq!(summary.unreadable.directories[0].path, "/broken");
+    let status = compute_status(dir.path(), EID, false).expect("status");
+    assert_eq!(status.status, TimelineStatus::Ready);
+    assert_eq!(status.unreadable, summary.unreadable);
+    // Only a query that selects the files of the volume misses them.
+    for (from_app, data_type, missing) in [
+        ("part:0", DATA_TYPE_FILE, 1),
+        ("part:0", DATA_TYPE_PLUGIN_EVENT, 0),
+        ("part:1", DATA_TYPE_FILE, 0),
+    ] {
+        let query = TimelineQuery {
+            from_apps: vec![from_app.into()],
+            data_types: vec![data_type],
+            ..TimelineQuery::default()
+        };
+        let found = unreadable_for_query(dir.path(), EID, &query).expect("query");
+        assert_eq!(found.count, missing, "{from_app} {data_type}");
+    }
+
+    // An index that lacks nothing takes its place.
+    publish(&mut case, "2026-02-01T00:00:00.000Z");
+    rebuild(dir.path());
+    let status = compute_status(dir.path(), EID, false).expect("status");
+    assert_eq!(status.unreadable, UnreadableDirectories::default());
 }
 
 #[test]

@@ -25,7 +25,8 @@ use crate::host::State;
 use serde::Serialize;
 
 use crate::commands::filesystem::filesystem_snapshot_index::{
-    case_index_targets, session_index_targets, IndexCoverage, SnapshotIndexTarget,
+    case_index_targets, offline_listing_error, session_index_targets, IndexCoverage,
+    SnapshotIndexTarget,
 };
 use crate::core::catalog::flat_query::{
     flat_ext_of, flat_filter_keeps, FlatFileFilter, FlatPageAssembler, FlatSort, FlatSortKey,
@@ -34,6 +35,7 @@ use crate::core::catalog::flat_query::{
 use crate::core::catalog::volume_index::{self, FlatIndexPage, FlatPageQuery};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{self, FsNode, FsWalkEntry, NodeKind};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::state::{AppState, FlatWalkCache, FlatWalkKind, FlatWalkRows};
 use {crate::app::access::loaded_image_app_error, crate::app::error::AppError};
 
@@ -292,6 +294,7 @@ fn compute_flat_page(
             items: page.items,
             total: page.total,
             truncated: sources.offline_truncated,
+            unreadable: page.unreadable.into_iter().collect(),
         });
     }
     if !index_pages.is_empty() {
@@ -312,6 +315,7 @@ fn compute_flat_page(
                 let (rows, total) = filtered_sorted(&spliced.entries, request);
                 assembler.add_sorted_source(rows, total, spliced.truncated);
             }
+            assembler.unreadable.extend(page.unreadable);
             assembler.add_sorted_source(page.items, page.total, false);
         }
         tracing::debug!(
@@ -325,9 +329,9 @@ fn compute_flat_page(
     }
 
     if image.is_index_only() {
-        return Err(AppError::not_found(
-            "此目录未收录在已有索引中，源镜像不可用。",
-        ));
+        let recorded = offline_listing_error(&sources.index_targets, &request.parent_id)?;
+        return Err(recorded
+            .unwrap_or_else(|| AppError::not_found("此目录未收录在已有索引中，源镜像不可用。")));
     }
 
     let walked = subtree_walk_rows(image, &request.image_id, &request.parent_id, cache)?;
@@ -338,7 +342,7 @@ fn compute_flat_page(
         walked.entries.len(),
         walked.truncated
     );
-    Ok(page_from_rows(&walked.entries, request, walked.truncated))
+    Ok(page_from_rows(&walked, request))
 }
 
 /// Filter and sort the in-memory rows and return all matching rows and their count for the merger.
@@ -354,8 +358,9 @@ fn filtered_sorted(rows: &[FsWalkEntry], request: &FlatRequest) -> (Vec<FsWalkEn
 
 /// Filter and sort the in-memory rows, skip `skip`, and take `limit`. Report the total after
 /// filtering.
-fn page_from_rows(rows: &[FsWalkEntry], request: &FlatRequest, truncated: bool) -> FsFlatPage {
-    let mut kept: Vec<&FsWalkEntry> = rows
+fn page_from_rows(walked: &FlatWalkRows, request: &FlatRequest) -> FsFlatPage {
+    let mut kept: Vec<&FsWalkEntry> = walked
+        .entries
         .iter()
         .filter(|entry| flat_filter_keeps(entry, &request.filter))
         .collect();
@@ -370,7 +375,8 @@ fn page_from_rows(rows: &[FsWalkEntry], request: &FlatRequest, truncated: bool) 
     FsFlatPage {
         items,
         total,
-        truncated,
+        truncated: walked.truncated,
+        unreadable: walked.unreadable.clone(),
     }
 }
 
@@ -403,7 +409,9 @@ fn deleted_splice_rows(
         if truncated {
             break;
         }
-        walker
+        // What is left of a deleted directory often cannot be listed, and
+        // nothing claims to cover it.
+        let _unlisted_remains = walker
             .walk_visit_from_pruned(
                 dir_id,
                 &mut |entry| {
@@ -427,6 +435,7 @@ fn deleted_splice_rows(
         entries,
         truncated,
         deleted_dirs,
+        unreadable: UnreadableDirectories::default(),
     });
     cache.lock().put(
         image_id,
@@ -453,7 +462,7 @@ fn subtree_walk_rows(
     let no_prune = |_node: &FsNode| -> bool { false };
     let mut entries: Vec<FsWalkEntry> = Vec::new();
     let mut truncated = false;
-    walker
+    let unreadable = walker
         .walk_visit_from_pruned(
             parent_id,
             &mut |entry| {
@@ -473,6 +482,7 @@ fn subtree_walk_rows(
         entries,
         truncated,
         deleted_dirs: Vec::new(),
+        unreadable,
     });
     cache.lock().put(
         image_id,

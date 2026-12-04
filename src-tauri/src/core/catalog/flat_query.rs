@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::common::natsort::natural_cmp;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry, NodeKind};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 
 /// Default flat-view page size for scroll prefetch.
 pub const FLAT_PAGE_DEFAULT_SIZE: usize = 100;
@@ -276,12 +277,15 @@ impl FlatFileFilter {
 }
 
 /// `items` contains one page with paths relative to the query root. `total` is the matched count
-/// after filtering. `truncated` is set only when a live walk hits its safety limit.
+/// after filtering. `truncated` is set only when a live walk hits its safety limit. The files of
+/// the `unreadable` directories below the root are missing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsFlatPage {
     pub items: Vec<FsWalkEntry>,
     pub total: u64,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 /// Cuts one page out of several windows, each sorted by `sort`. Every source
@@ -302,6 +306,8 @@ pub struct FlatPageAssembler {
     rows: Vec<FsWalkEntry>,
     total: u64,
     truncated: bool,
+    /// The directories whose files no source has.
+    pub unreadable: UnreadableDirectories,
 }
 
 impl FlatPageAssembler {
@@ -313,6 +319,7 @@ impl FlatPageAssembler {
             rows: Vec::new(),
             total: 0,
             truncated: false,
+            unreadable: UnreadableDirectories::default(),
         }
     }
 
@@ -341,6 +348,7 @@ impl FlatPageAssembler {
             items,
             total: self.total,
             truncated: self.truncated,
+            unreadable: self.unreadable,
         }
     }
 }

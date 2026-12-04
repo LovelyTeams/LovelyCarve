@@ -16,6 +16,7 @@ import { useTimelineRows } from '../composables/useTimelineRows';
 import { useTimelineBuild } from '../composables/useTimelineBuild';
 import { useTimelineExport } from '../composables/useTimelineExport';
 import { formatEpoch, formatRange, localTimeZoneHours, statusLabel, flagTone } from '../model/timelineView';
+import { unreadableDirectoryLines } from '../../../lib/models/unreadableDirectories';
 import type { TimelineRow } from '../../../lib/ipc/timeline';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import type { ImageId } from '../../../lib/ipc/ids';
@@ -111,6 +112,7 @@ onScopeDispose(() => { initGeneration++; });
             <span v-if="progress">{{ tr("已处理") }} {{ progress.done.toLocaleString() }}<template v-if="progress.total > 0"> / {{ progress.total.toLocaleString() }}</template> {{ tr("项 · 已生成") }} {{ progress.rows.toLocaleString() }} {{ tr("条事件") }}</span>
           </div>
           <div v-else-if="statusInfo?.status === 'stale'" class="ui-alert warn tl-notice"><TriangleAlert :size="14" /><span>{{ tr("有新数据尚未加入时间线") }}</span></div>
+          <div v-if="statusInfo?.unreadable" class="ui-alert warn tl-notice" :title="unreadableDirectoryLines(statusInfo.unreadable, tr)"><TriangleAlert :size="14" /><span>{{ tr("{0} 个目录读不出", { 0: statusInfo.unreadable.count.toLocaleString() }) }}</span></div>
           <div v-if="statusInfo?.meta?.error" class="ui-alert danger tl-notice" role="alert"><CircleAlert :size="14" /><span>{{ statusInfo.meta.error }}</span></div>
 
           <TimelineOverview v-if="statusInfo && statusInfo.status !== 'buildRequired'" v-model:chart-mode="chartMode" v-model:chart-visible="chartVisible" v-model:unit="unit"

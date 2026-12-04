@@ -1,6 +1,6 @@
-"""Forensic export and read-fault rules on the committed VMDK corpus: exports
-never overwrite, a digest over synthesized zeroes is incomplete (exit 2), and
-raw bytes over them fail, in one-shot commands, batches and the case backend."""
+"""Forensic export and read-fault rules: exports never overwrite, a digest over
+synthesized zeroes is incomplete (exit 2), raw bytes over them fail, in one-shot
+commands, batches and the case backend, and results that lack a directory say so."""
 import hashlib
 import json
 import shutil
@@ -8,6 +8,7 @@ import socket
 import struct
 import zipfile
 
+from cli_optical_tests import iso_fixture
 from cli_support import REPOSITORY, backend_records, request
 
 PATH = "/dfvfs_ext2/part:0/passwords.txt"
@@ -15,6 +16,49 @@ PATH = "/dfvfs_ext2/part:0/passwords.txt"
 
 def faults_of(digest):
     return {key: digest[key] for key in ("readFaultsDetected", "syntheticBytes", "badRegions")}
+
+
+def unreadable_directories(cli, root):
+    """A directory that cannot be read never passes for an empty one: commands
+    say which directories their results lack and end with status 2."""
+    image = root / "unreadable" / "disc.iso"
+    image.parent.mkdir()
+    image.write_bytes(iso_fixture(missing=b"BROKEN")[0])
+    case = root / "unreadable-case"
+    scope = ("-C", case)
+    volume, broken = "/disc/part:0", "/disc/part:0/BROKEN"
+    cli.run("case", "new", case, "--name", "Unreadable")
+    [index] = cli.json(*scope, "evidence", "add", image, "--wait")["indexes"]
+    [missing] = index["unreadableDirs"]
+    assert (index["state"], index["unreadableDirCount"], missing["path"]) == ("partial", 1, broken), index
+    assert "exceeds volume" in missing["error"], index
+    [listed] = cli.json(*scope, "volumes")["items"]
+    assert (listed["index"], listed["unreadableDirs"]) == ("partial", [missing]), listed
+    assert broken in cli.run(*scope, "index", "ls").stdout
+    # The index does not answer for it: opening it reads it again.
+    for command in (("ls", broken), ("ls", broken, "--sort", "size"), ("tree", broken), ("export", broken, "-o", root / "broken")):
+        assert "exceeds volume" in cli.run(*scope, *command, expected=1).stderr.replace("\n│ ", " "), command
+    outputs = root / "unreadable-outputs"
+    outputs.mkdir()
+    for command in (
+        ("tree", volume), ("find", "*"), ("find", "*", "--under", broken), ("grep", "payload", volume),
+        ("bodyfile", volume, "-o", outputs / "body.txt"), ("index", "export", volume, "-o", outputs / "index.jsonl"),
+        ("timeline", "build"), ("timeline", "ls"), ("timeline", "stats"), ("timeline", "export", "-o", outputs / "timeline.csv"),
+    ):
+        result = cli.run("--json", *scope, *command, expected=2)
+        assert json.loads(result.stdout)["unreadableDirs"] == [missing], (command, result.stdout)
+        assert broken in result.stderr, (command, result.stderr)
+    for options in ((), ("--zip",)):
+        result = cli.run("--json", *scope, "export", volume, *options, "-o", outputs / f"volume{len(options)}", expected=2)
+        [exported] = json.loads(result.stdout)["items"]
+        assert (exported["fileCount"], exported["failedCount"], exported["failures"]) == (1, 1, [missing]), exported
+    # Only what a command covers counts.
+    for command in (("grep", "payload", volume + "/PAYLOAD.BIN"), ("timeline", "ls", "--type", "2"), ("timeline", "status")):
+        cli.json(*scope, *command)
+    # Without the source the index says why it has nothing to show.
+    image.rename(root / "moved.iso")
+    assert "exceeds volume" in cli.run(*scope, "ls", broken, expected=1).stderr.replace("\n│ ", " ")
+    assert len(cli.json(*scope, "ls", volume)["items"]) >= 2
 
 
 def test_integrity(cli, root):
@@ -140,4 +184,5 @@ def test_integrity(cli, root):
         assert cli.json("-C", case, "case", "status")["process"]["mode"] == "Backend"
     finally:
         cli.run("-C", case, "case", "close")
-    print("CLI integrity tests passed: no-clobber exports, incomplete digests, failed raw reads in one-shot, batch and backend")
+    unreadable_directories(cli, root)
+    print("CLI integrity tests passed: no-clobber exports, incomplete digests, failed raw reads in one-shot, batch and backend, unreadable directories")

@@ -31,6 +31,10 @@ pub(crate) fn emit_unified_snapshot_progress(
         if payload.truncated {
             view.flags.insert(TaskFlag::Truncated);
         }
+        if !payload.unreadable.is_empty() {
+            view.counts
+                .insert(TaskCount::UnreadableDirs, payload.unreadable.count);
+        }
     });
     let message = payload
         .message

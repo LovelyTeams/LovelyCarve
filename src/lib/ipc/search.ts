@@ -10,6 +10,7 @@
 // finished search for hash deduplication and stores it for the file list too.
 import { invokeCmd } from './client';
 import { onEvent, type UnlistenFn } from './events';
+import type { UnreadableDirectories } from './fs/types';
 import type { ImageId, NodeId, VolumeKey } from './ids';
 
 /** Code pages. An empty array searches all encodings supported by the backend. */
@@ -55,7 +56,10 @@ export interface GlobalSearchSummary {
   elapsed_ms: number;
   files_scanned: number;
   files_total: number;
+  /** Unreadable files and directories. */
   read_errors: number;
+  /** Those directories. */
+  unreadable?: UnreadableDirectories;
   truncated: boolean;
 }
 

@@ -225,11 +225,12 @@ pub async fn fs_export_dir(
 
     match &result {
         Ok(summary) => tracing::info!(
-            "fs_export_dir done image={image_id} node={node_for_log} mode={mode_for_log} dest={dest_for_log} elapsed={:.3?} files={} dirs={} bytes={} skipped={} deleted={} truncated={} cancelled={} read_faults={} synthetic_bytes={}",
+            "fs_export_dir done image={image_id} node={node_for_log} mode={mode_for_log} dest={dest_for_log} elapsed={:.3?} files={} dirs={} bytes={} failed={} skipped={} deleted={} truncated={} cancelled={} read_faults={} synthetic_bytes={}",
             started.elapsed(),
             summary.file_count,
             summary.dir_count,
             summary.bytes_written,
+            summary.failed_count,
             summary.skipped_count,
             summary.skipped_deleted,
             summary.truncated,
@@ -247,6 +248,9 @@ pub async fn fs_export_dir(
         Ok(summary) => {
             task.update(|view| {
                 view.counts.insert(TaskCount::Files, summary.file_count);
+                if summary.failed_count > 0 {
+                    view.counts.insert(TaskCount::Failed, summary.failed_count);
+                }
                 if summary.truncated {
                     view.flags.insert(TaskFlag::Truncated);
                 }

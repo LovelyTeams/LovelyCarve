@@ -9,3 +9,4 @@ pub mod fs_tree_read;
 pub mod fs_tree_streams;
 pub mod fs_tree_walk;
 pub mod path_resolution;
+pub mod unreadable;

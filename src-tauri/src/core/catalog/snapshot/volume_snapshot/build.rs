@@ -37,6 +37,9 @@ fn fall_back(
 /// but not descended into — recovered ids don't round-trip back through the
 /// dispatcher (same rule as `fs_tree::export_dir`).
 ///
+/// A live directory that cannot be listed does not end the walk: the outcome
+/// names it, as it names the ones a truncated walk did not list.
+///
 /// Cancellation is polled between siblings and ends the walk with an error.
 /// `on_progress` is called with the running entry count every
 /// [`PROGRESS_EVERY`] entries; the caller throttles any event it emits.
@@ -153,8 +156,7 @@ pub fn walk_volume(
     // once for the whole build instead of re-opened per directory.
     let mut walker = FsSession::new(image);
     let mut stack: Vec<(String, String)> = vec![(volume_key.to_string(), String::new())];
-    let mut entry_count: u64 = 0;
-    let mut truncated = false;
+    let mut outcome = WalkOutcome::default();
     // Guard against directory cycles (corrupt parent refs, hard-linked dirs):
     // never expand the same node id twice. Seeded with the root.
     let mut visited: HashSet<String> = HashSet::new();
@@ -168,14 +170,22 @@ pub fn walk_volume(
             Ok(children) => children,
             Err(err) => {
                 // A single unreadable subtree shouldn't abort the whole
-                // snapshot — record nothing for it and move on.
-                tracing::warn!("snapshot: list {parent_id} failed: {err}");
+                // walk: the outcome names it.
+                tracing::warn!("snapshot: list {parent_id} failed: {err:#}");
+                outcome.unreadable.push(UnreadableDirectory {
+                    volume_key: volume_key.to_string(),
+                    path: parent_path,
+                    node_id: parent_id,
+                    error: format!("{err:#}"),
+                });
                 continue;
             }
         };
         for child in children {
-            if entry_count as usize >= max_entries {
-                truncated = true;
+            if outcome.entry_count as usize >= max_entries {
+                outcome.truncated = true;
+                outcome.unlisted.push(parent_id);
+                outcome.unlisted.extend(stack.into_iter().map(|(id, _)| id));
                 break 'walk;
             }
             let child_path = if parent_path.is_empty() {
@@ -191,9 +201,9 @@ pub fn walk_volume(
                 path: child_path,
             };
             sink.push(&line)?;
-            entry_count += 1;
-            if entry_count.is_multiple_of(PROGRESS_EVERY) {
-                on_progress(entry_count);
+            outcome.entry_count += 1;
+            if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
+                on_progress(outcome.entry_count);
             }
             if descend && visited.insert(next.0.clone()) {
                 stack.push(next);
@@ -201,11 +211,8 @@ pub fn walk_volume(
         }
     }
 
-    on_progress(entry_count);
-    Ok(WalkOutcome {
-        entry_count,
-        truncated,
-    })
+    on_progress(outcome.entry_count);
+    Ok(outcome)
 }
 
 /// NTFS fast path of [`walk_volume`]: scan the whole `$MFT` once, then
@@ -221,7 +228,7 @@ fn walk_ntfs_volume(
 ) -> anyhow::Result<WalkOutcome> {
     let (edges, ads_streams, scan_truncated) =
         volume.scan_tree_edges(max_entries, cancel, on_progress)?;
-    emit_tree(
+    let (mut outcome, lost) = emit_tree(
         edges,
         ads_streams,
         volume_key,
@@ -231,13 +238,94 @@ fn walk_ntfs_volume(
         scan_truncated,
         cancel,
         on_progress,
-    )
+    )?;
+    for directory in lost {
+        let error = match volume.children(directory.record) {
+            Err(err) => format!("{err:#}"),
+            Ok(_) => format!(
+                "NTFS file record {} is not a live directory, but {} live entries name it as theirs",
+                directory.record, directory.live_entries
+            ),
+        };
+        tracing::warn!("snapshot: lost directory {}: {error}", directory.node_id);
+        outcome.unreadable.push(UnreadableDirectory {
+            volume_key: volume_key.to_string(),
+            path: String::new(),
+            node_id: directory.node_id,
+            error,
+        });
+    }
+    Ok(outcome)
 }
 
 /// The NTFS root directory's MFT record number. Children of this record are
 /// filed under the volume root key (`"part:N"` / `"lvm:N:M"`) rather than an
 /// `ntfs:…` node id, matching what a live root listing returns.
 pub(super) const NTFS_ROOT_RECORD: u64 = 5;
+
+/// A directory the tree does not reach although live entries name it as their
+/// parent: its own record is damaged, or says it is no live directory. Those
+/// entries, and everything below them, have no place in the tree.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LostDirectory {
+    pub(super) record: u64,
+    pub(super) node_id: String,
+    pub(super) live_entries: usize,
+}
+
+/// The lost directories among the parents `edges` name, topmost ones only, by
+/// record number. `reached` holds the records the tree lists.
+fn lost_directories(
+    edges: &[NtfsTreeEdge],
+    by_parent: &HashMap<u64, Vec<usize>>,
+    reached: &HashSet<u64>,
+) -> Vec<LostDirectory> {
+    let live_below = |record: u64| {
+        by_parent
+            .get(&record)
+            .into_iter()
+            .flatten()
+            .map(|&idx| &edges[idx])
+            .filter(|edge| !edge.node.deleted)
+    };
+    let mut parents: Vec<u64> = by_parent
+        .keys()
+        .copied()
+        .filter(|record| !reached.contains(record) && live_below(*record).next().is_some())
+        .collect();
+    if parents.is_empty() {
+        return Vec::new();
+    }
+    let nested: HashSet<u64> = parents
+        .iter()
+        .flat_map(|&record| live_below(record))
+        .map(|edge| edge.record_number)
+        .collect();
+    // Topmost first. Directories that only name each other are nested all
+    // round: the lowest record of such a ring stands for it.
+    parents.sort_unstable_by_key(|record| (nested.contains(record), *record));
+    let mut covered: HashSet<u64> = HashSet::new();
+    let mut lost = Vec::new();
+    for record in parents {
+        if covered.contains(&record) {
+            continue;
+        }
+        lost.push(LostDirectory {
+            record,
+            node_id: live_below(record)
+                .find_map(|edge| edge.node.parent_id.clone())
+                .unwrap_or_default(),
+            live_entries: live_below(record).count(),
+        });
+        let mut pending = vec![record];
+        while let Some(record) = pending.pop() {
+            if covered.insert(record) {
+                pending.extend(live_below(record).map(|edge| edge.record_number));
+            }
+        }
+    }
+    lost
+}
 
 /// Assemble a directory tree from a flat list of [`NtfsTreeEdge`]s and hand
 /// its rows to `sink`. Pure given its inputs (no NTFS access), so it is
@@ -248,7 +336,8 @@ pub(super) const NTFS_ROOT_RECORD: u64 = 5;
 /// walked depth-first from `root_record`. Deleted directories are recorded as
 /// leaves but not descended into; a `visited` set guards against cycles from
 /// corrupt parent references. Emission stops at `max_entries`, OR-ing in the
-/// `scan_truncated` flag carried from the scan.
+/// `scan_truncated` flag carried from the scan: records the scan did not get
+/// to can be entries of any directory, so none counts as listed then.
 ///
 /// `ads_streams` carries every surfaced named ADS keyed by owning MFT record.
 /// Each owning file is flagged `has_snapshot = true` and one `ntfs-ads:`
@@ -265,7 +354,7 @@ pub(super) fn emit_tree(
     scan_truncated: bool,
     cancel: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
-) -> anyhow::Result<WalkOutcome> {
+) -> anyhow::Result<(WalkOutcome, Vec<LostDirectory>)> {
     let volume_key = volume_key.to_string();
 
     let mut by_parent: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -297,23 +386,33 @@ pub(super) fn emit_tree(
     }
 
     // Explicit-stack DFS from the volume root. Each item is a directory record
-    // to expand, paired with the path that leads to it.
-    let mut stack: Vec<(u64, String)> = vec![(root_record, String::new())];
+    // to expand, with its node id and the path that leads to it.
+    let mut stack: Vec<(u64, String, String)> =
+        vec![(root_record, volume_key.clone(), String::new())];
     let mut visited: HashSet<u64> = HashSet::new();
     visited.insert(root_record);
-    let mut entry_count: u64 = 0;
-    let mut truncated = scan_truncated;
+    let mut outcome = WalkOutcome {
+        truncated: scan_truncated,
+        ..WalkOutcome::default()
+    };
 
-    'walk: while let Some((parent_record, parent_path)) = stack.pop() {
+    'walk: while let Some((parent_record, directory_id, parent_path)) = stack.pop() {
         if cancel.is_cancelled() {
             anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
+        }
+        if scan_truncated {
+            outcome.unlisted.push(directory_id.clone());
         }
         let Some(idxs) = by_parent.get(&parent_record) else {
             continue;
         };
         for &idx in idxs {
-            if entry_count as usize >= max_entries {
-                truncated = true;
+            if outcome.entry_count as usize >= max_entries {
+                outcome.truncated = true;
+                outcome.unlisted.push(directory_id);
+                outcome
+                    .unlisted
+                    .extend(stack.into_iter().map(|(_, id, _)| id));
                 break 'walk;
             }
             let edge = &edges[idx];
@@ -354,9 +453,9 @@ pub(super) fn emit_tree(
                 path: child_path.clone(),
             };
             sink.push(&line)?;
-            entry_count += 1;
-            if entry_count.is_multiple_of(PROGRESS_EVERY) {
-                on_progress(entry_count);
+            outcome.entry_count += 1;
+            if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
+                on_progress(outcome.entry_count);
             }
 
             // One `ntfs-ads:` pseudo-file row per surfaced named stream, filed
@@ -368,8 +467,15 @@ pub(super) fn emit_tree(
                 // `ntfs:part:N:rec` / `ntfs:lvm:N:M:rec` → `part:N:rec` tail.
                 let id_tail = owner_id.trim_prefix("ntfs:");
                 for stream in streams {
-                    if entry_count as usize >= max_entries {
-                        truncated = true;
+                    if outcome.entry_count as usize >= max_entries {
+                        outcome.truncated = true;
+                        outcome.unlisted.push(directory_id);
+                        if descend {
+                            outcome.unlisted.push(owner_id);
+                        }
+                        outcome
+                            .unlisted
+                            .extend(stack.into_iter().map(|(_, id, _)| id));
                         break 'walk;
                     }
                     let ads_id =
@@ -392,12 +498,12 @@ pub(super) fn emit_tree(
                         node: ads_node,
                     };
                     sink.push(&ads_line)?;
-                    entry_count += 1;
+                    outcome.entry_count += 1;
                 }
             }
 
             if descend {
-                stack.push((edge.record_number, child_path));
+                stack.push((edge.record_number, owner_id, child_path));
             }
         }
     }
@@ -411,8 +517,9 @@ pub(super) fn emit_tree(
     if let Some(root_streams) = streams_by_owner.get(&root_record) {
         let id_tail = format!("{volume_key}:{root_record}");
         for stream in root_streams {
-            if entry_count as usize >= max_entries {
-                truncated = true;
+            if outcome.entry_count as usize >= max_entries {
+                outcome.truncated = true;
+                outcome.unlisted.push(volume_key.clone());
                 break;
             }
             let ads_id = format!("ntfs-ads:{id_tail}:{}", hex::encode(stream.name.as_bytes()));
@@ -435,13 +542,17 @@ pub(super) fn emit_tree(
                 node: ads_node,
             };
             sink.push(&ads_line)?;
-            entry_count += 1;
+            outcome.entry_count += 1;
         }
     }
 
-    on_progress(entry_count);
-    Ok(WalkOutcome {
-        entry_count,
-        truncated,
-    })
+    on_progress(outcome.entry_count);
+    // A cut-short scan or walk does not tell a lost parent from one it did
+    // not get to.
+    let lost = if outcome.truncated {
+        Vec::new()
+    } else {
+        lost_directories(&edges, &by_parent, &visited)
+    };
+    Ok((outcome, lost))
 }

@@ -38,6 +38,7 @@ mod strings;
 mod text;
 mod timezone;
 mod types;
+mod unreadable;
 mod wire;
 mod workspace;
 

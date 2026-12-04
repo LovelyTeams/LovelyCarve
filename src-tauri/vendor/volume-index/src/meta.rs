@@ -44,6 +44,7 @@ impl Meta {
         out.extend_from_slice(&summary.root.deleted_children.to_le_bytes());
         out.extend_from_slice(&summary.root.live_files_below.to_le_bytes());
         out.push(u8::from(summary.truncated));
+        out.push(u8::from(summary.root_walked));
         out.push(u8::from(summary.root.complete));
         for rule in self.time_rules {
             out.extend_from_slice(&rule.map_or(NO_RULE, ColumnRule::encode));
@@ -70,6 +71,7 @@ impl Meta {
         let deleted_children = reader.u32()?;
         let live_files_below = reader.u32()?;
         let truncated = reader.byte()? != 0;
+        let root_walked = reader.byte()? != 0;
         let complete = reader.byte()? != 0;
         let mut time_rules = [None; 5];
         for rule in &mut time_rules {
@@ -95,6 +97,7 @@ impl Meta {
             summary: IndexSummary {
                 entry_count,
                 truncated,
+                root_walked,
                 dir_count,
                 root: DirStats {
                     children,
@@ -167,6 +170,7 @@ mod tests {
             summary: IndexSummary {
                 entry_count: 1_301_396,
                 truncated: true,
+                root_walked: true,
                 dir_count: 152_534,
                 root: DirStats {
                     children: 19,

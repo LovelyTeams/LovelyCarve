@@ -18,12 +18,24 @@ export interface FsExportResult extends ReadFaultReport {
   bytes_written: number;
 }
 
+/** A file or directory an export lacks because of an error. */
+export interface FsExportFailure {
+  node_id: NodeId;
+  /** Path below the exported directory. */
+  path: string;
+  error: string;
+}
+
 export interface FsExportDirSummary {
   file_count: number;
   dir_count: number;
   bytes_written: number;
+  /** Entries an export has no place for: links and unallocated space. */
   skipped_count: number;
   skipped_deleted: number;
+  failed_count: number;
+  /** The first 20 of them. */
+  failures: FsExportFailure[];
   truncated: boolean;
   cancelled: boolean;
   bad_regions: BadRegion[];

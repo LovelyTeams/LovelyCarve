@@ -1,15 +1,16 @@
 //! Convert between ledger rows and case transport models for evidence, volume publication, and the
 //! case view.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::casework::case_ledger_evidence::EvidenceRecord;
 use crate::core::casework::case_ledger_volumes::VolumeRecord;
 use crate::core::casework::case_paths;
-use crate::core::catalog::volume_index::VolumeIndex;
+use crate::core::catalog::volume_index::{self, VolumeIndex};
 use crate::core::evidence::image::ImageFormat;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 /// Evidence item as sent to the frontend. `evidence_type` comes from autodetection. `platform` is
 /// the effective platform: the examiner's manual selection if present, otherwise the detected
 /// value. The loader reads only these three fields.
@@ -46,6 +47,9 @@ pub struct SnapshotRef {
     pub built_at: String,
     pub source_volume_size: u64,
     pub indexed: bool,
+    /// The directories whose contents the index lacks.
+    #[serde(default, skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 /// Volume publication with a freshness flag. The command layer computes `stale` because it can see
@@ -107,6 +111,17 @@ pub enum VolumePublish {
     Discarded,
 }
 
+/// The directories `index` says its walk could not read.
+fn unreadable_in(index: &VolumeIndex) -> UnreadableDirectories {
+    volume_index::unreadable(index, None).map_or_else(
+        |error| {
+            tracing::warn!("case: unreadable directories of an index: {error:#}");
+            UnreadableDirectories::default()
+        },
+        UnreadableDirectories::from_iter,
+    )
+}
+
 /// The wire form of a volume whose index is kept in memory because its file
 /// could not be written: listed, but not `indexed`.
 pub fn memory_snapshot_ref(index: &VolumeIndex) -> SnapshotRef {
@@ -120,6 +135,7 @@ pub fn memory_snapshot_ref(index: &VolumeIndex) -> SnapshotRef {
         built_at: identity.built_at.clone(),
         source_volume_size: identity.source_volume_size,
         indexed: false,
+        unreadable: unreadable_in(index),
     }
 }
 
@@ -183,9 +199,17 @@ pub(super) fn evidence_ref_from_record(record: &EvidenceRecord) -> Option<Eviden
     })
 }
 
-/// The wire form of a volume record. A record is the publication of an
-/// index, so every one of them is `indexed`.
-pub fn snapshot_ref(record: &VolumeRecord) -> SnapshotRef {
+/// The wire form of a volume record whose index file is at `index_path`. A
+/// record is the publication of an index, so every one of them is `indexed`.
+pub fn snapshot_ref(record: &VolumeRecord, index_path: &Path) -> SnapshotRef {
+    let unreadable = volume_index::open(index_path).map_or_else(
+        |error| {
+            // A missing file shows as a stale volume.
+            tracing::debug!("case: {error:#}");
+            UnreadableDirectories::default()
+        },
+        |index| unreadable_in(&index),
+    );
     SnapshotRef {
         image_id: record.image_id.clone(),
         volume_key: record.volume_key.clone(),
@@ -194,5 +218,6 @@ pub fn snapshot_ref(record: &VolumeRecord) -> SnapshotRef {
         built_at: record.built_at.clone(),
         source_volume_size: record.source_size,
         indexed: true,
+        unreadable,
     }
 }

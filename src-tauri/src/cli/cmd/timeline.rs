@@ -8,9 +8,17 @@ use crate::{
     cli::{
         exec::Exec,
         types::{parse_host_path, HostPath},
+        unreadable::Unreadable,
+        workspace::Evidence,
         CliError, Output,
     },
-    core::timeline::timeline_store::{TimelineQuery, TimelineUnit},
+    core::{
+        filesystem::tree::unreadable::UnreadableDirectories,
+        timeline::{
+            timeline_project::unreadable_for_query,
+            timeline_store::{TimelineQuery, TimelineUnit},
+        },
+    },
 };
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +215,41 @@ fn query(
     })
 }
 
+/// `result` and the directories it lacks.
+fn output(
+    result: &impl Serialize,
+    evidence: &Evidence,
+    unreadable: &UnreadableDirectories,
+) -> Result<Output, CliError> {
+    if unreadable.is_empty() {
+        return crate::cli::json_output(result);
+    }
+    let mut value = serde_json::to_value(crate::cli::wire::Camel(result))?;
+    let mut missing = Unreadable::default();
+    missing.add_indexed(&evidence.alias, unreadable);
+    missing.insert_into(&mut value);
+    Ok(Output::json(value))
+}
+
+/// What `query` selects, and the directories whose files are missing from it.
+async fn selected(
+    exec: &Exec,
+    evidence: &Evidence,
+    query: TimelineQuery,
+    result: &impl Serialize,
+) -> Result<Output, CliError> {
+    let Some(case_dir) = exec.case_dir().await else {
+        return crate::cli::json_output(result);
+    };
+    let image_id = evidence.image_id.clone();
+    let missing = tokio::task::spawn_blocking(move || {
+        unreadable_for_query(std::path::Path::new(&case_dir), &image_id, &query)
+    })
+    .await
+    .map_err(crate::cli::internal_error)??;
+    output(result, evidence, &missing)
+}
+
 pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
     match args
         .command
@@ -214,7 +257,7 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
     {
         TimelineCommand::Status(option) => {
             let evidence = exec.resolve_default(option.evidence.as_deref()).await?;
-            let status = crate::commands::timeline::timeline::timeline_status(
+            let mut status = crate::commands::timeline::timeline::timeline_status(
                 exec.state(),
                 evidence.image_id.clone(),
             )
@@ -232,40 +275,43 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
             )
             .await
             .map_err(operation("timeline_types"))?;
-            Ok(Output::json(json!({
+            let missing = std::mem::take(&mut status.unreadable);
+            let result = json!({
                 "evidence": evidence.alias,
                 "status": serde_json::to_value(crate::cli::wire::Camel(status))?,
                 "range": serde_json::to_value(crate::cli::wire::Camel(range))?,
                 "types": serde_json::to_value(crate::cli::wire::Camel(types))?,
-            })))
+            });
+            output(&result, &evidence, &missing)
         }
         TimelineCommand::Build(option) => {
             let evidence = exec.resolve_default(option.evidence.as_deref()).await?;
-            crate::cli::json_output(
-                crate::commands::timeline::timeline::timeline_start(
-                    exec.host.clone(),
-                    exec.state(),
-                    evidence.image_id,
-                )
-                .await
-                .map_err(operation("timeline_start"))?,
+            let mut built = crate::commands::timeline::timeline::timeline_start(
+                exec.host.clone(),
+                exec.state(),
+                evidence.image_id.clone(),
             )
+            .await
+            .map_err(operation("timeline_start"))?;
+            let missing = std::mem::take(&mut built.unreadable);
+            output(&built, &evidence, &missing)
         }
         TimelineCommand::Ls(events) => {
             let evidence = exec
                 .resolve_default(events.filters.evidence.as_deref())
                 .await?;
+            let query = query(&events.filters, TimelineUnit::Day, 0)?;
             let page = crate::commands::timeline::timeline::timeline_datas(
                 exec.state(),
-                evidence.image_id,
-                query(&events.filters, TimelineUnit::Day, 0)?,
+                evidence.image_id.clone(),
+                query.clone(),
                 Some(events.offset),
                 Some(events.limit.clamp(1, 10_000)),
                 Some(if events.desc { "desc" } else { "asc" }.to_owned()),
             )
             .await
             .map_err(operation("timeline_datas"))?;
-            crate::cli::json_output(page)
+            selected(exec, &evidence, query, &page).await
         }
         TimelineCommand::Stats(stats) => {
             let evidence = exec
@@ -279,18 +325,19 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
                 Unit::Minute => TimelineUnit::Minute,
                 Unit::Second => TimelineUnit::Second,
             };
+            let query = query(&stats.filters, unit, stats.utc_offset)?;
             let buckets = crate::commands::timeline::timeline::timeline_count(
                 exec.state(),
-                evidence.image_id,
-                query(&stats.filters, unit, stats.utc_offset)?,
+                evidence.image_id.clone(),
+                query.clone(),
                 stats.limit,
                 None,
             )
             .await
             .map_err(operation("timeline_count"))?;
-            Ok(Output::json(
-                json!({ "items": serde_json::to_value(crate::cli::wire::Camel(buckets))? }),
-            ))
+            let buckets =
+                json!({ "items": serde_json::to_value(crate::cli::wire::Camel(buckets))? });
+            selected(exec, &evidence, query, &buckets).await
         }
         TimelineCommand::Export(export) => {
             if export.output.as_path().exists() {
@@ -302,16 +349,16 @@ pub async fn run(exec: &Exec, args: TimelineArgs) -> Result<Output, CliError> {
             let evidence = exec
                 .resolve_default(export.filters.evidence.as_deref())
                 .await?;
-            crate::cli::json_output(
-                crate::commands::timeline::timeline::timeline_export(
-                    exec.state(),
-                    evidence.image_id,
-                    query(&export.filters, TimelineUnit::Day, 0)?,
-                    export.output.text(),
-                )
-                .await
-                .map_err(operation("timeline_export"))?,
+            let query = query(&export.filters, TimelineUnit::Day, 0)?;
+            let exported = crate::commands::timeline::timeline::timeline_export(
+                exec.state(),
+                evidence.image_id.clone(),
+                query.clone(),
+                export.output.text(),
             )
+            .await
+            .map_err(operation("timeline_export"))?;
+            selected(exec, &evidence, query, &exported).await
         }
     }
 }

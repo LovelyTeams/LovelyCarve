@@ -265,6 +265,21 @@ pub struct TimelineQuery {
     pub show_delete: bool,
 }
 
+impl TimelineQuery {
+    /// Whether the events of (`from_app`, `data_type`) are kept: by the pairs
+    /// when there are any, otherwise by the application and type lists.
+    pub fn keeps_group(&self, from_app: &str, data_type: i32) -> bool {
+        if !self.pairs.is_empty() {
+            return self
+                .pairs
+                .iter()
+                .any(|pair| pair.from_app == from_app && pair.data_type == data_type);
+        }
+        (self.from_apps.is_empty() || self.from_apps.iter().any(|app| app == from_app))
+            && (self.data_types.is_empty() || self.data_types.contains(&data_type))
+    }
+}
+
 /// One aggregated time bucket.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TimelineBucket {

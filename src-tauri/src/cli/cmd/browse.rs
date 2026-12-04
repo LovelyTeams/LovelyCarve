@@ -13,10 +13,12 @@ use crate::{
         render,
         timezone::{self, Shape},
         types::{parse_address, Address, Parts},
+        unreadable::{self, Unreadable, WalkPaths},
         workspace::{cli_path, evidence_rows, Target},
         CliError, Output,
     },
     core::{
+        casework::case::SnapshotInfo,
         catalog::{
             directory_query::DirectoryQuery,
             flat_query::{FlatFileFilter, FlatSortKey},
@@ -299,8 +301,8 @@ pub async fn tree(
     let mut page = |parent_id: String, cursor, page_size| {
         exec.page(target.image_id(), parent_id, cursor, page_size)
     };
-    let (entries, truncated) = browsing::walk(
-        &target.location,
+    let walked = browsing::walk(
+        target.node_id(),
         depth,
         limit,
         filter.as_deref(),
@@ -309,39 +311,22 @@ pub async fn tree(
     )
     .await?;
     task.finish(crate::task_manager::TaskOutcome::Succeeded);
-    // The walk names paths from the evidence root; the first level reads
-    // better, and stays stable, by its ID.
-    let prefix = if target.location.is_empty() {
-        String::new()
-    } else {
-        browsing::display_path(&target.location)
-    };
-    let root_ids = if target.location.is_empty() {
-        root_ids(exec, target.image_id()).await?
-    } else {
-        HashMap::new()
-    };
+    let paths = WalkPaths::below(exec, &target).await?;
     let mut items = Vec::new();
-    for entry in entries {
-        let relative = entry
-            .path
-            .strip_prefix(&prefix)
-            .unwrap_or(&entry.path)
-            .to_owned();
-        let address = if target.location.is_empty() {
-            address_from_root_path(&target.evidence.alias, &root_ids, &relative)
-        } else {
-            format!("{}{relative}", target.address())
-        };
-        let depth = relative.matches('/').count();
+    for entry in walked.entries {
+        let depth = entry.path.matches('/').count();
         let mut node = serde_json::to_value(crate::cli::wire::Camel(&entry.node))?;
         if let Some(fields) = node.as_object_mut() {
-            fields.insert("path".into(), json!(address));
+            fields.insert("path".into(), json!(paths.address(&entry.path)));
             fields.insert("depth".into(), json!(depth));
         }
         items.push(node);
     }
-    let mut value = json!({"path": target.address(), "items": items, "truncated": truncated});
+    let mut value =
+        json!({"path": target.address(), "items": items, "truncated": walked.truncated});
+    let mut missing = Unreadable::default();
+    missing.add_walked(&paths, &walked.unreadable);
+    missing.insert_into(&mut value);
     timezone::apply(
         exec,
         target.image_id(),
@@ -524,17 +509,9 @@ pub async fn volumes(exec: &Exec, args: VolumesArgs) -> Result<Output, CliError>
             loaded
         }
     };
-    let snapshots = if exec.state.active_case.lock().await.is_some() {
-        let list = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
-            .await
-            .map_err(operation("snapshot_list"))?;
-        match crate::cli::wire::flattened_output(&list)? {
-            Output::Json(json) => json.value().as_array().cloned().unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
+    let indexes = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
+        .await
+        .map_err(operation("snapshot_list"))?;
     let mut rows = Vec::new();
     for item in &evidence {
         let info =
@@ -609,13 +586,10 @@ pub async fn volumes(exec: &Exec, args: VolumesArgs) -> Result<Output, CliError>
                 .iter()
                 .find(|volume| volume["volumeKey"] == volume_key)
                 .cloned();
-            let index = snapshots
-                .iter()
-                .find(|snapshot| {
-                    snapshot["imageId"] == item.image_id.as_str()
-                        && snapshot["volumeKey"] == volume_key
-                })
-                .cloned();
+            let index = indexes.iter().find(|index| {
+                index.snapshot.image_id == item.image_id.as_str()
+                    && index.snapshot.volume_key == volume_key
+            });
             let kind = if logical {
                 info["sourceFormat"].as_str().map(str::to_owned)
             } else {
@@ -624,7 +598,7 @@ pub async fn volumes(exec: &Exec, args: VolumesArgs) -> Result<Output, CliError>
                     .and_then(|volume| volume["kind"].as_str().map(str::to_owned))
                     .or(kind)
             };
-            rows.push(json!({
+            let mut row = json!({
                 "path": format!("/{}/{}", item.alias, node.id),
                 "evidence": item.alias,
                 "id": node.id,
@@ -634,14 +608,20 @@ pub async fn volumes(exec: &Exec, args: VolumesArgs) -> Result<Output, CliError>
                 "size": node.size,
                 "label": partition.as_ref().map_or(Value::Null, |partition| partition["label"].clone()),
                 "encryption": encryption,
-                "index": index.as_ref().map(index_state),
-                "indexFiles": index.as_ref().map(|index| index["entryCount"].clone()),
+                "index": index.map(index_state),
+                "indexFiles": index.map(|index| index.snapshot.entry_count),
                 // A member device of a multi-device filesystem: the volume that opens it.
                 "memberOf": partition
                     .as_ref()
                     .and_then(|partition| partition["memberOf"].as_u64())
                     .map(|primary| format!("/{}/part:{primary}", item.alias)),
-            }));
+            });
+            if let Some(index) = index {
+                let mut missing = Unreadable::default();
+                missing.add_indexed(&item.alias, &index.snapshot.unreadable);
+                missing.insert_into(&mut row);
+            }
+            rows.push(row);
         }
     }
     Ok(Output::json(json!({ "items": rows })))
@@ -675,20 +655,22 @@ async fn apfs_encryption(exec: &Exec, image_id: &ImageId, partition: u8) -> Valu
     json!({"scheme": "apfs", "state": state})
 }
 
-/// `ready`, `stale`, `truncated` or `unsaved` for an index row. `unsaved` is
-/// a complete index whose file could not be written: it answers until the
-/// case closes.
-pub fn index_state(snapshot: &Value) -> Value {
-    let state = if snapshot["stale"] == Value::Bool(true) {
+/// Whether an index covers its volume as it is now: `ready` does; `stale`,
+/// `truncated` and `partial` (directories could not be read) do not.
+/// `unsaved` is a complete index whose file could not be written: it answers
+/// until the case closes.
+pub fn index_state(index: &SnapshotInfo) -> &'static str {
+    if index.stale {
         "stale"
-    } else if snapshot["truncated"] == Value::Bool(true) {
+    } else if index.snapshot.truncated {
         "truncated"
-    } else if snapshot["indexed"] == Value::Bool(true) {
+    } else if !index.snapshot.unreadable.is_empty() {
+        "partial"
+    } else if index.snapshot.indexed {
         "ready"
     } else {
         "unsaved"
-    };
-    json!(state)
+    }
 }
 
 pub fn render_volumes(value: &Value) -> String {
@@ -723,7 +705,7 @@ pub fn render_volumes(value: &Value) -> String {
     if items.is_empty() {
         return "（没有卷）\n".to_owned();
     }
-    render::table(
+    let mut out = render::table(
         &items,
         &[
             ("卷", "path"),
@@ -733,7 +715,9 @@ pub fn render_volumes(value: &Value) -> String {
             ("索引", "index"),
             ("名称", "name"),
         ],
-    )
+    );
+    out.push_str(&unreadable::render_rows(&items));
+    out
 }
 
 fn time(item: &Value, role: &str) -> String {
@@ -920,21 +904,34 @@ pub fn render_tree(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{
+        casework::case::SnapshotRef, filesystem::tree::unreadable::UnreadableDirectories,
+    };
 
     #[test]
     fn index_rows_say_whether_they_can_be_used() {
-        assert_eq!(
-            index_state(&json!({"indexed": true, "stale": false, "truncated": false})),
-            "ready"
-        );
-        assert_eq!(
-            index_state(&json!({"indexed": true, "stale": true})),
-            "stale"
-        );
-        assert_eq!(
-            index_state(&json!({"indexed": true, "truncated": true})),
-            "truncated"
-        );
-        assert_eq!(index_state(&json!({"indexed": false})), "unsaved");
+        let state = |indexed: bool, stale: bool, truncated: bool, unreadable: u64| {
+            index_state(&SnapshotInfo {
+                snapshot: SnapshotRef {
+                    image_id: "image-1".into(),
+                    volume_key: "part:0".into(),
+                    entry_count: 1,
+                    truncated,
+                    built_at: String::new(),
+                    source_volume_size: 512,
+                    indexed,
+                    unreadable: UnreadableDirectories {
+                        count: unreadable,
+                        directories: Vec::new(),
+                    },
+                },
+                stale,
+            })
+        };
+        assert_eq!(state(true, false, false, 0), "ready");
+        assert_eq!(state(true, true, false, 1), "stale");
+        assert_eq!(state(true, false, true, 1), "truncated");
+        assert_eq!(state(true, false, false, 1), "partial");
+        assert_eq!(state(false, false, false, 0), "unsaved");
     }
 }

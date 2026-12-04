@@ -115,9 +115,21 @@ pub struct DirStats {
     /// Live files, symlinks and unallocated rows anywhere below, reached
     /// through live directories only.
     pub live_files_below: u32,
-    /// False when the walk did not expand the directory or one of the live
+    /// False when the walk did not list the directory or one of the live
     /// directories below it, so `live_files_below` may miss files.
     pub complete: bool,
+}
+
+/// A live directory the walk could not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable<'a> {
+    /// The directory's node id, or the volume key for the top level. No row
+    /// carries it when the directory's own record is what could not be read.
+    pub id: &'a str,
+    /// Its path within the volume; empty for the top level.
+    pub path: &'a str,
+    /// What the reader reported.
+    pub error: &'a str,
 }
 
 /// What the builder knew about the walk as a whole.
@@ -126,6 +138,8 @@ pub struct IndexSummary {
     pub entry_count: u64,
     /// The walk stopped at its entry cap; counts are lower bounds.
     pub truncated: bool,
+    /// The walk listed the top level of the volume in full.
+    pub root_walked: bool,
     pub dir_count: u64,
     pub root: DirStats,
 }

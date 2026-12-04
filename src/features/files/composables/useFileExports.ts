@@ -273,6 +273,10 @@ export function useFileExports(options: UseFileExportsOptions) {
       if (summary.skipped_count > 0) parts.push(tr("跳过 {0}", { 0: summary.skipped_count }));
       if (summary.skipped_deleted > 0) parts.push(tr("已删除项 {0}", { 0: summary.skipped_deleted }));
       if (summary.truncated) parts.push(tr("已截断"));
+      const [failure] = summary.failures;
+      if (failure) {
+        parts.push(tr("失败 {0}（{1}）", { 0: summary.failed_count, 1: tr("{0}：{1}", { 0: failure.path, 1: failure.error }) }));
+      }
       if (summary.read_faults_detected) {
         parts.push(
           tr("含 {0} 补零字节（{1} 个坏区命中）", { 0: options.formatBytes(summary.synthetic_bytes), 1: summary.bad_regions.length }),
@@ -290,13 +294,13 @@ export function useFileExports(options: UseFileExportsOptions) {
         toast.dismiss(4200);
       } else {
         toast.update({
-          kind: 'success',
-          title: exportDirDoneTitle(mode, summary.read_faults_detected),
+          kind: failure ? 'error' : 'success',
+          title: failure ? tr("导出完成（部分失败）") : exportDirDoneTitle(mode, summary.read_faults_detected),
           detail: `${target} · ${parts.join(' · ')}`,
           action: undefined,
           progress: undefined,
         });
-        toast.dismiss(3200);
+        toast.dismiss(failure ? 6000 : 3200);
       }
     } catch (err) {
       toast.update({

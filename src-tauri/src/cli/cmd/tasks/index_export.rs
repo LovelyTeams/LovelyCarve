@@ -20,6 +20,7 @@ use crate::{
         browsing::LastLink,
         cmd::browse::{address_from_root_path, root_ids, volume_address},
         exec::Exec,
+        unreadable::Unreadable,
         wire::Camel,
         CliError, Output,
     },
@@ -93,24 +94,28 @@ pub async fn export(exec: &Exec, args: IndexExportArgs) -> Result<Output, CliErr
     } else {
         Addresses::Volume(volume_address(exec, &alias, &image_id, &key).await)
     };
-    let (written, built_at, truncated) = tokio::task::spawn_blocking(move || {
+    let (written, said, unreadable) = tokio::task::spawn_blocking(move || {
         let index = indexed.open()?;
-        let said = volume_index::meta(&index);
+        let unreadable = volume_index::unreadable(&index, None)?;
         let written = write_rows(&index, &destination, &addresses)?;
-        anyhow::Ok((written, said.built_at, said.truncated))
+        anyhow::Ok((written, volume_index::meta(&index), unreadable))
     })
     .await
     .map_err(crate::cli::internal_error)??;
-    Ok(Output::json(json!({
+    let mut value = json!({
         "address": address,
         "evidence": alias,
         "volumeKey": key,
         "output": args.output.text(),
         "count": written.rows,
         "bytes": written.bytes,
-        "builtAt": built_at,
-        "truncated": truncated,
-    })))
+        "builtAt": said.built_at,
+        "truncated": said.truncated,
+    });
+    let mut missing = Unreadable::default();
+    missing.add_indexed(&alias, &unreadable.into_iter().collect());
+    missing.insert_into(&mut value);
+    Ok(Output::json(value))
 }
 
 /// One row as a line of the export.

@@ -59,7 +59,7 @@
           <FileColumnSettings :open="columnsOpen" :columns="COLUMNS" :column-visible="columnVisible" @toggle="toggleColumn" />
         </div>
 
-        <FileListFooter :deepsearch="deepsearch" :flat-total="flatTotal" :flat-truncated="flatTruncated"
+        <FileListFooter :deepsearch="deepsearch" :flat-total="flatTotal" :flat-truncated="flatTruncated" :flat-unreadable="flatUnreadable"
           :index-only="indexOnly" :matching="serverNarrowed"
           :directory-total="directoryTotal" :directory-cursor="directoryCursor" :loaded-count="entries.length"
           :displayed-count="filteredEntries.length" :snapshot-status="snapshotStatus"
@@ -711,7 +711,7 @@ const flatQuery = useFlatFileQuery({
   hydrated: hydrateDerivedForNodes,
   beforeAppend: () => viewport.beforeAppend(),
 });
-const { flatTotal, flatTruncated, loadFlatFirstPage } = flatQuery;
+const { flatTotal, flatTruncated, flatUnreadable, loadFlatFirstPage } = flatQuery;
 
 /** Export checked files and folders when available, otherwise export the cursor row. */
 const exportSelection = computed(() => {

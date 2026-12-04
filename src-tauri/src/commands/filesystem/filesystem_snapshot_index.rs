@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::app::error::AppError;
 use crate::core::casework::case::CaseState;
 use crate::core::catalog::snapshot::volume_snapshot::volume_size_for_key;
 use crate::core::catalog::volume_index::{self, IndexReader, VolumeIndex};
@@ -207,6 +208,29 @@ pub(crate) fn query_snapshot_index_child_counts(
         }
     }
     Ok(counts)
+}
+
+/// Why an offline session cannot list a directory no index covers: what the
+/// reader reported when the index was built, if it is one the walk could not
+/// read.
+pub(crate) fn offline_listing_error(
+    targets: &[SnapshotIndexTarget],
+    parent_id: &str,
+) -> anyhow::Result<Option<AppError>> {
+    let key = volume_index::parent_key(parent_id);
+    for target in targets {
+        let index = target.open()?;
+        let recorded = volume_index::unreadable(&index, None)?
+            .into_iter()
+            .find(|directory| directory.node_id == key);
+        if let Some(directory) = recorded {
+            return Ok(Some(AppError::not_found(format!(
+                "建立索引时读不出此目录：{}",
+                directory.error
+            ))));
+        }
+    }
+    Ok(None)
 }
 
 /// Subtree emptiness per directory; the first index that can judge a

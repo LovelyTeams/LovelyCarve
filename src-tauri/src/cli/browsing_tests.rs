@@ -311,8 +311,8 @@ async fn index_pages_cover_large_directories_and_preserve_walk_limits() {
             ("file501.txt".into(), "file-501".into())
         ]
     );
-    let (items, truncated) = walk(
-        &current,
+    let walked = walk(
+        "part:0",
         32,
         10000,
         Some("report"),
@@ -322,17 +322,21 @@ async fn index_pages_cover_large_directories_and_preserve_walk_limits() {
     .await
     .unwrap();
     assert_eq!(
-        (items.len(), items[0].path.as_str(), truncated),
-        (1, "/volume/nested/REPORT.txt", false)
+        (
+            walked.entries.len(),
+            walked.entries[0].path.as_str(),
+            walked.truncated
+        ),
+        (1, "/nested/REPORT.txt", false)
     );
-    let (items, truncated) = walk(&current, 1, 503, None, &cancellation, &mut page)
+    let walked = walk("part:0", 1, 503, None, &cancellation, &mut page)
         .await
         .unwrap();
-    assert_eq!((items.len(), truncated), (503, false));
-    let (items, truncated) = walk(&current, 1, 501, None, &cancellation, &mut page)
+    assert_eq!((walked.entries.len(), walked.truncated), (503, false));
+    let walked = walk("part:0", 1, 501, None, &cancellation, &mut page)
         .await
         .unwrap();
-    assert_eq!((items.len(), truncated), (501, true));
+    assert_eq!((walked.entries.len(), walked.truncated), (501, true));
     assert!(resolve(
         &current,
         "missing",
@@ -343,9 +347,63 @@ async fn index_pages_cover_large_directories_and_preserve_walk_limits() {
     .await
     .is_err());
     cancellation.cancel();
-    assert!(walk(&current, 32, 10000, None, &cancellation, &mut page)
+    assert!(walk("part:0", 32, 10000, None, &cancellation, &mut page)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn a_walk_goes_on_past_directories_it_cannot_list() {
+    use crate::core::catalog::volume_index::test_support::node as test_node;
+    let mut page = |parent: String, _: Option<String>, _: usize| {
+        let mut remains = test_node("remains", "remains", NodeKind::Dir);
+        remains.deleted = true;
+        let items = match parent.as_str() {
+            "part:0" => Ok(vec![
+                test_node("broken", "broken", NodeKind::Dir),
+                remains,
+                test_node("fine", "fine", NodeKind::Dir),
+            ]),
+            "fine" => Ok(vec![test_node("file", "file", NodeKind::File)]),
+            _ => Err(CliError::invalid("no clusters")),
+        };
+        std::future::ready(items.map(|items| FsNodePage {
+            items,
+            next_cursor: None,
+            total: None,
+            truncated: false,
+        }))
+    };
+    let cancellation = CancellationToken::new();
+    let walked = walk("part:0", 32, 100, None, &cancellation, &mut page)
+        .await
+        .unwrap();
+    assert_eq!(
+        walked
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/broken", "/remains", "/fine", "/fine/file"]
+    );
+    // Nothing claims to cover the deleted one.
+    assert_eq!(
+        walked.unreadable,
+        UnreadableDirectories {
+            count: 1,
+            directories: vec![UnreadableDirectory {
+                volume_key: String::new(),
+                path: "/broken".into(),
+                node_id: "broken".into(),
+                error: "no clusters".into(),
+            }],
+        }
+    );
+    // Without its start there is nothing to show.
+    let error = walk("broken", 32, 100, None, &cancellation, &mut page)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "no clusters");
 }
 
 #[tokio::test]

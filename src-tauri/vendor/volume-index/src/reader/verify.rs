@@ -125,6 +125,11 @@ impl VolumeIndex {
             self.strings(spans.time_texts)?.len(),
             typed::<u64>(bytes, spans.time_keys).len(),
         )?;
+        expect(
+            "unfinished unreadable directory",
+            self.strings(spans.unreadable)?.len() % 3,
+            0,
+        )?;
         let orphans = self.strings(spans.orphan_ids)?.len();
         let starts = self.u32s(spans.orphan_starts).len();
         expect(
@@ -311,6 +316,7 @@ impl VolumeIndex {
             spans.paths,
             spans.time_texts,
             spans.orphan_ids,
+            spans.unreadable,
         ] {
             let column = self.strings(span)?;
             for index in 0..column.len() {

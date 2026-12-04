@@ -219,7 +219,7 @@ fn main() -> anyhow::Result<()> {
     let mut walker_files = 0u64;
     let mut walker_dirs = 0u64;
     let mut walker_stream_bytes = 0u128;
-    walker.walk_visit(&mut |entry: &FsWalkEntry| {
+    let unreadable = walker.walk_visit(&mut |entry: &FsWalkEntry| {
         walker_fp.write_str(&entry.path);
         walker_fp.write(&entry.node.size.to_le_bytes());
         match entry.node.kind {
@@ -229,6 +229,9 @@ fn main() -> anyhow::Result<()> {
         }
         Ok(true)
     })?;
+    if !unreadable.is_empty() {
+        println!("unreadable directories: {unreadable:?}");
+    }
     // Stream a bounded sample of files through the walker's cached path.
     let mut streamed_via_walker = 0u64;
     for (id, _) in generic.per_node.iter().take(256) {

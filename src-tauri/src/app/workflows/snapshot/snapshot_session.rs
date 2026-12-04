@@ -37,6 +37,7 @@ use crate::core::catalog::volume_index::{self, IndexOutput, IndexSource};
 use crate::core::common::ids::{ImageId, VolumeKey, VolumeRef};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_all;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::state::{SessionIndex, SessionSnapshot, SessionSnapshots};
 use crate::task_manager::{TaskFlag, TaskKind, TaskManager};
 
@@ -84,6 +85,7 @@ struct SessionBuild {
     source_volume_size: u64,
     entry_count: u64,
     truncated: bool,
+    unreadable: UnreadableDirectories,
 }
 
 /// Background build (or reuse) of one volume's index into the caseless
@@ -110,14 +112,24 @@ pub(crate) fn spawn_session_snapshot(
     };
     task.set_automatic();
     tokio::spawn(async move {
-        let report = |phase: &str, entries: u64, truncated: bool, message: Option<String>| {
-            let mut payload =
-                SnapshotProgressPayload::new(&token_id, &image.id, &volume_key, phase);
-            payload.entries = entries;
-            payload.truncated = truncated;
-            payload.message = message;
+        let send = |payload: SnapshotProgressPayload| {
             emit_unified_snapshot_progress(&tasks, &payload);
             emit_progress(&app, payload);
+        };
+        let report = |phase: &str, message: Option<String>| {
+            let mut payload =
+                SnapshotProgressPayload::new(&token_id, &image.id, &volume_key, phase);
+            payload.message = message;
+            send(payload);
+        };
+        // What an index in place says about itself.
+        let report_index = |phase: &str, snapshot: &SessionSnapshot| {
+            let mut payload =
+                SnapshotProgressPayload::new(&token_id, &image.id, &volume_key, phase);
+            payload.entries = snapshot.entry_count;
+            payload.truncated = snapshot.truncated;
+            payload.unreadable = snapshot.unreadable.clone();
+            send(payload);
         };
         let key = VolumeRef::new(image.id.clone(), volume_key.clone());
         let current_size = volume_size_for_key(&image, &volume_key);
@@ -130,17 +142,17 @@ pub(crate) fn spawn_session_snapshot(
         {
             let reuse = {
                 let store = session_snapshots.lock().await;
-                store.get(&key).and_then(|existing| {
-                    (existing.source_volume_size == current_size)
-                        .then_some((existing.entry_count, existing.truncated))
-                })
+                store
+                    .get(&key)
+                    .filter(|existing| existing.source_volume_size == current_size)
+                    .cloned()
             };
-            if let Some((entries, truncated)) = reuse {
+            if let Some(existing) = reuse {
                 task.update(|view| {
                     view.flags.insert(TaskFlag::Reused);
                 });
-                report("indexing", entries, truncated, None);
-                report("done", entries, truncated, None);
+                report_index("indexing", &existing);
+                report_index("done", &existing);
                 return;
             }
         }
@@ -148,12 +160,12 @@ pub(crate) fn spawn_session_snapshot(
         let resource_permit = match tasks.acquire_resources(&task).await {
             Ok(permit) => permit,
             Err(err) => {
-                report("cancelled", 0, false, Some(err.to_string()));
+                report("cancelled", Some(err.to_string()));
                 return;
             }
         };
         let cancel = task.token();
-        report("started", 0, false, None);
+        report("started", None);
 
         let index_path = session_index_path(&image.id, &volume_key);
         let build = {
@@ -224,6 +236,7 @@ pub(crate) fn spawn_session_snapshot(
                     source_volume_size: walked.source_volume_size,
                     entry_count: walked.entry_count,
                     truncated: walked.truncated,
+                    unreadable: walked.unreadable,
                 })
             })
             .await
@@ -237,28 +250,23 @@ pub(crate) fn spawn_session_snapshot(
                 } else {
                     "error"
                 };
-                report(phase, 0, false, Some(format!("{err:#}")));
+                report(phase, Some(format!("{err:#}")));
                 return;
             }
             Err(join_err) => {
-                report(
-                    "error",
-                    0,
-                    false,
-                    Some(format!("snapshot task crashed: {join_err}")),
-                );
+                report("error", Some(format!("snapshot task crashed: {join_err}")));
                 return;
             }
         };
-        let (entry_count, truncated) = (built.entry_count, built.truncated);
         // Dropping the snapshot removes its scratch file.
         let snapshot = Arc::new(SessionSnapshot {
             index: built.index,
             volume_key: volume_key.to_string(),
             vol_id: built.vol_id,
             source_volume_size: built.source_volume_size,
-            entry_count,
-            truncated,
+            entry_count: built.entry_count,
+            truncated: built.truncated,
+            unreadable: built.unreadable,
         });
 
         // Install — but first re-validate under the `session_snapshots` lock,
@@ -285,15 +293,13 @@ pub(crate) fn spawn_session_snapshot(
                 drop(snapshot);
                 report(
                     "cancelled",
-                    0,
-                    false,
                     Some("superseded by case or unload during build".into()),
                 );
                 return;
             }
-            store.insert(key, snapshot);
+            store.insert(key, Arc::clone(&snapshot));
         }
 
-        report("done", entry_count, truncated, None);
+        report_index("done", &snapshot);
     });
 }

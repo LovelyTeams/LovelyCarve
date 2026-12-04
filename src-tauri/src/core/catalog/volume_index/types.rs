@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::catalog::flat_query::{FlatFileFilter, FlatSort};
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsWalkEntry};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectory;
 
 /// The largest page a listing or a file query returns.
 pub(crate) const MAX_PAGE_SIZE: usize = 5_000;
@@ -150,6 +151,9 @@ pub struct FlatIndexPage {
     /// The deleted directories in range, as `(node id, path relative to the
     /// start)`; the command layer splices their subtrees in live.
     pub deleted_dirs: Vec<(String, String)>,
+    /// The live directories in range the walk could not read: their files are
+    /// missing from the listing.
+    pub unreadable: Vec<UnreadableDirectory>,
     pub windowed: bool,
 }
 

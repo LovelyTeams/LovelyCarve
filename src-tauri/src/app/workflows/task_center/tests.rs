@@ -249,12 +249,17 @@ fn stored_searches_and_timeline_builds_are_entries() {
             source_file_watermark: String::new(),
             source_event_watermark: String::new(),
         },
+        3,
     );
     assert_eq!(timeline.id, timeline_task_id("image"));
     assert_eq!(
         (timeline.status, timeline.finished_at_ms),
         (SchedTaskStatus::Success, Some(20))
     );
+    let TaskSource::Builtin { view, .. } = &timeline.source else {
+        panic!("a timeline build is a builtin task");
+    };
+    assert_eq!(view.counts.get(&TaskCount::UnreadableDirs), Some(&3));
 }
 
 #[test]

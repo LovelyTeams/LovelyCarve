@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, Mactb, NodeKind};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::filesystem::volumes::ad1 as ad1_volume_mod;
 use crate::core::filesystem::volumes::apfs::parse_apfs_id;
 use crate::core::filesystem::volumes::btrfs::{open_btrfs_source, parse_btrfs_id};
@@ -45,6 +46,9 @@ pub struct FsDirStats {
     pub earliest_timestamp: Option<String>,
     pub latest_timestamp: Option<String>,
     pub truncated: bool,
+    /// The directories below whose contents are not counted.
+    #[serde(default, skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 pub fn walk_image(
@@ -64,13 +68,16 @@ pub fn walk_image_from(
 ) -> anyhow::Result<Vec<FsWalkEntry>> {
     let mut out = Vec::new();
     let mut session = FsSession::new(image);
-    session.walk_visit_from(start_id, &mut |entry| {
+    let unreadable = session.walk_visit_from(start_id, &mut |entry| {
         if out.len() >= max_entries {
             return Ok(false);
         }
         out.push(entry.clone());
         Ok(out.len() < max_entries)
     })?;
+    if !unreadable.is_empty() {
+        tracing::warn!("walk below {start_id:?} left out {unreadable:?}");
+    }
     Ok(out)
 }
 
@@ -260,7 +267,7 @@ pub fn directory_stats(
 
     let start_name = start.name.clone();
     let mut entries = Vec::new();
-    session.walk_visit_subtree(start, &mut |entry| {
+    let unreadable = session.walk_visit_subtree(start, &mut |entry| {
         if entries.len() >= max_entries {
             return Ok(false);
         }
@@ -324,6 +331,7 @@ pub fn directory_stats(
         earliest_timestamp: timestamps.first().map(|(_, s)| s.clone()),
         latest_timestamp: timestamps.last().map(|(_, s)| s.clone()),
         truncated,
+        unreadable,
     })
 }
 

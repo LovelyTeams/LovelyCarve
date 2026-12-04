@@ -3,7 +3,7 @@ import { tr } from '../../../composables/useLocale';
 import { onScopeDispose, ref, type Ref } from 'vue';
 import { containerFsFlatPage as fsFlatPage } from './containerReads';
 import { notifyError } from '../../../composables/useToast';
-import type { FlatFileFilter, FlatSortColumn, FsWalkEntry } from '../../../lib/ipc/fs/types';
+import type { FlatFileFilter, FlatSortColumn, FsWalkEntry, UnreadableDirectories } from '../../../lib/ipc/fs/types';
 import type { DiskFsNode as FsNode } from '../model/model';
 import { FLAT_PAGE_SIZE, FLAT_CATCHUP_PAGE_SIZE, flatRowKey } from '../model/flatQuery';
 import type { ImageId, NodeId } from '../../../lib/ipc/ids';
@@ -32,6 +32,7 @@ export function useFlatFileQuery(options: {
   const { entries, loading } = options;
   const flatTotal = ref(0);
   const flatTruncated = ref(false);
+  const flatUnreadable = ref<UnreadableDirectories>();
   let flatFetching = false;
   let flatWantedThrough = -1;
   let flatRefreshRequested = false;
@@ -72,6 +73,7 @@ export function useFlatFileQuery(options: {
     if (!current(gen) || !options.enabled() || signature !== options.signature()) return;
     flatTotal.value = page.total;
     flatTruncated.value = page.truncated;
+    flatUnreadable.value = page.unreadable;
     const rows = flatRowsFromPage(page.items, 0);
     entries.value = rows;
     options.hydrated(rows, gen);
@@ -122,6 +124,7 @@ export function useFlatFileQuery(options: {
         }
         flatTotal.value = page.total;
         flatTruncated.value = page.truncated;
+        flatUnreadable.value = page.unreadable;
         // The total shrank between pages, for example after a source changed. Stop if there are no
         // more rows to append.
         if (page.items.length === 0) return;
@@ -140,5 +143,5 @@ export function useFlatFileQuery(options: {
     }
   }
 
-  return { flatTotal, flatTruncated, loadFlatFirstPage, ensureFlatLoadedThrough, loadedSignature: () => lastLoadedFlatSignature, requestRefresh: () => { flatRefreshRequested = true; } };
+  return { flatTotal, flatTruncated, flatUnreadable, loadFlatFirstPage, ensureFlatLoadedThrough, loadedSignature: () => lastLoadedFlatSignature, requestRefresh: () => { flatRefreshRequested = true; } };
 }

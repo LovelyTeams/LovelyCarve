@@ -8,12 +8,15 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 use volume_index::{BuiltIndex, IndexBuilder, IndexIdentity, VolumeIndex, FILE_EXTENSION};
 
-use super::{finish_index, identity_of, open, push_entry, verify, write_index, IndexSource};
+use super::{
+    finish_index, identity_of, open, push_entry, push_gaps, verify, write_index, IndexSource,
+};
 use crate::core::casework::case_paths;
 use crate::core::catalog::snapshot::volume_snapshot::{
     self, PartialOutput, RowSink, SnapshotEntry,
 };
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 
 /// The rows of a volume walk, collected for an index.
 struct IndexSink {
@@ -47,6 +50,8 @@ pub struct WalkedIndex {
     pub entry_count: u64,
     /// The walk stopped at its entry cap.
     pub truncated: bool,
+    /// The live directories the walk could not read.
+    pub unreadable: UnreadableDirectories,
     /// Size of the source volume when it was walked.
     pub source_volume_size: u64,
 }
@@ -74,6 +79,7 @@ pub fn walk_volume_index(
         cancel,
         on_walked,
     )?;
+    push_gaps(&mut sink.builder, &outcome);
     on_laying_out(outcome.entry_count);
     // The walk has returned, so whatever it held (the edges of an NTFS
     // volume, the records of an APFS one) is freed before the layout.
@@ -82,6 +88,7 @@ pub fn walk_volume_index(
         built,
         entry_count: outcome.entry_count,
         truncated: outcome.truncated,
+        unreadable: outcome.unreadable.into_iter().collect(),
         source_volume_size,
     })
 }

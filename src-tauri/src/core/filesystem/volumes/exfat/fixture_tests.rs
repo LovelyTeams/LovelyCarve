@@ -8,9 +8,9 @@ use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::filesystem::volumes::file_layout::tests::assert_session_reads;
 
 const NAME: &str = "ABCDEFGHIJKLMN\u{1f600}.bin";
-const HEAP: usize = 26;
+pub(super) const HEAP: usize = 26;
 
-fn fixture(contiguous: bool, valid_length: u64) -> Vec<u8> {
+pub(super) fn fixture(contiguous: bool, valid_length: u64) -> Vec<u8> {
     let mut bytes = vec![0; (HEAP + 128) * 512];
     let boot = &mut bytes[..512];
     boot[..3].copy_from_slice(&[0xeb, 0x76, 0x90]);
@@ -84,7 +84,7 @@ fn fixture(contiguous: bool, valid_length: u64) -> Vec<u8> {
 }
 
 /// The entries of a directory or file in adjacent clusters.
-fn entry_set(name: &str, attributes: u8, cluster: u32, length: u64) -> Vec<u8> {
+pub(super) fn entry_set(name: &str, attributes: u8, cluster: u32, length: u64) -> Vec<u8> {
     let mut set = vec![0; 96];
     set[..5].copy_from_slice(&[0x85, 2, 0, 0, attributes]);
     set[32..36].copy_from_slice(&[0xc0, 3, 0, name.len() as u8]);

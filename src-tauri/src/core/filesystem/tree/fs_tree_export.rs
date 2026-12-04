@@ -18,6 +18,7 @@ use crate::core::common::error::Failure;
 use crate::core::common::export::write_new;
 use crate::core::evidence::image::ReadFaultReport;
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::fs_dispatch::MissingDataStream;
 use crate::core::filesystem::tree::fs_tree::{stream_file_chunks, FsSession, NodeKind};
 use crate::core::filesystem::unalloc::is_virtual_unalloc_id;
 
@@ -28,21 +29,53 @@ pub struct FsExportResult {
     pub read_faults: ReadFaultReport,
 }
 
+/// A file or directory an export lacks: it could not be read, or not be
+/// written.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FsExportFailure {
+    pub node_id: String,
+    /// Its path below the exported directory.
+    pub path: String,
+    pub error: String,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FsExportSummary {
     pub file_count: u64,
     pub dir_count: u64,
     pub bytes_written: u64,
+    /// Entries with nothing to export: links, unallocated space and files
+    /// without a data stream.
     pub skipped_count: u64,
     pub skipped_deleted: u64,
+    /// Files and directories missing because of an error.
+    pub failed_count: u64,
+    /// The first of them.
+    pub failures: Vec<FsExportFailure>,
     pub truncated: bool,
     pub cancelled: bool,
     #[serde(flatten)]
     pub read_faults: ReadFaultReport,
 }
 
+impl FsExportSummary {
+    fn fail(&mut self, node_id: &str, path: &str, error: &anyhow::Error) {
+        tracing::warn!("export: {path} ({node_id}) is missing: {error:#}");
+        self.failed_count += 1;
+        if self.failures.len() < EXPORT_MAX_NAMED_FAILURES {
+            self.failures.push(FsExportFailure {
+                node_id: node_id.to_string(),
+                path: path.to_string(),
+                error: format!("{error:#}"),
+            });
+        }
+    }
+}
+
 const EXPORT_DIR_MAX_ENTRIES: u64 = 200_000;
 const EXPORT_DIR_MAX_DEPTH: usize = 64;
+/// The most failures a summary names. It counts all of them.
+const EXPORT_MAX_NAMED_FAILURES: usize = 20;
 
 /// Writes one file to `destination`, publishing it only once complete. A
 /// cancellation stops the stream at its next chunk or after the final flush,
@@ -118,6 +151,7 @@ pub fn export_dir(
         node_id,
         destination,
         "",
+        "",
         &mut summary,
         0,
         cancel,
@@ -148,6 +182,7 @@ fn export_dir_walk(
     node_id: &str,
     target: &Path,
     rel_path: &str,
+    source_path: &str,
     summary: &mut FsExportSummary,
     depth: usize,
     cancel: &CancellationToken,
@@ -200,6 +235,7 @@ fn export_dir_walk(
         }
         let safe = sanitize_export_component(&child.name);
         let child_path = unique_export_path(target, &safe);
+        let child_source = format!("{source_path}/{}", child.name);
         let child_rel = if rel_path.is_empty() {
             safe.clone()
         } else {
@@ -209,8 +245,9 @@ fn export_dir_walk(
         match child.kind {
             NodeKind::Dir => {
                 if let Err(err) = fs::create_dir(&child_path) {
-                    tracing::warn!("export_dir: mkdir {:?} failed: {err}", child_path);
-                    summary.skipped_count += 1;
+                    let error = anyhow::Error::new(err)
+                        .context(format!("create directory {}", child_path.display()));
+                    summary.fail(&child.id, &child_source, &error);
                     continue;
                 }
                 tracing::trace!(
@@ -225,14 +262,14 @@ fn export_dir_walk(
                     &child.id,
                     &child_path,
                     &child_rel,
+                    &child_source,
                     summary,
                     depth + 1,
                     cancel,
                     on_progress,
                     visited,
                 ) {
-                    tracing::warn!("export_dir: walk {} failed: {err}", child.id);
-                    summary.skipped_count += 1;
+                    summary.fail(&child.id, &child_source, &err);
                 }
                 if summary.cancelled {
                     break;
@@ -271,12 +308,11 @@ fn export_dir_walk(
                             summary.cancelled = true;
                             break;
                         }
-                        tracing::warn!(
-                            "export_dir: stream id={} name={:?} failed: {err}",
-                            child.id,
-                            child.name,
-                        );
-                        summary.skipped_count += 1;
+                        if err.is::<MissingDataStream>() {
+                            summary.skipped_count += 1;
+                        } else {
+                            summary.fail(&child.id, &child_source, &err);
+                        }
                     }
                 }
             }
@@ -334,6 +370,7 @@ pub fn export_dir_zip(
             &mut session,
             node_id,
             "",
+            "",
             &mut writer,
             &file_opts,
             &dir_opts,
@@ -371,6 +408,7 @@ fn zip_walk(
     session: &mut FsSession<'_>,
     node_id: &str,
     rel_path: &str,
+    source_path: &str,
     writer: &mut zip::ZipWriter<&mut File>,
     file_opts: &zip::write::SimpleFileOptions,
     dir_opts: &zip::write::SimpleFileOptions,
@@ -425,6 +463,7 @@ fn zip_walk(
             continue;
         }
         let safe = sanitize_export_component(&child.name);
+        let child_source = format!("{source_path}/{}", child.name);
         let raw_rel = if rel_path.is_empty() {
             safe.clone()
         } else {
@@ -438,8 +477,8 @@ fn zip_walk(
             NodeKind::Dir => {
                 let dir_entry = format!("{child_rel}/");
                 if let Err(err) = writer.add_directory(dir_entry.as_str(), *dir_opts) {
-                    tracing::warn!("export_dir_zip: add_dir {dir_entry:?} failed: {err}");
-                    summary.skipped_count += 1;
+                    let error = anyhow::Error::new(err).context("add ZIP directory");
+                    summary.fail(&child.id, &child_source, &error);
                     continue;
                 }
                 tracing::trace!("export_dir_zip: dir id={} entry={dir_entry:?}", child.id);
@@ -448,6 +487,7 @@ fn zip_walk(
                     session,
                     &child.id,
                     &child_rel,
+                    &child_source,
                     writer,
                     file_opts,
                     dir_opts,
@@ -458,8 +498,7 @@ fn zip_walk(
                     on_progress,
                     visited,
                 ) {
-                    tracing::warn!("export_dir_zip: walk {} failed: {err}", child.id);
-                    summary.skipped_count += 1;
+                    summary.fail(&child.id, &child_source, &err);
                 }
                 if summary.cancelled {
                     break;
@@ -467,8 +506,8 @@ fn zip_walk(
             }
             NodeKind::File => {
                 if let Err(err) = writer.start_file(child_rel.as_str(), *file_opts) {
-                    tracing::warn!("export_dir_zip: start_file {child_rel:?} failed: {err}");
-                    summary.skipped_count += 1;
+                    let error = anyhow::Error::new(err).context("add ZIP member");
+                    summary.fail(&child.id, &child_source, &error);
                     continue;
                 }
                 let mut bytes_written = 0u64;
@@ -489,21 +528,20 @@ fn zip_walk(
                         summary.file_count += 1;
                         summary.bytes_written += bytes_written;
                     }
+                    // Nothing was read: the member stays, empty.
+                    Err(err) if err.is::<MissingDataStream>() => summary.skipped_count += 1,
                     Err(err) => {
+                        // The part written so far must not pass for the file.
+                        writer.abort_file()?;
                         if cancel.is_cancelled() {
                             tracing::debug!(
                                 "export_dir_zip: cancelled during stream id={} entry={child_rel:?} bytes={bytes_written}",
                                 child.id,
                             );
-                            summary.bytes_written += bytes_written;
                             summary.cancelled = true;
                             break;
                         }
-                        tracing::warn!(
-                            "export_dir_zip: stream id={} entry={child_rel:?} failed: {err}",
-                            child.id,
-                        );
-                        summary.skipped_count += 1;
+                        summary.fail(&child.id, &child_source, &err);
                     }
                 }
             }
@@ -665,6 +703,82 @@ mod tests {
         );
         // Neither the file nor its staging copy is left behind.
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_directory_export_names_what_could_not_be_read() {
+        use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+        let (directory, image) = evidence(&damaged_volume());
+        let cancel = CancellationToken::new();
+        let tree = directory.path().join("tree");
+        let archive = directory.path().join("tree.zip");
+        let exports = [
+            export_dir(&image, "part:0", &tree, &cancel, &|_, _| {}).unwrap(),
+            export_dir_zip(&image, "part:0", &archive, &cancel, &|_, _| {}).unwrap(),
+        ];
+        for summary in exports {
+            assert_eq!((summary.file_count, summary.dir_count), (2, 2));
+            assert_eq!(summary.failed_count, 1);
+            let [failure] = summary.failures.as_slice() else {
+                panic!("{summary:?}");
+            };
+            assert_eq!(failure.path, "/broken");
+            assert_eq!(
+                failure.node_id,
+                format!("exfat:part:0:{}", hex::encode("/broken"))
+            );
+            assert!(failure.error.contains("broken"), "{failure:?}");
+            // The unallocated space has no place in an export, and is no failure.
+            assert_eq!(summary.skipped_count, 1);
+        }
+        assert_eq!(fs::read(tree.join("fine/inner.txt")).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn files_without_a_data_stream_are_no_failure() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/vhd/tests/data/ntfs_fixed.vhd");
+        let image = Arc::new(EvidenceSession::open(path).unwrap());
+        let volume = format!("part:{}", image.partitions[0].id);
+        let directory = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let tree = directory.path().join("tree");
+        let archive = directory.path().join("tree.zip");
+        for summary in [
+            export_dir(&image, &volume, &tree, &cancel, &|_, _| {}).unwrap(),
+            export_dir_zip(&image, &volume, &archive, &cancel, &|_, _| {}).unwrap(),
+        ] {
+            // $Secure has only a named stream.
+            assert_eq!(summary.failed_count, 0, "{summary:?}");
+            assert!(summary.file_count > 0 && summary.skipped_count > 0);
+        }
+    }
+
+    #[test]
+    fn a_file_that_breaks_off_leaves_nothing_in_the_archive() {
+        use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+        let (directory, image) = evidence(&damaged_volume());
+        let archive = directory.path().join("tree.zip");
+        let cancel = CancellationToken::new();
+        // Cancelled while the last file is being read.
+        let summary = export_dir_zip(&image, "part:0", &archive, &cancel, &|_, path| {
+            if path == Some("kept.txt") {
+                cancel.cancel();
+            }
+        })
+        .unwrap();
+        assert!(summary.cancelled);
+        assert_eq!((summary.file_count, summary.bytes_written), (1, 4));
+        let mut zip = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+        let names: Vec<String> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        assert_eq!(names, ["broken/", "fine/", "fine/inner.txt"]);
+        let mut inner = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name("fine/inner.txt").unwrap(), &mut inner)
+            .unwrap();
+        assert_eq!(inner.len(), 4);
     }
 
     #[test]

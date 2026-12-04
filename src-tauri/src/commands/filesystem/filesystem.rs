@@ -13,7 +13,7 @@ use crate::commands::filesystem::filesystem_page::{
     fs_node_page_from_filedb, fs_node_page_from_sorted_nodes, FsNodePage,
 };
 use crate::commands::filesystem::filesystem_snapshot_index::{
-    case_index_targets, index_targets, query_snapshot_index_child_counts,
+    case_index_targets, index_targets, offline_listing_error, query_snapshot_index_child_counts,
     query_snapshot_index_children, IndexCoverage, SnapshotIndexTarget,
 };
 use crate::core::catalog::volume_index;
@@ -27,6 +27,21 @@ pub use crate::commands::filesystem::filesystem_journal::{
     fs_ext4_journal, fs_ext4_journal_blocks_page, fs_usn_journal, fs_usn_journal_page,
     Ext4JournalBlocksPage, UsnJournalPage,
 };
+
+/// Lists `parent_id` from the evidence itself; `targets` are the indexes that
+/// do not cover it.
+fn list_live(
+    image: &Arc<EvidenceSession>,
+    targets: &[SnapshotIndexTarget],
+    parent_id: &str,
+) -> Result<Vec<FsNode>, AppError> {
+    if image.is_index_only() {
+        if let Some(error) = offline_listing_error(targets, parent_id)? {
+            return Err(error);
+        }
+    }
+    fs_tree::children_for_image(image, parent_id).map_err(AppError::from)
+}
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn fs_children(
@@ -47,6 +62,7 @@ pub async fn fs_children(
     let targets = index_targets(&state, &image, &image_id, IndexCoverage::Any).await;
     if !targets.is_empty() {
         let parent_id_for_index = parent_id.clone();
+        let targets = targets.clone();
         let indexed = tokio::task::spawn_blocking(move || {
             query_snapshot_index_children(&targets, &parent_id_for_index)
         })
@@ -71,7 +87,8 @@ pub async fn fs_children(
         }
     }
     // No index covers this parent (none built yet, a directory beyond a
-    // truncation cap, a deleted directory): list it live.
+    // truncation cap, a deleted directory, one the walk could not read): list
+    // it live.
     let parent_for_log = parent_id.clone();
     let started = std::time::Instant::now();
     tracing::debug!("fs_children begin image={image_id} parent={parent_for_log}");
@@ -79,11 +96,9 @@ pub async fn fs_children(
     // is opened (volume headers, MFT bootstrap, ext4 superblock). Keep that
     // off the tokio worker so other IPCs stay responsive — and so a slow
     // physical-disk read doesn't make the whole UI feel unresponsive.
-    let result = tokio::task::spawn_blocking(move || {
-        fs_tree::children_for_image(&image, &parent_id).map_err(AppError::from)
-    })
-    .await
-    .map_err(|err| AppError::task_panicked("fs_children", err))?;
+    let result = tokio::task::spawn_blocking(move || list_live(&image, &targets, &parent_id))
+        .await
+        .map_err(|err| AppError::task_panicked("fs_children", err))?;
     match &result {
         Ok(nodes) => tracing::debug!(
             "fs_children done image={image_id} parent={parent_for_log} elapsed={:.3?} nodes={}",
@@ -127,6 +142,7 @@ pub async fn fs_children_page(
     if !targets.is_empty() {
         let parent_id_for_index = parent_id.clone();
         let cursor_for_index = cursor.clone();
+        let targets = targets.clone();
         let indexed = tokio::task::spawn_blocking(move || {
             for target in targets {
                 let index = target.open()?;
@@ -169,7 +185,7 @@ pub async fn fs_children_page(
     let started = Instant::now();
     tracing::debug!("fs_children_page begin image={image_id} parent={parent_for_log}");
     let result = tokio::task::spawn_blocking(move || {
-        let nodes = fs_tree::children_for_image(&image, &parent_id).map_err(AppError::from)?;
+        let nodes = list_live(&image, &targets, &parent_id)?;
         fs_node_page_from_sorted_nodes(nodes, cursor.as_deref(), page_size)
     })
     .await
@@ -459,3 +475,6 @@ fn locate_node(
 #[cfg(test)]
 #[path = "filesystem_location_tests.rs"]
 mod location_tests;
+#[cfg(test)]
+#[path = "filesystem_unreadable_tests.rs"]
+mod unreadable_tests;

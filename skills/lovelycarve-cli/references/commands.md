@@ -102,6 +102,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   列出目录
 - `tree <路径> [--depth <depth>] [--name <文本>] [--limit <limit>]`
   递归列出目录树
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 - `stat <路径> [--content]`
   文件或目录的属性
 - `cat <路径> [--offset <offset>] [--length <length>] [--member <成员路径>] [--stream <流名>]`
@@ -120,18 +121,19 @@ Each entry is a command's synopsis and its description. Positional arguments com
   列出命名数据流、资源分叉与扩展属性
 - `export <路径>… -o|--output <输出路径> [--zip] [--stream <流名>]`
   导出文件或目录到本机
-  (exit 2 when set: items.readFaultsDetected, items.syntheticBytes, items.truncated, items.cancelled)
+  (exit 2 when set: items.readFaultsDetected, items.syntheticBytes, items.truncated, items.cancelled, items.failedCount, items.failures.path)
 - `bodyfile <路径> -o|--output <文件>`
   导出 mactime body 文件（文件系统时间线）
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 
 ## 查找与解析
 
 - `find <通配符> [--under <路径>] [--type <file|dir|symlink>] [--deleted] [--no-deleted] [--min-size <大小>] [--max-size <大小>] [--limit <limit>] [--offset <offset>]`
   按文件名查找（卷索引）
-  (exit 2 when set: unindexed)
+  (exit 2 when set: unindexed, unreadableDirCount, unreadableDirs.path)
 - `grep <模式> [路径] [-i|--ignore-case] [-E|--regex] [--encoding <编码>…] [--no-deleted] [--limit <limit>]`
   在文件内容中搜索关键词或正则
-  (exit 2 when set: summary.readErrors, summary.truncated)
+  (exit 2 when set: summary.readErrors, summary.truncated, unreadableDirs.path)
 - `journal <路径> [--limit <limit>] [--cursor <游标>]`
   文件系统日志：NTFS USN 与 ext4 jbd2
 - `inspect <路径> [--as <auto|sqlite|realm|zip|csv|binary|gguf|vim-swap|kdbx|evtx|registry|plist>] [--delimiter <字符>] [--passphrase[=<@文件>]] [--raw-key[=<@文件>]] [--cipher-compat <版本>] [--cipher-page-size <字节>] [--kdf-iter <次数>] [--password[=<@文件>]] [--keyfile <文件>] [--transformed-key[=<@文件>]]`
@@ -168,12 +170,16 @@ Each entry is a command's synopsis and its description. Positional arguments com
   构建状态、时间范围与事件类型（默认）
 - `timeline build [--evidence <别名>]`
   构建或重建时间线
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 - `timeline ls [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] [--offset <offset>] [--limit <limit>] [--desc]`
   分页列出事件
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 - `timeline stats [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] [--by <year|month|day|hour|minute|second>] [--utc-offset <utc-offset>] [--limit <limit>]`
   按时间桶统计事件数
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 - `timeline export [--evidence <别名>] [--from <时间>] [--to <时间>] [--app <应用>…] [--type <编号>…] [--text <文本>] [--deleted] -o|--output <文件>`
   把事件导出为 CSV
+  (exit 2 when set: unreadableDirCount, unreadableDirs.path)
 - `carve ls [--evidence <别名>]`
   列出检材的恢复扫描（默认）
 - `carve formats`
@@ -266,7 +272,7 @@ Each entry is a command's synopsis and its description. Positional arguments com
   构建卷索引（后台运行；用 tasks wait 等待）
 - `index export <卷> -o|--output <文件>`
   把卷索引的每一行导出为 JSONL
-  (exit 2 when set: truncated)
+  (exit 2 when set: truncated, unreadableDirCount, unreadableDirs.path)
 - `index rm <卷>`
   删除卷索引
   (asks first; `-y` in scripts)

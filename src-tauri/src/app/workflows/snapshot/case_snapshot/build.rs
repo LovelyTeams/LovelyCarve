@@ -1,5 +1,6 @@
 //! Building one volume's index for the active case.
 use super::*;
+use crate::core::casework::case::snapshot_ref;
 use crate::core::catalog::volume_index::{self, IndexOutput, IndexSource, VolumeIndex};
 use crate::core::common::ids::VolumeKey;
 use crate::core::filesystem::evidence_session::EvidenceSession;
@@ -50,11 +51,13 @@ pub(crate) fn spawn_volume_snapshot(
 
 /// What a build left behind.
 enum Built {
-    /// The index file in the staging directory, ready to publish.
-    Staged(VolumePublication),
+    /// The index file in the staging directory, ready to publish, and the
+    /// directories it lacks.
+    Staged(VolumePublication, UnreadableDirectories),
     /// The file could not be written: the index, kept in memory.
     Kept {
         index: Arc<VolumeIndex>,
+        unreadable: UnreadableDirectories,
         failure: String,
     },
 }
@@ -122,7 +125,7 @@ pub(super) async fn run_volume_snapshot(
     };
 
     // Reuse the published index of the same content instead of walking again.
-    if let Some((record, _)) = published.filter(|(record, index_path)| {
+    if let Some((record, index_path)) = published.filter(|(record, index_path)| {
         !force_rebuild
             && record.source_size == current_size
             && record.fingerprint == fingerprint
@@ -135,6 +138,7 @@ pub(super) async fn run_volume_snapshot(
         let mut payload = SnapshotProgressPayload::new(token_id, &image.id, volume_key, "done");
         payload.entries = record.entry_count;
         payload.truncated = record.truncated;
+        payload.unreadable = snapshot_ref(&record, &index_path).unreadable;
         payload.message = Some("已复用现有索引".into());
         report(app, tasks, payload);
         announce(record.entry_count);
@@ -209,15 +213,23 @@ pub(super) async fn run_volume_snapshot(
                 }
             }
             Ok(match volume_index::write_or_keep(walked.built, &staged)? {
-                IndexOutput::File => Built::Staged(publication),
-                IndexOutput::Memory { index, failure } => Built::Kept { index, failure },
+                IndexOutput::File => Built::Staged(publication, walked.unreadable),
+                IndexOutput::Memory { index, failure } => Built::Kept {
+                    index,
+                    unreadable: walked.unreadable,
+                    failure,
+                },
             })
         })
         .await
     };
-    let publication = match build {
-        Ok(Ok(Built::Staged(publication))) => publication,
-        Ok(Ok(Built::Kept { index, failure })) => {
+    let (publication, unreadable) = match build {
+        Ok(Ok(Built::Staged(publication, unreadable))) => (publication, unreadable),
+        Ok(Ok(Built::Kept {
+            index,
+            unreadable,
+            failure,
+        })) => {
             // Browsing keeps a fast path. The ledger records nothing, so the
             // volume is walked again the next time its evidence loads.
             let entries = index.summary().entry_count;
@@ -238,6 +250,7 @@ pub(super) async fn run_volume_snapshot(
                 SnapshotProgressPayload::new(token_id, &image.id, volume_key, "error");
             payload.entries = entries;
             payload.truncated = truncated;
+            payload.unreadable = unreadable;
             payload.message = Some(format!("保存索引失败：{failure}"));
             report(app, tasks, payload);
             if installed {
@@ -267,6 +280,7 @@ pub(super) async fn run_volume_snapshot(
             let mut payload = SnapshotProgressPayload::new(token_id, &image.id, volume_key, "done");
             payload.entries = record.entry_count;
             payload.truncated = record.truncated;
+            payload.unreadable = unreadable;
             report(app, tasks, payload);
             announce(record.entry_count);
         }

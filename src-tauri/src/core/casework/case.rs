@@ -413,12 +413,16 @@ mod heal;
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use tokio_util::sync::CancellationToken;
 
     use super::{create_case, CaseState, CreateCaseOptions, EvidenceRef, VolumePublish};
     use crate::core::casework::case_ledger_volumes::VolumePublication;
     use crate::core::catalog::snapshot::volume_snapshot::SnapshotEntry;
     use crate::core::catalog::volume_index::{self, IndexSource};
     use crate::core::evidence::image::ImageFormat;
+    use crate::core::filesystem::evidence_session::EvidenceSession;
 
     /// A new case in `dir` with the evidence `image_id` registered.
     pub(crate) fn case_with_evidence(dir: &Path, image_id: &str) -> CaseState {
@@ -464,21 +468,58 @@ pub(crate) mod test_support {
         };
         let built =
             volume_index::index_entries(entries.iter().cloned(), &source, 1).expect("lay out");
-        let staged = volume_index::staged_index_path(&case.staging_dir(), volume_key);
-        volume_index::write_verified(&built, &staged).expect("write index");
+        publish(case, &source, &built, 1)
+    }
+
+    /// Walks `volume_key` of `image` and publishes its index, as evidence that
+    /// joins a case does; returns the index path.
+    pub(crate) fn publish_walk(
+        case: &mut CaseState,
+        image_id: &str,
+        image: &Arc<EvidenceSession>,
+        volume_key: &str,
+    ) -> PathBuf {
+        let source = IndexSource {
+            image_id,
+            volume_key,
+            vol_id: 0,
+            built_at: "2026-01-01T00:00:00.000Z",
+            fingerprint: "fp",
+            truncated: false,
+        };
+        let walked = volume_index::walk_volume_index(
+            image,
+            &source,
+            10_000,
+            &CancellationToken::new(),
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .expect("walk volume");
+        publish(case, &source, &walked.built, walked.source_volume_size)
+    }
+
+    fn publish(
+        case: &mut CaseState,
+        source: &IndexSource<'_>,
+        built: &volume_index::BuiltIndex,
+        source_size: u64,
+    ) -> PathBuf {
+        let staged = volume_index::staged_index_path(&case.staging_dir(), source.volume_key);
+        volume_index::write_verified(built, &staged).expect("write index");
         let published = case
             .publish_volume(
                 &staged,
                 VolumePublication {
-                    image_id: image_id.to_string(),
-                    volume_key: volume_key.to_string(),
-                    vol_id: 0,
-                    source_size: 1,
-                    fingerprint: "fp".to_string(),
+                    image_id: source.image_id.to_string(),
+                    volume_key: source.volume_key.to_string(),
+                    vol_id: source.vol_id,
+                    source_size,
+                    fingerprint: source.fingerprint.to_string(),
                     index_file: String::new(),
-                    built_at: built_at.to_string(),
-                    entry_count: entries.len() as u64,
-                    truncated: false,
+                    built_at: source.built_at.to_string(),
+                    entry_count: built.row_count(),
+                    truncated: source.truncated,
                 },
             )
             .expect("publish volume");

@@ -11,11 +11,11 @@ use std::ops::ControlFlow;
 
 use super::test_support::source;
 use super::{
-    category_summary, child_counts, children, children_page, flat_ext_counts, flat_page,
-    index_entries, indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path,
-    node_with_parent, parent_key, query_files, row_count, subtree_has_file, subtree_has_files,
-    verify, visit_files, visit_rows, ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts,
-    FlatIndexPage, FlatPageQuery, IndexReader, NodePage, NodeRow,
+    category_summary, child_counts, children, children_page, finish_index, flat_ext_counts,
+    flat_page, identity_of, indexed_page, meta, node_id_for_meta_addr, node_row, node_row_by_path,
+    node_with_parent, parent_key, push_entry, query_files, row_count, subtree_has_file,
+    subtree_has_files, verify, visit_files, visit_rows, ChildCounts, FileFilter, FileHit,
+    FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery, IndexReader, NodePage, NodeRow,
 };
 use crate::core::catalog::directory_query::{self, DirectoryQuery};
 use crate::core::catalog::flat_query::{
@@ -245,10 +245,24 @@ fn random_volume(seed: u64, directory_count: usize, file_count: usize) -> Vec<Sn
 struct Volume {
     index: IndexReader,
     entries: Vec<SnapshotEntry>,
+    /// The live directories the walk did not list in full.
+    unlisted: HashSet<String>,
 }
 
 fn volume(entries: Vec<SnapshotEntry>) -> Volume {
-    let index = index_entries(entries.iter().cloned(), &source(ROOT), 1024)
+    walked_in_part(entries, HashSet::new())
+}
+
+/// A volume whose walk did not list the directories in `unlisted`.
+fn walked_in_part(entries: Vec<SnapshotEntry>, unlisted: HashSet<String>) -> Volume {
+    let mut builder = volume_index::IndexBuilder::new(identity_of(&source(ROOT), 1024));
+    for entry in &entries {
+        push_entry(&mut builder, entry).expect("push");
+    }
+    for id in &unlisted {
+        builder.unlisted(id);
+    }
+    let index = finish_index(builder, false, None)
         .expect("lay out")
         .into_index()
         .expect("open");
@@ -256,7 +270,20 @@ fn volume(entries: Vec<SnapshotEntry>) -> Volume {
     Volume {
         index: IndexReader::new(index),
         entries,
+        unlisted,
     }
+}
+
+/// [`random_volume`], every sixth live directory of it not listed.
+fn random_volume_walked_in_part(seed: u64, directory_count: usize, file_count: usize) -> Volume {
+    let entries = random_volume(seed, directory_count, file_count);
+    let unlisted = entries
+        .iter()
+        .filter(|entry| entry.node.kind == NodeKind::Dir && !entry.node.deleted)
+        .step_by(6)
+        .map(|entry| entry.node.id.clone())
+        .collect();
+    walked_in_part(entries, unlisted)
 }
 
 impl Volume {
@@ -274,10 +301,11 @@ impl Volume {
 
     /// Whether the walk listed `id`: the volume, or a live directory.
     fn is_walked(&self, id: &str) -> bool {
-        id == ROOT
-            || self.entries.iter().any(|entry| {
-                entry.node.id == id && entry.node.kind == NodeKind::Dir && !entry.node.deleted
-            })
+        !self.unlisted.contains(id)
+            && (id == ROOT
+                || self.entries.iter().any(|entry| {
+                    entry.node.id == id && entry.node.kind == NodeKind::Dir && !entry.node.deleted
+                }))
     }
 
     /// The rows listed under `parent`, in walk order.
@@ -326,21 +354,24 @@ impl Volume {
     }
 
     /// Whether a live row that is no directory lies below `start`, reached
-    /// through live directories only.
-    fn has_file_below(&self, start: &str) -> bool {
+    /// through live directories only. Without one it is unknown when a
+    /// directory on the way was not listed.
+    fn has_file_below(&self, start: &str) -> Option<bool> {
+        let mut known = true;
         let mut pending = vec![start];
         while let Some(parent) = pending.pop() {
+            known &= !self.unlisted.contains(parent);
             for entry in self.listed_under(parent) {
                 if entry.node.deleted {
                     continue;
                 }
                 if entry.node.kind != NodeKind::Dir {
-                    return true;
+                    return Some(true);
                 }
                 pending.push(&entry.node.id);
             }
         }
-        false
+        known.then_some(false)
     }
 
     /// The deleted directories below `start` that list nothing, as
@@ -741,9 +772,20 @@ fn directory_queries() -> Vec<DirectoryQuery> {
 
 #[test]
 fn directory_pages_follow_the_memory_page() {
-    let volume = volume(random_volume(0xD1A, 70, 800));
     let mut compared = 0;
-    for parent in volume.live_directories().into_iter().take(25) {
+    compared += check_directory_pages(&volume(random_volume(0xD1A, 70, 800)));
+    compared += check_directory_pages(&random_volume_walked_in_part(0xD1B, 70, 300));
+    assert!(compared > 800, "{compared} listings compared");
+}
+
+/// Compares directory pages of `volume`; returns how many.
+fn check_directory_pages(volume: &Volume) -> usize {
+    let mut compared = 0;
+    let walked = volume
+        .live_directories()
+        .into_iter()
+        .filter(|id| volume.is_walked(id));
+    for parent in walked.take(25) {
         let nodes: Vec<FsNode> = volume
             .listed_under(&parent)
             .into_iter()
@@ -753,7 +795,7 @@ fn directory_pages_follow_the_memory_page() {
             let hidden: HashSet<String> = if query.hides_empty_dirs_under(&parent) {
                 directory_query::empty_dir_candidates(&nodes)
                     .into_iter()
-                    .filter(|id| !volume.has_file_below(id))
+                    .filter(|id| volume.has_file_below(id) == Some(false))
                     .collect()
             } else {
                 HashSet::new()
@@ -774,12 +816,26 @@ fn directory_pages_follow_the_memory_page() {
             compared += 1;
         }
     }
-    assert!(compared > 500, "{compared} listings compared");
-    assert!(
-        indexed_page(&volume.index, "nope", &DirectoryQuery::default(), None, 5)
+    for uncovered in volume
+        .unlisted
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once("nope"))
+    {
+        assert!(
+            indexed_page(
+                &volume.index,
+                uncovered,
+                &DirectoryQuery::default(),
+                None,
+                5
+            )
             .expect("page")
-            .is_none()
-    );
+            .is_none(),
+            "{uncovered}"
+        );
+    }
+    compared
 }
 
 /// Where a row stands in its tree, read off the walked row.
@@ -795,7 +851,11 @@ fn node_row_of(entry: &SnapshotEntry) -> NodeRow {
 
 #[test]
 fn listings_counts_and_lookups_follow_the_walked_rows() {
-    let volume = volume(random_volume(0x10C, 50, 700));
+    check_listings(&volume(random_volume(0x10C, 50, 700)));
+    check_listings(&random_volume_walked_in_part(0x10D, 70, 250));
+}
+
+fn check_listings(volume: &Volume) {
     let mut parents = volume.live_directories();
     parents.push("nope".into());
     parents.push(String::new());
@@ -861,7 +921,7 @@ fn listings_counts_and_lookups_follow_the_walked_rows() {
             "kinds under {parent:?}"
         );
 
-        let has_file = walked.then(|| volume.has_file_below(parent));
+        let has_file = walked.then(|| volume.has_file_below(parent)).flatten();
         assert_eq!(
             subtree_has_file(&volume.index, parent).expect("subtree"),
             has_file,
@@ -876,7 +936,9 @@ fn listings_counts_and_lookups_follow_the_walked_rows() {
                     inexact: false,
                 },
             );
-            expected_subtrees.insert(parent.clone(), volume.has_file_below(parent));
+            if let Some(has_file) = has_file {
+                expected_subtrees.insert(parent.clone(), has_file);
+            }
         }
 
         // A flat start is a walked id, or the image root for the volume.

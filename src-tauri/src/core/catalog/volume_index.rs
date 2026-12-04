@@ -10,9 +10,10 @@
 //! Nothing outside the catalog opens an index file itself.
 //!
 //! The answers are in `lookup` (listings, counts, node lookups), `directory`
-//! (directory pages), `flat` (flat listings and the generic file query) and
-//! `scan` (every row for the timeline, the files a search reads). They
-//! follow the tree the walk recorded:
+//! (directory pages), `flat` (flat listings and the generic file query),
+//! `scan` (every row for the timeline, the files a search reads) and
+//! `unreadable` (the directories the walk could not read). They follow the
+//! tree the walk recorded:
 //!
 //! * a directory's subtree is the rows hanging under it, so two directories
 //!   whose names differ in case only do not hold each other's files;
@@ -31,6 +32,7 @@ mod lookup;
 mod reader;
 mod scan;
 mod types;
+mod unreadable;
 
 pub use build::{
     index_entries, staged_index_path, walk_volume_index, write_or_keep, write_verified,
@@ -49,16 +51,17 @@ pub use types::{
     ChildCounts, FileFilter, FileHit, FileScope, FlatExtCounts, FlatIndexPage, FlatPageQuery,
     IndexMeta, IndexSource, IndexedFile, IndexedNode, IndexedRow, NodePage, NodeRow,
 };
+pub use unreadable::unreadable;
 
 use std::borrow::Cow;
 use std::path::Path;
 
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
-pub use volume_index::VolumeIndex;
-use volume_index::{BuiltIndex, Entry, EntryFields, IndexBuilder, IndexError, IndexIdentity};
+pub use volume_index::{BuiltIndex, VolumeIndex};
+use volume_index::{Entry, EntryFields, IndexBuilder, IndexError, IndexIdentity};
 
-use crate::core::catalog::snapshot::volume_snapshot::{PartialOutput, SnapshotEntry};
+use crate::core::catalog::snapshot::volume_snapshot::{PartialOutput, SnapshotEntry, WalkOutcome};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::meta_addr;
 use crate::core::filesystem::tree::fs_tree::{FsNode, Mactb};
@@ -139,6 +142,17 @@ pub fn push_entry(builder: &mut IndexBuilder, entry: &SnapshotEntry) -> anyhow::
     builder
         .push(&entry.parent, &entry_fields(&entry.node), &entry.path)
         .with_context(|| format!("index entry {}", entry.node.id))
+}
+
+/// Tells `builder` which live directories the rows of a walk do not answer
+/// for.
+pub fn push_gaps(builder: &mut IndexBuilder, outcome: &WalkOutcome) {
+    for node_id in &outcome.unlisted {
+        builder.unlisted(node_id);
+    }
+    for directory in &outcome.unreadable {
+        builder.unreadable(&directory.node_id, &directory.path, &directory.error);
+    }
 }
 
 /// Sorts and lays out the rows `builder` collected. `truncated` records that

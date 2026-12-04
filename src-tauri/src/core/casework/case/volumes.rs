@@ -25,7 +25,7 @@ impl CaseState {
                 self.memory_index(&record.image_id, &record.volume_key)
                     .is_none()
             })
-            .map(snapshot_ref)
+            .map(|record| snapshot_ref(record, &self.index_path(record)))
             .collect();
         let mut kept: Vec<SnapshotRef> = self
             .memory_indexes

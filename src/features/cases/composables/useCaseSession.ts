@@ -153,7 +153,7 @@ async function refreshSnapshots(): Promise<void> {
 
 // Caseless session snapshots: the backend `snapshot_list` is case-only, so when
 // no case is open we synthesize a `SnapshotInfo` from the terminal build event
-// (which carries entry_count and truncated) to drive the "Snapshot ready" chip. Dropped
+// (which carries what the index holds and lacks) to drive the "Snapshot ready" chip. Dropped
 // on cancel/error; the case path's authoritative list supersedes these the
 // moment a case opens.
 function upsertSessionSnapshot(payload: SnapshotProgress): void {
@@ -170,6 +170,7 @@ function upsertSessionSnapshot(payload: SnapshotProgress): void {
       source_volume_size: 0,
       // A caseless build reports `done` only once its index is in place.
       indexed: true,
+      unreadable: payload.unreadable,
       stale: false,
     });
   }

@@ -49,7 +49,7 @@ pub(super) fn resolve_sources(
     params: &GlobalSearchParams<'_>,
 ) -> anyhow::Result<(Vec<ScanSource>, u64)> {
     let mut sources: Vec<ScanSource> = Vec::new();
-    for_each_source(params, &mut |source| {
+    let _unreadable = for_each_source(params, &mut |source| {
         sources.push(source);
         true
     })?;
@@ -61,11 +61,12 @@ pub(super) fn resolve_sources(
 /// order; `emit` returns `false` to stop early. File rows come from the
 /// current index of every volume the ledger lists, unallocated space from the
 /// partitions' virtual nodes. The caller plans and scans the sources as they
-/// arrive, so a whole volume's rows are never held at once.
+/// arrive, so a whole volume's rows are never held at once. Returns the
+/// directories in scope whose files the indexes lack.
 pub(super) fn for_each_source(
     params: &GlobalSearchParams<'_>,
     emit: &mut dyn FnMut(ScanSource) -> bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<UnreadableDirectories> {
     let options = params.options;
 
     let tag_allowed: Option<HashSet<String>> = if options.scope.tags.is_empty() {
@@ -107,6 +108,7 @@ pub(super) fn for_each_source(
     }
     let tree_scoped = !options.scope.tree_nodes.is_empty();
 
+    let mut unreadable = UnreadableDirectories::default();
     for (volume, index) in &indexes {
         if !in_scope(&volume.volume_key) {
             continue;
@@ -115,6 +117,11 @@ pub(super) fn for_each_source(
         if tree_scoped && tree_scope.is_none() {
             // No item of the scope lies in this volume.
             continue;
+        }
+        // A tag scope names the files themselves.
+        if tag_allowed.is_none() {
+            let below = tree_scope.map(|scope| scope.directories.as_slice());
+            unreadable.extend(volume_index::unreadable(index, below)?);
         }
         let flow = volume_index::visit_files(index, tree_scope, &mut |file| {
             if file.deleted && !options.search_deleted {
@@ -143,7 +150,7 @@ pub(super) fn for_each_source(
             })
         })?;
         if flow.is_break() {
-            return Ok(());
+            return Ok(unreadable);
         }
     }
 
@@ -171,7 +178,7 @@ pub(super) fn for_each_source(
                     source_kind: "unallocated",
                 };
                 if !emit(source) {
-                    return Ok(());
+                    return Ok(unreadable);
                 }
             }
         }
@@ -189,12 +196,12 @@ pub(super) fn for_each_source(
                 source_kind: "diskgap",
             };
             if !emit(source) {
-                return Ok(());
+                return Ok(unreadable);
             }
         }
     }
 
-    Ok(())
+    Ok(unreadable)
 }
 
 /// Locates one item of a tree-node scope and adds it to the scope of the

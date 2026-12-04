@@ -16,7 +16,7 @@ use crate::error::IndexError;
 
 pub(crate) const MAGIC: [u8; 8] = *b"LCVOLIDX";
 /// Version of the format this crate reads and writes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Extension of an index file, without the dot.
 pub const FILE_EXTENSION: &str = "lcx";
 pub(crate) const HEADER_LEN: usize = 64;
@@ -39,7 +39,8 @@ pub(crate) const TIME_UNPARSED: i64 = i64::MIN + 1;
 pub(crate) mod flag {
     pub const KIND_MASK: u16 = 0b11;
     pub const DELETED: u16 = 1 << 2;
-    /// A live directory: the walk expanded it (or would have, short of its cap).
+    /// A live directory the walk listed in full. One it could not read, or did
+    /// not reach before its entry cap, lacks the bit.
     pub const WALKED: u16 = 1 << 3;
     pub const HAS_SNAPSHOT: u16 = 1 << 4;
     pub const HAS_INODE: u16 = 1 << 5;
@@ -60,10 +61,10 @@ pub(crate) const PATH_TAIL: u8 = 0;
 /// `path_kinds` value: the text is the row's whole path.
 pub(crate) const PATH_ABSOLUTE: u8 = 1;
 
-/// Bit of `dir_flags`: every live directory below was expanded by the walk.
+/// Bit of `dir_flags`: the walk listed the directory and every live one below.
 pub(crate) const DIR_COMPLETE: u8 = 1;
 
-/// The sections of format version 1. A string column is two sections: element
+/// The sections of format version 2. A string column is two sections: element
 /// offsets (one more than it has strings; 4 or 8 bytes each) and the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -118,11 +119,15 @@ pub(crate) enum SectionId {
     OrphanStarts = 49,
     OrphanOffsets = 50,
     OrphanBytes = 51,
+    /// The directories the walk could not read, three strings each: node id,
+    /// path within the volume and what the reader reported.
+    UnreadableOffsets = 52,
+    UnreadableBytes = 53,
 }
 
 impl SectionId {
     /// Every section but the timestamp columns, which share one id range.
-    pub(crate) const ALL: [Self; 46] = [
+    pub(crate) const ALL: [Self; 48] = [
         Self::Meta,
         Self::Parent,
         Self::SubtreeEnd,
@@ -169,6 +174,8 @@ impl SectionId {
         Self::OrphanStarts,
         Self::OrphanOffsets,
         Self::OrphanBytes,
+        Self::UnreadableOffsets,
+        Self::UnreadableBytes,
     ];
 
     pub(crate) fn code(self) -> u32 {
@@ -328,7 +335,7 @@ mod tests {
         assert_eq!(SectionId::name_of(10).as_deref(), Some("TimeBirth"));
         assert_eq!(SectionId::name_of(19).as_deref(), Some("NameBytes"));
         assert_eq!(SectionId::name_of(0), None);
-        assert_eq!(SectionId::name_of(52), None);
+        assert_eq!(SectionId::name_of(54), None);
         assert_eq!(aligned(13), 16);
         assert_eq!(aligned(16), 16);
     }
@@ -353,7 +360,7 @@ mod tests {
             Err(IndexError::Corrupt(_))
         ));
         bytes[20] ^= 1;
-        bytes[8] = 2;
+        bytes[8] = 1;
         assert!(matches!(
             Header::decode(&bytes),
             Err(IndexError::Unsupported(_))

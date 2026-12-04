@@ -348,11 +348,16 @@ fn search_entry(meta: GlobalSearchMeta) -> TaskEntry {
     }
 }
 
-/// The entry of an evidence's last timeline build.
-fn timeline_entry(image_id: &str, meta: TimelineMetaRow) -> TaskEntry {
+/// The entry of an evidence's last timeline build, which lacks the files of
+/// `unreadable_dirs` directories.
+fn timeline_entry(image_id: &str, meta: TimelineMetaRow, unreadable_dirs: u64) -> TaskEntry {
     let mut view = TaskView::default();
     view.counts.insert(TaskCount::FileRows, meta.file_rows);
     view.counts.insert(TaskCount::EventRows, meta.event_rows);
+    if unreadable_dirs > 0 {
+        view.counts
+            .insert(TaskCount::UnreadableDirs, unreadable_dirs);
+    }
     TaskEntry {
         id: timeline_task_id(image_id),
         image_id: Some(image_id.to_owned()),
@@ -489,7 +494,7 @@ fn stored_entries(
         let timeline = timeline_project::compute_status(case_dir, image_id, building)
             .map_err(|error| AppError::from(error.context("读取时间线状态失败")))?;
         if let Some(meta) = timeline.meta {
-            entries.push(timeline_entry(image_id, meta));
+            entries.push(timeline_entry(image_id, meta, timeline.unreadable.count));
         }
     }
     Ok(entries)

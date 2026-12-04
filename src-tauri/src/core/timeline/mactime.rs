@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, Mactb, NodeKind};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 
 /// Summary returned to the caller once the body-file is fully written.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -26,6 +27,9 @@ pub struct MactimeSummary {
     pub lines_written: u64,
     pub bytes_written: u64,
     pub cancelled: bool,
+    /// The directories whose entries have no lines.
+    #[serde(default, skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 /// `ls -l`-style mode string a body file expects, e.g. `d/drwxr-xr-x` or
@@ -109,7 +113,8 @@ where
             summary.lines_written += 1;
             Ok(true)
         };
-    walker.walk_visit_from(start_id, &mut visit)?;
+    let unreadable = walker.walk_visit_from(start_id, &mut visit)?;
+    summary.unreadable = unreadable;
     Ok(summary)
 }
 

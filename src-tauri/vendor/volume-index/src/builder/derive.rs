@@ -1,13 +1,14 @@
 //! From laid-out rows to the final columns of the file.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use rayon::prelude::*;
 
 use super::layout::Layout;
 use super::{
     lookup, path_rank, timed, BuildStats, BuiltIndex, IndexBuilder, ParentGroup, PathException,
-    PhaseClock, Rows, TextException, TimeException,
+    PhaseClock, Rows, TextException, TimeException, UnreadableDirectory,
 };
 use crate::entry::IndexSummary;
 use crate::error::IndexError;
@@ -28,6 +29,8 @@ pub(super) fn derive(
         rows,
         groups,
         directories,
+        unlisted,
+        unreadable,
         links,
         parent_ids,
         mut paths,
@@ -142,6 +145,8 @@ pub(super) fn derive(
             *row_flags |= flag::HAS_TIME_EXCEPTION;
         }
     }
+    let root_walked = !unlisted.contains(&*identity.volume_key);
+    clear_walked(&mut flags, &layout.by_nid, &nids, &unlisted);
 
     // The lookup sections only read the columns, so they are built side by
     // side as well.
@@ -158,7 +163,7 @@ pub(super) fn derive(
                     .map_or(row, |&input_row| remap(input_row))
             })
             .collect();
-        let stats = lookup::directories(&flags, &layout.parent, &dir_rows, &canonical);
+        let stats = lookup::directories(&flags, &layout.parent, &dir_rows, &canonical, root_walked);
         (dir_rows, stats)
     };
     let ((extensions, by_meta), (by_child, (directory_sections, path_rank))) = rayon::join(
@@ -262,6 +267,7 @@ pub(super) fn derive(
         summary: IndexSummary {
             entry_count: count as u64,
             truncated,
+            root_walked,
             dir_count: dir_rows.len() as u64,
             root: directory_stats.root,
         },
@@ -304,8 +310,42 @@ pub(super) fn derive(
         time_texts,
         orphan_starts,
         orphan_ids,
+        unreadable: unreadable_texts(unreadable),
         stats,
     })
+}
+
+/// Takes the walked flag off every row carrying one of `ids`. `by_nid` lists
+/// the rows by node id.
+fn clear_walked(flags: &mut [u16], by_nid: &[u32], nids: &StringColumn, ids: &HashSet<Box<str>>) {
+    for id in ids {
+        let start = by_nid.partition_point(|&row| nids.get(row as usize) < id.as_bytes());
+        let same_id = by_nid
+            .iter()
+            .skip(start)
+            .take_while(|&&row| nids.get(row as usize) == id.as_bytes());
+        for &row in same_id {
+            if let Some(row_flags) = flags.get_mut(row as usize) {
+                *row_flags &= !flag::WALKED;
+            }
+        }
+    }
+}
+
+/// The unreadable directories in path order, each once, as the strings the
+/// file keeps.
+fn unreadable_texts(mut unreadable: Vec<UnreadableDirectory>) -> StringColumn {
+    unreadable.sort_unstable_by(|left, right| {
+        (&left.path, &left.id, &left.error).cmp(&(&right.path, &right.id, &right.error))
+    });
+    unreadable.dedup_by(|next, kept| next.path == kept.path && next.id == kept.id);
+    let mut texts = StringColumn::default();
+    for directory in &unreadable {
+        texts.push(directory.id.as_bytes());
+        texts.push(directory.path.as_bytes());
+        texts.push(directory.error.as_bytes());
+    }
+    texts
 }
 
 /// Key of a timestamp exception: the row, then the `TimeField` index.

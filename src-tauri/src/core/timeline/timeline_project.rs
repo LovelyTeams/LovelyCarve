@@ -46,8 +46,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::analysis::results::{legacy_store, record_query};
 use crate::core::casework::case_ledger_volumes::indexed_volumes;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::timeline::timeline_store::{
-    self, BuildRecord, NewSegment, SegmentKind, TimelineMetaRow, TimelineView, DATA_TYPE_FILE,
+    self, BuildRecord, NewSegment, SegmentKind, TimelineMetaRow, TimelineQuery, TimelineView,
+    DATA_TYPE_FILE,
 };
 
 /// Source rows between two progress reports.
@@ -71,6 +73,9 @@ pub struct TimelineBuildSummary {
     pub event_rows: u64,
     /// Source rows skipped for a missing or unparseable timestamp.
     pub skipped_invalid_time: u64,
+    /// The directories whose files have no events.
+    #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 /// Timeline projection build state.
@@ -95,6 +100,10 @@ pub struct TimelineStatusInfo {
     pub end_time: Option<i64>,
     pub record_count: u64,
     pub meta: Option<TimelineMetaRow>,
+    /// The directories whose files have no events: those the volume indexes
+    /// lack.
+    #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
 }
 
 /// Progress callback with source rows processed, total source rows, and projected rows as
@@ -104,7 +113,7 @@ pub type ProgressSink<'a> = &'a dyn Fn(u64, u64, u64);
 mod sources;
 use sources::{
     file_rows_total, file_watermark, now_ms, point_insert_row, projected_runs, rfc3339_to_epoch,
-    run_segment, segment_meta, visit_file_rows,
+    run_segment, segment_meta, unreadable_directories, visit_file_rows,
 };
 
 // ── Rebuild task ──
@@ -209,6 +218,7 @@ fn run_rebuild_sources(
                 events_total: 0,
                 event_rows: 0,
                 skipped_invalid_time: 0,
+                unreadable: UnreadableDirectories::default(),
             })
         }
         Err(error) => {
@@ -238,6 +248,7 @@ fn build(
         events_total,
         event_rows: 0,
         skipped_invalid_time: 0,
+        unreadable: unreadable_directories(&volumes)?,
     };
     let cancelled = || cancel_flag.is_cancelled();
     let mut base = SegmentBuilder::new(segment_meta("base", image_id, ""));
@@ -404,6 +415,18 @@ pub fn remove_run_projection(case_dir: &Path, image_id: &str, run_id: &str) -> a
 
 // ── Build states ──
 
+/// The directories whose files are missing from what `query` selects, because
+/// the volume indexes lack them.
+pub fn unreadable_for_query(
+    case_dir: &Path,
+    image_id: &str,
+    query: &TimelineQuery,
+) -> anyhow::Result<UnreadableDirectories> {
+    let mut volumes = indexed_volumes(case_dir, image_id)?;
+    volumes.retain(|volume| query.keeps_group(&volume.volume_key, DATA_TYPE_FILE));
+    unreadable_directories(&volumes)
+}
+
 /// Compute the evidence timeline's state. The command layer supplies `running_in_process` from
 /// `state.timeline_builds`. A missing timeline does not create a manifest.
 pub fn compute_status(
@@ -422,8 +445,16 @@ pub fn compute_status(
             end_time: None,
             record_count: 0,
             meta: None,
+            unreadable: UnreadableDirectories::default(),
         });
     };
+    // Without its sources a timeline counts as stale.
+    let (file_current, unreadable) = indexed_volumes(case_dir, image_id)
+        .and_then(|volumes| Ok((file_watermark(&volumes), unreadable_directories(&volumes)?)))
+        .unwrap_or_else(|error| {
+            tracing::warn!("timeline: read the volume indexes of {image_id}: {error:#}");
+            Default::default()
+        });
     let manifest = view.manifest();
     let status = if running_in_process {
         TimelineStatus::Running
@@ -432,9 +463,6 @@ pub fn compute_status(
             (_, Some(build)) if build.status != "success" => TimelineStatus::Stale,
             (None, _) => TimelineStatus::BuildRequired,
             (Some(base), _) => {
-                let file_current = indexed_volumes(case_dir, image_id)
-                    .map(|volumes| file_watermark(&volumes))
-                    .unwrap_or_default();
                 let runs_current: BTreeSet<String> = projected_runs(case_dir, image_id)
                     .map(|runs| runs.into_iter().map(|run| run.run_id).collect())
                     .unwrap_or_default();
@@ -477,6 +505,7 @@ pub fn compute_status(
         end_time,
         record_count,
         meta,
+        unreadable,
     })
 }
 

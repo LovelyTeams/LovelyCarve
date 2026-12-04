@@ -29,6 +29,14 @@ elements, or raw bytes. `src/format.rs` lists the sections and the header;
 | Orders and lookups | the rows sorted four ways for binary search — `by_name` (natural name), `by_meta` (metadata address), `by_nid` (node id), `by_child` (parent, then lowercase name) — the extension dictionary with file counts, per-directory statistics |
 | Exceptions | symlink targets, parent references that differ from the listing parent, paths that do not follow the names, timestamps the column cannot reproduce, rows under unknown parents |
 
+| Gaps | the live directories that could not be read: node id, path and error, in path order |
+
+A live directory is flagged as walked when its entries were listed; the
+metadata says the same of the volume root. A walk names the directories it did
+not list (`IndexBuilder::unlisted`) and the ones it could not read
+(`IndexBuilder::unreadable`). What these hold is unknown, so no directory above
+one of them has complete statistics.
+
 A column equal to another one is stored once (two table entries name the same
 bytes), and a column in which every row has the default is left out.
 

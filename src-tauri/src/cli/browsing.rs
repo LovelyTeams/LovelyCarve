@@ -16,16 +16,27 @@ use crate::{
     core::filesystem::tree::{
         fs_tree::{FsNode, NodeKind},
         path_resolution::{CaseRule, FollowedLink, PathError, PathResolution, MAX_LINKS},
+        unreadable::{UnreadableDirectories, UnreadableDirectory},
     },
 };
 
 const PAGE_SIZE: usize = 500;
 
-/// A node a walk found, with its absolute image path.
+/// A node a walk found, with its path below the start.
 #[derive(Debug, Serialize)]
 pub struct Entry {
     pub path: String,
     pub node: FsNode,
+}
+
+/// What a bounded walk found.
+#[derive(Debug, Default)]
+pub struct Walked {
+    pub entries: Vec<Entry>,
+    /// The walk stopped at its depth or entry limit.
+    pub truncated: bool,
+    /// The live directories it could not list.
+    pub unreadable: UnreadableDirectories,
 }
 
 pub(super) async fn node<F, Fut>(
@@ -241,36 +252,41 @@ where
     Err(failure.unwrap_or_else(|| CliError::invalid(format!("找不到节点 ID：{target}"))))
 }
 
+/// A directory on a walk's way.
+struct Waiting {
+    id: String,
+    path: String,
+    depth: u32,
+    /// Neither the directory nor one above it is deleted.
+    live: bool,
+}
+
+/// Everything below the directory `start`, down to `max_depth` levels and at
+/// most `limit` entries. A directory on the way that cannot be listed does not
+/// end the walk.
 pub(super) async fn walk<F, Fut>(
-    location: &[(String, String)],
+    start: &str,
     max_depth: u32,
     limit: usize,
     filter: Option<&str>,
     cancellation: &CancellationToken,
     page: &mut F,
-) -> Result<(Vec<Entry>, bool), CliError>
+) -> Result<Walked, CliError>
 where
     F: FnMut(String, Option<String>, usize) -> Fut,
     Fut: Future<Output = Result<FsNodePage, CliError>>,
 {
-    let mut items = Vec::new();
+    let mut walked = Walked::default();
     let mut visited = HashSet::new();
-    let root = location.last().map_or("", |(_, id)| id.as_str());
-    let prefix = location
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>()
-        .join("/");
-    let prefix = if prefix.is_empty() {
-        String::new()
-    } else {
-        format!("/{prefix}")
-    };
-    let mut queue = vec![(root.to_owned(), prefix, 0u32)];
-    let mut truncated = false;
+    let mut queue = vec![Waiting {
+        id: start.to_owned(),
+        path: String::new(),
+        depth: 0,
+        live: true,
+    }];
     let mut examined = 0usize;
-    while let Some((parent, prefix, depth)) = queue.pop() {
-        if !visited.insert(parent.clone()) {
+    while let Some(parent) = queue.pop() {
+        if !visited.insert(parent.id.clone()) {
             continue;
         }
         let mut cursor = None;
@@ -280,22 +296,45 @@ where
                 return Err(CliError::invalid("目录查询已取消"));
             }
             if examined >= limit {
-                return Ok((items, true));
+                walked.truncated = true;
+                return Ok(walked);
             }
-            let result = page(parent.clone(), cursor, PAGE_SIZE.min(limit - examined)).await?;
-            truncated |= result.truncated;
+            let page_size = PAGE_SIZE.min(limit - examined);
+            let result = match page(parent.id.clone(), cursor, page_size).await {
+                Ok(result) => result,
+                Err(error) if parent.depth == 0 => return Err(error),
+                Err(error) => {
+                    // What is left of a deleted directory often cannot be
+                    // listed.
+                    if parent.live {
+                        walked.unreadable.push(UnreadableDirectory {
+                            volume_key: String::new(),
+                            path: parent.path.clone(),
+                            node_id: parent.id.clone(),
+                            error: error.message,
+                        });
+                    }
+                    break;
+                }
+            };
+            walked.truncated |= result.truncated;
             for node in result.items {
                 examined += 1;
-                let path = format!("{prefix}/{}", node.name);
+                let path = format!("{}/{}", parent.path, node.name);
                 if node.kind == NodeKind::Dir {
-                    if depth + 1 < max_depth {
-                        directories.push((node.id.clone(), path.clone(), depth + 1));
+                    if parent.depth + 1 < max_depth {
+                        directories.push(Waiting {
+                            id: node.id.clone(),
+                            path: path.clone(),
+                            depth: parent.depth + 1,
+                            live: parent.live && !node.deleted,
+                        });
                     } else if max_depth > 1 {
-                        truncated = true;
+                        walked.truncated = true;
                     }
                 }
                 if filter.is_none_or(|filter| node.name.to_lowercase().contains(filter)) {
-                    items.push(Entry { path, node });
+                    walked.entries.push(Entry { path, node });
                 }
             }
             cursor = result.next_cursor;
@@ -305,7 +344,7 @@ where
         }
         queue.extend(directories.into_iter().rev());
     }
-    Ok((items, truncated))
+    Ok(walked)
 }
 
 #[cfg(test)]

@@ -25,11 +25,12 @@ use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{
     open_ntfs_volume_for_key, FsNode, FsSession, Mactb, NodeKind,
 };
+use crate::core::filesystem::tree::unreadable::UnreadableDirectory;
 use crate::core::filesystem::volumes::ntfs::{NtfsAdsStream, NtfsTreeEdge, NtfsVolume};
 
 /// Safety cap so an automatic walk of a multi-terabyte volume can't run
-/// forever or fill the disk. When hit, the walk is `truncated` and the
-/// subtrees it did not reach fall back to live listings transparently.
+/// forever or fill the disk. When hit, the walk is `truncated` and names the
+/// directories it did not list, which are then listed live.
 pub const DEFAULT_MAX_SNAPSHOT_ENTRIES: usize = 5_000_000;
 
 /// How often a walk reports progress to its callback (every Nth entry).
@@ -77,12 +78,18 @@ impl RowSink for Vec<SnapshotEntry> {
     }
 }
 
-/// What a volume walk handed to its sink.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a volume walk handed to its sink, and the live directories its rows
+/// do not answer for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WalkOutcome {
     pub entry_count: u64,
     /// The walk stopped at its entry cap.
     pub truncated: bool,
+    /// The query parent ids a truncated walk did not list in full.
+    pub unlisted: Vec<String>,
+    /// The directories that could not be read. The volume's top level has an
+    /// empty path.
+    pub unreadable: Vec<UnreadableDirectory>,
 }
 
 /// The partition whose index holds an LVM logical volume (`lvm:N:M` →

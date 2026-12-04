@@ -63,6 +63,7 @@ use crate::core::filesystem::docker::host_docker;
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::FsSession;
 use crate::core::filesystem::tree::fs_tree_nodes::{disk_gap_nodes, fs_unalloc_nodes};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::core::search::global_search_scan::{
     hole_guard, plan_chunk, scan_worker, zero_skip_len, CloseOnDrop, PlanChunk, ScanLayout,
     ScanPool, ScanSource, ScanStats, SourceOutcome, Throttle, WorkQueue, WAITING_WORKERS,
@@ -204,7 +205,12 @@ pub struct GlobalSearchSummary {
     pub elapsed_ms: u64,
     pub files_scanned: u64,
     pub files_total: u64,
+    /// Files that could not be read, and directories in scope whose files the
+    /// index lacks because the directory could not be.
     pub read_errors: u64,
+    /// Those directories.
+    #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
     pub truncated: bool,
 }
 

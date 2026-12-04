@@ -1,5 +1,5 @@
 import { invokeCmd } from '../client';
-import { type Page } from './types';
+import type { Page, UnreadableDirectories } from './types';
 import type { ImageId, NodeId } from '../ids';
 
 
@@ -7,6 +7,7 @@ export interface MactimeSummary {
   lines_written: number;
   bytes_written: number;
   cancelled: boolean;
+  unreadable?: UnreadableDirectories;
 }
 
 /**

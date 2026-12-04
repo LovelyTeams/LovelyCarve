@@ -1,7 +1,9 @@
 //! Collects the rows of one volume walk and lays them out as an index.
 //!
 //! [`IndexBuilder::push`] takes rows in whatever order the walk produces them
-//! and keeps them in compact columns. [`IndexBuilder::finish`] sorts once by
+//! and keeps them in compact columns. A directory the walk did not list is
+//! named with [`IndexBuilder::unlisted`], one it could not read with
+//! [`IndexBuilder::unreadable`]. [`IndexBuilder::finish`] sorts once by
 //! node id and once by name, puts the rows in pre-order with every
 //! directory's children in name order, and derives the lookup sections. The
 //! result is a [`BuiltIndex`], ready to be written to a file.
@@ -12,7 +14,7 @@ mod lookup;
 mod path_rank;
 mod write;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub use lookup::extension_of;
@@ -134,6 +136,13 @@ pub(crate) struct TimeException {
     pub text: Box<str>,
 }
 
+/// A live directory the walk could not read.
+pub(crate) struct UnreadableDirectory {
+    pub id: Box<str>,
+    pub path: Box<str>,
+    pub error: Box<str>,
+}
+
 /// Takes the rows of one volume walk.
 pub struct IndexBuilder {
     identity: IndexIdentity,
@@ -145,6 +154,9 @@ pub struct IndexBuilder {
     /// Walks expand a directory where they first list it, so that row is the
     /// one its children hang under.
     directories: HashMap<Box<str>, u32>,
+    /// Node ids of the live directories the walk did not list.
+    unlisted: HashSet<Box<str>>,
+    unreadable: Vec<UnreadableDirectory>,
     links: Vec<TextException>,
     parent_ids: Vec<TextException>,
     paths: Vec<PathException>,
@@ -162,6 +174,8 @@ impl IndexBuilder {
             group_lookup: HashMap::new(),
             last_group: None,
             directories: HashMap::new(),
+            unlisted: HashSet::new(),
+            unreadable: Vec::new(),
             links: Vec::new(),
             parent_ids: Vec::new(),
             paths: Vec::new(),
@@ -310,6 +324,25 @@ impl IndexBuilder {
         Ok(())
     }
 
+    /// Says that the walk did not list the live directory `id` in full (the
+    /// volume key is the top level), so its rows do not answer for it: the
+    /// directory reads back as not walked. Every other live directory counts
+    /// as listed.
+    pub fn unlisted(&mut self, id: &str) {
+        self.unlisted.insert(id.into());
+    }
+
+    /// Says that the live directory `id` at `path` could not be read, and what
+    /// the reader reported. It is [`Self::unlisted`], and the index names it.
+    pub fn unreadable(&mut self, id: &str, path: &str, error: &str) {
+        self.unlisted(id);
+        self.unreadable.push(UnreadableDirectory {
+            id: id.into(),
+            path: path.into(),
+            error: error.into(),
+        });
+    }
+
     /// Sorts the rows, lays them out in pre-order and derives every lookup
     /// section. `truncated` records that the walk stopped at its entry cap.
     /// `cancelled` is polled between phases.
@@ -421,6 +454,8 @@ pub struct BuiltIndex {
     pub(crate) time_texts: StringColumn,
     pub(crate) orphan_starts: Vec<u32>,
     pub(crate) orphan_ids: StringColumn,
+    /// Three strings per directory: id, path, error.
+    pub(crate) unreadable: StringColumn,
     pub(crate) stats: BuildStats,
 }
 

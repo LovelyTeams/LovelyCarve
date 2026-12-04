@@ -218,6 +218,7 @@ fn an_index_kept_in_memory_is_listed_until_a_walk_is_published() {
             built_at: "2026-10-09T01:00:00.000Z".into(),
             source_volume_size: 4096,
             indexed: false,
+            unreadable: Default::default(),
         }]
     );
     assert_eq!(case.memory_indexes("img").count(), 1);

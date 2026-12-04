@@ -4,7 +4,7 @@ mod fixture;
 mod query;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fixture::{build, read_back, sample_tree, shuffled, sorted, TestRow, ROOT};
 
@@ -194,9 +194,11 @@ fn ranks_follow_names_ids_and_paths() {
     ));
 }
 
-/// Recounts one directory from the input rows.
+/// Recounts one directory from the input rows. The walk did not list the
+/// directories in `unlisted`.
 fn recount(
     rows: &[TestRow],
+    unlisted: &HashSet<&str>,
     id: &str,
     live: bool,
     memo: &mut HashMap<String, DirStats>,
@@ -205,7 +207,7 @@ fn recount(
         return *known;
     }
     let mut stats = DirStats {
-        complete: live,
+        complete: live && !unlisted.contains(id),
         ..DirStats::default()
     };
     for row in rows.iter().filter(|row| row.parent == id) {
@@ -213,7 +215,7 @@ fn recount(
         if row.deleted {
             stats.deleted_children += 1;
         } else if row.kind == EntryKind::Dir {
-            let below = recount(rows, &row.id, true, memo);
+            let below = recount(rows, unlisted, &row.id, true, memo);
             stats.live_files_below += below.live_files_below;
             stats.complete &= below.complete;
         } else {
@@ -228,8 +230,12 @@ fn recount(
 fn directory_statistics_match_a_recount() {
     let rows = sample_tree(0x00FA_CADE, 220, 3_000);
     let index = build(&rows);
+    let unlisted = HashSet::new();
     let mut memo = HashMap::new();
-    assert_eq!(index.summary().root, recount(&rows, ROOT, true, &mut memo));
+    assert_eq!(
+        index.summary().root,
+        recount(&rows, &unlisted, ROOT, true, &mut memo)
+    );
     assert_eq!(index.summary().entry_count, rows.len() as u64);
     let directories = rows.iter().filter(|row| row.kind == EntryKind::Dir).count();
     assert_eq!(index.summary().dir_count, directories as u64);
@@ -240,12 +246,125 @@ fn directory_statistics_match_a_recount() {
             continue;
         };
         let live = index.is_walked(row).expect("walked");
-        let expected = recount(&rows, index.nid(row).expect("nid"), live, &mut memo);
+        let nid = index.nid(row).expect("nid");
+        let expected = recount(&rows, &unlisted, nid, live, &mut memo);
         assert_eq!(stats, expected, "{}", index.path(row).expect("path"));
         assert_eq!(index.children(Some(row)).count() as u32, stats.children);
         checked += 1;
     }
     assert_eq!(checked, directories);
+}
+
+#[test]
+fn directories_the_walk_did_not_list_are_told_from_empty_ones() {
+    let rows = sample_tree(0x0DD_BA11, 180, 2_000);
+    let live: Vec<&TestRow> = rows
+        .iter()
+        .filter(|row| row.kind == EntryKind::Dir && !row.deleted)
+        .collect();
+    // Every seventh live directory was not reached, every eleventh was not
+    // readable, and the reader lost one whose own record is gone.
+    let unreached: HashSet<&str> = live.iter().step_by(7).map(|row| &*row.id).collect();
+    let mut unreadable: Vec<(String, String, String)> = live
+        .iter()
+        .step_by(11)
+        .map(|row| {
+            (
+                row.path.clone(),
+                row.id.clone(),
+                format!("open {}", row.name),
+            )
+        })
+        .collect();
+    unreadable.push((
+        "/ghost".into(),
+        "ntfs:part:0:9".into(),
+        "bad signature".into(),
+    ));
+    let unlisted: HashSet<&str> = unreached
+        .iter()
+        .copied()
+        .chain(unreadable.iter().map(|(_, id, _)| id.as_str()))
+        .collect();
+
+    let mut builder = IndexBuilder::new(fixture::identity());
+    for id in &unreached {
+        builder.unlisted(id);
+    }
+    for row in &rows {
+        builder
+            .push(&row.parent, &row.fields(), &row.path)
+            .expect("push");
+    }
+    for (path, id, error) in &unreadable {
+        builder.unreadable(id, path, error);
+        // Reported twice, kept once.
+        builder.unreadable(id, path, error);
+    }
+    let index = builder
+        .finish(false, &|| false)
+        .expect("finish")
+        .into_index()
+        .expect("open");
+    index.verify().expect("verify");
+
+    assert!(index.summary().root_walked);
+    assert_eq!(sorted(read_back(&index)), sorted(rows.clone()));
+    let mut memo = HashMap::new();
+    assert_eq!(
+        index.summary().root,
+        recount(&rows, &unlisted, ROOT, true, &mut memo)
+    );
+    for row in 0..index.row_count() {
+        let nid = index.nid(row).expect("nid");
+        let live_directory = index.kind(row).expect("kind") == EntryKind::Dir
+            && !index.is_deleted(row).expect("deleted");
+        assert_eq!(
+            index.is_walked(row).expect("walked"),
+            live_directory && !unlisted.contains(nid),
+            "{nid}"
+        );
+        if let Some(stats) = index.dir_stats(row) {
+            let expected = recount(&rows, &unlisted, nid, live_directory, &mut memo);
+            assert_eq!(stats, expected, "{nid}");
+        }
+    }
+
+    unreadable.sort();
+    let stored: Vec<(String, String, String)> = index
+        .unreadable()
+        .expect("unreadable")
+        .into_iter()
+        .map(|found| (found.path.into(), found.id.into(), found.error.into()))
+        .collect();
+    assert_eq!(stored, unreadable);
+}
+
+#[test]
+fn an_unreadable_top_level_is_not_an_empty_volume() {
+    let mut builder = IndexBuilder::new(fixture::identity());
+    builder.unreadable(ROOT, "", "no root directory");
+    let index = builder
+        .finish(false, &|| false)
+        .expect("finish")
+        .into_index()
+        .expect("open");
+    index.verify().expect("verify");
+    assert_eq!(index.row_count(), 0);
+    assert!(!index.summary().root_walked);
+    assert!(!index.summary().root.complete);
+    assert_eq!(
+        index.unreadable().expect("unreadable"),
+        vec![crate::Unreadable {
+            id: ROOT,
+            path: "",
+            error: "no root directory",
+        }]
+    );
+
+    let empty = build(&[]);
+    assert!(empty.summary().root_walked && empty.summary().root.complete);
+    assert_eq!(empty.unreadable().expect("unreadable"), vec![]);
 }
 
 #[test]

@@ -64,6 +64,26 @@ export interface FsWalkEntry {
   path: string;
 }
 
+/** A live directory whose entries could not be read. */
+export interface UnreadableDirectory {
+  /** The volume `path` starts at. Empty when it starts where the operation did. */
+  volume_key: VolumeKey;
+  /** `/…`, or empty for the place it starts at. */
+  path: string;
+  /** No listing shows it when its own record is what could not be read. */
+  node_id: NodeId;
+  error: string;
+}
+
+/**
+ * The live directories a result lacks: how many, and the first 20. A result that lacks none has no
+ * such field.
+ */
+export interface UnreadableDirectories {
+  count: number;
+  directories: UnreadableDirectory[];
+}
+
 export interface Page<T> {
   items: T[];
   nextCursor: string | null;
@@ -136,10 +156,12 @@ export type FlatSortColumn =
 /**
  * One page in the all-files view. `items` use paths relative to the starting node. `total` is the
  * filtered match count, returned with the rows by a count window function. `truncated` is true
- * only when live traversal reaches its safety cap.
+ * only when live traversal reaches its safety cap. The files of the `unreadable` directories are
+ * missing.
  */
 export interface FsFlatPage {
   items: FsWalkEntry[];
   total: number;
   truncated: boolean;
+  unreadable?: UnreadableDirectories;
 }

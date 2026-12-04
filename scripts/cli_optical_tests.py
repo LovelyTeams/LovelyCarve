@@ -10,7 +10,9 @@ import struct
 from cli_support import node, path_id, request
 
 
-def iso_fixture(content=None):
+def iso_fixture(content=None, missing=None):
+    """An ISO 9660 volume with PAYLOAD.BIN and, with `missing`, a directory of
+    that name whose records lie beyond the end of the volume."""
     if content is None:
         content = bytes((number * 17 + number // 101) % 256 for number in range(7001))
     image = bytearray(40 * 2048)
@@ -42,8 +44,10 @@ def iso_fixture(content=None):
     descriptor[881] = 1
     image[16 * 2048:17 * 2048] = descriptor
     image[17 * 2048:17 * 2048 + 7] = b"\xffCD001\x01"
-    entries = (record(b"\x00", 20, 2048, True) + record(b"\x01", 20, 2048, True)
-               + record(b"PAYLOAD.BIN;1", 24, len(content), False))
+    entries = record(b"\x00", 20, 2048, True) + record(b"\x01", 20, 2048, True)
+    if missing is not None:
+        entries += record(missing, 900, 2048, True)
+    entries += record(b"PAYLOAD.BIN;1", 24, len(content), False)
     image[20 * 2048:20 * 2048 + len(entries)] = entries
     image[24 * 2048:24 * 2048 + len(content)] = content
     return bytes(image), content

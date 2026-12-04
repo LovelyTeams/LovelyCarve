@@ -238,7 +238,7 @@ fn raw_cd_mode1_real_image_lists_and_reads_files() {
         .find(|node| node.name == "data" && node.kind == NodeKind::Dir)
         .unwrap();
     let mut selected = None;
-    session
+    let unreadable = session
         .walk_visit_from(&data.id, &mut |entry| {
             if entry.node.kind == NodeKind::File && entry.node.size > 4096 {
                 selected = Some(entry.node.clone());
@@ -247,6 +247,7 @@ fn raw_cd_mode1_real_image_lists_and_reads_files() {
             Ok(true)
         })
         .unwrap();
+    assert!(unreadable.is_empty(), "{unreadable:?}");
     let file = selected.expect("non-empty data file");
     let bytes = session.read_file_limited(&file.id, 8192).unwrap();
     assert_eq!(bytes.len(), 8192.min(file.size as usize));

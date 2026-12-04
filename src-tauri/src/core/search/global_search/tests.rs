@@ -556,6 +556,61 @@ fn a_logical_volume_is_scanned_once_through_its_partition_index() {
 }
 
 #[test]
+fn a_search_counts_the_directories_the_index_lacks() {
+    use crate::core::casework::case::test_support::publish_walk;
+    use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+    let (dir, image) = evidence(&damaged_volume());
+    let case_dir = dir.path().join("case");
+    let mut case = case_with_evidence(&case_dir, "image-1");
+    publish_walk(&mut case, "image-1", &image, "part:0");
+    let search = |search_id: &str, tree_nodes: &[&str]| {
+        let options = GlobalSearchOptions {
+            search_empty_space: false,
+            calc_hash: false,
+            ..keyword_options(GlobalSearchScope {
+                tree_nodes: tree_nodes.iter().map(ToString::to_string).collect(),
+                ..GlobalSearchScope::default()
+            })
+        };
+        let matchers = matchers_for(&options);
+        run_global_search(&GlobalSearchParams {
+            image: &image,
+            case_dir: &case_dir,
+            image_id: "image-1",
+            search_id,
+            options: &options,
+            patterns: &options.keys,
+            keyword_count: options.keys.len(),
+            matchers: &matchers,
+            cancel_flag: &CancellationToken::new(),
+            on_progress: &|_: u64, _: u64, _: u64, _: u64| {},
+            tuning: ScanTuning::default(),
+        })
+        .expect("search")
+    };
+
+    let whole = search("whole", &[]);
+    assert_eq!((&*whole.status, whole.files_total), ("success", 2));
+    assert_eq!((whole.read_errors, whole.unreadable.count), (1, 1));
+    let missing = &whole.unreadable.directories[0];
+    assert_eq!(
+        (&*missing.volume_key, &*missing.path),
+        ("part:0", "/broken")
+    );
+    // Only what the scope covers counts.
+    assert_eq!(search("broken", &["/broken"]).read_errors, 1);
+    for (search_id, scope) in [("fine", "/fine"), ("file", "/kept.txt")] {
+        let within = search(search_id, &[scope]);
+        assert_eq!(
+            (within.files_total, within.read_errors),
+            (1, 0),
+            "{scope}: {:?}",
+            within.unreadable
+        );
+    }
+}
+
+#[test]
 fn resolve_encodings_normalizes_and_validates() {
     let encodings =
         resolve_encodings(&["gbk".to_string(), "UTF-16LE".to_string()]).expect("resolve");

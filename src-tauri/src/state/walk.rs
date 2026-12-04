@@ -1,5 +1,5 @@
 //! Runtime walk state.
-use crate::core::filesystem::tree::fs_tree::FsWalkEntry;
+use crate::core::filesystem::tree::{fs_tree::FsWalkEntry, unreadable::UnreadableDirectories};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -21,6 +21,8 @@ pub struct FlatWalkRows {
     pub entries: Vec<FsWalkEntry>,
     pub truncated: bool,
     pub deleted_dirs: Vec<(String, String)>,
+    /// The live directories whose rows are missing.
+    pub unreadable: UnreadableDirectories,
 }
 
 /// Cache live flat-view rows by image ID, parent ID, and purpose. Without an index, paging,

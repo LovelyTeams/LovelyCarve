@@ -318,6 +318,8 @@ impl Meta {
 }
 
 const READ_FAULTS: &[&str] = &["readFaultsDetected", "syntheticBytes"];
+/// Live directories that could not be read: the result lacks what they hold.
+const UNREADABLE_DIRS: &[&str] = &["unreadableDirCount", "unreadableDirs.path"];
 /// A results read over runs that kept warnings, read zero-filled source
 /// bytes, or read upstream results replaced since.
 const RESULT_RUNS: &[&str] = &["runs.warningCount", "runs.syntheticBytes", "runs.stale"];
@@ -331,8 +333,18 @@ pub fn meta_of(path: &str) -> Meta {
             "items.syntheticBytes",
             "items.truncated",
         ]),
-        "grep" => Meta::QUERY.incomplete(&["summary.readErrors", "summary.truncated"]),
-        "find" => Meta::QUERY.incomplete(&["unindexed"]),
+        "grep" => Meta::QUERY.incomplete(&[
+            "summary.readErrors",
+            "summary.truncated",
+            "unreadableDirs.path",
+        ]),
+        "find" => {
+            Meta::QUERY.incomplete(&["unindexed", "unreadableDirCount", "unreadableDirs.path"])
+        }
+        "tree" | "timeline ls" | "timeline stats" => Meta::QUERY.incomplete(UNREADABLE_DIRS),
+        "bodyfile" | "timeline build" | "timeline export" => {
+            Meta::ACTION.incomplete(UNREADABLE_DIRS)
+        }
         "sqlite query" => Meta::QUERY.incomplete(&["shortenedCells"]),
         "evidence hash" => Meta::QUERY.incomplete(READ_FAULTS),
         "evidence export" => Meta::ACTION.incomplete(READ_FAULTS),
@@ -341,6 +353,8 @@ pub fn meta_of(path: &str) -> Meta {
             "items.syntheticBytes",
             "items.truncated",
             "items.cancelled",
+            "items.failedCount",
+            "items.failures.path",
         ]),
         "carve export" => Meta::ACTION.incomplete(&[
             "failed",
@@ -371,7 +385,9 @@ pub fn meta_of(path: &str) -> Meta {
         ),
         "tasks rm" => Meta::destructive("这会删除该插件任务及其发布的分析结果。"),
         "index rm" => Meta::destructive("这会删除该卷的索引。"),
-        "index export" => Meta::ACTION.incomplete(&["truncated"]),
+        "index export" => {
+            Meta::ACTION.incomplete(&["truncated", "unreadableDirCount", "unreadableDirs.path"])
+        }
         "umount" => Meta::destructive("这会卸载该挂载点，正在读取它的程序会失去访问。"),
         "carve start" | "mount" | "unlock" | "vss open" | "raid assemble" => Meta::LASTING,
         "case status"
@@ -382,7 +398,6 @@ pub fn meta_of(path: &str) -> Meta {
         | "evidence bad-regions"
         | "volumes"
         | "ls"
-        | "tree"
         | "stat"
         | "text"
         | "strings"
@@ -398,8 +413,6 @@ pub fn meta_of(path: &str) -> Meta {
         | "search ls"
         | "search hits"
         | "timeline status"
-        | "timeline ls"
-        | "timeline stats"
         | "carve ls"
         | "carve formats"
         | "carve status"

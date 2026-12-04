@@ -68,6 +68,14 @@ describe('native task status lines', () => {
       .toBe('索引已就绪 · 9 项 · 已达条目上限，结果不完整');
     expect(builtinMessage({ ...walking, status: 'success', view: view({ counts: { entries: 9 }, flags: ['reused'] }) })).toBe('已复用现有索引 · 9 项');
   });
+  it('says what an index, a timeline and an export lack', () => {
+    const indexed = builtin('volumeSnapshot', { status: 'success', view: view({ counts: { entries: 9, unreadableDirs: 2 } }) });
+    expect(builtinMessage(indexed)).toBe('索引已就绪 · 9 项，2 个目录读不出');
+    expect(builtinMessage({ ...indexed, view: view({ counts: { entries: 9, unreadableDirs: 2 }, flags: ['reused'] }) })).toBe('已复用现有索引 · 9 项，2 个目录读不出');
+    expect(builtinMessage(builtin('timelineBuild', { status: 'success', view: view({ counts: { fileRows: 5, eventRows: 1, unreadableDirs: 2 } }) })))
+      .toBe('文件 5 条 · 事件 1 条，2 个目录读不出');
+    expect(builtinMessage(builtin('directoryExport', { status: 'success', view: view({ counts: { files: 5, failed: 1 } }) }))).toBe('已导出 5 个文件 · 失败 1');
+  });
   it('states detection conclusions, search hits, carving and container merges', () => {
     const detected = builtin('autoDetect', { status: 'success', view: view({ labels: { platform: 'windows', evidenceType: 'disk' } }) });
     expect(builtinMessage(detected)).toBe('Windows 磁盘镜像');

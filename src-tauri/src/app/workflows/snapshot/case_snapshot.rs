@@ -51,6 +51,7 @@ use crate::core::common::ids::{ImageId, VolumeKey};
 use crate::core::evidence::image::{ImageFormat, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::fs_all;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use crate::state::AppState;
 use crate::task_manager::{
     TaskCount, TaskFlag, TaskKind, TaskManager, TaskOutcome, TaskProgressUnit, TaskRegistration,
@@ -73,6 +74,9 @@ pub struct SnapshotProgressPayload {
     pub phase: String,
     pub entries: u64,
     pub truncated: bool,
+    /// The directories whose contents the finished index lacks.
+    #[serde(skip_serializing_if = "UnreadableDirectories::is_empty")]
+    pub unreadable: UnreadableDirectories,
     pub message: Option<String>,
 }
 
@@ -85,6 +89,7 @@ impl SnapshotProgressPayload {
             phase: phase.to_string(),
             entries: 0,
             truncated: false,
+            unreadable: UnreadableDirectories::default(),
             message: None,
         }
     }

@@ -11,6 +11,7 @@
 import type { EvidencePlatform } from './autodetect';
 import { invokeCmd } from './client';
 import { onEvent } from './events';
+import type { UnreadableDirectories } from './fs/types';
 import type { ImageId, VolumeKey } from './ids';
 import type { FileLocationTarget } from '../models/fileLocation';
 
@@ -77,6 +78,8 @@ export interface SnapshotRef {
    *  not be written, and the index is served from memory until the case
    *  closes. */
   indexed: boolean;
+  /** The directories whose contents the index lacks. */
+  unreadable?: UnreadableDirectories;
 }
 
 /** A `SnapshotRef` plus a computed freshness flag (backend flattens these). */
@@ -134,6 +137,8 @@ export interface SnapshotProgress {
   phase: 'started' | 'reused' | 'walking' | 'indexing' | 'done' | 'cancelled' | 'error';
   entries: number;
   truncated: boolean;
+  /** The directories whose contents the finished index lacks. */
+  unreadable?: UnreadableDirectories;
   message: string | null;
 }
 

@@ -13,6 +13,7 @@ use crate::{
         exec::Exec,
         render,
         types::{parse_address, parse_host_path, Address, HostPath},
+        unreadable::{self, Unreadable},
         workspace::{Evidence, Target},
         CliError, Output,
     },
@@ -287,7 +288,7 @@ async fn volume_key(exec: &Exec, target: &Target) -> Result<VolumeKey, CliError>
 
 /// Where a volume's index is shown: the volume's address, the evidence
 /// itself for a folder or an archive.
-fn index_address(alias: &str, volume_key: &str) -> String {
+pub fn index_address(alias: &str, volume_key: &str) -> String {
     if volume_key == ROOT_VOLUME_KEY {
         format!("/{alias}")
     } else {
@@ -297,33 +298,31 @@ fn index_address(alias: &str, volume_key: &str) -> String {
 
 /// The case's volume indexes, with the evidence alias in each address.
 pub async fn index_rows(exec: &Exec, evidence: &[Evidence]) -> Result<Vec<Value>, CliError> {
-    if exec.state.active_case.lock().await.is_none() {
-        return Ok(Vec::new());
-    }
-    let list = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
+    let indexes = crate::commands::casework::case_snapshot::snapshot_list(exec.state())
         .await
         .map_err(operation("snapshot_list"))?;
-    let rows = match crate::cli::wire::flattened_output(&list)? {
-        Output::Json(json) => json.value().as_array().cloned().unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    Ok(rows
+    Ok(indexes
         .into_iter()
-        .map(|row| {
+        .map(|index| {
+            let snapshot = &index.snapshot;
             let alias = evidence
                 .iter()
-                .find(|item| row["imageId"] == item.image_id.as_str())
-                .map_or_else(|| render::cell(&row["imageId"]), |item| item.alias.clone());
-            json!({
-                "address": index_address(&alias, row["volumeKey"].as_str().unwrap_or_default()),
+                .find(|item| item.image_id.as_str() == snapshot.image_id)
+                .map_or(&snapshot.image_id, |item| &item.alias);
+            let mut row = json!({
+                "address": index_address(alias, &snapshot.volume_key),
                 "evidence": alias,
-                "volumeKey": row["volumeKey"],
-                "state": super::browse::index_state(&row),
-                "fileCount": row["entryCount"],
-                "builtAt": row["builtAt"],
-                "truncated": row["truncated"],
-                "stale": row["stale"],
-            })
+                "volumeKey": snapshot.volume_key,
+                "state": super::browse::index_state(&index),
+                "fileCount": snapshot.entry_count,
+                "builtAt": snapshot.built_at,
+                "truncated": snapshot.truncated,
+                "stale": index.stale,
+            });
+            let mut missing = Unreadable::default();
+            missing.add_indexed(alias, &snapshot.unreadable);
+            missing.insert_into(&mut row);
+            row
         })
         .collect())
 }
@@ -464,19 +463,20 @@ pub fn render_index(args: &IndexArgs, value: &Value) -> Option<String> {
     match &args.command {
         None | Some(IndexCommand::Ls) => {
             let items = value["items"].as_array().map_or(&[][..], Vec::as_slice);
-            Some(if items.is_empty() {
-                "（案件中还没有卷索引）\n".to_owned()
-            } else {
-                render::table(
-                    items,
-                    &[
-                        ("卷", "address"),
-                        ("状态", "state"),
-                        ("文件数", "fileCount"),
-                        ("构建时间", "builtAt"),
-                    ],
-                )
-            })
+            if items.is_empty() {
+                return Some("（案件中还没有卷索引）\n".to_owned());
+            }
+            let mut out = render::table(
+                items,
+                &[
+                    ("卷", "address"),
+                    ("状态", "state"),
+                    ("文件数", "fileCount"),
+                    ("构建时间", "builtAt"),
+                ],
+            );
+            out.push_str(&unreadable::render_rows(items));
+            Some(out)
         }
         _ => None,
     }

@@ -30,6 +30,7 @@ use crate::core::common::error::Failure;
 use crate::core::evidence::image::{Partition, PartitionKind};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::{fs_unalloc_nodes, FsNode, Mactb, NodeKind};
+use crate::core::filesystem::tree::unreadable::UnreadableDirectory;
 use crate::core::filesystem::volumes::apfs::{
     apfs_node_id, apfs_timestamps, apfs_volume_nodes, open_apfs_source, parse_apfs_id,
 };
@@ -69,10 +70,10 @@ struct DirentEdge {
 }
 
 /// Walks an APFS container with one catalog scan per volume. Same contract
-/// as the generic walk: cancellation bails with "snapshot build cancelled";
-/// a volume that fails to open or scan is logged and skipped (its subtree
-/// stays uncovered, so browsing falls back to live listings); `max_entries`
-/// flips `truncated`.
+/// as the generic walk: cancellation bails with "snapshot build cancelled"; a
+/// volume that fails to open (a locked one, for instance) or to scan is
+/// reported as a directory that could not be read, and browsing lists it live;
+/// `max_entries` flips `truncated`.
 pub(crate) fn walk_apfs_volume(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
@@ -90,15 +91,24 @@ pub(crate) fn walk_apfs_volume(
     let mut root_nodes = apfs_volume_nodes(Arc::clone(image), &partition)?;
     root_nodes.extend(fs_unalloc_nodes(image, &partition));
 
-    let mut entry_count: u64 = 0;
-    let mut truncated = false;
+    let mut outcome = WalkOutcome::default();
+    let unreadable = |node: &FsNode, path: &str, error: String| {
+        tracing::warn!("snapshot: APFS volume {}: {error}", node.id);
+        UnreadableDirectory {
+            volume_key: volume_key.to_string(),
+            path: path.to_string(),
+            node_id: node.id.clone(),
+            error,
+        }
+    };
 
     'volumes: for root_node in &root_nodes {
         if cancel.is_cancelled() {
             anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
         }
-        if entry_count as usize >= max_entries {
-            truncated = true;
+        if outcome.entry_count as usize >= max_entries {
+            outcome.truncated = true;
+            outcome.unlisted.push(volume_key.to_string());
             break;
         }
         let root_path = format!("/{}", root_node.name);
@@ -108,9 +118,9 @@ pub(crate) fn walk_apfs_volume(
             path: root_path.clone(),
         };
         sink.push(&line)?;
-        entry_count += 1;
-        if entry_count.is_multiple_of(PROGRESS_EVERY) {
-            on_progress(entry_count);
+        outcome.entry_count += 1;
+        if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
+            on_progress(outcome.entry_count);
         }
         if root_node.kind != NodeKind::Dir || root_node.deleted {
             continue;
@@ -124,7 +134,8 @@ pub(crate) fn walk_apfs_volume(
         let volume = match open_apfs_source(image, source) {
             Ok(volume) => volume,
             Err(err) => {
-                tracing::warn!("snapshot: APFS open {} failed: {err}", root_node.id);
+                let found = unreadable(root_node, &root_path, format!("{err:#}"));
+                outcome.unreadable.push(found);
                 continue;
             }
         };
@@ -135,10 +146,11 @@ pub(crate) fn walk_apfs_volume(
         let mut inodes: HashMap<u64, InodeMeta> = HashMap::new();
         let mut children: HashMap<u64, Vec<DirentEdge>> = HashMap::new();
         let mut scanned: u64 = 0;
+        let entries_before = outcome.entry_count;
         let scan = volume.walk_catalog(&mut |record| {
             scanned += 1;
             if scanned.is_multiple_of(PROGRESS_EVERY) {
-                on_progress(entry_count);
+                on_progress(entries_before);
                 if cancel.is_cancelled() {
                     return false;
                 }
@@ -184,10 +196,10 @@ pub(crate) fn walk_apfs_volume(
                 anyhow::bail!(Failure::cancelled("snapshot build cancelled"));
             }
             Err(err) => {
-                // One unreadable volume shouldn't abort the container snapshot
-                // — its subtree stays uncovered and browsing falls back live,
-                // matching the generic walker's per-subtree lenience.
-                tracing::warn!("snapshot: APFS catalog scan {} failed: {err}", root_node.id);
+                // One unreadable volume shouldn't abort the container's walk,
+                // as one unreadable directory doesn't abort the generic one.
+                let found = unreadable(root_node, &root_path, format!("{err:#}"));
+                outcome.unreadable.push(found);
                 continue;
             }
         }
@@ -242,8 +254,14 @@ pub(crate) fn walk_apfs_volume(
                 continue;
             };
             for edge in edges {
-                if entry_count as usize >= max_entries {
-                    truncated = true;
+                if outcome.entry_count as usize >= max_entries {
+                    outcome.truncated = true;
+                    // The volumes after this one have no rows yet.
+                    outcome.unlisted.push(volume_key.to_string());
+                    outcome.unlisted.push(parent_node_id);
+                    outcome
+                        .unlisted
+                        .extend(stack.into_iter().map(|(_, _, id)| id));
                     break 'volumes;
                 }
                 let rel_path = if dir_rel_path.is_empty() {
@@ -284,9 +302,9 @@ pub(crate) fn walk_apfs_volume(
                     path: format!("{root_path}{rel_path}"),
                 };
                 sink.push(&line)?;
-                entry_count += 1;
-                if entry_count.is_multiple_of(PROGRESS_EVERY) {
-                    on_progress(entry_count);
+                outcome.entry_count += 1;
+                if outcome.entry_count.is_multiple_of(PROGRESS_EVERY) {
+                    on_progress(outcome.entry_count);
                 }
                 if edge.kind == NodeKind::Dir && visited.insert(edge.file_id) {
                     stack.push((edge.file_id, rel_path, node_id));
@@ -295,11 +313,8 @@ pub(crate) fn walk_apfs_volume(
         }
     }
 
-    on_progress(entry_count);
-    Ok(WalkOutcome {
-        entry_count,
-        truncated,
-    })
+    on_progress(outcome.entry_count);
+    Ok(outcome)
 }
 
 #[cfg(test)]

@@ -118,6 +118,39 @@ fn listings(index: &VolumeIndex) -> Result<Vec<Row>, Box<dyn std::error::Error>>
     Ok(rows)
 }
 
+/// The live directories the walk behind `index` did not list.
+struct Gaps {
+    unlisted: Vec<String>,
+    /// Node id, path and error.
+    unreadable: Vec<[String; 3]>,
+}
+
+impl Gaps {
+    fn read(index: &VolumeIndex) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut unlisted = Vec::new();
+        if !index.summary().root_walked {
+            unlisted.push(index.identity().volume_key.clone());
+        }
+        for row in 0..index.row_count() {
+            if index.kind(row)? == EntryKind::Dir
+                && !index.is_deleted(row)?
+                && !index.is_walked(row)?
+            {
+                unlisted.push(index.nid(row)?.to_string());
+            }
+        }
+        let unreadable = index
+            .unreadable()?
+            .into_iter()
+            .map(|directory| [directory.id, directory.path, directory.error].map(str::to_string))
+            .collect();
+        Ok(Self {
+            unlisted,
+            unreadable,
+        })
+    }
+}
+
 fn millis(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0
 }
@@ -136,6 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let index = VolumeIndex::open(std::path::Path::new(&source))?;
     let rows = listings(&index)?;
+    let gaps = Gaps::read(&index)?;
     let identity = index.identity().clone();
     let truncated = index.summary().truncated;
     let sections = index.sections();
@@ -154,6 +188,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         builder.reserve(rows.len());
         for row in &rows {
             builder.push(&row.parent, &row.fields(), &row.path)?;
+        }
+        for id in &gaps.unlisted {
+            builder.unlisted(id);
+        }
+        for [id, path, error] in &gaps.unreadable {
+            builder.unreadable(id, path, error);
         }
         let push_ms = millis(started);
         let built = builder.finish(truncated, &|| false)?;

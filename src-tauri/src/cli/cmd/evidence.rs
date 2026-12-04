@@ -487,6 +487,7 @@ pub fn render(args: &EvidenceArgs, value: &Value) -> Option<String> {
                             ("文件数", "fileCount"),
                         ],
                     ));
+                    out.push_str(&crate::cli::unreadable::render_rows(indexes));
                 }
             }
             Some(out)

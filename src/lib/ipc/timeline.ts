@@ -15,6 +15,7 @@
 // task finalizes.
 import { invokeCmd } from './client';
 import { onEvent, type UnlistenFn } from './events';
+import type { UnreadableDirectories } from './fs/types';
 import type { ImageId } from './ids';
 
 /** Time bucket granularity: year, month, day, hour, minute, or second. Defaults to year. */
@@ -119,6 +120,8 @@ export interface TimelineStatusInfo {
   end_time: number | null;
   record_count: number;
   meta: TimelineMetaRow | null;
+  /** The directories whose files have no events. */
+  unreadable?: UnreadableDirectories;
 }
 
 /** Build metadata row, corresponding to the backend's `TimelineMetaRow`. */
@@ -142,6 +145,8 @@ export interface TimelineBuildSummary {
   events_total: number;
   event_rows: number;
   skipped_invalid_time: number;
+  /** The directories whose files have no events. */
+  unreadable?: UnreadableDirectories;
 }
 
 /** Payload of the `timeline-progress` event. */

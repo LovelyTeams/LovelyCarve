@@ -167,22 +167,31 @@ pub(super) struct Directories {
 ///
 /// "Live files below" follows live directories only: a deleted entry and
 /// everything under a deleted directory do not count. A directory is complete
-/// when the walk expanded it and every live directory below it. `canonical`
-/// gives, per directory row, the row its node id resolves to; a second row
-/// with the same id stands for the same directory and reports its numbers.
+/// when the walk listed it and every live directory below it; `root_walked`
+/// says so of the top level itself. `canonical` gives, per directory row, the
+/// row its node id resolves to; a second row with the same id stands for the
+/// same directory and reports its numbers.
 pub(super) fn directories(
     flags: &[u16],
     parent: &[u32],
     dir_rows: &[u32],
     canonical: &[u32],
+    root_walked: bool,
 ) -> Directories {
     let count = flags.len();
     let mut children = vec![0u32; count];
     let mut deleted_children = vec![0u32; count];
     let mut live_files = vec![0u32; count];
-    let mut incomplete = vec![false; count];
+    // A live directory the walk did not list may hold anything.
+    let mut incomplete: Vec<bool> = flags
+        .iter()
+        .map(|&row_flags| {
+            EntryKind::from_bits(row_flags) == EntryKind::Dir
+                && row_flags & (flag::DELETED | flag::WALKED) == 0
+        })
+        .collect();
     let mut root = DirStats::default();
-    let mut root_incomplete = false;
+    let mut root_incomplete = !root_walked;
 
     // What a directory row reports to whoever lists it.
     let reported = |row: usize, ordinal: usize, live_files: &[u32], incomplete: &[bool]| {

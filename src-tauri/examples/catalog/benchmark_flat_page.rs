@@ -162,7 +162,8 @@ fn main() -> anyhow::Result<()> {
         let no_prune = |_node: &FsNode| -> bool { false };
         let mut spliced = 0usize;
         for (dir_id, _dir_path) in &first.deleted_dirs {
-            walker.walk_visit_from_pruned(
+            // What is left of a deleted directory often cannot be listed.
+            let _unlisted_remains = walker.walk_visit_from_pruned(
                 dir_id,
                 &mut |entry| {
                     if matches!(entry.node.kind, NodeKind::File | NodeKind::Symlink) {
@@ -379,7 +380,7 @@ fn main() -> anyhow::Result<()> {
     let mut walker = fs_tree::FsSession::new(&image);
     let no_prune = |_node: &FsNode| -> bool { false };
     let mut live_rows: Vec<FsWalkEntry> = Vec::new();
-    walker.walk_visit_from_pruned(
+    let unreadable = walker.walk_visit_from_pruned(
         &volume_key,
         &mut |entry| {
             if matches!(entry.node.kind, NodeKind::File | NodeKind::Symlink) {
@@ -394,9 +395,11 @@ fn main() -> anyhow::Result<()> {
     let fallback = page_from_rows(&live_rows, &empty, default_sort, 0, PAGE);
     let page_ms = ms(started);
     println!(
-        "  live walk: {} file rows in {live_walk_secs:.1}s; filter+sort+page(100): {page_ms:.1} \
-         ms (the first call pays the walk, then cached per start)",
-        live_rows.len()
+        "  live walk: {} file rows in {live_walk_secs:.1}s ({} unreadable directories); \
+         filter+sort+page(100): {page_ms:.1} ms (the first call pays the walk, then cached per \
+         start)",
+        live_rows.len(),
+        unreadable.count
     );
     println!(
         "  page 0 total = {} (the index said {total})",
@@ -551,5 +554,6 @@ fn page_from_rows(
         items,
         total,
         truncated: false,
+        unreadable: Default::default(),
     }
 }

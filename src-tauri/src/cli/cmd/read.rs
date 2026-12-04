@@ -12,11 +12,15 @@ use crate::{
         render,
         stream::{require_source, ReadPlan},
         types::{parse_address, parse_host_path, Address, HostPath},
+        unreadable::{Unreadable, WalkPaths},
         workspace::Target,
         CliError, Output,
     },
     commands::filesystem::filesystem_export::ExportDirMode,
-    core::{common::hash::HashAlgo, filesystem::tree::fs_tree::NodeKind},
+    core::{
+        common::hash::HashAlgo,
+        filesystem::tree::{fs_tree::NodeKind, fs_tree_export::FsExportSummary},
+    },
 };
 
 #[derive(Args, Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +357,32 @@ async fn kind(exec: &Exec, target: &Target) -> Result<NodeKind, CliError> {
         .map_or(NodeKind::Dir, |node| node.kind))
 }
 
+/// The result of a directory export, with the addresses of what it lacks.
+async fn exported_directory(
+    exec: &Exec,
+    target: &Target,
+    mut summary: FsExportSummary,
+) -> Result<Value, CliError> {
+    let failures = std::mem::take(&mut summary.failures);
+    let mut value = flattened(&summary)?;
+    if let Some(fields) = value.as_object_mut() {
+        if failures.is_empty() {
+            fields.remove("failedCount");
+            fields.remove("failures");
+        } else {
+            let paths = WalkPaths::below(exec, target).await?;
+            let failures: Vec<Value> = failures
+                .iter()
+                .map(
+                    |failure| json!({"path": paths.address(&failure.path), "error": failure.error}),
+                )
+                .collect();
+            fields.insert("failures".into(), json!(failures));
+        }
+    }
+    Ok(value)
+}
+
 async fn export_one(
     exec: &Exec,
     target: &Target,
@@ -388,7 +418,7 @@ async fn export_one(
         )
         .await
         .map_err(operation("fs_export_dir"))?;
-        flattened(&summary)?
+        exported_directory(exec, target, summary).await?
     } else {
         if zip {
             return Err(CliError::new("usage", "--zip 只用于目录"));
@@ -480,7 +510,7 @@ pub async fn export(exec: &Exec, args: ExportArgs) -> Result<Output, CliError> {
 pub async fn bodyfile(exec: &Exec, args: BodyfileArgs) -> Result<Output, CliError> {
     no_clobber(&args.output)?;
     let target = exec.target(&args.path, LastLink::Follow).await?;
-    let summary = crate::commands::filesystem::filesystem_export::fs_timeline_export(
+    let mut summary = crate::commands::filesystem::filesystem_export::fs_timeline_export(
         exec.state(),
         target.image_id().clone(),
         target.node_id().into(),
@@ -488,7 +518,15 @@ pub async fn bodyfile(exec: &Exec, args: BodyfileArgs) -> Result<Output, CliErro
     )
     .await
     .map_err(operation("fs_timeline_export"))?;
-    with_path(crate::cli::json_output(summary)?, &target.address())
+    let mut missing = Unreadable::default();
+    missing.add_walked(
+        &WalkPaths::below(exec, &target).await?,
+        &std::mem::take(&mut summary.unreadable),
+    );
+    let mut value = serde_json::to_value(crate::cli::wire::Camel(summary))?;
+    value["path"] = json!(target.address());
+    missing.insert_into(&mut value);
+    Ok(Output::json(value))
 }
 
 pub fn render_strings(value: &Value) -> String {

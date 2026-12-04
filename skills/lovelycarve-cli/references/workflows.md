@@ -47,7 +47,7 @@ lovelycarve-cli -C "<case-dir>" volumes nas
 lovelycarve-cli -C "<case-dir>" index ls
 ```
 
-`volumes` lists each partition and volume with its file system, encryption state and index state; `index ls` lists the case's indexes. Coverage needs `ready`. `unsaved` covers the volume too, but only until the case closes: the index file could not be written, so report it and rebuild once there is room. `stale` or `truncated` means the index does not cover the volume as it is now. If a required index is missing, build it and wait:
+`volumes` lists each partition and volume with its file system, encryption state and index state; `index ls` lists the case's indexes. Coverage needs `ready`. `unsaved` covers the volume too, but only until the case closes: the index file could not be written, so report it and rebuild once there is room. `stale` or `truncated` means the index does not cover the volume as it is now, `partial` that directories could not be read. If a required index is missing, build it and wait:
 
 ```text
 lovelycarve-cli -C "<case-dir>" index build /nas/part:2
@@ -58,6 +58,8 @@ lovelycarve-cli -C "<case-dir>" index ls
 A partition's index also holds the logical volumes, APFS volumes and btrfs subvolumes inside it; they have no index of their own, and `index build` / `index rm` on an address inside one act on the partition's index.
 
 Do not search an incomplete index and read no matches as absence. Report failed or truncated builds; do not rebuild a volume that fails the same way again. Unlock encrypted volumes and assemble arrays first, then build indexes for the volumes that became readable.
+
+Live directories that could not be read are listed in `unreadableDirs` (`path`, `error`; at most 20, with the total in `unreadableDirCount`). `volumes` and `index ls` only list them; results that lack what they hold (`tree`, `find`, `grep`, `bodyfile`, `index export`, `timeline`) end with exit 2. Rebuilding does not repair them: report each one, and do not read an absence below it. `ls` on such a directory reads it again and fails with the reason.
 
 A disk image stored inside evidence (an E01 on another image's NTFS volume, a VM's VMDK) opens as evidence of its own without exporting it: give its address to `--nested`. Its other segments, extents and parent disks must sit in the same directory; ZIP, 7z, TAR and AD1 files inside evidence are refused and need `export` first:
 
@@ -460,7 +462,7 @@ lovelycarve-cli -C "<case-dir>" timeline stats --evidence nas --by day --utc-off
 
 - `hash` tolerates source read faults: it still returns digests, with `readFaultsDetected`, `syntheticBytes` and `badRegions` describing the zero-filled source ranges, but exits 2 with a warning. `evidence hash`, `evidence export` and `export` do the same; `--strict` makes the evidence commands fail at the first bad sector instead. `evidence bad-regions` lists the zero-filled ranges. Check the exit status before relying on a digest.
 - `cat` writes raw bytes and fails (exit 1) on a read fault, possibly after partial output: discard it, and use `export` to keep the data with its audit.
-- `export <address> -o <new path>` writes a file, or a directory as a tree (`--zip` for a ZIP); symbolic links inside a directory are kept as links, not followed. Several addresses export into one new directory, each under its own name. `--stream <name>` exports a named stream, resource fork or extended attribute (`streams` lists them; GFS2 / OCFS2 names keep prefixes such as `user.`).
+- `export <address> -o <new path>` writes a file, or a directory as a tree (`--zip` for a ZIP); files and directories it could not read are missing from it and listed in `failures` (exit 2); symbolic links inside a directory are kept as links, not followed. Several addresses export into one new directory, each under its own name. `--stream <name>` exports a named stream, resource fork or extended attribute (`streams` lists them; GFS2 / OCFS2 names keep prefixes such as `user.`).
 - Exports never overwrite: an existing destination fails with `alreadyExists` before anything is written, which is not a failed read of the evidence. Rerun into new paths.
 
 ```text

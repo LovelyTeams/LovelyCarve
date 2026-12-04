@@ -70,6 +70,7 @@ pub(crate) struct Spans {
     pub time_texts: StrSpan,
     pub orphan_starts: Span,
     pub orphan_ids: StrSpan,
+    pub unreadable: StrSpan,
 }
 
 /// What a section id refers to inside [`Spans`].
@@ -199,6 +200,8 @@ impl Spans {
             Id::OrphanStarts => Slot::Fixed(&mut self.orphan_starts, 4),
             Id::OrphanOffsets => Slot::Offsets(&mut self.orphan_ids),
             Id::OrphanBytes => Slot::Bytes(&mut self.orphan_ids.bytes),
+            Id::UnreadableOffsets => Slot::Offsets(&mut self.unreadable),
+            Id::UnreadableBytes => Slot::Bytes(&mut self.unreadable.bytes),
         })
     }
 }

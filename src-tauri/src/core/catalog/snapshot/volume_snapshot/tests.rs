@@ -52,6 +52,72 @@ fn a_logical_volume_is_indexed_with_its_partition() {
     assert!(refused.to_string().contains("part:0"), "{refused:#}");
 }
 
+#[test]
+fn an_unreadable_directory_is_named_and_the_walk_goes_on() {
+    use crate::core::filesystem::volumes::exfat::test_support::{
+        damaged_volume, evidence, volume_without_root,
+    };
+    let (_directory, image) = evidence(&damaged_volume());
+    let (listings, outcome) = walk(&image, "part:0", 1000).expect("walk");
+    let paths: Vec<&str> = listings
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| !path.contains('$'))
+        .collect();
+    assert_eq!(paths, ["/broken", "/fine", "/kept.txt", "/fine/inner.txt"]);
+    let broken = format!("exfat:part:0:{}", hex::encode("/broken"));
+    let live = crate::core::filesystem::tree::fs_tree::children_for_image(&image, &broken)
+        .expect_err("the reader refuses it");
+    assert_eq!(
+        outcome,
+        WalkOutcome {
+            entry_count: listings.entries.len() as u64,
+            unreadable: vec![UnreadableDirectory {
+                volume_key: "part:0".into(),
+                path: "/broken".into(),
+                node_id: broken,
+                error: format!("{live:#}"),
+            }],
+            ..WalkOutcome::default()
+        }
+    );
+
+    let (_directory, image) = evidence(&volume_without_root());
+    let (listings, outcome) = walk(&image, "part:0", 1000).expect("walk");
+    assert!(listings.entries.is_empty());
+    assert_eq!(outcome.unreadable.len(), 1);
+    assert_eq!(
+        (
+            &*outcome.unreadable[0].node_id,
+            &*outcome.unreadable[0].path
+        ),
+        ("part:0", "")
+    );
+}
+
+#[test]
+fn a_walk_cut_short_names_the_directories_it_did_not_list() {
+    use crate::core::filesystem::volumes::exfat::test_support::{damaged_volume, evidence};
+    let (_directory, image) = evidence(&damaged_volume());
+    let (whole, _) = walk(&image, "part:0", 1000).expect("walk");
+    let top_level = whole.children("part:0").expect("top level").len();
+    let directory = |name: &str| format!("exfat:part:0:{}", hex::encode(format!("/{name}")));
+
+    // Within the top level, and below it before the directory listed last.
+    let (_, outcome) = walk(&image, "part:0", top_level - 1).expect("walk");
+    assert!(outcome.truncated);
+    assert!(
+        outcome.unlisted.contains(&"part:0".to_string()),
+        "{outcome:?}"
+    );
+    let (_, outcome) = walk(&image, "part:0", top_level).expect("walk");
+    assert!(outcome.truncated);
+    assert_eq!(outcome.unlisted, [directory("fine"), directory("broken")]);
+    let (_, outcome) = walk(&image, "part:0", top_level + 1).expect("walk");
+    assert!(!outcome.truncated && outcome.unlisted.is_empty());
+}
+
 fn edge(
     record: u64,
     parent: u64,
@@ -72,13 +138,23 @@ fn edge(
 }
 
 /// The rows [`emit_tree`] hands over for a `part:0` volume rooted at record
-/// 5, and what the walk reported.
+/// 5, and what the walk reported. No directory is lost.
 fn emitted_tree(
     edges: Vec<NtfsTreeEdge>,
     ads: Vec<NtfsAdsStream>,
 ) -> (WalkedListings, WalkOutcome) {
+    let (listings, outcome, lost) = emitted_tree_with_lost(edges, ads);
+    assert_eq!(lost, []);
+    (listings, outcome)
+}
+
+/// [`emitted_tree`] with the directories the tree lacks.
+fn emitted_tree_with_lost(
+    edges: Vec<NtfsTreeEdge>,
+    ads: Vec<NtfsAdsStream>,
+) -> (WalkedListings, WalkOutcome, Vec<LostDirectory>) {
     let mut rows: Vec<SnapshotEntry> = Vec::new();
-    let outcome = emit_tree(
+    let (outcome, lost) = emit_tree(
         edges,
         ads,
         "part:0",
@@ -90,7 +166,65 @@ fn emitted_tree(
         &mut |_| {},
     )
     .expect("emit");
-    (walked_listings(rows), outcome)
+    (walked_listings(rows), outcome, lost)
+}
+
+#[test]
+fn live_entries_without_a_listed_parent_name_a_lost_directory() {
+    let dir = |record, parent, name: &str| {
+        edge(
+            record,
+            parent,
+            name,
+            NodeKind::Dir,
+            false,
+            &format!("ntfs:part:0:{parent}"),
+        )
+    };
+    let file = |record, parent, deleted| {
+        edge(
+            record,
+            parent,
+            "file",
+            NodeKind::File,
+            deleted,
+            &format!("ntfs:part:0:{parent}"),
+        )
+    };
+    let edges = vec![
+        edge(64, 5, "kept", NodeKind::Dir, false, "part:0"),
+        edge(65, 5, "gone", NodeKind::Dir, true, "part:0"),
+        file(100, 64, false),
+        // Record 900 could not be read: `inner` and what it holds go with it.
+        dir(901, 900, "inner"),
+        file(902, 900, false),
+        file(903, 901, false),
+        // What is left of a deleted directory, and of one nobody lists.
+        file(200, 65, true),
+        file(201, 700, true),
+        // Two directories that only name each other.
+        dir(801, 802, "ring"),
+        dir(802, 801, "ring"),
+        // A live file of a directory that is marked deleted.
+        edge(66, 5, "reused", NodeKind::Dir, true, "part:0"),
+        file(300, 66, false),
+    ];
+    let (listings, outcome, lost) = emitted_tree_with_lost(edges, Vec::new());
+    assert_eq!(outcome.entry_count, 4);
+    assert!(!listings.covers("ntfs:part:0:900"));
+    let lost_directory = |record, live_entries| LostDirectory {
+        record,
+        node_id: format!("ntfs:part:0:{record}"),
+        live_entries,
+    };
+    assert_eq!(
+        lost,
+        [
+            lost_directory(66, 1),
+            lost_directory(900, 2),
+            lost_directory(801, 1),
+        ]
+    );
 }
 
 #[test]
@@ -108,10 +242,18 @@ fn tree_snapshot_rebuilds_from_edges() {
         edge(200, 64, "link_b", NodeKind::File, false, "ntfs:part:0:64"),
         edge(300, 999, "orphan", NodeKind::File, false, "ntfs:part:0:999"),
     ];
-    let (snap, built) = emitted_tree(edges, Vec::new());
+    let (snap, built, lost) = emitted_tree_with_lost(edges, Vec::new());
     assert!(!built.truncated);
-    // Six reachable edges; the orphan under parent 999 is dropped.
+    // Six reachable edges; the orphan under parent 999 names a lost directory.
     assert_eq!(built.entry_count, 6);
+    assert_eq!(
+        lost,
+        [LostDirectory {
+            record: 999,
+            node_id: "ntfs:part:0:999".into(),
+            live_entries: 1,
+        }]
+    );
 
     // Root listing: dirs first, then files by case-insensitive name.
     let root: Vec<String> = snap
@@ -151,32 +293,35 @@ fn tree_snapshot_rebuilds_from_edges() {
 
 #[test]
 fn tree_snapshot_stops_at_the_entry_cap() {
-    let edges = vec![
-        edge(64, 5, "a.txt", NodeKind::File, false, "part:0"),
-        edge(65, 5, "b.txt", NodeKind::File, false, "part:0"),
-        edge(66, 5, "c.txt", NodeKind::File, false, "part:0"),
-    ];
-    let mut rows: Vec<SnapshotEntry> = Vec::new();
-    let outcome = emit_tree(
-        edges,
-        Vec::new(),
-        "part:0",
-        &mut rows,
-        2,
-        5,
-        false,
-        &CancellationToken::new(),
-        &mut |_| {},
-    )
-    .expect("emit");
-    assert_eq!(
-        outcome,
-        WalkOutcome {
-            entry_count: 2,
-            truncated: true
-        }
-    );
-    assert_eq!(rows.len(), 2);
+    for scan_truncated in [false, true] {
+        let edges = [(64, "a.txt"), (65, "b.txt"), (66, "c.txt")]
+            .map(|(record, name)| edge(record, 5, name, NodeKind::File, false, "part:0"));
+        let mut rows: Vec<SnapshotEntry> = Vec::new();
+        let (outcome, lost) = emit_tree(
+            edges.into(),
+            Vec::new(),
+            "part:0",
+            &mut rows,
+            if scan_truncated { 100 } else { 2 },
+            5,
+            scan_truncated,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .expect("emit");
+        // Records a cut-short scan did not get to can lie in any directory.
+        assert_eq!(
+            outcome,
+            WalkOutcome {
+                entry_count: if scan_truncated { 3 } else { 2 },
+                truncated: true,
+                unlisted: vec!["part:0".into()],
+                unreadable: Vec::new(),
+            }
+        );
+        assert_eq!(rows.len() as u64, outcome.entry_count);
+        assert_eq!(lost, []);
+    }
 }
 
 #[test]

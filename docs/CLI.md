@@ -117,9 +117,11 @@ MSYS2_ARG_CONV_EXCL='*' lovelycarve-cli -C 'D:/cases/nas' grep /etc/passwd /nas/
 
 后台进程意外结束（崩溃、被结束、主机重启）时，记录它的文件锁随之释放：下一条命令清理残留记录并以 `caseBackendExited` 失败一次，之后的命令各自运行，直到再次 `case open`。解锁、组装、扫描和挂载属于旧进程，需要重新建立。后台进程只监听本机回环地址，用私有随机凭据认证，`case status` 不显示凭据；连接记录与日志在用户数据目录的 `cli-backends/`。环境变量 `LOVELYCARVE_DATA_DIR` 给 CLI 指定另一个用户数据目录（案件列表、后台进程记录与安装的插件），`just test-cli` 用它避开用户自己的案件列表；桌面端不读取它。主机路径在输入命令处解析为绝对路径，再交给后台进程。
 
-**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
+**检材与卷索引。** 有案件时，`evidence add` 把检材登记进案件并在后台为各卷建立索引；`--wait` 等待索引与识别任务并报告各卷状态。`volumes` 与 `index ls` 的 `state` 为 `ready` 时索引覆盖该卷；`unsaved` 同样覆盖该卷，但索引文件没能写入案件（例如磁盘已满），只保留到关闭案件为止；`partial` 表示卷里有目录读不出，索引缺少其中的内容；`stale`、`truncated` 不代表卷的当前全部内容。缺失或过期的卷用 `index build /<别名>/<卷>` 构建，再 `tasks wait` 并核对。分区的索引包含其中的逻辑卷、APFS 卷与 Btrfs 子卷，它们没有自己的索引：`index build`、`index export`、`index rm` 给出其中的地址时作用于所在分区的索引。目录与归档检材整体是一个卷，索引显示在 `/<别名>`。没有案件时索引只在本进程内使用，退出即丢弃。
 
-`index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断时 `truncated` 为真，结果不完整（退出码 2）。
+**读不出的目录。** 卷里有未删除的目录读不出时，遍历继续，索引、查找、导出等结果缺少该目录中的内容，并用 `unreadableDirs` 给出每个目录的地址 `path` 与读取错误 `error`（最多 20 个），`unreadableDirCount` 给出总数；只算命令范围内的目录，全部读得出时没有这两个字段。`volumes`、`index ls`、`case status` 与 `timeline status` 只列出它们，其余命令以 2 退出。打开这样的目录会重新读取：仍读不出时报告读取错误，源镜像缺失时报告建立索引时的错误。目录自己的 NTFS 文件记录读不出时没有路径，地址写成 `/<别名>/@ntfs:…:<记录号>`。
+
+`index export /<别名>/<卷> -o <文件>` 把该卷索引的每一行写成一行 JSON：与 `ls --json` 相同的节点字段，加上读取它的地址 `path` 和列出它的节点 `listedUnder`，按索引顺序排列（目录在前，其下各行随后）。时间保持索引中的原值，不受 `--tz` 影响。输出文件必须不存在，导出完成后才出现；索引在条目上限处截断（`truncated` 为真）或缺少读不出的目录时，结果不完整（退出码 2）。
 
 **链接。** `case link` 输出的链接按案件 uid、检材 ID 与节点 ID 指向位置，不含主机路径，例如 `lovelycarve://open?case=<案件 uid>&evidence=<检材 ID>&node=ntfs:part:0:42&offset=256&length=12`；格式与桌面端行为见使用指南的[链接](USAGE.md#链接)。`--json` 结果另给出 `path`、`nodeId`、`offset` 与 `length`。桌面端打开链接时要打开该案件，案件后台进程运行时先 `case close`。
 
@@ -159,10 +161,12 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | 命令 | 不完整的字段 |
 | --- | --- |
 | `hash`、`export` | `readFaultsDetected`、`syntheticBytes`（以零填充了读不出的源扇区）、`truncated`、`cancelled` |
+| `export`（目录） | `failedCount`、`failures`（没有导出的文件与目录） |
+| `tree`、`bodyfile`、`timeline build` / `ls` / `stats` / `export` | `unreadableDirCount`、`unreadableDirs`（范围内有目录读不出） |
 | `evidence hash`、`evidence export` | `readFaultsDetected`、`syntheticBytes` |
-| `grep` | `summary.readErrors`、`summary.truncated`（有文件读不出，或搜索本身达到上限） |
-| `find` | `unindexed`（范围内有卷没有索引） |
-| `index export` | `truncated`（索引在条目上限处截断，没有包含卷的全部条目） |
+| `grep` | `summary.readErrors`（读不出的文件与目录）、`summary.truncated`（搜索本身达到上限）、`unreadableDirs` |
+| `find` | `unindexed`（范围内有卷没有索引）、`unreadableDirCount`、`unreadableDirs` |
+| `index export` | `truncated`（索引在条目上限处截断，没有包含卷的全部条目）、`unreadableDirCount`、`unreadableDirs` |
 | `sqlite query` | `shortenedCells`（长文本被缩短或无效 UTF-8 被替换） |
 | `carve export` | 失败文件、合成字节、报告写入失败 |
 
@@ -191,12 +195,12 @@ lovelycarve-cli -C '<案件目录>' ls /nas/part:0/Users --jq '.items[] | select
 | `hash <地址>… [--algo md5,sha1,sha256,sm3]` | 文件哈希，默认 MD5、SHA-1、SHA-256 |
 | `identify <地址>` | 按内容识别类型（Magika），不看扩展名 |
 | `streams <地址>` | NTFS / ReFS 命名数据流、MFS / HFS / HFS+ 资源分叉，以及 BeFS / GFS2 / OCFS2 的扩展属性 |
-| `export <地址>… -o <输出> [--zip] [--stream 流名]` | 导出文件，目录导出为目录树（`--zip` 为 ZIP）；多个地址导出到一个新目录，各自按名称放入 |
+| `export <地址>… -o <输出> [--zip] [--stream 流名]` | 导出文件，目录导出为目录树（`--zip` 为 ZIP）；多个地址导出到一个新目录，各自按名称放入。目录中读不出的文件与目录不中断导出，列在 `failures`（地址与错误，最多 20 个）中，`failedCount` 是总数 |
 | `bodyfile <卷或目录> -o <文件>` | 导出 mactime body 文件 |
 
 `hash` 采用容错并报告策略：读到坏扇区时仍返回摘要，结果中的 `readFaultsDetected`、`syntheticBytes`、`badRegions` 描述以零填充的源盘区间，并以 2 退出；该摘要不代表完整原文件，`truncated: false` 也不表示没有读故障。报告覆盖本次操作命中的源盘绝对区间；格式定义的稀疏零区不算读故障。`cat` 的字节流不能附带审计，因此遇到读故障时以 `readFaultsDetected` 失败（退出码 1），标准输出中可能已有部分数据，必须丢弃；需要保留容错数据与审计报告时用 `export`。
 
-浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录回退到实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
+浏览命令优先查询案件卷索引或本进程的临时索引，未被索引覆盖的目录（包括建立索引时读不出的）回退到实时读取。`ls`、`tree`、`stat` 按[文件时间与时区](#文件时间与时区)显示时间。
 
 **结构化文件。** `inspect <地址>` 解析 SQLite、Realm、ZIP、CSV、可执行文件（PE / ELF / Mach-O / ar）、GGUF、Vim 交换文件、KeePass KDBX、Windows 事件日志（`evtx`，输出概况）、注册表配置单元（`registry`，输出概况与根键）与属性列表（`plist`），`--as` 在类型不明确时指定解析器；事件记录、注册表键、值与搜索经 `rpc fs_evtx_records`、`fs_evtx_event`、`fs_registry_key`、`fs_registry_value`、`fs_registry_search` 读取，见 [EVTX](formats/EVTX.md) 与 [注册表](formats/REGISTRY.md)。KDBX 不给凭据时输出外部头部（版本、加密算法、压缩、密钥派生参数、种子与头部 SHA-256）；`--password @文件`（或 `-`、终端输入）、`--keyfile <主机文件>`、`--transformed-key @文件` 解密并输出群组、条目、历史版本、附件与元数据，受保护的值按明文输出。凭据错误以 `invalidInput` 失败，见 [KDBX](formats/KDBX.md)。SQLite 另有：
 

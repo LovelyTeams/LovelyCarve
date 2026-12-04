@@ -25,7 +25,9 @@ use backing::Backing;
 use sections::{strings, typed, Spans};
 
 use crate::builder::BuiltIndex;
-use crate::entry::{DirStats, Entry, EntryKind, IndexIdentity, IndexSummary, TimeField};
+use crate::entry::{
+    DirStats, Entry, EntryKind, IndexIdentity, IndexSummary, TimeField, Unreadable,
+};
 use crate::error::IndexError;
 use crate::format::{
     flag, Header, SectionId, TableEntry, DIR_COMPLETE, HEADER_LEN, MAX_ROWS, ORPHAN_PARENT,
@@ -232,7 +234,8 @@ impl VolumeIndex {
         Ok(self.flags_of(row)? & flag::DELETED != 0)
     }
 
-    /// Whether `row` is a live directory, one the walk expands.
+    /// Whether `row` is a live directory the walk listed in full: its rows
+    /// answer for it.
     pub fn is_walked(&self, row: u32) -> Result<bool, IndexError> {
         Ok(self.flags_of(row)? & flag::WALKED != 0)
     }
@@ -372,6 +375,21 @@ impl VolumeIndex {
             .copied()
             .unwrap_or(start);
         start..end.clamp(start, self.rows)
+    }
+
+    /// The live directories the walk could not read, in path order.
+    pub fn unreadable(&self) -> Result<Vec<Unreadable<'_>>, IndexError> {
+        let texts = self.strings(self.spans.unreadable)?;
+        (0..texts.len() / 3)
+            .map(|directory| {
+                let at = directory * 3;
+                Ok(Unreadable {
+                    id: texts.str_of(at)?,
+                    path: texts.str_of(at + 1)?,
+                    error: texts.str_of(at + 2)?,
+                })
+            })
+            .collect()
     }
 
     /// The rows of the volume root's own tree; orphan groups come after.

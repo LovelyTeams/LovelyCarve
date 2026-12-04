@@ -2,8 +2,9 @@
 //!
 //! A parent id is covered when the walk listed it: the volume itself, or a
 //! live directory. For anything else (an unknown id, a file, a deleted
-//! directory, which the walk never expands) the listing functions answer
-//! `None`, and the caller lists it live.
+//! directory, which the walk never expands, a directory it could not read or
+//! did not reach before its entry cap) the listing functions answer `None`,
+//! and the caller lists it live.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -79,7 +80,7 @@ pub(crate) fn walked_listing(
 ) -> anyhow::Result<Option<Listing>> {
     let key = parent_key(parent_id);
     if key == index.identity().volume_key {
-        return Ok(Some(Listing::Root));
+        return Ok(index.summary().root_walked.then_some(Listing::Root));
     }
     // The id is covered when one of its rows is a live directory; its rows
     // hang under the first directory row carrying it.

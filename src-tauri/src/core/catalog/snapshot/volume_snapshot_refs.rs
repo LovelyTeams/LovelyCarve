@@ -98,6 +98,7 @@ pub(crate) fn walk_refs_volume(
 
     let mut entry_count: u64 = 0;
     let mut truncated = false;
+    let mut unlisted: Vec<String> = Vec::new();
 
     // Explicit-stack DFS from the volume root object id. Each item is a
     // directory to expand: (object_id, node_id_of_this_dir, path_to_this_dir,
@@ -178,6 +179,8 @@ pub(crate) fn walk_refs_volume(
             for (mut node, child_oid, owner_path) in nodes {
                 if entry_count as usize >= max_entries {
                     truncated = true;
+                    unlisted.push(parent_node_id);
+                    unlisted.extend(stack.into_iter().map(|(_, id, _, _)| id));
                     return Ok(());
                 }
                 let descend = node.kind == NodeKind::Dir;
@@ -220,6 +223,8 @@ pub(crate) fn walk_refs_volume(
                     for stream in streams {
                         if entry_count as usize >= max_entries {
                             truncated = true;
+                            unlisted.push(parent_node_id);
+                            unlisted.extend(stack.into_iter().map(|(_, id, _, _)| id));
                             return Ok(());
                         }
                         let snap_id = format!(
@@ -265,6 +270,8 @@ pub(crate) fn walk_refs_volume(
             for node in unalloc {
                 if entry_count as usize >= max_entries {
                     truncated = true;
+                    unlisted.push(parent_node_id);
+                    unlisted.extend(stack.into_iter().map(|(_, id, _, _)| id));
                     return Ok(());
                 }
                 let child_path = format!("/{}", node.name);
@@ -285,6 +292,8 @@ pub(crate) fn walk_refs_volume(
     Ok(WalkOutcome {
         entry_count,
         truncated,
+        unlisted,
+        unreadable: Vec::new(),
     })
 }
 

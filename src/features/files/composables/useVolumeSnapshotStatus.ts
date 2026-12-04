@@ -2,6 +2,7 @@
 import { tr } from '../../../composables/useLocale';
 import { computed, type Ref } from 'vue';
 import { useCaseSnapshots } from '../../cases/api';
+import { unreadableDirectoryLines } from '../../../lib/models/unreadableDirectories';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 interface StackFrame {
@@ -9,8 +10,11 @@ interface StackFrame {
 }
 
 export interface SnapshotStatus {
-  state: 'building' | 'ready' | 'stale';
+  /** `partial`: the index lacks directories that could not be read. */
+  state: 'building' | 'ready' | 'partial' | 'stale';
   label: string;
+  /** Those directories, one a line. */
+  unreadable?: string;
 }
 
 export function volumeKeyOfId(id: string): string {
@@ -53,9 +57,12 @@ export function useVolumeSnapshotStatus(options: {
     if (!snap) return null;
     if (snap.stale) return { state: 'stale', get label() { return tr("快照已过期"); } };
     const count = snap.entry_count.toLocaleString();
+    const label = snap.truncated ? tr("快照就绪 · {0} 条（截断）", { 0: count }) : tr("快照就绪 · {0} 条", { 0: count });
+    if (!snap.unreadable) return { state: 'ready', label };
     return {
-      state: 'ready',
-      label: snap.truncated ? tr("快照就绪 · {0} 条（截断）", { 0: count }) : tr("快照就绪 · {0} 条", { 0: count }),
+      state: 'partial',
+      label: `${label}${tr("，{0} 个目录读不出", { 0: snap.unreadable.count.toLocaleString() })}`,
+      unreadable: unreadableDirectoryLines(snap.unreadable, tr),
     };
   });
 

@@ -1,6 +1,7 @@
 //! Runtime snapshot state.
 use crate::core::catalog::volume_index::VolumeIndex;
 use crate::core::common::ids::VolumeRef;
+use crate::core::filesystem::tree::unreadable::UnreadableDirectories;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
@@ -23,6 +24,8 @@ pub struct SessionSnapshot {
     pub source_volume_size: u64,
     pub entry_count: u64,
     pub truncated: bool,
+    /// The directories whose contents the index lacks.
+    pub unreadable: UnreadableDirectories,
 }
 
 impl Drop for SessionSnapshot {

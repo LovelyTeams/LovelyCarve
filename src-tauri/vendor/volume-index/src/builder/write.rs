@@ -250,6 +250,11 @@ impl BuiltIndex {
                 SectionId::OrphanBytes,
                 &self.orphan_ids,
             ),
+            (
+                SectionId::UnreadableOffsets,
+                SectionId::UnreadableBytes,
+                &self.unreadable,
+            ),
         ] {
             push_strings(&mut sections, offsets_id, bytes_id, column);
         }

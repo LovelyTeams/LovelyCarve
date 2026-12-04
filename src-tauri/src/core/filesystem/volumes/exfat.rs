@@ -20,6 +20,8 @@ mod read;
 pub use read::{ExfatFileMetadata, ExfatVolumeMetadata};
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
 use exfat::timestamp::{Timestamp as ExfatTimestamp, Timestamps as ExfatTimestamps};
 use exfat::{Item, Root};
 

@@ -12,13 +12,20 @@ use crate::{
         render,
         stream::require_source,
         types::{parse_address, Address, Parts},
+        unreadable::Unreadable,
         workspace::{Evidence, Target},
         CliError, Output,
     },
-    commands::search::global_search::{global_search_hits_page, global_search_start},
+    commands::{
+        filesystem::filesystem_snapshot_index::{index_targets, IndexCoverage},
+        search::global_search::{global_search_hits_page, global_search_start},
+    },
     core::{
-        catalog::volume_index::FileFilter,
-        filesystem::meta_addr::{IS_DELETE_DELETED, IS_DELETE_LIVE},
+        catalog::volume_index::{self, FileFilter},
+        filesystem::{
+            meta_addr::{IS_DELETE_DELETED, IS_DELETE_LIVE},
+            tree::unreadable::UnreadableDirectories,
+        },
     },
 };
 
@@ -184,11 +191,38 @@ fn volume_and_path(target: &Target) -> (Option<String>, String) {
     }
 }
 
+/// The directories the index of a volume lacks, at or below `directory` when
+/// given.
+async fn missing_from_index(
+    exec: &Exec,
+    evidence: &Evidence,
+    volume_key: &str,
+    directory: Option<&str>,
+) -> Result<UnreadableDirectories, CliError> {
+    let image = exec.image(&evidence.image_id).await?;
+    let Some(target) = index_targets(&exec.state, &image, &evidence.image_id, IndexCoverage::Any)
+        .await
+        .into_iter()
+        .find(|target| target.volume_key == volume_key)
+    else {
+        return Ok(UnreadableDirectories::default());
+    };
+    let below = directory.map(|directory| vec![directory.to_owned()]);
+    let found = tokio::task::spawn_blocking(move || {
+        let index = target.open()?;
+        volume_index::unreadable(&index, below.as_deref())
+    })
+    .await
+    .map_err(crate::cli::internal_error)??;
+    Ok(found.into_iter().collect())
+}
+
 pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
     let mut items = Vec::new();
     let mut truncated = false;
     // Volumes in scope that have no index to search: the result does not cover them.
     let mut unindexed = Vec::new();
+    let mut missing = Unreadable::default();
     let mut searched = 0usize;
     let limit = args.limit.clamp(1, 10_000);
     for (evidence, target) in scopes(exec, args.under.as_ref()).await? {
@@ -228,6 +262,12 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
                 continue;
             }
             searched += 1;
+            let directory = path_prefix
+                .as_ref()
+                .and(target.as_ref())
+                .map(Target::node_id);
+            let found = missing_from_index(exec, &evidence, &volume.volume_key, directory).await?;
+            missing.add_indexed(&evidence.alias, &found);
             let filter = FileFilter {
                 name_glob: Some(args.pattern.clone()),
                 path_prefix: path_prefix.clone(),
@@ -286,12 +326,14 @@ pub async fn find(exec: &Exec, args: FindArgs) -> Result<Output, CliError> {
              或用 index build <卷> 构建；index ls 查看状态",
         ));
     }
-    Ok(Output::json(json!({
+    let mut value = json!({
         "items": items,
         "total": items.len(),
         "truncated": truncated,
         "unindexed": unindexed,
-    })))
+    });
+    missing.insert_into(&mut value);
+    Ok(Output::json(value))
 }
 
 pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
@@ -301,6 +343,7 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
     // `stopped`: the search itself did not finish or hit its own cap, so the
     // saved hits are not all there are; `more`: only --limit held back hits.
     let (mut read_errors, mut stopped, mut more, mut total) = (0u64, false, false, 0u64);
+    let mut missing = Unreadable::default();
     for (evidence, target) in scopes(exec, args.path.as_ref()).await? {
         let image = exec.image(&evidence.image_id).await?;
         require_source(&image)?;
@@ -323,7 +366,7 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
             "scope": { "partitions": partitions, "tree_nodes": tree_nodes },
         }))?;
         let search_id = exec.task_id("grep");
-        let summary = global_search_start(
+        let mut summary = global_search_start(
             exec.host.clone(),
             exec.state(),
             evidence.image_id.clone(),
@@ -333,6 +376,7 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
         .await
         .map_err(operation("global_search_start"))?;
         read_errors += summary.read_errors;
+        missing.add_indexed(&evidence.alias, &std::mem::take(&mut summary.unreadable));
         let mut paths = VolumePaths::new(exec, &evidence.alias, &evidence.image_id);
         let mut collected = 0u64;
         let found = loop {
@@ -380,13 +424,15 @@ pub async fn grep(exec: &Exec, args: GrepArgs) -> Result<Output, CliError> {
         summary["evidence"] = json!(evidence.alias);
         searches.push(summary);
     }
-    Ok(Output::json(json!({
+    let mut value = json!({
         "items": items,
         "total": total,
         "truncated": more || stopped,
         "summary": {"readErrors": read_errors, "truncated": stopped},
         "searches": searches,
-    })))
+    });
+    missing.insert_into(&mut value);
+    Ok(Output::json(value))
 }
 
 pub async fn journal(exec: &Exec, args: JournalArgs) -> Result<Output, CliError> {

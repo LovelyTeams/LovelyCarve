@@ -269,7 +269,8 @@ fn emit_listing(
 /// cancelled" error); `max_entries` flips `truncated` (on either the emit
 /// side or the scan budget). Any scan failure aborts with `Err` so the caller
 /// falls back to the generic walker — this path never records a listing it
-/// knows is incomplete (see the module doc).
+/// knows is incomplete (see the module doc), except past the cap, where the
+/// outcome names the directories it did not list in full.
 pub(crate) fn walk_btrfs_volume(
     image: &Arc<EvidenceSession>,
     volume_key: &str,
@@ -290,6 +291,7 @@ pub(crate) fn walk_btrfs_volume(
     };
     let mut entry_count: u64 = 0;
     let mut truncated = false;
+    let mut unlisted: Vec<String> = Vec::new();
     // DFS worklist of directories to expand, paired with their full paths.
     // `visited` guards node-id cycles (a subvolume mounted twice descends
     // once), mirroring the generic builder.
@@ -329,7 +331,8 @@ pub(crate) fn walk_btrfs_volume(
             on_progress,
         )? {
             truncated = true;
-            stack.clear();
+            unlisted.push(volume_key.to_string());
+            unlisted.extend(stack.drain(..).map(|(id, _)| id));
         }
 
         while let Some((dir_id, dir_path)) = stack.pop() {
@@ -358,18 +361,25 @@ pub(crate) fn walk_btrfs_volume(
                 on_progress,
             )? {
                 truncated = true;
-                stack.clear();
+                unlisted.push(dir_id);
+                unlisted.extend(stack.drain(..).map(|(id, _)| id));
             }
         }
         Ok(())
     })();
     build?;
-    truncated |= scans.truncated;
+    if scans.truncated {
+        // A scan that stopped early can lack entries of any directory.
+        truncated = true;
+        unlisted.extend(visited);
+    }
 
     on_progress(entry_count);
     Ok(WalkOutcome {
         entry_count,
         truncated,
+        unlisted,
+        unreadable: Vec::new(),
     })
 }
 

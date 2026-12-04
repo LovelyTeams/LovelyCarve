@@ -20,6 +20,7 @@ use crate::core::{
         record_query::{self, TimePointSource},
     },
     catalog::volume_index,
+    filesystem::tree::unreadable::UnreadableDirectories,
 };
 
 /// Parse RFC 3339 to Unix seconds, or return `None` on invalid input.
@@ -54,6 +55,18 @@ pub(super) fn file_rows_total(volumes: &[IndexedVolume]) -> anyhow::Result<u64> 
         total += volume_index::row_count(&index);
     }
     Ok(total)
+}
+
+/// The directories whose files the indexes of `volumes` lack.
+pub(super) fn unreadable_directories(
+    volumes: &[IndexedVolume],
+) -> anyhow::Result<UnreadableDirectories> {
+    let mut unreadable = UnreadableDirectories::default();
+    for volume in volumes {
+        let index = volume_index::open(&volume.index)?;
+        unreadable.extend(volume_index::unreadable(&index, None)?);
+    }
+    Ok(unreadable)
 }
 
 /// Hands every row of every volume's index to `visit`, as volume key, node

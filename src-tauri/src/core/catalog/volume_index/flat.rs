@@ -23,6 +23,7 @@ use super::node_at;
 use super::types::{
     parent_key, FileFilter, FileHit, FlatExtCounts, FlatIndexPage, FlatPageQuery, MAX_PAGE_SIZE,
 };
+use super::unreadable::unreadable;
 use crate::core::catalog::flat_query::kind_name;
 use crate::core::filesystem::meta_addr;
 use crate::core::filesystem::tree::fs_tree::FsWalkEntry;
@@ -44,7 +45,9 @@ fn flat_start(
     parent_id: &str,
 ) -> anyhow::Result<Option<FlatStart>> {
     let key = parent_key(parent_id);
-    let listing = if key == volume_key || key == "root" {
+    // The evidence root covers a volume with whatever its walk lacks; a volume
+    // asked for itself has to be listed.
+    let listing = if key == "root" && volume_key != "root" {
         Some(Listing::Root)
     } else {
         walked_listing(index, key)?
@@ -101,6 +104,10 @@ pub fn flat_page(
         return Ok(None);
     };
     let deleted_dirs = childless_deleted_dirs(index, rows, root)?;
+    let start = root
+        .map(|row| index.nid(row).map(str::to_string))
+        .transpose()?;
+    let unreadable = unreadable(index, start.as_ref().map(std::slice::from_ref))?;
     let windowed = query.force_window || !deleted_dirs.is_empty();
     let (limit, offset) = if windowed {
         let floor = query
@@ -134,6 +141,7 @@ pub fn flat_page(
         items,
         total: matching.len() as u64,
         deleted_dirs,
+        unreadable,
         windowed,
     }))
 }

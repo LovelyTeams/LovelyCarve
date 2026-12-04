@@ -78,6 +78,7 @@
                     </span>
                     <button v-if="progressFor(vol.key)" class="ui-btn sm" :disabled="snapshotActions.has(`${imageId}:${vol.key}`)" @click="onSnapshotAction(vol.key, 'cancel')"><Loader2 v-if="snapshotActions.has(`${imageId}:${vol.key}`)" :size="13" class="spin" />{{ tr("取消") }}</button>
                     <button v-else class="ui-btn sm" :disabled="actionBusy || activeCase.locked || snapshotActions.has(`${imageId}:${vol.key}`)" @click="onSnapshotAction(vol.key, 'build')"><Loader2 v-if="snapshotActions.has(`${imageId}:${vol.key}`)" :size="13" class="spin" />{{ snapshotActions.has(`${imageId}:${vol.key}`) ? tr("提交中") : snapshotFor(vol.key) ? tr("重建") : tr("构建") }}</button>
+                    <UnreadableDirectoryList v-if="!progressFor(vol.key) && snapshotFor(vol.key)?.unreadable" class="vol-unreadable" :unreadable="snapshotFor(vol.key)!.unreadable!" />
                   </li>
                 </ul>
                 <p v-else class="hint">{{ tr("当前检材没有可快照的卷。") }}</p>
@@ -124,6 +125,7 @@ import { vDisclosureMotion } from '../../../composables/uiMotionDirectives';
 import { computed, ref, watch } from 'vue';
 import { Briefcase, ChevronRight, Clock, FolderOpen, HardDrive, Layers, Loader2, Lock, Plus, Trash2, Unlock, X } from 'lucide-vue-next';
 import CaseEvidenceRow from './CaseEvidenceRow.vue';
+import UnreadableDirectoryList from './UnreadableDirectoryList.vue';
 
 import type { ImageInfo } from '../../../lib/ipc/image';
 import { useCaseSession } from '../composables/useCaseSession';
@@ -584,11 +586,12 @@ dt { color: var(--text-secondary); }
 dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .mono { font-size: 11px; }
 .vol-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.vol-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border-color); background: var(--surface-primary); border-radius: var(--radius-md); }
+.vol-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 12px; border: 1px solid var(--border-color); background: var(--surface-primary); border-radius: var(--radius-md); }
 .vol-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
 .vol-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vol-key { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .vol-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+.vol-unreadable { flex-basis: 100%; }
 .hint { margin: 0; color: var(--text-secondary); font-size: 12px; }
 .case-feedback { margin: 12px 20px; flex-shrink: 0; }
 .error-text { min-width: 0; overflow-wrap: anywhere; flex: 1; }
@@ -612,6 +615,5 @@ dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
   .case-head { padding: 16px; gap: 8px; }
   .case-body, .case-empty { padding: 16px 16px 0; }
   .case-empty { padding-bottom: 16px; }
-  .vol-row { flex-wrap: wrap; }
 }
 </style>

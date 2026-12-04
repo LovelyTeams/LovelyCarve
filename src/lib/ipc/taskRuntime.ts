@@ -59,8 +59,10 @@ export type TaskCount =
   | 'entries'
   | 'found'
   | 'files'
+  | 'failed'
   | 'syntheticBytes'
-  | 'badRegions';
+  | 'badRegions'
+  | 'unreadableDirs';
 
 /**
  * Rust `TaskLabel`. Result values shown verbatim: platform ID, vendor name, evidence type,
