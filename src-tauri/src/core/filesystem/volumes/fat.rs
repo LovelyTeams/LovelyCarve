@@ -128,17 +128,18 @@ impl FatVolume {
     /// Lists the children of a path inside the volume. The path uses Unix-
     /// style separators with a leading `/` (or the empty string for root).
     pub fn children(&self, path: &str) -> Result<Vec<FsNode>> {
+        Ok(self.list(path)?.0)
+    }
+
+    /// The live children of `path` and the cluster their directory starts at, 0
+    /// for the root.
+    fn list(&self, path: &str) -> Result<(Vec<FsNode>, u32)> {
         let parent_id = self.node_id(path);
         let parent_path = path.to_string();
         self.with_fs(|fs| {
-            let dir = if path.is_empty() || path == "/" {
-                fs.root_dir()
-            } else {
-                let rel = path.trim_start_matches('/');
-                fs.root_dir()
-                    .open_dir(rel)
-                    .map_err(|err| anyhow!("FAT open_dir {path}: {err}"))?
-            };
+            let (dir, cluster) = self
+                .find_directory(fs, path)
+                .map_err(|err| anyhow!("FAT open_dir {path}: {err}"))?;
 
             let mut out = Vec::new();
             for entry in dir.iter() {
@@ -179,7 +180,7 @@ impl FatVolume {
                 ak.cmp(&bk)
                     .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             });
-            Ok(out)
+            Ok((out, cluster))
         })
     }
 
@@ -204,9 +205,8 @@ impl FatVolume {
     /// Recovery scans must report missing deletion metadata instead of silently
     /// returning only live entries. Ordinary browsing retains its tolerant fallback.
     pub(crate) fn children_with_deleted_strict(&self, path: &str) -> Result<Vec<FsNode>> {
-        let mut out = self.children(path)?;
+        let (mut out, cluster) = self.list(path)?;
         let (geom, fat) = self.allocation()?;
-        let cluster = recover::resolve_dir_cluster(&self.image, geom, fat, path)?;
         let directory = recover::read_dir_bytes(&self.image, geom, fat, cluster)?;
         let parent_id = self.node_id(path);
         let mut recovered = recover::scan_dir_deleted(&directory.bytes, geom);

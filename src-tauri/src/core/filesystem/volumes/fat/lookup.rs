@@ -1,8 +1,8 @@
-//! Finding files by path. A directory that is used again keeps its entries, so
-//! reading its files one after the other does not scan it for each of them.
+//! Finding files and directories by path. A directory that is used again keeps its
+//! entries, so reading its files one after the other does not scan it for each of
+//! them.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 use fatfs::{DefaultTimeProvider, DetachedDirEntry, LossyOemCpConverter, StdIoWrapper};
@@ -16,8 +16,8 @@ type Directory<'fs> = fatfs::Dir<'fs, Storage, DefaultTimeProvider, LossyOemCpCo
 type Entry<'fs> = fatfs::DirEntry<'fs, Storage, DefaultTimeProvider, LossyOemCpConverter>;
 type Error = fatfs::Error<std::io::Error>;
 
-/// The first entry with each long or short name, in upper case.
-type Entries = HashMap<String, Arc<DetachedDirEntry>>;
+/// The first entry listed under each name.
+type Entries = HashMap<String, DetachedDirEntry>;
 
 /// A directory on the path that was looked up last.
 #[derive(Default)]
@@ -32,8 +32,7 @@ pub(super) struct OpenDirectory {
 }
 
 impl FatVolume {
-    /// The entry at `path`. Names match long and short names in any case, and the
-    /// first entry that matches counts.
+    /// The entry at `path`.
     pub(super) fn find_entry<'fs>(&self, fs: &'fs FileSystem, path: &str) -> Result<Entry<'fs>> {
         let relative = path.trim_start_matches('/');
         let (parents, leaf) = relative.rsplit_once('/').unwrap_or(("", relative));
@@ -41,15 +40,9 @@ impl FatVolume {
             bail!("FAT path has no leaf: /{relative}");
         }
         let mut root = self.root.lock();
-        let mut directory = &mut *root;
-        for name in parents.split('/').filter(|name| !name.is_empty()) {
-            let entry = match directory.find(self, fs, name) {
-                Ok(entry) if !entry.is_dir() => Err(Error::InvalidInput),
-                found => found,
-            };
-            let entry = entry.map_err(|error| anyhow!("FAT directory {path}: {error}"))?;
-            directory = directory.subdirectory(name, entry);
-        }
+        let directory = root
+            .descend(self, fs, parents)
+            .map_err(|error| anyhow!("FAT directory {path}: {error}"))?;
         directory.find(self, fs, leaf).map_err(|error| match error {
             Error::NotFound => {
                 anyhow!(Failure::not_found(format!("FAT file not found: {path}")))
@@ -57,9 +50,42 @@ impl FatVolume {
             error => anyhow!("FAT entry {path}: {error}"),
         })
     }
+
+    /// The directory at `path` and the cluster it starts at, 0 for the root.
+    pub(super) fn find_directory<'fs>(
+        &self,
+        fs: &'fs FileSystem,
+        path: &str,
+    ) -> Result<(Directory<'fs>, u32), Error> {
+        let mut root = OpenDirectory::default();
+        let directory = root.descend(self, fs, path)?;
+        let entry = directory.entry.as_ref().map(|entry| entry.attach(fs));
+        let cluster = entry.and_then(|entry| entry.first_cluster());
+        Ok((directory.open(fs), cluster.unwrap_or(0)))
+    }
 }
 
 impl OpenDirectory {
+    /// The directory at `path` below this one.
+    fn descend(
+        &mut self,
+        volume: &FatVolume,
+        fs: &FileSystem,
+        path: &str,
+    ) -> Result<&mut Self, Error> {
+        let mut directory = self;
+        for name in path.split('/').filter(|name| !name.is_empty()) {
+            let entry = directory.find(volume, fs, name)?;
+            if !entry.is_dir() {
+                return Err(Error::InvalidInput);
+            }
+            directory = directory.subdirectory(name, entry);
+        }
+        Ok(directory)
+    }
+
+    /// The first entry listed as `name`, or else the first that has it as its long or
+    /// short name in any case.
     fn find<'fs>(
         &mut self,
         volume: &FatVolume,
@@ -70,12 +96,33 @@ impl OpenDirectory {
             self.entries = self.read_entries(volume);
         }
         self.used = true;
-        if let Some(entry) = self.entries.get(&name.to_uppercase()) {
+        if let Some(entry) = self.entries.get(name) {
             return Ok(entry.attach(fs));
         }
+        let listed = |entry: &Entry<'_>| entry.file_name() == name;
+        // What cannot be decoded in a long name is listed as replacement characters,
+        // which `eq_name` does not match.
+        let damaged = name.contains(char::REPLACEMENT_CHARACTER);
+        let found = self.first(fs, |entry| {
+            entry.eq_name(name) || (damaged && listed(entry))
+        })?;
+        // Names in a damaged directory can differ in case only, so the entry listed as
+        // `name` may be behind this one.
+        if !listed(&found) && unreported(volume, |fs| self.first(fs, listed).is_ok()) {
+            return self.first(fs, listed);
+        }
+        Ok(found)
+    }
+
+    /// Scans the directory up to the first entry that `matches`.
+    fn first<'fs>(
+        &self,
+        fs: &'fs FileSystem,
+        matches: impl Fn(&Entry<'fs>) -> bool,
+    ) -> Result<Entry<'fs>, Error> {
         for entry in self.open(fs).iter() {
             let entry = entry?;
-            if entry.eq_name(name) {
+            if matches(&entry) {
                 return Ok(entry);
             }
         }
@@ -92,15 +139,15 @@ impl OpenDirectory {
     /// The entries in front of the first that cannot be read. Looking for a name
     /// behind it scans the directory, which reports the problem every time.
     fn read_entries(&self, volume: &FatVolume) -> Entries {
-        let image = &volume.image;
-        let read = |fs: &FileSystem| {
-            let entries = self.open(fs).iter().map_while(Result::ok);
-            by_name(entries.take_while(|_| !image.read_faults_collected()))
-        };
-        // Not through the file system of the lookup: it buffers the sector read last,
-        // and would serve an unreadable one from there without reporting it.
-        let entries = volume.with_fs(|fs| Ok(image.collect_read_faults(|| read(fs)).0));
-        entries.unwrap_or_default()
+        unreported(volume, |fs| {
+            let mut entries = Entries::new();
+            let readable = self.open(fs).iter().map_while(Result::ok);
+            for entry in readable.take_while(|_| !volume.image.read_faults_collected()) {
+                let name = entry.file_name();
+                entries.entry(name).or_insert_with(|| entry.detach());
+            }
+            entries
+        })
     }
 
     /// The subdirectory `name`, in place of the one used before.
@@ -117,19 +164,10 @@ impl OpenDirectory {
     }
 }
 
-fn by_name<'fs>(entries: impl Iterator<Item = Entry<'fs>>) -> Entries {
-    let mut first = Entries::new();
-    for entry in entries {
-        let long_name = entry
-            .long_file_name_as_ucs2_units()
-            .and_then(|units| String::from_utf16(units).ok());
-        let names = [long_name, Some(entry.short_file_name())];
-        let entry = Arc::new(entry.detach());
-        for name in names.into_iter().flatten() {
-            first
-                .entry(name.to_uppercase())
-                .or_insert_with(|| Arc::clone(&entry));
-        }
-    }
-    first
+/// Runs `read` without reporting the unreadable sectors it meets. It does not get the
+/// file system of the lookup: that buffers the sector read last, and would serve an
+/// unreadable one from there without reporting it.
+fn unreported<R: Default>(volume: &FatVolume, read: impl FnOnce(&FileSystem) -> R) -> R {
+    let read = |fs: &FileSystem| Ok(volume.image.collect_read_faults(|| read(fs)).0);
+    volume.with_fs(read).unwrap_or_default()
 }

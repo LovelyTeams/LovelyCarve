@@ -598,64 +598,6 @@ fn boot_sector_array(bytes: &[u8]) -> Result<[u8; 512]> {
     Ok(out)
 }
 
-/// Resolve an absolute volume path (leading `/`, or empty for root) to the
-/// directory's first cluster, walking live short/LFN entries from the root.
-/// Returns `0` for the root (signals the fixed root region on FAT12/16).
-pub fn resolve_dir_cluster(
-    image: &Arc<DiskImage>,
-    geom: &FatGeom,
-    fat: &FatTable,
-    path: &str,
-) -> Result<u32> {
-    let mut cluster = 0u32; // 0 = root
-    for segment in path.split('/').filter(|s| !s.is_empty()) {
-        let directory = read_dir_bytes(image, geom, fat, cluster)?;
-        let found = find_live_child_cluster(&directory.bytes, segment);
-        match found {
-            Some(next) => cluster = next,
-            None => anyhow::bail!(Failure::not_found(format!(
-                "FAT directory segment not found: {segment}"
-            ))),
-        }
-    }
-    Ok(cluster)
-}
-
-/// Find a live (non-deleted) directory child by name, returning its first
-/// cluster. Matches against both the reassembled LFN and the short 8.3 name.
-fn find_live_child_cluster(dir_bytes: &[u8], name: &str) -> Option<u32> {
-    let mut lfn_parts: Vec<(u8, [u16; 13])> = Vec::new();
-    let slots = dir_bytes.len() / DENTRY_LEN;
-    for i in 0..slots {
-        let slot = &dir_bytes[i * DENTRY_LEN..(i + 1) * DENTRY_LEN];
-        let first = slot[0];
-        let attr = slot[11];
-        if first == 0x00 {
-            break;
-        }
-        if first == SLOT_DELETED {
-            lfn_parts.clear();
-            continue;
-        }
-        if attr == ATTR_LFN {
-            lfn_parts.push((first & LFN_SEQ_MASK, decode_lfn_chars(slot)));
-            continue;
-        }
-        if attr & ATTR_VOLUME_ID != 0 {
-            lfn_parts.clear();
-            continue;
-        }
-        let entry_name = reassemble_name(&lfn_parts, slot);
-        lfn_parts.clear();
-        if entry_name.eq_ignore_ascii_case(name) {
-            let cluster = ((u16::from_le_bytes([slot[20], slot[21]]) as u32) << 16)
-                | u16::from_le_bytes([slot[26], slot[27]]) as u32;
-            return Some(cluster);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

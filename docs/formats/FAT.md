@@ -17,7 +17,7 @@ FAT12/16/32 由 vendored `fatfs` 读取，exFAT 由 vendored `exfat` 读取，�
 | 来源与卷偏移 | 普通 / wide 文件名、libbfio | DiskImage / 分区切片，复用所有镜像格式、物理盘和解密字节来源 |
 | 备份引导 | 不作为公开恢复 API | FAT32 常规 sector 6 或 BPB 指定位置、exFAT sector 12，供活文件与恢复共用；只覆盖读到的 BPB，不写回证据 |
 | 活动 FAT | 公开 API 无 table selector | 活文件与恢复都遵循 FAT32 禁用镜像时的 table selector 及 exFAT ActiveFat |
-| 短名、LFN、UTF-16 | 支持 | FAT 读取与 stat 共用长名、短名别名与大小写规则；exFAT 正确处理跨 FileName 槽位的代理对 |
+| 短名、LFN、UTF-16 | 支持 | FAT 列目录、读取与 stat 按同一规则查找：先取以这个名称列出的目录项，没有时取第一个长名或短名与它不区分大小写相同的；exFAT 正确处理跨 FileName 槽位的代理对 |
 | OEM 代码页 | 全局 codepage 用于窄字符串；名称转换仍有 `TODO add codepage support` | 默认 FAT 转换对非 ASCII 短名有损；LFN 与 exFAT 使用 UTF-16 |
 | exFAT 名称比较 | name / directory-entry 比较 | 先按精确 Unicode 名，没有时按 ASCII 不区分大小写；尚未按磁盘自定义 Up-case Table 完成全部 Unicode 折叠 |
 | 原始属性 | read-only / hidden / system / volume / directory / archive 等 | `file_metadata` 提供原始 FAT u8 / exFAT u16 flags，不混入 POSIX mode |
@@ -67,7 +67,7 @@ fsfatinfo 的卷信息与文件层级对应镜像信息页、文件树和 CLI；
 
 ## 实现与边界
 
-`volumes/fat/read.rs` 与 `volumes/exfat/read.rs` 从目录项和簇链得出文件在镜像中的 extent 并校验，`volumes/file_layout.rs` 据此提供完整、流式、范围、就地读取和 stat。`vendor/fatfs` 补充了目录项偏移、可在文件系统关闭后保留的目录项、短名匹配、有限 extent 迭代与目录重复簇检查；`vendor/exfat` 处理逻辑大小、初始化尾部、严格簇链、时间与 UTF-16，并提供原生 extent 和属性。`fat_deleted` / `exfat_recover` 统一了活动 FAT、时间、同名记录身份与恢复目录读取。
+`volumes/fat/read.rs` 与 `volumes/exfat/read.rs` 从目录项和簇链得出文件在镜像中的 extent 并校验，`volumes/file_layout.rs` 据此提供完整、流式、范围、就地读取和 stat。`vendor/fatfs` 补充了目录项偏移与起始簇、可在文件系统关闭后保留的目录项、短名匹配、有限 extent 迭代与目录重复簇检查；`vendor/exfat` 处理逻辑大小、初始化尾部、严格簇链、时间与 UTF-16，并提供原生 extent 和属性。`fat_deleted` / `exfat_recover` 统一了活动 FAT、时间、同名记录身份与恢复目录读取；FAT 目录的现存项与删除项取自同一次路径查找得到的目录。
 
 范围读取只读所需的**正文**。文件第一次读取时解析路径并走完簇链，结果留在打开的卷中，之后的读取直接定位。`FsSession` 在整个会话中复用同一个卷：FAT 列出删除项所需的整张 FAT 和空闲簇只读取、统计一次；exFAT 打开卷时读一次 FAT，列目录、扫描删除项和读文件都用它。从根到最近用过的目录也留在卷中，读同一目录的文件不必为每个文件扫描目录：exFAT 在打开目录时读入全部目录项，FAT 在目录第二次用到时读入（`volumes/fat/lookup.rs`），只读一个文件时扫描到它的目录项为止。这些元数据里的坏扇区在每次用到它们的操作中都会上报。
 
@@ -105,7 +105,7 @@ just test-vendor exfat
 
 | 测试 | 覆盖 |
 | --- | --- |
-| `volumes/fat/tests.rs` | 三种 FAT、碎片范围与 EOF、会话内完整 / 流式 / 范围读取一致、长短名与大小写查找、交替读取不同目录的文件、同一目录的文件不重复扫描目录、目录与 FAT 中的坏扇区每次读取都上报、断裂的目录簇链、错误链、活动 FAT32、大逻辑扇区、属性与偏移、非零分区基址与不连续目录簇的删除项地址、夹着现存文件的删除正文、10ms 时间、同名删除项、证据字节不变 |
+| `volumes/fat/tests.rs` | 三种 FAT、碎片范围与 EOF、会话内完整 / 流式 / 范围读取一致、长短名与大小写查找、仅大小写不同的文件与目录、目录项有残留数据时的删除项、交替读取不同目录的文件、同一目录的文件不重复扫描目录、目录与 FAT 中的坏扇区每次读取都上报、断裂的目录簇链、错误链、活动 FAT32、大逻辑扇区、属性与偏移、非零分区基址与不连续目录簇的删除项地址、夹着现存文件的删除正文、10ms 时间、同名删除项、证据字节不变 |
 | `volumes/exfat/fixture_tests.rs` | 碎片 / 连续、VDL 0 / 700 / 1100、会话内完整 / 流式 / 范围 / 就地读取一致、FAT 与目录中的坏扇区每次读取都上报、交替列出不同目录、没有结束标记的目录、没有分配簇的目录、现存与已删除文件的厂商条目、卷 GUID、无法识别的关键条目、仅大小写不同的文件名、挂载列表不含删除项、跨初始化边界、尾部零、跨槽位代理对、UTC-5、属性与偏移、坏链、备份 BPB、连续子目录删除项、碎片 / 连续删除文件的导出 |
 | `fat_deleted` / `exfat_recover` 测试 | 删除短名 / LFN / entry-set、目录 slack、最后 EOC 簇、备份选择；簇重组：跳过现存文件、起始簇高 16 位、改名残留、段数与读取上限 |
 | vendor/exfat 测试 | 碎片与连续簇链的读取和定位、循环 / 坏簇 / 越界 / 过短的簇链、没有结束标记的根目录与子目录、没有分配簇的目录、良性条目、无法识别的关键条目、条目集不完整或读不全的目录、填充字节占据的目录簇、时间的未知 / 正 / 负 offset、10ms 上限与非法值 |

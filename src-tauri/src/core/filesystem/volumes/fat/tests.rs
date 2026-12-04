@@ -348,7 +348,7 @@ fn fat_volumes_keep_a_bounded_number_of_file_layouts() {
 }
 
 #[test]
-fn fat_finds_the_first_file_with_a_long_or_short_name_in_any_case() {
+fn fat_finds_the_listed_name_before_the_first_alias_or_other_case() {
     let mut fixture = Fixture::new(Format::Fat12, 512);
     let mut listing = Vec::new();
     let offsets = [
@@ -367,10 +367,12 @@ fn fat_finds_the_first_file_with_a_long_or_short_name_in_any_case() {
     for (name, file) in [
         ("Übersicht.txt", 0),
         ("ÜBERSICHT.TXT", 0),
-        ("übersicht.TXT", 0),
-        ("bersic~1.txt", 0),
+        ("übersicht.TXT", 1),
+        ("BERSIC~1.TXT", 0),
+        ("bersic~1.txt", 4),
         ("other.txt", 1),
-        ("second.txt", 2),
+        ("Second.txt", 2),
+        ("second.txt", 3),
         ("Second~1.Txt", 3),
         ("last.txt", 4),
     ] {
@@ -379,6 +381,69 @@ fn fat_finds_the_first_file_with_a_long_or_short_name_in_any_case() {
             let metadata = volume.file_metadata(&format!("/{name}")).unwrap();
             assert_eq!(metadata.entry_offset, offsets[file], "{name}");
         }
+    }
+}
+
+#[test]
+fn fat_tells_names_apart_that_differ_in_case_only() {
+    for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+        let mut fixture = Fixture::new(format, 512);
+        let mut root = Vec::new();
+        let mut files = Vec::new();
+        for (cluster, directory, names) in [(10, "a", ["x", "X"]), (11, "A", ["y", "Y"])] {
+            let mut listing = Vec::new();
+            for name in names {
+                let path = format!("/{directory}/{name}");
+                let content = 20 + files.len() as u16;
+                let short = format!("{content}");
+                listing.extend(records(name, &short, 0x20, content, path.len()));
+                fixture.write(content.into(), path.as_bytes());
+                files.push(path);
+            }
+            let deleted = listing.len();
+            listing.extend(records("", &format!("X{directory}"), 0x20, 0, 0));
+            listing[deleted] = 0xe5;
+            fixture.write(cluster.into(), &listing);
+            fixture.set_link(cluster.into(), 0xffffffff);
+            root.extend(records(directory, &format!("{cluster}"), 0x10, cluster, 0));
+        }
+        fixture.write_root(&root);
+        let (_temporary, volume) = fixture.open();
+        for path in files.iter().chain(files.iter().rev()) {
+            // Alone, then after other files of the directory.
+            for volume in [&fixture.open().1, &volume] {
+                *volume.layouts.lock() = FileLayouts::default();
+                assert_eq!(volume.read_file(path, 99).unwrap(), path.as_bytes());
+            }
+        }
+        for (directory, expected) in [("/a", ["x", "X", "_a"]), ("/A", ["y", "Y", "_A"])] {
+            let nodes = volume.children_with_deleted(directory).unwrap();
+            let names: Vec<_> = nodes.into_iter().map(|node| node.name).collect();
+            assert_eq!(names, expected);
+        }
+    }
+}
+
+#[test]
+fn fat_lists_deleted_files_of_directories_with_leftovers_in_their_entry() {
+    for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+        let mut fixture = Fixture::new(format, 512);
+        let mut directory = records("", "A", 0x10, 10, 0);
+        if !matches!(format, Format::Fat32) {
+            // Only FAT32 has the high half of the cluster here.
+            directory[20] = 7;
+        }
+        // The long name belongs to an entry that is gone.
+        let long_name = &records("Long name", "B", 0x10, 0, 0)[..32];
+        fixture.write_root(&[long_name, &directory].concat());
+        let mut deleted = records("", "XGONE", 0x20, 0, 0);
+        deleted[0] = 0xe5;
+        fixture.write(10, &deleted);
+        fixture.set_link(10, 0xffffffff);
+        let (_temporary, volume) = fixture.open();
+        let nodes = volume.children_with_deleted_strict("/A").unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!((nodes[0].name.as_str(), nodes[0].deleted), ("_GONE", true));
     }
 }
 
@@ -491,6 +556,26 @@ fn fat_reads_report_the_unreadable_sectors_on_their_way_every_time() {
             assert_eq!(read.ok(), found.then(|| vec![file]), "{path}");
             let expected = vec![damaged; usize::from(reported)];
             assert_eq!(report.bad_regions, expected, "{path}");
+        }
+    }
+}
+
+#[test]
+fn fat_reports_unreadable_sectors_behind_another_case_only_for_the_listed_name() {
+    for (name, expected) in [("X", 16), ("Y", 0)] {
+        let mut fixture = two_cluster_directory(Format::Fat12);
+        let mut lower_case = records("", "X", 0x20, 20, 1);
+        lower_case[12] = 0x08;
+        fixture.write(341, &lower_case);
+        fixture.write(9, &records("", name, 0x20, 36, 1));
+        // Half of the link between the clusters, the half that is zero.
+        let (_disk, volume) = fixture.open_damaged(2);
+        for _ in 0..3 {
+            *volume.layouts.lock() = FileLayouts::default();
+            let read = || volume.read_file("/A/X", 9);
+            let (read, report) = volume.image.collect_read_faults(read);
+            assert_eq!(read.unwrap(), [expected]);
+            assert_eq!(report.read_faults_detected, expected == 16);
         }
     }
 }
