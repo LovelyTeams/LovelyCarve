@@ -59,12 +59,15 @@ impl ExfatVolume {
             .split_last()
             .ok_or_else(|| anyhow!("exFAT path has no leaf: {path}"))?;
         self.with_directory(directory, |items, _| {
-            let file = items
-                .iter()
-                .find_map(|item| match item {
-                    Item::File(file) if file.name().eq_ignore_ascii_case(name) => Some(file),
-                    _ => None,
-                })
+            let mut files = items.iter().filter_map(|item| match item {
+                Item::File(file) => Some(file),
+                Item::Directory(_) => None,
+            });
+            // A damaged directory can hold names that differ in case only.
+            let file = files
+                .clone()
+                .find(|file| file.name() == *name)
+                .or_else(|| files.find(|file| file.name().eq_ignore_ascii_case(name)))
                 .ok_or_else(|| {
                     anyhow!(Failure::not_found(format!("exFAT file not found: {path}")))
                 })?;

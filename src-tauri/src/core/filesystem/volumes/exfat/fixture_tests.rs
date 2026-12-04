@@ -98,6 +98,14 @@ fn entry_set(name: &str, attributes: u8, cluster: u32, length: u64) -> Vec<u8> {
     set
 }
 
+/// Five files and an unused entry, which fill a cluster of a directory.
+fn full_cluster() -> Vec<u8> {
+    let files = ["0", "1", "2", "3", "4"].map(|name| entry_set(name, 0x20, 5, 4));
+    let mut cluster = files.concat();
+    cluster.resize(512, 1);
+    cluster
+}
+
 fn open(bytes: &[u8]) -> (tempfile::NamedTempFile, Result<ExfatVolume>) {
     let mut temporary = tempfile::NamedTempFile::new().unwrap();
     temporary.write_all(bytes).unwrap();
@@ -204,11 +212,7 @@ fn exfat_reads_report_damaged_metadata_every_time() {
     let mut bytes = fixture(false, 1100);
     let root = HEAP * 512 + 224;
     bytes[root..root + 96].copy_from_slice(&entry_set("A", 0x10, 12, 1024));
-    // Five files and an unused entry fill the first cluster of /A.
-    let files = ["0", "1", "2", "3", "4"].map(|name| entry_set(name, 0x20, 5, 4));
-    let mut listing = files.concat();
-    listing.resize(512, 1);
-    bytes[(HEAP + 10) * 512..(HEAP + 11) * 512].copy_from_slice(&listing);
+    bytes[(HEAP + 10) * 512..(HEAP + 11) * 512].copy_from_slice(&full_cluster());
     // The links of the last two clusters, then the end of /A, cannot be read.
     for (missing, used) in [(25, 8), (HEAP + 11, 32)] {
         let directory = tempfile::tempdir().unwrap();
@@ -268,6 +272,50 @@ fn exfat_directories_stay_apart_while_one_after_the_other_is_listed() {
             assert_eq!(names, expected);
             assert!(volume.children("/A/missing").is_err());
         }
+    }
+}
+
+#[test]
+fn exfat_directories_without_an_end_marker_end_with_their_clusters() {
+    let mut bytes = fixture(true, 1100);
+    let (root_end, directory_end) = ((HEAP + 1) * 512, (HEAP + 11) * 512);
+    let mut sets = [entry_set("A", 0x10, 12, 512), entry_set("b", 0x20, 0, 0)].concat();
+    sets.resize(288, 1);
+    bytes[root_end - 288..root_end].copy_from_slice(&sets);
+    bytes[directory_end - 512..directory_end].copy_from_slice(&full_cluster());
+    let (_temporary, volume) = open(&bytes);
+    let volume = volume.unwrap();
+    for (path, expected) in [
+        ("", &["A", NAME, "b"][..]),
+        ("/A", &["0", "1", "2", "3", "4"]),
+    ] {
+        let nodes = volume.children_with_deleted(path).unwrap();
+        let names: Vec<_> = nodes.into_iter().map(|node| node.name).collect();
+        assert_eq!(names, expected);
+    }
+    assert_eq!(volume.read_file("/A/4", 9).unwrap(), [0x11; 4]);
+
+    // The rest of an entry set cannot be missing.
+    let file = &entry_set("c", 0x20, 0, 0)[..32];
+    bytes[directory_end - 32..directory_end].copy_from_slice(file);
+    let (_temporary, volume) = open(&bytes);
+    assert!(volume.unwrap().children("/A").is_err());
+    bytes[root_end - 32..root_end].copy_from_slice(file);
+    let (_temporary, volume) = open(&bytes);
+    assert!(volume.is_err());
+}
+
+#[test]
+fn exfat_names_that_differ_in_case_only_keep_their_content() {
+    let mut bytes = fixture(true, 1100);
+    let root = HEAP * 512 + 224;
+    let files = [("a.TXT", 5), ("A.txt", 6)].map(|(name, at)| entry_set(name, 0x20, at, 4));
+    bytes[root..root + 192].copy_from_slice(&files.concat());
+    let (_temporary, volume) = open(&bytes);
+    let volume = volume.unwrap();
+    // Case is ignored for a name that no file has.
+    for (path, content) in [("/a.TXT", 0x11), ("/A.txt", 0x22), ("/a.txt", 0x11)] {
+        assert_eq!(volume.read_file(path, 9).unwrap(), [content; 4]);
     }
 }
 

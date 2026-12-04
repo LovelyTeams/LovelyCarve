@@ -19,7 +19,7 @@ FAT12/16/32 由 vendored `fatfs` 读取，exFAT 由 vendored `exfat` 读取，�
 | 活动 FAT | 公开 API 无 table selector | 活文件与恢复都遵循 FAT32 禁用镜像时的 table selector 及 exFAT ActiveFat |
 | 短名、LFN、UTF-16 | 支持 | FAT 读取与 stat 共用长名、短名别名与大小写规则；exFAT 正确处理跨 FileName 槽位的代理对 |
 | OEM 代码页 | 全局 codepage 用于窄字符串；名称转换仍有 `TODO add codepage support` | 默认 FAT 转换对非 ASCII 短名有损；LFN 与 exFAT 使用 UTF-16 |
-| exFAT 名称比较 | name / directory-entry 比较 | 精确 Unicode 名及 ASCII 不区分大小写；尚未按磁盘自定义 Up-case Table 完成全部 Unicode 折叠 |
+| exFAT 名称比较 | name / directory-entry 比较 | 先按精确 Unicode 名，没有时按 ASCII 不区分大小写；尚未按磁盘自定义 Up-case Table 完成全部 Unicode 折叠 |
 | 原始属性 | read-only / hidden / system / volume / directory / archive 等 | `file_metadata` 提供原始 FAT u8 / exFAT u16 flags，不混入 POSIX mode |
 | 目录项标识 | 卷内短名目录项偏移，可反向打开 | inode / stat / metadata 保留**绝对镜像**目录项偏移；应用 ID 按路径寻址，不提供裸偏移反向打开 |
 | FAT 时间 | 日期、时间与 10ms fraction | 保留无时区的本地时间；活项与删除项保留创建时间精度，非法 fraction 不发布 |
@@ -71,6 +71,8 @@ fsfatinfo 的卷信息与文件层级对应镜像信息页、文件树和 CLI；
 
 范围读取只读所需的**正文**。文件第一次读取时解析路径并走完簇链，结果留在打开的卷中，之后的读取直接定位。`FsSession` 在整个会话中复用同一个卷：FAT 列出删除项所需的整张 FAT 和空闲簇只读取、统计一次；exFAT 打开卷时读一次 FAT，列目录、扫描删除项和读文件都用它，从根到最近用过的目录也保持打开，读同一目录的文件只列一次目录。这些元数据里的坏扇区在每次用到它们的操作中都会上报。
 
+exFAT 目录到结束标记为止。目录项全部用过的目录没有结束标记，子目录到 DataLength 为止，根目录到簇链末尾为止；条目集在那里还不完整时报错。
+
 FAT 本地时间和 OffsetValid 未设置的 exFAT 时间输出为 `YYYY-MM-DDTHH:mm:ss.SSS`，不附加虚构的 `Z`；只有已知 offset 的 exFAT 时间才归一化为 UTC RFC 3339。时间线只投影带时区的时间，不猜测检材所在时区。
 
 这些 metadata 是后端 Rust 接口，`inode` 返回短目录项的绝对镜像偏移（分区基址 + 卷内偏移），FAT 活项与删除项使用相同坐标。删除项按固定根目录区域或实际目录簇链映射地址，节点 ID 继续使用目录流内的槽位偏移区分同名记录。元数据地址排序表示镜像中的物理位置；目录簇不连续时，它不一定等于目录遍历顺序，也不代表写入或时间顺序。原始属性与卷序列号没有对应的 Tauri 命令，也不在详情面板中展示。
@@ -102,8 +104,8 @@ just test-vendor exfat
 | 测试 | 覆盖 |
 | --- | --- |
 | `volumes/fat/tests.rs` | 三种 FAT、碎片范围与 EOF、会话内完整 / 流式 / 范围读取一致、错误链、活动 FAT32、大逻辑扇区、属性与偏移、非零分区基址与不连续目录簇的删除项地址、夹着现存文件的删除正文、10ms 时间、同名删除项、证据字节不变 |
-| `volumes/exfat/fixture_tests.rs` | 碎片 / 连续、VDL 0 / 700 / 1100、会话内完整 / 流式 / 范围 / 就地读取一致、FAT 与目录中的坏扇区每次读取都上报、交替列出不同目录、挂载列表不含删除项、跨初始化边界、尾部零、跨槽位代理对、UTC-5、属性与偏移、坏链、备份 BPB、连续子目录删除项、碎片 / 连续删除文件的导出 |
+| `volumes/exfat/fixture_tests.rs` | 碎片 / 连续、VDL 0 / 700 / 1100、会话内完整 / 流式 / 范围 / 就地读取一致、FAT 与目录中的坏扇区每次读取都上报、交替列出不同目录、没有结束标记的目录、仅大小写不同的文件名、挂载列表不含删除项、跨初始化边界、尾部零、跨槽位代理对、UTC-5、属性与偏移、坏链、备份 BPB、连续子目录删除项、碎片 / 连续删除文件的导出 |
 | `fat_deleted` / `exfat_recover` 测试 | 删除短名 / LFN / entry-set、目录 slack、最后 EOC 簇、备份选择；簇重组：跳过现存文件、起始簇高 16 位、改名残留、段数与读取上限 |
-| vendor/exfat 测试 | 碎片与连续簇链的读取和定位、循环 / 坏簇 / 越界 / 过短的簇链、时间的未知 / 正 / 负 offset、10ms 上限与非法值 |
+| vendor/exfat 测试 | 碎片与连续簇链的读取和定位、循环 / 坏簇 / 越界 / 过短的簇链、没有结束标记的根目录与子目录、条目集不完整或读不全的目录、时间的未知 / 正 / 负 offset、10ms 上限与非法值 |
 
 验证依据是固定源码审计、独立构造的镜像和本地测试；尚未与当前 libfsfat 二进制做逐文件差分，也未在 Windows 上验证真实挂载，不宣称格式完全兼容。fatfs / exfat 原有许可证与来源保留在各自的 vendor 目录。

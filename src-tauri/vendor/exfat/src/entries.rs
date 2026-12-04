@@ -24,6 +24,12 @@ impl<D, P> EntriesReader<D, P> {
 }
 
 impl<D: DiskPartition, P: AsRef<Params>> EntriesReader<D, P> {
+    /// Whether the directory ends here. It has an end marker only while some of
+    /// its entries have never been in use.
+    pub fn is_at_end(&self) -> bool {
+        self.cluster_reader.stream_position() == self.cluster_reader.data_length()
+    }
+
     pub fn read(&mut self) -> Result<RawEntry, ReaderError> {
         // Get current cluster and entry index.
         let cluster = self.cluster_reader.cluster();

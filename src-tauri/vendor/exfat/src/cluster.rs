@@ -211,10 +211,10 @@ pub enum NewError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct Disk(Vec<u8>);
+    pub(crate) struct Disk(pub(crate) Vec<u8>);
 
     impl DiskPartition for Disk {
         type Err = std::io::Error;

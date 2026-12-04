@@ -85,7 +85,7 @@ impl<D: DiskPartition> Directory<D> {
         // Read file entries.
         let mut items: Vec<Item<D>> = Vec::new();
 
-        loop {
+        while !reader.is_at_end() {
             // Read primary entry.
             let entry = match reader.read() {
                 Ok(v) => v,

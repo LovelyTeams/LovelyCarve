@@ -18,6 +18,8 @@ mod entries;
 pub mod fat;
 pub mod file;
 pub mod param;
+#[cfg(test)]
+mod tests;
 pub mod timestamp;
 
 extern crate alloc;
@@ -136,7 +138,7 @@ impl<P: DiskPartition> Root<P> {
         let mut volume_label: Option<String> = None;
         let mut items: Vec<Item<P>> = Vec::new();
 
-        loop {
+        while !reader.is_at_end() {
             // Read primary entry.
             let entry = match reader.read() {
                 Ok(v) => v,
