@@ -102,6 +102,18 @@ pub fn string_to_utf16(s: &str) -> Vec<u16> {
         .collect()
 }
 
+/// The component a name is in a path. As on macOS, a slash becomes a colon. Names
+/// cannot contain colons; one in a damaged volume becomes the replacement character
+/// and its value.
+pub fn name_to_component(name: &str) -> String {
+    name.replace(':', "\u{fffd}3A").replace('/', ":")
+}
+
+/// The name that a component of a path stands for.
+pub fn component_to_name(component: &str) -> String {
+    component.replace(':', "/").replace("\u{fffd}3A", ":")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

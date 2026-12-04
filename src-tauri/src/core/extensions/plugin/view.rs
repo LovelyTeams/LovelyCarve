@@ -425,7 +425,8 @@ impl HostView {
                 // The scan goes on without a directory it cannot list, which
                 // `children` kept.
                 Err(PluginError::Rpc { code, .. }) if code.starts_with("VIEW_") => {
-                    // HFS+ allows a slash in a name. No path leads there.
+                    // A damaged volume can hold a name with a slash. No path
+                    // leads there.
                     if code == "VIEW_PATH_NOT_FOUND" {
                         self.unlisted.lock().push(UnlistedDirectory {
                             path: directory,

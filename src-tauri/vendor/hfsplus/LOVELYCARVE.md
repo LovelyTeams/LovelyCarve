@@ -4,6 +4,8 @@ HFS+ 0.4.0 from Dil4rd/dpp at 3a73ee28fdab192fcdfbe8edcad7b520867f2417 (MIT).
 
 Preserved local access/attribute-modification times and permissions admin_flags. Upstream cmpfs provides compressed file reads and attributes; `FileReader::Compressed` decodes the blocks a read covers.
 
+A slash in a stored name is a colon in listings and paths, as on macOS (`unicode::name_to_component`). Upstream lists such entries but cannot open them. `entry_by_id` and `volume_name` return the stored name.
+
 Upstream audit and verification commands: [../UPSTREAM.md](../UPSTREAM.md).
 
 

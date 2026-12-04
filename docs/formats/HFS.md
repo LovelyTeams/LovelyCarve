@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | HFS+ / HFSX | Unicode 3.2 的 HFS+ / HFSX | 支持；HFSX 依据 Catalog B-tree 的 BC / CF 类型选择二进制或折叠比较 |
 | HFS 包裹卷 | 以裸 HFS+ / HFSX 头为基准 | 验证外层 MDB 和内嵌区间，按内层格式浏览。保留原分区身份、几何及源镜像范围 |
-| 名称 | Unicode 路径 / 名称 | 固定 Apple 折叠表、忽略字符、Unicode 3.2 NFD / Hangul；保留 HFS 的不分解区间；CNID / thread 使用原始 UTF-16 查询 |
+| 名称 | Unicode 路径 / 名称 | 固定 Apple 折叠表、忽略字符、Unicode 3.2 NFD / Hangul；保留 HFS 的不分解区间；CNID / thread 使用原始 UTF-16 查询。名称里的 `/`（访达允许）在列表与路径中是 `:`，与 macOS 终端一致 |
 | 目录 / 标识 | 路径、CNID、父记录、子项 | `list_directory`、`walk`、`entry_by_id`；原始目录项 CNID 与硬链接 backing reference 分开 |
 | 硬链接 / 符号链接 | backing inode / link target | 文件和目录间接链接按 private directory 解析，限深与查环；应用发布符号链接目标 |
 | 数据 fork | 完整 / seek / offset / extent | 同一完整 allocation plan 覆盖 inline + overflow；完整、流式和范围读取一致 |

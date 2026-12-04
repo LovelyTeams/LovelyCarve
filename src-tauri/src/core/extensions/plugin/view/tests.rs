@@ -319,8 +319,9 @@ fn names_hold_whatever_the_file_system_allows() {
         .expect("locate")
         .is_some());
 
-    // HFS+ allows a slash, which no path can tell from a separator. Every HFS+
-    // volume has a directory with NULs in its name, for hard links: no gap.
+    // No path can tell a slash in a name, which a damaged volume can hold, from
+    // a separator. Every HFS+ volume has a directory with NULs in its name, for
+    // hard links: no gap.
     let mut root = fs_tree::children_for_image(&image, "part:0").expect("root");
     for node in &mut root {
         match node.name.as_str() {

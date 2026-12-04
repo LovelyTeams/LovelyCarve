@@ -180,6 +180,22 @@ fn hfsx_casefold_and_unicode32_names() {
     assert_eq!(unicode::string_to_utf16("\u{212b}"), vec![0x212b]);
 }
 #[test]
+fn slashes_in_names_are_colons_in_paths() {
+    let mut builder = HfsPlusImageBuilder::new();
+    builder.volume_name = "2023/24".into();
+    for name in ["a", "a/b", "a:b"] {
+        builder.add_file(name, name.as_bytes(), 0o644);
+    }
+    let mut volume = HfsVolume::open(Cursor::new(builder.build())).unwrap();
+    assert_eq!(volume.volume_name().unwrap(), "2023/24");
+    let entries = volume.walk().unwrap();
+    let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, ["/a", "/a:b", "/a\u{fffd}3Ab"]);
+    for (path, content) in paths.iter().zip(["a", "a/b", "a:b"]) {
+        assert_eq!(volume.read_file(path).unwrap(), content.as_bytes());
+    }
+}
+#[test]
 fn cnid_access_resource_xattr_and_parent_identity() {
     let image = HfsPlusImageBuilder::new()
         .add_file_with_xattrs("f", b"data", 0o644, &[("tag", b"value")], b"resource")

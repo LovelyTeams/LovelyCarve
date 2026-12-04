@@ -42,7 +42,7 @@ pub enum EntryKind {
 /// A directory entry returned by list_directory
 #[derive(Debug, Clone)]
 pub struct DirEntry {
-    /// File or folder name
+    /// File or folder name as it appears in paths
     pub name: String,
     /// Catalog Node ID
     pub cnid: u32,

@@ -413,6 +413,8 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/test_data/hfsplus/wrapped-hfsx.hfsz"
     ));
+    /// Digest of `Payload.bin` in both volumes.
+    const PAYLOAD_SHA256: &str = "ac61e47d19009febed3505e10edcc20d651facb427fbc469d944982dbf941f1a";
     const EMBEDDED_START: usize = 45056;
     const EMBEDDED_LENGTH: usize = 16728064;
 
@@ -497,10 +499,7 @@ mod tests {
                 .unwrap();
             assert!(upper.id.starts_with(&format!("hfsplus:part:{id}:")));
             let full = session.read_file_limited(&upper.id, usize::MAX).unwrap();
-            assert_eq!(
-                hex::encode(Sha256::digest(&full)),
-                "ac61e47d19009febed3505e10edcc20d651facb427fbc469d944982dbf941f1a"
-            );
+            assert_eq!(hex::encode(Sha256::digest(&full)), PAYLOAD_SHA256);
             assert_eq!(
                 session.read_file_range(&upper.id, 4084, 47).unwrap(),
                 full[4084..4131]
@@ -539,6 +538,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hfsplus_names_with_slashes_open_under_colons() {
+        let mut volume = inflate(HFSPLUS_WRAPPED);
+        for (name, slashed) in [("Nested", "N/sted"), ("Payload.bin", "Pay/oad.bin")] {
+            let [name, slashed] = [name, slashed].map(|name| -> Vec<u8> {
+                let units = name.encode_utf16();
+                units.flat_map(u16::to_be_bytes).collect()
+            });
+            let found: Vec<_> = memchr::memmem::find_iter(&volume, &name).collect();
+            for at in found {
+                volume[at..at + name.len()].copy_from_slice(&slashed);
+            }
+        }
+        let (_directory, disk) = evidence(&volume);
+        let mut session = FsSession::new(&disk);
+        let mut parent = "part:0".to_string();
+        for name in ["N:sted", "Pay:oad.bin"] {
+            let children = session.children(&parent).unwrap();
+            let child = children.into_iter().find(|node| node.name == name);
+            parent = child.unwrap().id;
+        }
+        let content = session.read_file_limited(&parent, usize::MAX).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(&content)), PAYLOAD_SHA256);
+        range_read::assert_reads_alike(&mut session, &parent, &content);
     }
 
     /// A `com.apple.decmpfs` attribute and the resource fork of its zlib blocks.

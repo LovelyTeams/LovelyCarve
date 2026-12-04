@@ -421,6 +421,7 @@ pub fn list_directory<R: Read + Seek>(
         let name = String::from_utf16(&key.node_name).map_err(|error| {
             HfsPlusError::CorruptedData(format!("invalid catalog Unicode: {error}"))
         })?;
+        let name = unicode::name_to_component(&name);
 
         match record {
             CatalogRecord::Folder(f) => Ok(Some(DirEntry {
@@ -589,7 +590,8 @@ pub fn resolve_path<R: Read + Seek>(
     let mut current_parent = CNID_ROOT_FOLDER;
 
     for (i, component) in components.iter().enumerate() {
-        match lookup_catalog(reader, vol, btree_header, current_parent, component)? {
+        let name = unicode::component_to_name(component);
+        match lookup_catalog(reader, vol, btree_header, current_parent, &name)? {
             Some(record) => {
                 let record = access::resolve_link(reader, vol, btree_header, record)?;
                 if i == components.len() - 1 {
@@ -633,7 +635,8 @@ fn lookup_root_folder<R: Read + Seek>(
     let entries = list_directory(reader, vol, btree_header, CNID_ROOT_PARENT)?;
     if let Some(entry) = entries.first() {
         // Look up the root folder properly
-        match lookup_catalog(reader, vol, btree_header, CNID_ROOT_PARENT, &entry.name)? {
+        let name = unicode::component_to_name(&entry.name);
+        match lookup_catalog(reader, vol, btree_header, CNID_ROOT_PARENT, &name)? {
             Some(record) => Ok((record, entry.name.clone())),
             None => Err(HfsPlusError::FileNotFound("root folder".into())),
         }
