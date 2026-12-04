@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 
-use super::{entry_timestamps, leaf_name, parent_dir, FatVolume};
+use super::{entry_timestamps, FatVolume};
 use crate::core::common::error::Failure;
 use crate::core::filesystem::fs_dispatch::RangeRead;
 use crate::core::filesystem::tree::fs_tree::{FsDataRun, FsStat, Mactb};
@@ -61,94 +61,78 @@ impl FatVolume {
     }
 
     fn read_file_layout(&self, path: &str) -> Result<FileLayout<FatFileMetadata>> {
-        let relative = path.trim_start_matches('/');
-        let leaf = leaf_name(relative)?;
-        let parent = parent_dir(relative);
         self.with_fs(|fs| {
-            let directory = if parent.is_empty() {
-                fs.root_dir()
-            } else {
-                fs.root_dir()
-                    .open_dir(parent)
-                    .map_err(|error| anyhow!("FAT directory {path}: {error}"))?
+            let entry = self.find_entry(fs, path)?;
+            let metadata = FatFileMetadata {
+                entry_offset: self
+                    .base_offset
+                    .checked_add(entry.entry_offset())
+                    .ok_or_else(|| anyhow!(Failure::corrupt("FAT entry offset overflow")))?,
+                name: entry.file_name(),
+                short_name: entry.short_file_name(),
+                attributes: entry.attributes().bits(),
+                size: entry.len(),
+                timestamps: entry_timestamps(&entry),
             };
-            for entry in directory.iter() {
-                let entry = entry.map_err(|error| anyhow!("FAT entry {path}: {error}"))?;
-                if !entry.eq_name(leaf) {
-                    continue;
-                }
-                let metadata = FatFileMetadata {
-                    entry_offset: self
-                        .base_offset
-                        .checked_add(entry.entry_offset())
-                        .ok_or_else(|| anyhow!(Failure::corrupt("FAT entry offset overflow")))?,
-                    name: entry.file_name(),
-                    short_name: entry.short_file_name(),
-                    attributes: entry.attributes().bits(),
-                    size: entry.len(),
-                    timestamps: entry_timestamps(&entry),
-                };
-                if entry.is_dir()
-                    || entry
-                        .attributes()
-                        .contains(fatfs::FileAttributes::VOLUME_ID)
-                {
-                    bail!("FAT entry {path} is not a regular file");
-                }
-                let mut file = entry.to_file();
-                let mut runs: Vec<FsDataRun> = Vec::new();
-                let mut visited = HashSet::new();
-                let mut logical_offset = 0;
-                for extent in file.extents() {
-                    let extent = extent.map_err(|error| anyhow!("FAT extents {path}: {error}"))?;
-                    let length = u64::from(extent.size);
-                    if length == 0 || !visited.insert(extent.offset) {
-                        bail!(Failure::corrupt(format!(
-                            "FAT invalid or cyclic cluster chain: {path}"
-                        )));
-                    }
-                    if extent
-                        .offset
-                        .checked_add(length)
-                        .is_none_or(|end| end > self.length_bytes)
-                    {
-                        bail!("FAT extent outside partition: {path}");
-                    }
-                    let physical_offset =
-                        self.base_offset.checked_add(extent.offset).ok_or_else(|| {
-                            anyhow!(Failure::corrupt(format!(
-                                "FAT extent offset overflow: {path}"
-                            )))
-                        })?;
-                    if let Some(previous) = runs
-                        .last_mut()
-                        .filter(|run| run.physical_offset + run.length == physical_offset)
-                    {
-                        previous.length += length;
-                    } else {
-                        runs.push(FsDataRun {
-                            logical_offset,
-                            physical_offset,
-                            length,
-                        });
-                    }
-                    logical_offset += length;
-                }
-                if logical_offset != metadata.size {
+            if entry.is_dir()
+                || entry
+                    .attributes()
+                    .contains(fatfs::FileAttributes::VOLUME_ID)
+            {
+                bail!("FAT entry {path} is not a regular file");
+            }
+            let mut file = entry.to_file();
+            let mut runs: Vec<FsDataRun> = Vec::new();
+            let mut visited = HashSet::new();
+            let mut logical_offset = 0;
+            for extent in file.extents() {
+                let extent = extent.map_err(|error| anyhow!("FAT extents {path}: {error}"))?;
+                let length = u64::from(extent.size);
+                if length == 0 || !visited.insert(extent.offset) {
                     bail!(Failure::corrupt(format!(
-                        "FAT truncated cluster chain {path}: {logical_offset}/{} bytes",
-                        metadata.size
+                        "FAT invalid or cyclic cluster chain: {path}"
                     )));
                 }
-                return Ok(FileLayout {
-                    entry_offset: metadata.entry_offset,
-                    size: metadata.size,
-                    initialized: metadata.size,
-                    metadata,
-                    runs,
-                });
+                if extent
+                    .offset
+                    .checked_add(length)
+                    .is_none_or(|end| end > self.length_bytes)
+                {
+                    bail!("FAT extent outside partition: {path}");
+                }
+                let physical_offset =
+                    self.base_offset.checked_add(extent.offset).ok_or_else(|| {
+                        anyhow!(Failure::corrupt(format!(
+                            "FAT extent offset overflow: {path}"
+                        )))
+                    })?;
+                if let Some(previous) = runs
+                    .last_mut()
+                    .filter(|run| run.physical_offset + run.length == physical_offset)
+                {
+                    previous.length += length;
+                } else {
+                    runs.push(FsDataRun {
+                        logical_offset,
+                        physical_offset,
+                        length,
+                    });
+                }
+                logical_offset += length;
             }
-            bail!(Failure::not_found(format!("FAT file not found: {path}")))
+            if logical_offset != metadata.size {
+                bail!(Failure::corrupt(format!(
+                    "FAT truncated cluster chain {path}: {logical_offset}/{} bytes",
+                    metadata.size
+                )));
+            }
+            Ok(FileLayout {
+                entry_offset: metadata.entry_offset,
+                size: metadata.size,
+                initialized: metadata.size,
+                metadata,
+                runs,
+            })
         })
     }
 

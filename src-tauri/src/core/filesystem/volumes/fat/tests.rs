@@ -3,7 +3,8 @@
 use std::{io::Write, sync::Arc};
 
 use super::*;
-use crate::core::evidence::partitions::PartitionKind;
+use crate::core::evidence::image::BadRegion;
+use crate::core::evidence::partitions::{PartitionKind, SectorSource};
 use crate::core::filesystem::evidence_session::EvidenceSession;
 use crate::core::filesystem::tree::fs_tree::read_file;
 use crate::core::filesystem::volumes::file_layout::{tests::assert_session_reads, MAX_LAYOUTS};
@@ -142,19 +143,116 @@ impl Fixture {
         temporary.write_all(&self.bytes).unwrap();
         temporary.flush().unwrap();
         let image = Arc::new(DiskImage::open(temporary.path()).unwrap());
-        let partition = Partition {
+        let partition = self.partition(base_offset, image.sector_size);
+        let volume = FatVolume::open(image, &partition).unwrap();
+        (temporary, volume)
+    }
+
+    fn partition(&self, base_offset: usize, sector_size: usize) -> Partition {
+        Partition {
             id: 0,
             kind: PartitionKind::Fat12,
-            start_lba: base_offset as u64 / image.sector_size as u64,
-            length_lba: self.bytes.len() as u64 / image.sector_size as u64,
+            start_lba: (base_offset / sector_size) as u64,
+            length_lba: (self.bytes.len() / sector_size) as u64,
             label: None,
             unique_guid: None,
             amiga_geometry: None,
             member_of: None,
-        };
-        let volume = FatVolume::open(image, &partition).unwrap();
-        (temporary, volume)
+        }
     }
+
+    /// Opens the volume on a disk whose sector `unreadable` cannot be read.
+    fn open_damaged(&self, unreadable: usize) -> (Arc<Disk>, FatVolume) {
+        let disk = Arc::new(Disk {
+            bytes: self.bytes.clone(),
+            unreadable,
+            reads: Mutex::default(),
+        });
+        let partition = self.partition(0, 512);
+        let partitions = vec![partition.clone()];
+        let source: Arc<dyn SectorSource + Send + Sync> = disk.clone();
+        let image = DiskImage::from_assembled("fat".into(), source, partitions, 512).unwrap();
+        let volume = FatVolume::open(Arc::new(image), &partition).unwrap();
+        (disk, volume)
+    }
+
+    /// Writes a directory or the start of a file.
+    fn write(&mut self, cluster: usize, content: &[u8]) {
+        let offset = self.cluster_offset(cluster);
+        self.bytes[offset..offset + content.len()].copy_from_slice(content);
+    }
+
+    /// Writes to the root directory, behind `PAYLOAD.BIN`.
+    fn write_root(&mut self, records: &[u8]) {
+        let offset = self.root_sector * self.sector_size + 32;
+        self.bytes[offset..offset + records.len()].copy_from_slice(records);
+    }
+}
+
+/// A disk that lists the sectors read from it.
+struct Disk {
+    bytes: Vec<u8>,
+    unreadable: usize,
+    reads: Mutex<Vec<usize>>,
+}
+
+impl SectorSource for Disk {
+    fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>> {
+        Ok(self.read_traced(offset, length)?.0)
+    }
+
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_traced(&self, offset: u64, length: usize) -> Result<(Vec<u8>, Vec<BadRegion>)> {
+        let offset = offset as usize;
+        let mut bytes = self.bytes[offset..offset + length].to_vec();
+        let mut faults = Vec::new();
+        for sector in offset / 512..(offset + length).div_ceil(512) {
+            self.reads.lock().push(sector);
+            if sector == self.unreadable {
+                let start = (sector * 512).max(offset);
+                let end = (sector * 512 + 512).min(offset + length);
+                bytes[start - offset..end - offset].fill(0);
+                faults.push(BadRegion {
+                    offset: start as u64,
+                    len: (end - start) as u64,
+                });
+            }
+        }
+        Ok((bytes, faults))
+    }
+}
+
+/// The records of a file or directory: its long name, if any, and the short one.
+fn records(long: &str, short: &str, attributes: u8, cluster: u16, size: usize) -> Vec<u8> {
+    let mut entry = [0; 32];
+    let (name, extension) = short.split_once('.').unwrap_or((short, ""));
+    entry[..11].copy_from_slice(format!("{name:8}{extension:3}").as_bytes());
+    entry[11] = attributes;
+    entry[26..28].copy_from_slice(&cluster.to_le_bytes());
+    entry[28..].copy_from_slice(&(size as u32).to_le_bytes());
+    let checksum = entry[..11]
+        .iter()
+        .fold(0u8, |sum, byte| sum.rotate_right(1).wrapping_add(*byte));
+    let mut units: Vec<u16> = long.encode_utf16().collect();
+    let parts = units.len().div_ceil(13);
+    units.resize(parts * 13, 0);
+    let mut records = Vec::new();
+    for (index, part) in units.chunks(13).enumerate().rev() {
+        let mut record = [0; 32];
+        record[0] = index as u8 + if index + 1 == parts { 0x41 } else { 1 };
+        record[11] = 0x0f;
+        record[13] = checksum;
+        let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for (offset, unit) in offsets.into_iter().zip(part) {
+            record[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        records.extend(record);
+    }
+    records.extend(entry);
+    records
 }
 
 #[test]
@@ -247,6 +345,169 @@ fn fat_volumes_keep_a_bounded_number_of_file_layouts() {
         assert_eq!(volume.read_file_range(&path, 1090, 20).unwrap(), [0x33; 10]);
     }
     assert_eq!(volume.layouts.lock().files.len(), 1);
+}
+
+#[test]
+fn fat_finds_the_first_file_with_a_long_or_short_name_in_any_case() {
+    let mut fixture = Fixture::new(Format::Fat12, 512);
+    let mut listing = Vec::new();
+    let offsets = [
+        ("Übersicht.txt", "BERSIC~1.TXT"),
+        ("übersicht.TXT", "OTHER.TXT"),
+        ("", "SECOND.TXT"),
+        ("second.txt", "SECOND~1.TXT"),
+        ("bersic~1.txt", "LAST.TXT"),
+    ]
+    .map(|(long, short)| {
+        listing.extend(records(long, short, 0x20, 0, 0));
+        (fixture.root_sector * 512 + listing.len()) as u64
+    });
+    fixture.write_root(&listing);
+    let (_temporary, volume) = fixture.open();
+    for (name, file) in [
+        ("Übersicht.txt", 0),
+        ("ÜBERSICHT.TXT", 0),
+        ("übersicht.TXT", 0),
+        ("bersic~1.txt", 0),
+        ("other.txt", 1),
+        ("second.txt", 2),
+        ("Second~1.Txt", 3),
+        ("last.txt", 4),
+    ] {
+        // Alone, then after other files of the directory.
+        for volume in [&fixture.open().1, &volume] {
+            let metadata = volume.file_metadata(&format!("/{name}")).unwrap();
+            assert_eq!(metadata.entry_offset, offsets[file], "{name}");
+        }
+    }
+}
+
+#[test]
+fn fat_directories_stay_apart_while_their_files_are_read_in_turn() {
+    let directory = |name, cluster| records("", name, 0x10, cluster, 0);
+    let file = |cluster, path: &str| records("", "X", 0x20, cluster, path.len());
+    for format in [Format::Fat12, Format::Fat16, Format::Fat32] {
+        let mut fixture = Fixture::new(format, 512);
+        fixture.write_root(&[directory("A", 10), directory("B", 11), file(20, "/X")].concat());
+        fixture.write(10, &[directory("AA", 12), file(21, "/A/X")].concat());
+        fixture.write(11, &file(22, "/B/X"));
+        fixture.write(12, &file(23, "/A/AA/X"));
+        for (cluster, path) in [(20, "/X"), (21, "/A/X"), (22, "/B/X"), (23, "/A/AA/X")] {
+            fixture.write(cluster, path.as_bytes());
+        }
+        let (_temporary, volume) = fixture.open();
+        for _ in 0..3 {
+            for path in ["/A/X", "/A/AA/X", "/B/X", "/A/AA/X", "/X", "/A/X"] {
+                *volume.layouts.lock() = FileLayouts::default();
+                assert_eq!(volume.read_file(path, 99).unwrap(), path.as_bytes());
+            }
+            for (path, expected) in [
+                ("/A/Y", "FAT file not found: /A/Y"),
+                ("/A", "FAT entry /A is not a regular file"),
+                ("/C/X", "FAT directory /C/X: No such file or directory"),
+                ("/A/X/X", "FAT directory /A/X/X: Invalid input"),
+                ("/A/", "FAT path has no leaf: /A/"),
+            ] {
+                let error = volume.read_file(path, 99).unwrap_err();
+                assert_eq!(error.to_string(), expected);
+            }
+        }
+    }
+}
+
+/// `/A` has 20 files in the clusters 341 and 9. FAT32 has a backup boot sector.
+fn two_cluster_directory(format: Format) -> Fixture {
+    let mut fixture = Fixture::new(format, 512);
+    if matches!(format, Format::Fat32) {
+        fixture.bytes.copy_within(0..512, 6 * 512);
+    }
+    fixture.write_root(&records("", "A", 0x10, 341, 0));
+    fixture.set_link(341, 9);
+    fixture.set_link(9, 0xffffffff);
+    let files = (0..20u8).map(|file| {
+        fixture.write(20 + usize::from(file), &[file]);
+        records("", &file.to_string(), 0x20, 20 + u16::from(file), 1)
+    });
+    let files: Vec<_> = files.collect();
+    fixture.write(341, &files[..16].concat());
+    fixture.write(9, &files[16..].concat());
+    fixture
+}
+
+#[test]
+fn fat_keeps_the_directory_whose_files_are_read_one_after_the_other() {
+    for (format, unreadable) in [
+        (Format::Fat12, usize::MAX),
+        (Format::Fat16, usize::MAX),
+        (Format::Fat32, usize::MAX),
+        (Format::Fat32, 0),
+    ] {
+        let fixture = two_cluster_directory(format);
+        let (disk, volume) = fixture.open_damaged(unreadable);
+        for file in 0..20 {
+            assert_eq!(volume.read_file(&format!("/A/{file}"), 9).unwrap(), [file]);
+            if file == 1 {
+                disk.reads.lock().clear();
+            }
+        }
+        let reads = disk.reads.lock();
+        for directory in [
+            fixture.root_sector * 512,
+            fixture.cluster_offset(341),
+            fixture.cluster_offset(9),
+        ] {
+            assert!(!reads.contains(&(directory / 512)));
+        }
+    }
+}
+
+#[test]
+fn fat_reads_report_the_unreadable_sectors_on_their_way_every_time() {
+    let fixture = two_cluster_directory(Format::Fat16);
+    let [first, second] = [341, 9].map(|cluster| fixture.cluster_offset(cluster) / 512);
+    // Whether the files in the first and in the second cluster of the directory are
+    // found, and whether looking for them reports the sector.
+    for (format, unreadable, outcomes) in [
+        // The primary boot sector, which every read needs.
+        (Format::Fat32, 0, [(true, true), (true, true)]),
+        // Half of the link between the clusters, the half that is zero.
+        (Format::Fat12, 2, [(true, false), (true, true)]),
+        // The whole link.
+        (Format::Fat16, 2, [(true, false), (false, true)]),
+        (Format::Fat16, second, [(true, false), (false, true)]),
+        (Format::Fat16, first, [(false, true), (false, true)]),
+    ] {
+        let (_disk, volume) = two_cluster_directory(format).open_damaged(unreadable);
+        let damaged = BadRegion {
+            offset: unreadable as u64 * 512,
+            len: 512,
+        };
+        for file in [3, 17, 4, 17, 18, 3] {
+            *volume.layouts.lock() = FileLayouts::default();
+            let path = format!("/A/{file}");
+            let read = || volume.read_file(&path, 9);
+            let (read, report) = volume.image.collect_read_faults(read);
+            let (found, reported) = outcomes[usize::from(file > 15)];
+            assert_eq!(read.ok(), found.then(|| vec![file]), "{path}");
+            let expected = vec![damaged; usize::from(reported)];
+            assert_eq!(report.bad_regions, expected, "{path}");
+        }
+    }
+}
+
+#[test]
+fn fat_finds_files_up_to_where_the_chain_of_their_directory_breaks() {
+    for next in [1, 341, 9000] {
+        let mut fixture = two_cluster_directory(Format::Fat16);
+        fixture.set_link(341, next);
+        let (_temporary, volume) = fixture.open();
+        for _ in 0..3 {
+            *volume.layouts.lock() = FileLayouts::default();
+            assert_eq!(volume.read_file("/A/3", 9).unwrap(), [3]);
+            let error = volume.read_file("/A/17", 9).unwrap_err();
+            assert_eq!(error.to_string(), "FAT entry /A/17: Corrupted file system");
+        }
+    }
 }
 
 #[test]

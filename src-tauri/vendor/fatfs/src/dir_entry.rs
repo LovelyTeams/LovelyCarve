@@ -541,8 +541,50 @@ pub struct DirEntry<'a, IO: ReadWriteSeek, TP, OCC> {
     pub(crate) fs: &'a FileSystem<IO, TP, OCC>,
 }
 
+/// A FAT directory entry that does not borrow its file system.
+///
+/// `DetachedDirEntry` is returned by `DirEntry::detach`. It can be kept after the file system is closed.
+#[derive(Clone)]
+pub struct DetachedDirEntry {
+    data: DirFileEntryData,
+    short_name: ShortName,
+    #[cfg(feature = "lfn")]
+    lfn_utf16: LfnBuffer,
+    entry_pos: u64,
+    offset_range: (u64, u64),
+}
+
+impl DetachedDirEntry {
+    /// Returns the entry for `fs`, the file system it comes from or the same one opened again.
+    #[must_use]
+    pub fn attach<'a, IO: ReadWriteSeek, TP, OCC>(&self, fs: &'a FileSystem<IO, TP, OCC>) -> DirEntry<'a, IO, TP, OCC> {
+        DirEntry {
+            data: self.data.clone(),
+            short_name: self.short_name.clone(),
+            #[cfg(feature = "lfn")]
+            lfn_utf16: self.lfn_utf16.clone(),
+            entry_pos: self.entry_pos,
+            offset_range: self.offset_range,
+            fs,
+        }
+    }
+}
+
 #[allow(clippy::len_without_is_empty)]
 impl<'a, IO: ReadWriteSeek, TP, OCC: OemCpConverter> DirEntry<'a, IO, TP, OCC> {
+    /// Returns the entry without its file system.
+    #[must_use]
+    pub fn detach(self) -> DetachedDirEntry {
+        DetachedDirEntry {
+            data: self.data,
+            short_name: self.short_name,
+            #[cfg(feature = "lfn")]
+            lfn_utf16: self.lfn_utf16,
+            entry_pos: self.entry_pos,
+            offset_range: self.offset_range,
+        }
+    }
+
     /// Byte offset of the short directory entry relative to the volume.
     #[must_use]
     pub fn entry_offset(&self) -> u64 {
@@ -737,6 +779,33 @@ impl<IO: ReadWriteSeek, TP, OCC> fmt::Debug for DirEntry<'_, IO, TP, OCC> {
 mod tests {
     use super::*;
     use crate::fs::LossyOemCpConverter;
+
+    #[cfg(all(feature = "std", feature = "lfn"))]
+    #[test]
+    fn detached_entry_outlives_file_system() {
+        use crate::fs::{format_volume, FormatVolumeOptions, FsOptions};
+
+        let mut disk = std::io::Cursor::new(vec![0_u8; 1 << 20]);
+        format_volume(&mut io::StdIoWrapper::new(&mut disk), FormatVolumeOptions::new()).unwrap();
+        disk.set_position(0);
+        let entry = {
+            let fs = FileSystem::new(&mut disk, FsOptions::new()).unwrap();
+            fs.root_dir()
+                .create_file("Long file name.txt")
+                .unwrap()
+                .write_all(b"content")
+                .unwrap();
+            let entry = fs.root_dir().iter().next().unwrap().unwrap();
+            entry.detach()
+        };
+        disk.set_position(0);
+        let fs = FileSystem::new(&mut disk, FsOptions::new()).unwrap();
+        let entry = entry.attach(&fs);
+        assert_eq!(entry.file_name(), "Long file name.txt");
+        let mut content = [0; 7];
+        entry.to_file().read_exact(&mut content).unwrap();
+        assert_eq!(&content, b"content");
+    }
 
     #[test]
     fn short_name_with_ext() {

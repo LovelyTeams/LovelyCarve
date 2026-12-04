@@ -3,8 +3,9 @@
 //!
 //! Each backend operation instantiates a fresh `fatfs::FileSystem` over a
 //! transient cursor against the partition slice (mirrors `core::ntfs_volume`).
-//! The volume keeps what it would otherwise read again for every directory and
-//! every range of a file: the allocation table and where files lie.
+//! The volume keeps what it would otherwise read again for every directory,
+//! every file and every range of a file: the allocation table, the directories
+//! files are read from, and where files lie.
 //!
 //! Node IDs encode the absolute UTF-8 path inside the volume as hex bytes:
 //! `fat:part:{N}:{hex(/path/to/entry)}`. The empty-hex form denotes the
@@ -18,6 +19,8 @@ use anyhow::{anyhow, Result};
 use chrono::NaiveDate;
 use parking_lot::Mutex;
 
+mod lookup;
+use lookup::OpenDirectory;
 mod read;
 pub use read::{FatFileMetadata, FatVolumeMetadata};
 #[cfg(test)]
@@ -79,6 +82,8 @@ pub struct FatVolume {
     boot_sector_override: Option<[u8; BOOT_SECTOR_LEN]>,
     /// See [`Self::allocation()`].
     allocation: OnceLock<Traced<(FatGeom, FatTable)>>,
+    /// The root directory and those below it that files were looked up in.
+    root: Mutex<OpenDirectory>,
     layouts: Mutex<FileLayouts<FatFileMetadata>>,
 }
 
@@ -111,6 +116,7 @@ impl FatVolume {
             length_bytes,
             boot_sector_override,
             allocation: OnceLock::new(),
+            root: Mutex::default(),
             layouts: Mutex::default(),
         };
         // Eager-validate the boot sector so the caller sees parse errors at
@@ -375,18 +381,6 @@ fn join_path(parent: &str, name: &str) -> String {
     } else {
         format!("{parent}/{name}")
     }
-}
-
-fn parent_dir(rel: &str) -> &str {
-    rel.rfind('/').map(|i| &rel[..i]).unwrap_or("")
-}
-
-fn leaf_name(rel: &str) -> Result<&str> {
-    let leaf = rel.rsplit('/').next().unwrap_or("");
-    if leaf.is_empty() {
-        anyhow::bail!("FAT path has no leaf: /{rel}");
-    }
-    Ok(leaf)
 }
 
 /// Cursor that exposes a partition slice of `DiskImage` as `std::io::Read +
