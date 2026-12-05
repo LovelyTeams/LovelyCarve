@@ -46,8 +46,8 @@ crates.io / GitHub，现有 Rust `unearth` 仅识别超级块；本实现复用�
 
 ## 验证
 
-- `just test-gfs2` / `just clippy-gfs2`：独立 Python 自制夹具和损坏场景；
-  `just generate-gfs2-fixtures` 重新编码并记录 SHA-256。
+- `just test-vendor gfs2-reader` / `just clippy-vendor gfs2-reader`：独立 Python 自制夹具和损坏场景；
+  `python scripts/gfs2-fixtures.py` 重新编码并记录 SHA-256。
   自制数据为 CC0-1.0，不充当 native formatter oracle。
   虚拟发明源另行验证超过 4 GiB 的逻辑与物理偏移、直接范围定位和空洞零读。
 - `scripts/gfs2-native-fixtures.py --output <新目录>` 在一次性 Linux 环境中调用
@@ -57,7 +57,7 @@ crates.io / GitHub，现有 Rust `unearth` 仅识别超级块；本实现复用�
   512 / 2048 字节块使用 1801，1024 / 4096 字节块使用 1802；每卷两个日志、
   多个资源组、1500 项 exhash 目录、
   12 MiB 间接文件、32 MiB 稀疏文件、硬链接、UTF-8 / 255 字节名称和外联属性。
-  设置 `GFS2_ORACLE_DIR` 为解码目录后运行 `just test-gfs2-native`，先核对镜像 SHA-256，再
+  设置 `GFS2_ORACLE_DIR` 为解码目录后运行 `just test-vendor gfs2-reader native_linux -- --ignored --nocapture`，先核对镜像 SHA-256，再
   逐一核对每卷 1512 个名称及文件完整 / 范围内容、纳秒时间和全部属性。
   原生输入保存在外部测试缓存，不随源码分发。
 - 应用及 CLI 测试另行覆盖裸卷 / MBR、来源身份和常规工作流；这些不能替代真实

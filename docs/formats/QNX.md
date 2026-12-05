@@ -49,12 +49,12 @@ Apache-2.0 许可证、原生成脚本、TAR、源哈希与压缩镜像一起保
 独立 Python 字段夹具覆盖 QNX4 extent 链 / 长名链接与 QNX6 大小端、四种块长、
 无 bootblock / MMI、长名 / 硬链接 / 符号链接 / 空洞；Rust 另验证全部间接层级、
 坏指针、环、长名 checksum、超级块回退与截断。字段夹具不宣称是完整 mkfs 输出。
-QNX4 尚无由原系统工具生成的外部样本；已用独立 MIT [qnxprobe](https://github.com/abrignoni/qnxprobe/tree/dffd27ab242c16100b40114f248e816fb302cc52) 比对合成 QNX4 的 8 个条目和 NFI QNX6 的 32 个 TAR 条目。复现时取得该提交的 `qnxprobe.py`，运行 `just test-qnx-reference <脚本路径>`；脚本 SHA-256 为 `6feb99d15cd6841d77a150719ce8335859f450a566aefd46352e51c9fd6f93ed`。这不是对真实 QNX4 检材的验证。
+QNX4 尚无由原系统工具生成的外部样本；已用独立 MIT [qnxprobe](https://github.com/abrignoni/qnxprobe/tree/dffd27ab242c16100b40114f248e816fb302cc52) 比对合成 QNX4 的 8 个条目和 NFI QNX6 的 32 个 TAR 条目。复现时取得该提交的 `qnxprobe.py`，运行 `python scripts/qnx-reference.py <脚本路径>`；脚本 SHA-256 为 `6feb99d15cd6841d77a150719ce8335859f450a566aefd46352e51c9fd6f93ed`。这不是对真实 QNX4 检材的验证。
 
 ```text
-just generate-qnx-fixtures
-just test-qnx
-just clippy-qnx
+python scripts/qnx-fixtures.py
+just test-vendor qnx-reader
+just clippy-vendor qnx-reader
 just test qnx --lib
 just test-cli
 ```

@@ -1,7 +1,7 @@
 # MINIFS synthetic fixture
 
 `synthetic.minifs` is original invented test data, CC0-1.0.
-Generate from the repository root with `just generate-minifs-fixtures`.
+Generate from the repository root with `python scripts/minifs-fixtures.py`.
 The independent encoder is `scripts/minifs-fixtures.py` (Python stdlib `struct`
 and `lzma` / liblzma). No real firmware bytes are included.
 

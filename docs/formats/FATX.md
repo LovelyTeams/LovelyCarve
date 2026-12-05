@@ -15,7 +15,7 @@ LovelyCarve 使用纯 Rust 只读浏览初代 Xbox 的小端 FATX 和 Xbox 360 �
 
 ```powershell
 just test-vendor fatx-reader
-just clippy-fatx
+just clippy-vendor fatx-reader
 just test xbox_partition
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe fatx

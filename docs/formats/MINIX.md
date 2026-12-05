@@ -67,9 +67,9 @@ CLI smoke 用 V1 / V2 / V3 核对浏览、跨直接 / 间接边界读取、三�
 [夹具 manifest](../../src-tauri/vendor/minix-reader/tests/fixtures/manifest.json)。
 
 ```text
-just test-minix
-just clippy-minix
+just test-vendor minix-reader
+just clippy-vendor minix-reader
 just test minix
 just test-cli
-just generate-minix-fixtures
+python scripts/minix-fixtures.py
 ```

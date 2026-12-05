@@ -43,7 +43,7 @@ LovelyCarve 可直接浏览裸 `.jffs2` 与受支持固件分段中的新格式 
 
 ```text
 just test-vendor jffs2
-just clippy-jffs2
+just clippy-vendor jffs2
 just test jffs2_host --lib
 just test-cli
 ```

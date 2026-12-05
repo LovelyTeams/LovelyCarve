@@ -88,8 +88,8 @@ checkpoint 位置：4 KiB 镜像为物理块 123892 / sequence 617，64 KiB 为 
 `--backend all|dll|refs-core|librefs|ported` 默认为 `all`，候选失败时保留原始错误并返回非零；`ported` 的完整读取会核对读出长度与声明大小。
 
 ```powershell
-just test-refs
-just clippy-refs
+just test-vendor refs-reader
+just clippy-vendor refs-reader
 just probe-refs <镜像绝对路径> --backend ported --walk --output <新报告.json>
 just probe-refs <快照镜像绝对路径> --backend ported --walk --file /testsnapshots/test.txt --output <新报告.json>
 $env:REFS_RUST_IMAGE = '<4 KiB 镜像路径>'
@@ -100,6 +100,6 @@ $env:REFS_ORACLE_IMAGE = '<4 KiB 镜像路径>'
 just test-refs-oracle --jobs 1 -- --ignored
 ```
 
-`just test-refs` 覆盖结构、extent、短读、稀疏、版本隔离、流描述符与时间；`just test-refs-oracle` 的忽略测试在 4 KiB 镜像上与 DLL 对照，
+`just test-vendor refs-reader` 覆盖结构、extent、短读、稀疏、版本隔离、流描述符与时间；`just test-refs-oracle` 的忽略测试在 4 KiB 镜像上与 DLL 对照，
 并断言未写入区间采用独立解析器确认的结果。设置上述环境变量后，应用层测试还会核对普通文件的完整哈希、随机范围与 EOF，
 2 TiB 镜像中 10 个快照版本的哈希与 `refs-snap` 范围读取，以及卷遍历结果与实时目录的一致性。

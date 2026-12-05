@@ -41,13 +41,13 @@
 
 ## 验证与夹具
 
-`just test-amiga` / `just clippy-amiga` 使用独立 Python amitools 0.8.1 创建并回读的
+`just test-vendor amiga-reader` / `just clippy-vendor amiga-reader` 使用独立 Python amitools 0.8.1 创建并回读的
 DOS0–7、512 / 1024 / 4096 字节块样本，覆盖文件扩展、位图扩展、Latin-1 / 长名称、
 日期、范围读和损坏拒绝。原生测试覆盖 RDB 多种块几何、MBR 直接卷、硬链接、快照、
 导出不覆盖和源字节不变；`just test-cli` 检查读取、SHA-256 和导出。
-上游库的独立单元测试分别通过 `just test-amiga-ffs` / `just test-amiga-rdb` 运行。
+上游库的独立单元测试分别通过 `just test-vendor amiga-ffs` / `just test-vendor amiga-rdb` 运行。
 
-`just generate-amiga-fixtures` 需要单独提供 amitools 0.8.1 的 Python 包路径。
+`python scripts/amiga-fixtures.py` 需要单独提供 amitools 0.8.1 的 Python 包路径。
 amitools 是 GPL-2.0-or-later 的外部测试工具，不随运行时链接。其 LNFS 写入器存在
 name/comment 编码问题；生成脚本明确记录独立 NaC 字段编辑，并由未修改的 amitools
 读取器回读长名称和内容。硬 / 软链接样本是基于 oracle 分配布局的独立字段编辑，

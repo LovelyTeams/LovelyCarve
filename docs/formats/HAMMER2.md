@@ -12,4 +12,4 @@ LovelyCarve 使用纯 Rust 只读打开 DragonFly BSD HAMMER2 版本 1 和 2 的
 ## 边界与验证
 
 - 当前只组装单物理卷。多成员文件系统、集群副本、已删除对象和未作为 PFS 发布的历史事务不在此读取器覆盖范围。原生镜像验证覆盖小端格式，反向字节序尚无原生样本核对。
-- `just test-vendor hammer2-reader` 和 `just clippy-hammer2` 验证读取器。CLI 端到端用例覆盖裸卷、MBR、备用卷头、快照命名空间、链接、稀疏范围、哈希与导出。原生样本由 HAMMER2 `makefs` 生成。[读取器来源记录](../../src-tauri/vendor/hammer2-reader/ORIGIN.md)
+- `just test-vendor hammer2-reader` 和 `just clippy-vendor hammer2-reader` 验证读取器。CLI 端到端用例覆盖裸卷、MBR、备用卷头、快照命名空间、链接、稀疏范围、哈希与导出。原生样本由 HAMMER2 `makefs` 生成。[读取器来源记录](../../src-tauri/vendor/hammer2-reader/ORIGIN.md)

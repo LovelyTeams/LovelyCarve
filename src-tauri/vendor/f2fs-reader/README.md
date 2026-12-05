@@ -6,5 +6,5 @@ See [provenance and local changes](ORIGIN.md) and [supported scope](../../../doc
 
 ```text
 just test-vendor f2fs-reader
-just clippy-f2fs
+just clippy-vendor f2fs-reader
 ```

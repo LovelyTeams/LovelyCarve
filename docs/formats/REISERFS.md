@@ -42,10 +42,10 @@ unearth 0.4.0；后者只有签名 / 超级块识别，没有目录和内容读�
 
 ## 验证
 
-- `just test-reiserfs` / `just clippy-reiserfs`：外部 mkfs.reiserfs / guestfish 镜像；独立
+- `just test-vendor reiserfs-reader` / `just clippy-vendor reiserfs-reader`：外部 mkfs.reiserfs / guestfish 镜像；独立
   3.5 / 3.6、四种块大小、两种位图布局、混合内部键、多层树与跨叶对象、尾部 / 稀疏、
   大于 4 GiB 的稀疏映射、隐藏项、硬链接、Unicode / 反斜杠、时间、范围读及损坏拒绝。
-- `just generate-reiserfs-fixtures`：独立 Python 编码最小结构，记录样本哈希；
+- `python scripts/reiserfs-fixtures.py`：独立 Python 编码最小结构，记录样本哈希；
   需要 Python 的 `zstandard` 包来校验保留的外部压缩样本。
   自制样本不是 formatter / fsck oracle。真实 v3.5 卷、真实 1 / 2 / 8 KiB 卷和真实大型卷
   尚未做独立逐文件对照，不能用自制样本替代这一边界。

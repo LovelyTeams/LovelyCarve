@@ -61,13 +61,13 @@ C 工具。固定提交、修改点、许可和镜像哈希见
   挂载尚未独立验证；不能把上游能力声明或自制夹具当作这些场景的原生证明。
 
 ```powershell
-just generate-bcachefs-fixtures
-just test-bcachefs
-just test-bcachefs-reader
-just clippy-bcachefs
-just clippy-bcachefs-reader
+python scripts/bcachefs-fixtures.py
+just test-vendor rust-fs-bcachefs
+just test-vendor bcachefs-reader
+just clippy-vendor rust-fs-bcachefs
+just clippy-vendor bcachefs-reader
 $env:BCACHEFS_ORACLE_DIR = 'D:/oracle/bcachefs'
-just test-bcachefs-native
+just test-vendor bcachefs-reader native_linux -- --ignored --nocapture
 just test-cli
 ```
 

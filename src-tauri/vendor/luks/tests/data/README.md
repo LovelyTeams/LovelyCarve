@@ -16,7 +16,7 @@ Run from the repository root:
 
 ```text
 python scripts/make-luks-compatibility-fixtures.py
-just test-luks
+just test-vendor luks
 ```
 
 Public password: UTF-8 `LovelyCarve-密码`. Volume keys are the byte sequence

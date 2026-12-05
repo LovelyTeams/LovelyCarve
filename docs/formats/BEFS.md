@@ -59,11 +59,11 @@ BeOS 的低位可用于唯一性计数，Haiku 又将部分低位用于细分时
 
 ## 验证
 
-- `just test-befs` / `just clippy-befs`：独立 Python 编码的大小端、四种块大小、多组 / 部分末组、
+- `just test-vendor befs-reader` / `just clippy-vendor befs-reader`：独立 Python 编码的大小端、四种块大小、多组 / 部分末组、
   B+tree 内部页 / 叶链 / 空闲页、两级间接、链接、属性、日期及损坏样本；虚拟发明源验证
-  大于 4 GiB 的偏移。`just generate-befs-fixtures` 重新编码并记录哈希，所有内容为自制数据
+  大于 4 GiB 的偏移。`python scripts/befs-fixtures.py` 重新编码并记录哈希，所有内容为自制数据
   （CC0-1.0），不冒充 native formatter / fsck oracle。
-- `just test-befs-native`：缓存并校验 Haiku 官方 hrev60295 anyboot ZIP 的发布方 SHA-256，
+- `python scripts/befs-native-oracle.py`：缓存并校验 Haiku 官方 hrev60295 anyboot ZIP 的发布方 SHA-256，
   解出原生 2048 字节块卷，遍历文件、属性并验证完整 / 范围读取。另从发布方包仓库独立下载
   系统 `.hpkg`，用其 SHA-256 核对原生卷中的完整文件。官方输入不随源码分发。
   用 `--offline` 复用已校验缓存，`--cache <目录>` 更换缓存位置。

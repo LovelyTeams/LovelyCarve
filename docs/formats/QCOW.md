@@ -125,7 +125,7 @@ QCOW 专用密码输入弹窗。现有分区解锁弹窗也不用于整个 QCOW 
 
 ## 验证
 
-`just test-qcow2` / `just clippy-qcow2` 验证独立库；
+`just test-vendor qcow2` / `just clippy-vendor qcow2` 验证独立库；
 `just test qcow --lib --jobs 1` 验证宿主 signature / 压缩 / 差分 / AES。
 IPC 改动使用 `just verify-fe`、`just check`、`just clippy` 和 `just check-examples`。
 `just test-cli` 经 `evidence add --qcow-password` / `--qcow-key` 打开三个版本的加密与非加密样本，导出逻辑字节并检查凭据不出现在输出中，也覆盖缺少、重复、过短和非 ASCII 凭据的拒绝。
@@ -138,5 +138,5 @@ IPC 改动使用 `just verify-fe`、`just check`、`just clippy` 和 `just check
 2026-10-13 Windows 验证结果：独立 QCOW 测试 18/18；后端库测试 1036 通过、
 12 个外部样本测试忽略；前端测试 777 通过、1 个忽略；CLI 冒烟（含各版本
 DEFLATE / 密码 / 原始 key 的逻辑 RAW 导出与错误参数）、fmt、check、clippy、
-clippy-qcow2、check-examples、IPC/结构/typecheck/生产构建均通过。
+clippy-vendor qcow2、check-examples、IPC/结构/typecheck/生产构建均通过。
 macOS / Linux 构建和真实镜像尚未验证。

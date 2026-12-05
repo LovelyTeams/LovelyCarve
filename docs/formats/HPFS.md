@@ -18,7 +18,7 @@ LovelyCarve 用纯 Rust 只读解析 OS/2 HPFS，支持功能版本 2 和 3。�
 
 ```powershell
 just test-vendor hpfs-reader
-just clippy-hpfs
+just clippy-vendor hpfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe hpfs
 ```

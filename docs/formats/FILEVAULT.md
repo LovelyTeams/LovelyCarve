@@ -141,10 +141,10 @@ Rust 的 ownership、Read/Seek、String / UTF-16 与 Result 代替 C 的生命�
 - 尚未完成独立的机构恢复、multi-member、部分加密 corpus，以及 macOS/Linux desktop 与 Dokan 实挂验证。
 
 ```powershell
-just test-filevault
-just clippy-filevault
+just test-vendor filevault
+just clippy-vendor filevault
 $env:FVDE_ORACLE_IMAGE = 'C:/path/to/fvdetest.cs.raw'
-just test-filevault
+just test-vendor filevault
 $env:CARGO_BUILD_JOBS = '1'
 just test --lib filevault_real_oracle
 ```

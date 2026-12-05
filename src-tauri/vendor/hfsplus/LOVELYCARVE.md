@@ -29,6 +29,6 @@ excluding U+2000–2FFF, U+F900–FAFF and U+2F800–2FAFF; Hangul is algorithmi
 Combining classes also come from the same fixed data. UNICODE_LICENSE is retained.
 Generated data modules can exceed the ordinary hand-written module size target.
 
-Checks: just test-vendor hfsplus (41); just clippy-hfsplus; just test-vendor cmpfs.
+Checks: just test-vendor hfsplus (41); just clippy-vendor hfsplus; just test-vendor cmpfs.
 The FileVault oracle also exercises actual HFS catalog/full/stream/seek after
 CoreStorage decrypt. No native libfshfs binary comparison was run.

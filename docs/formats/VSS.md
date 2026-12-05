@@ -122,10 +122,10 @@ NTFS 卷影副本由 Apache-2.0 的 vendored `vsc-core` 加本地 Rust 实现读
 
 ```powershell
 just probe-vsc '"<NTFS 卷 RAW 路径>"' --blocks --hash
-just test-vsc
-just clippy-vsc
+just test-vendor vsc
+just clippy-vendor vsc
 $env:VSC_ORACLE_IMAGE = '<dfVFS vss.raw 路径>'
-just test-vsc
+just test-vendor vsc
 $env:LOVELYCARVE_VSS_TEST = '<dfVFS vss.raw 路径>'
 just test vss_image
 ```

@@ -62,9 +62,8 @@ The opt-in native audit uses the official Haiku hrev60295 x86_64 anyboot image:
   The test compares this independently downloaded artifact to the full file
   `/system/packages/haiku-r1~beta6_hrev60295-1-x86_64.hpkg` in native BFS.
 
-`just test-befs-native` runs `scripts/befs-native-oracle.py` to check both
-publisher artifacts and the decoded ISO before executing the explicitly
-ignored native test. `--offline` reuses verified inputs; `--cache <directory>`
+`python scripts/befs-native-oracle.py` checks both publisher artifacts and the
+decoded ISO before executing the explicitly ignored native test. `--offline` reuses verified inputs; `--cache <directory>`
 selects the task cache. An incomplete HTTP body is resumed with validated
 Content-Range/ETag, never accepted as a complete input.
 

@@ -77,14 +77,14 @@ VMK 解锁在结果的 `recovery_password` 中报告派生出的恢复密码；�
 ## 验证与限制
 
 ```powershell
-just test-bitlocker
-just clippy-bitlocker -- -D warnings
+just test-vendor bitlocker
+just clippy-vendor bitlocker -- -D warnings
 just test bde_image --lib
 just test-cli
 ```
 
 设置 `BDE_ORACLE_IMAGE` 指向完整的 dfVFS `bdetogo.raw`（67,108,864 字节，MD5
-`fcba22f9363388101ae66c741588bc45`）后，`just test-bitlocker` 会执行 pybde ground-truth 扇区对照。
+`fcba22f9363388101ae66c741588bc45`）后，`just test-vendor bitlocker` 会执行 pybde ground-truth 扇区对照。
 仓库提交的精简投影只能验证保留的原始扇区，不能用其完整导出哈希代表真实检材。
 
 `tests/data/parity-*.bin` 是由 PyCryptodome 与 cryptography 独立生成的紧凑投影，涵盖六种方法 ×

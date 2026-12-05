@@ -48,9 +48,9 @@ crates.io / GitHub：`unearth` 仅识别卷；`rust-nilfs2` 是空 Rust 库和 C
 
 ## 验证
 
-- `just test-nilfs2` / `just clippy-nilfs2`：独立 Python 夹具覆盖三种块大小、
+- `just test-vendor nilfs2-reader` / `just clippy-vendor nilfs2-reader`：独立 Python 夹具覆盖三种块大小、
   两个 inode 分配组、direct / B-tree、多个检查点、删除项、链接、稀疏和损坏场景。
-  `just generate-nilfs2-fixtures` 可重复生成并记录 SHA-256。
+  `python scripts/nilfs2-fixtures.py` 可重复生成并记录 SHA-256。
   另有虚拟 8 GiB 源：真实访问的日志位于 6 GiB，文件逻辑长度超过 5 GiB，
   检查直接定位、空洞不读源、EOF 和读取故障传播，未分配数 GiB 缓冲区。
 - `scripts/nilfs2-native-fixtures.py --output <新目录>` 在一次性 Linux 主机中新建
@@ -62,7 +62,7 @@ crates.io / GitHub：`unearth` 仅识别卷；`rust-nilfs2` 是空 Rust 库和 C
 - `--gc-copy-source <4096/512 原生镜像>` 与新的 `--output` 另建第五个副本，
   写入并丢弃临时版本，再强制原生 cleaner；只读挂载回读两个保留 snapshot。
   原生样本含 12 个 CRC 有效的 GC 日志摘要，segment 使用表也发生实际变化。
-- 设置 `NILFS2_ORACLE_DIR` 为解码目录后运行 `just test-nilfs2-native`。
+- 设置 `NILFS2_ORACLE_DIR` 为解码目录后运行 `just test-vendor nilfs2-reader native_linux -- --ignored --nocapture`。
   GC 输入可在同目录，或由 `NILFS2_GC_ORACLE_DIR` 单独指定。
   审计先核对五个原始镜像的 SHA-256，再核对当前视图及两个历史 snapshot 的全部
   名称、inode / 模式 / 大小、纳秒时间、链接目标、文件完整哈希与范围内容。

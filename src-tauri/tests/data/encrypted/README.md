@@ -14,7 +14,7 @@ These are synthetic format fixtures, not evidence acquired from a real system.
 The public cryptsetup VeraCrypt corpus is tested separately and is not redistributed here.
 
 Verification: `just test encrypted_image_tests`, `just test-cli`; standalone reader
-suites: `just test-luks --release`, `just test-veracrypt`. The VeraCrypt reader also
+suites: `just test-vendor luks --release`, `just test-vendor veracrypt`. The VeraCrypt reader also
 carries its own independent corpus (`src-tauri/vendor/veracrypt/tests/data`).
 Optional real VeraCrypt oracle inputs (`VC_ORACLE`, `VC_HIDDEN_ORACLE` and the
 cipher variants) are listed in `docs/formats/VERACRYPT.md`. Unset oracle paths

@@ -18,7 +18,7 @@ LovelyCarve 的纯 Rust 只读解析器覆盖 VxFS 磁盘布局 2–4。UnixWare
 
 ```powershell
 just test-vendor vxfs-reader
-just clippy-vxfs
+just clippy-vendor vxfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe vxfs
 ```

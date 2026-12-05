@@ -40,5 +40,5 @@ The host owns the stream readers and their regression fixtures. Validate with
   local code in safe Rust, written from [MS-XCA]; the host tests compare it with
   `ms-compress`. The minimum Rust version is 1.88 for it.
 
-Reader-level regression: `just test-vendor ntfs`; host capability regressions:
+Reader-level regression: `just test-vendor ntfs --lib`; host capability regressions:
 `just test ntfs --lib`. Full comparison: `docs/formats/NTFS.md`.

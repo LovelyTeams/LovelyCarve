@@ -29,7 +29,7 @@
 
 `benchmark_flat_page`, `benchmark_volume_index`, `probe_btrfs_snapshot`, `probe_refs_snapshot`, `probe_snapshot`
 
-`just bench-volume-index --image <image> [--volume <卷键>] [--rounds N]` 把一个卷（默认最大的卷）直接遍历成卷索引，按阶段计时：遍历、排布、写入、打开与完整校验，再对写出的文件计时若干读取；NTFS 卷另报记录扫描单独的耗时。`--entries <行数>` 改用生成的行，不需要镜像。`just run-example-fast benchmark_flat_page <image> [卷键]` 计时全显列表在卷索引上的分页、筛选、排序与扩展名统计，并与无索引时的实时遍历对比。`just run-example probe_snapshot <image> [卷键]` 只计时卷遍历。
+`just run-example-fast benchmark_volume_index --image <image> [--volume <卷键>] [--rounds N]` 把一个卷（默认最大的卷）直接遍历成卷索引，按阶段计时：遍历、排布、写入、打开与完整校验，再对写出的文件计时若干读取；NTFS 卷另报记录扫描单独的耗时。`--entries <行数>` 改用生成的行，不需要镜像。`just run-example-fast benchmark_flat_page <image> [卷键]` 计时全显列表在卷索引上的分页、筛选、排序与扩展名统计，并与无索引时的实时遍历对比。`just run-example probe_snapshot <image> [卷键]` 只计时卷遍历。
 
 ## casework
 

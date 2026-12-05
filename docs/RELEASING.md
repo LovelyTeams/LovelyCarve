@@ -4,7 +4,7 @@
 
 ## 发布前检查
 
-- 在干净的递归克隆中执行 `just bootstrap`，然后按 [贡献指南](../CONTRIBUTING.md#验证) 完成前端、Rust、IPC 与结构检查；改动了插件或读取器时执行其专用配方，涉及 example 的公共接口另跑 `just check-examples`。
+- 在干净的递归克隆中执行 `just bootstrap`，然后按 [贡献指南](../CONTRIBUTING.md#验证) 完成前端、Rust、IPC 与结构检查；改动了插件或 vendored crate 时执行 `just test-plugins` 或 `just test-vendor <目录>` 等对应配方，涉及 example 的公共接口另跑 `just check-examples`。
 - 确认 `plugins/` 固定的提交已推送到公开的 [LovelyCarve-Plugins](https://github.com/LovelyTeams/LovelyCarve-Plugins)。GitHub 自动生成的主仓库源码 ZIP / tar.gz 不包含子模块，发行说明中应给出 `git clone --recurse-submodules` 与初始化步骤。
 - 确认仓库中没有检材、案件、凭据、本机配置和个人数据。`.gitignore` 只影响未跟踪文件，不会清除已提交的历史；`fixtures/` 中的外部镜像、构建输出和本机 agent 配置不作为项目文件提交。
 - 保留 vendor 目录的许可证、`ORIGIN.md` / `UPSTREAM.md` / `LOVELYCARVE.md` 说明及合成测试数据的来源；[ReFS](formats/REFS.md) 等格式专题中记录的公开镜像来源和哈希需要继续维护。

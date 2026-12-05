@@ -3,7 +3,7 @@
 """Audit a pinned native Haiku BFS image against publisher artifacts.
 
 Only public test inputs are cached; no formatter or native filesystem library
-is linked by LovelyCarve. Run through `just test-befs-native`.
+is linked by LovelyCarve. Run from the repository root.
 """
 from pathlib import Path
 import argparse
@@ -88,7 +88,7 @@ def main():
             raise RuntimeError('Decoded native ISO SHA-256 mismatch')
     environment = os.environ.copy()
     environment['BEFS_ORACLE_IMAGE'] = str(image)
-    subprocess.run(['just', 'test-befs', 'native_haiku', '--', '--ignored', '--nocapture'],
+    subprocess.run(['just', 'test-vendor', 'befs-reader', 'native_haiku', '--', '--ignored', '--nocapture'],
                    cwd=Path(__file__).resolve().parent.parent, env=environment, check=True)
 
 

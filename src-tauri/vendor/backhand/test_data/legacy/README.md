@@ -15,7 +15,7 @@ NanaZip 6.5（7z 命令兼容）生成单文件、非 solid、明文头的 LZMA 
 
 ```text
 python src-tauri/vendor/backhand/test_data/generate_legacy.py --sevenzip 7z
-just test-vendor backhand --features v1_v2
+just test-vendor backhand --lib --features v1_v2
 ```
 
 `--sevenzip` 仅在重新生成无 EOS 夹具时需要，应用和测试均不调用外部程序。

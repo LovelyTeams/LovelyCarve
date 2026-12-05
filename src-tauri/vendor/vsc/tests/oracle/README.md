@@ -14,7 +14,7 @@ descriptors, and the newer store has a previous bitmap. The expected per-store
 digests were produced with libvshadow-python 20260714.
 
 ```
-VSC_ORACLE_IMAGE=/path/to/vss.raw just test-vsc --test oracle_dfvfs
+VSC_ORACLE_IMAGE=/path/to/vss.raw just test-vendor vsc --test oracle_dfvfs
 ```
 
 ## Random multi-store volumes (forwarders, overlays, not-used, bitmaps)

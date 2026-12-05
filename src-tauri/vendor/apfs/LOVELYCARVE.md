@@ -35,6 +35,6 @@ provenance at tests/data/README.md.
 `xts-mode` is the vendored `../xts-mode` (2026-11-30), which runs the whole
 blocks of each 512-byte crypto sector through the AES backend in batches.
 
-Verification: just test-apfs, just clippy-apfs, just test-vendor cmpfs,
+Verification: just test-vendor apfs, just clippy-vendor apfs, just test-vendor cmpfs,
 and host Rust recipes. Optional real-image tests remain optional and skipped
 when no image is configured; this is not a real-image libfsapfs oracle run.

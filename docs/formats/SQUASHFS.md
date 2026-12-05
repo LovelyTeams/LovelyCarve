@@ -69,9 +69,9 @@ ARM、ARM Thumb 与 SPARC，以及组合过滤器链。先检查索引、块 / L
 ## 验证与来源
 
 ```text
-just test-vendor backhand --features v1_v2,v3_ddwrt,v3_lzma
+just test-vendor backhand --lib --features v1_v2,v3_ddwrt,v3_lzma
 just test-vendor lzma-rs --features raw_decoder,stream
-just clippy-squashfs
+just clippy-vendor backhand --features v1_v2,v3_ddwrt,v3_lzma
 just test squashfs_legacy_host --lib
 just test-cli
 ```
@@ -88,7 +88,7 @@ Unblob 的标准 v1/v2 大小端样本与其独立记录的文本输出核对；
 
 ```powershell
 $env:SQUASHFS_LEGACY_EXTERNAL = '<公开镜像1>;<公开镜像2>'
-just test-vendor backhand --features v1_v2 legacy_external -- --ignored
+just test-vendor backhand --lib --features v1_v2 legacy_external -- --ignored
 $env:LOVELYCARVE_SQUASHFS_LEGACY = '<公开镜像1>;<公开镜像2>'
 just test squashfs_legacy_host_external --lib -- --ignored
 ```

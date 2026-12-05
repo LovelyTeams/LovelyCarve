@@ -46,9 +46,9 @@ NAT、checkpoint、superblock 和常量解码改造自
 夹具来源与哈希在库的 `tests/fixtures/README.md` 中。
 
 ```text
-just generate-f2fs-fixtures
+python scripts/f2fs-fixtures.py
 just test-vendor f2fs-reader
-just clippy-f2fs
+just clippy-vendor f2fs-reader
 just test flashfs_ --lib
 just test-cli
 ```

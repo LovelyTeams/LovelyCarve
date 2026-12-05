@@ -83,7 +83,7 @@
 
 ## 验证
 
-`just test-smraw` 覆盖逐范围拼接、数字/字母命名与进位、Unicode、空段/缺段、并发与取消、
+`just test-vendor smraw` 覆盖逐范围拼接、数字/字母命名与进位、Unicode、空段/缺段、并发与取消、
 源截断/丢失、写入回读与回写、目标冲突、输出截断及未完成清理。合成夹具在临时目录生成，AGPL-3.0-only。
 强行模式另覆盖连续前缀、任意首段、3–5 位编号、越界清零、短读、句柄重开与一次重试。
 
@@ -91,5 +91,5 @@
 所有段快照、后续段拒绝和普通 RAW mmap。`just test-cli` 中 Python 构造三个不等长段，
 通过真实的 `evidence add` / `evidence export`（`image_load` / `image_export_raw`）验证完整导出、缺段报错与强行模式的前缀导出。
 
-编译/lint 用 `just check`、`just clippy`、`just clippy-smraw`、`just check-examples`，格式化走 `just fmt`。
+编译/lint 用 `just check`、`just clippy`、`just clippy-vendor smraw`、`just check-examples`，格式化走 `just fmt`。
 未运行真实检材或 libsmraw 二进制 oracle，不声称实际采集软件命名与 .info 已逐字节验证；macOS/Linux 仍需单独验证。

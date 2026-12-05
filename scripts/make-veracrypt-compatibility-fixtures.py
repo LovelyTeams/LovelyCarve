@@ -6,7 +6,7 @@ Camellia, Argon2id) and the `twofish` package; XTS, the headers, keyfile
 mixing and every layout are written here from VeraCrypt's format, without the
 Rust reader. All passwords and keys are public test data.
 
-Run from the repository root, then `just test-veracrypt`:
+Run from the repository root, then `just test-vendor veracrypt`:
 
     python scripts/make-veracrypt-compatibility-fixtures.py
 """

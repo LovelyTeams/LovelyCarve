@@ -66,7 +66,7 @@ Unblob 的 `fruits.dir.le.yffs` / `fruits.dir.be.yffs` 与 `links.yaffs` 用作�
 
 ```powershell
 just test-vendor yaffs2-reader
-just clippy-yaffs2
+just clippy-vendor yaffs2-reader
 just test yaffs1_host --lib
 just test-cli
 $env:YAFFS2_MATRIX_DIR = '<三份公开原文件所在目录>'

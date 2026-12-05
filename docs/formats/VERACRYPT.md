@@ -90,11 +90,11 @@ lovelycarve-cli -C "<案件目录>" unlock /vc --scheme veracrypt --header backu
   覆盖各 PRF、RIPEMD-160 的 PIM 公式、Argon2id、Twofish / Camellia / AES-Twofish、密钥文件（64 / 128 字节池、只用密钥文件）、
   4096 字节扇区、就地加密、隐藏卷自动识别、内嵌备份卷头、TrueCrypt 7 与 TrueCrypt 5 布局、系统分区与整盘视图、暂停的系统加密、
   明文 NTFS 启动扇区及各种拒绝情形。Serpent、Kuznyechik 与 Streebog 没有可用的 Python 实现，只由 VeraCrypt 自检向量覆盖。
-  `just test-veracrypt` 无需外部镜像即可运行这些测试。
+  `just test-vendor veracrypt` 无需外部镜像即可运行这些测试。
 - **真实卷**：`tests/cryptsetup_corpus.rs` 读取 cryptsetup 公开测试集 `tests/tcrypt-images.tar.xz`
   （[cryptsetup](https://gitlab.com/cryptsetup/cryptsetup) 仓库，blob `f431393ad321749da327f6362be1a7348d2421f3`，
   SHA-256 `cf65f0b336a623c2d5510e6ad63d364a9ade1dd46ac8407e63a0e95b17823272`，由真实 TrueCrypt / VeraCrypt 生成，不随仓库分发）。
-  解压后把 `VC_TCRYPT_IMAGES` 指向 `tcrypt-images` 目录，运行 `just test-veracrypt --release --test cryptsetup_corpus -- --nocapture`：
+  解压后把 `VC_TCRYPT_IMAGES` 指向 `tcrypt-images` 目录，运行 `just test-vendor veracrypt --release --test cryptsetup_corpus -- --nocapture`：
   与 cryptsetup 的 `tcrypt-compat-test` 相同，每个卷应解出卷序列号 DEAD-BABE 的 FAT，隐藏卷为 CAFE-BABE；
   覆盖 TrueCrypt 5–7（含密钥文件与隐藏卷）、VeraCrypt 各 PRF、Argon2id 默认值与 PIM 8 / 33、PIM 1234、密钥文件（无密码、12 与 72 字符密码）、
   Camellia / Kuznyechik 级联，以及 MBR 系统分区、MBR 整盘与 GPT 系统分区三种系统加密磁盘；TrueCrypt 5.0 之前的 CBC / LRW 卷应以认证失败结束。

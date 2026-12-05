@@ -73,5 +73,5 @@ lovelycarve-cli -C "<案件目录>" inspect /<别名>/<卷>/Users/alice/Document
   挑战应答等）、超过 32 字节的 Argon2 关联数据，以及任何写入。KeePass 2.0 测试版写出的 KDBX 2.x 与预发布签名文件没有真实样本，
   只按格式规则实现。
 
-`just test-kdbx` 运行上述测试，`just clippy-kdbx` 检查读取器；修改语料后用 `python scripts/make-kdbx-fixtures.py` 重新生成，并更新
+`just test-vendor kdbx` 运行上述测试，`just clippy-vendor kdbx` 检查读取器；修改语料后用 `python scripts/make-kdbx-fixtures.py` 重新生成，并更新
 `tests/data/README.md` 中的 SHA-256。

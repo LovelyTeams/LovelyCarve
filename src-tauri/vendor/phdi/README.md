@@ -24,6 +24,6 @@ XML 中的磁盘、extent、block 单位都是 512 字节，与逻辑扇区大�
 描述符自动备份恢复或 C ABI。完整范围、56 API 对照与验证见
 [PHDI](../../../docs/formats/PHDI.md)，来源见 [ORIGIN.md](ORIGIN.md)。
 
-在仓库根运行 `just test-phdi` 和 `just clippy-phdi`。
+在仓库根运行 `just test-vendor phdi` 和 `just clippy-vendor phdi`。
 外部 oracle 需先提供独立 RAW 输出，再设置 `PHDI_ORACLE_DESCRIPTOR` /
-`PHDI_ORACLE_RAW`，运行 `just test-phdi -- --include-ignored`；测试未运行不代表已验证。
+`PHDI_ORACLE_RAW`，运行 `just test-vendor phdi -- --include-ignored`；测试未运行不代表已验证。

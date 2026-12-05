@@ -57,6 +57,6 @@ Concurrent reads are the application's job: it keeps a pool of independent
 Its adapter reads every span of grains that the same layer holds with one
 `read_exact`, so the merged reads above reach the extent.
 
-Verification: `just test-vmdk`, `just test`, and `just test-cli`.
+Verification: `just test-vendor vmdk --features full-encoding,trace,test-helpers`, `just test`, and `just test-cli`.
 Committed synthetic/QEMU images are tested locally; optional external corpora
 require separately supplied evidence and are not implied by a passing test run.

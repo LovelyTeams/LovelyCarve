@@ -9,7 +9,7 @@ The application uses `core/evidence/readers/vhd_image.rs` for seek/read serializ
 clamping and read-only resolution of relative VHDX parent locators. No native DLL
 or whole-image temporary extraction is used.
 
-Test with `just test-vhdx` and `just test vhd_image --lib`.
+Test with `just test-vendor vhdx` and `just test vhd_image --lib`.
 Committed fixtures run without external tooling; optional QEMU/corpus tests
 return early when absent, so their harness status is not external validation.
 Application and CLI full-stream hashes in `tests/data/LOVELYCARVE_ORACLE.json`

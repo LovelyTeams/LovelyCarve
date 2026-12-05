@@ -45,7 +45,7 @@ UBIFS。读取器沿用 [rust_ubidump](https://github.com/aspnmy/rust_ubidump) �
 
 ```text
 just test-vendor ubidump
-just clippy-ubi
+just clippy-vendor ubidump
 just test ubifs_host --lib
 just test-cli
 ```

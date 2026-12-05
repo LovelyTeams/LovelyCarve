@@ -55,7 +55,7 @@ autovacuum 74%, updates 67%, wal 65%, utf16 44%, overflow 27%,
 secure_delete 0% (the bytes are zeroed). No live row is reported in any
 scenario.
 
-Tests: `just test-sqlite-core` runs the crate tests; the `sqlite3` oracle
+Tests: `just test-vendor sqlite-core` runs the crate tests; the `sqlite3` oracle
 tests skip unless a `sqlite3` binary is on `PATH` or in `SQLITE3_BIN`.
 `just test sqlite_recovery` covers the application adapter against databases
 written by SQLite and SQLCipher.

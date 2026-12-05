@@ -91,9 +91,9 @@ UBIFS 的支持范围和限制见 [UBIFS](UBIFS.md)，JFFS2 见 [JFFS2](JFFS2.md
 ```powershell
 just test firmware_
 just test-vendor sercomm-firmware
-just clippy-sercomm
-just test-vendor backhand --features v3_ddwrt
-just test-vendor backhand --features v3_ddwrt,v3_lzma
+just clippy-vendor sercomm-firmware
+just test-vendor backhand --lib --features v3_ddwrt
+just test-vendor backhand --lib --features v3_ddwrt,v3_lzma
 $env:LOVELYCARVE_FIRMWARE_IMAGE = 'C:/path/to/router.enc'
 just test firmware_external_image -- --ignored --nocapture
 $env:LOVELYCARVE_WRAPPED_FIRMWARE = '<SafeLoader路径>;<uImage路径>;<CHK路径>'

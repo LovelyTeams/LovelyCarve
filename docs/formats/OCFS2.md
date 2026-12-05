@@ -47,9 +47,9 @@ refcount 和 xattr bucket。CRC 不一致直接失败；不做 ECC 位修复。
 
 ## 验证
 
-- `just test-ocfs2` / `just clippy-ocfs2` 检查独立 Python 自制的普通、metaecc、
+- `just test-vendor ocfs2-reader` / `just clippy-vendor ocfs2-reader` 检查独立 Python 自制的普通、metaecc、
   discontiguous 镜像及损坏、dirty、源故障、位图和边界场景；
-  `just generate-ocfs2-fixtures` 可重复生成并记录 SHA-256。
+  `python scripts/ocfs2-fixtures.py` 可重复生成并记录 SHA-256。
   虚拟 8 GiB 源另行验证超过 4 GiB 的逻辑 / 物理偏移、直接范围定位与空洞零读。
 - `scripts/ocfs2-native-fixtures.py --output <新目录>` 只格式化一次性 Linux
   测试环境中新建的普通镜像文件，调用 `mkfs.ocfs2`、Linux OCFS2 挂载和
@@ -61,7 +61,7 @@ refcount 和 xattr bucket。CRC 不一致直接失败；不做 ECC 位修复。
   其余启用这些特性。每卷有 1500 项目录、12 MiB 文件、32 MiB 稀疏文件、
   1000 段碎片文件、未写入与 EOF 外预分配、长符号链接和内外联属性；支持
   reflink 的三组还包含交错 COW 的碎片克隆，触发多叶 refcount 索引。
-- `OCFS2_ORACLE_DIR=<解码目录>` 后运行 `just test-ocfs2-native`：先验证镜像
+- `OCFS2_ORACLE_DIR=<解码目录>` 后运行 `just test-vendor ocfs2-reader native_linux -- --ignored --nocapture`：先验证镜像
   SHA-256，再逐一核对 1517 / 1519 个名称、模式、大小、纳秒时间、符号链接、
   全部属性及完整 / 范围内容。输入哈希见 ORIGIN.md；原生镜像保存在外部缓存。
   应用与 CLI 测试另行核对裸卷 / MBR、快照、来源身份、哈希和属性导出。

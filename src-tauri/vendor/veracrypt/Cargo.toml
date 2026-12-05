@@ -39,7 +39,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 serde_json = "1"
 xts-mode = "0.5"
 
-# Standalone runs (`just test-veracrypt`) derive 16000-iteration header keys
+# Standalone runs (`just test-vendor veracrypt`) derive 16000-iteration header keys
 # for every PRF; optimise the dependencies so the suite stays quick.
 [profile.dev]
 opt-level = 1

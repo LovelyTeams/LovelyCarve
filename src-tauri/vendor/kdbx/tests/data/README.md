@@ -17,7 +17,7 @@ used. The dependencies are needed only to regenerate:
 
 ```text
 python scripts/make-kdbx-fixtures.py
-just test-kdbx
+just test-vendor kdbx
 ```
 
 Passwords are UTF-8 `LovelyCarve-密码`, `pw` or the empty password; keyfiles

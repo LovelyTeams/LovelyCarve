@@ -12,4 +12,4 @@ LovelyCarve 使用纯 Rust 只读打开 SPIFFS 的逻辑闪存镜像或分区。
 ## 边界与验证
 
 - 无签名且为空、占用太少或几何含糊的镜像可能无法自动识别。需要厂商分区表才能定位的整片闪存应先提取对应分区。当前不恢复已删除对象，不解释应用自定义元数据和时间戳。
-- `just test-vendor spiffs-reader` 和 `just clippy-spiffs` 验证独立读取器。CLI 端到端测试覆盖裸卷、MBR、大小端、跨索引页范围、哈希和导出。样本来自乐鑫官方 ESP-IDF 生成器和 SPIFFS 上游实现。原生写入的样本还覆盖追加、重命名和删除后的页面状态。来源和哈希见[读取器来源记录](../../src-tauri/vendor/spiffs-reader/ORIGIN.md)。
+- `just test-vendor spiffs-reader` 和 `just clippy-vendor spiffs-reader` 验证独立读取器。CLI 端到端测试覆盖裸卷、MBR、大小端、跨索引页范围、哈希和导出。样本来自乐鑫官方 ESP-IDF 生成器和 SPIFFS 上游实现。原生写入的样本还覆盖追加、重命名和删除后的页面状态。来源和哈希见[读取器来源记录](../../src-tauri/vendor/spiffs-reader/ORIGIN.md)。

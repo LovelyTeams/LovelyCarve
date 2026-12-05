@@ -25,7 +25,7 @@
 
 ```text
 just test-vendor sercomm-firmware
-just clippy-sercomm
+just clippy-vendor sercomm-firmware
 just test firmware_sercomm --lib
 ```
 

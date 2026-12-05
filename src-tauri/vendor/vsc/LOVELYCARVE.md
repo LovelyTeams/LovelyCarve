@@ -62,11 +62,11 @@ Local changes:
   Store-chain reads are iterative and validate every physical source range
   before calling the reader. Active unaligned descriptors are rejected.
 - `inspect` example / `just probe-vsc` exposes metadata and streaming snapshot
-  hashes; `just clippy-vsc` lints all targets and `just compare-vsc` runs the
+  hashes; `just clippy-vendor vsc` lints all targets and `just compare-vsc` runs the
   existing differential corpus runner (including catalog rejections).
 
-Tests: `just test-vsc` runs the synthetic chain tests;
-`VSC_ORACLE_IMAGE=<dfVFS vss.raw> just test-vsc` adds the pyvshadow oracle;
+Tests: `just test-vendor vsc` runs the synthetic chain tests;
+`VSC_ORACLE_IMAGE=<dfVFS vss.raw> just test-vendor vsc` adds the pyvshadow oracle;
 `just test vss_image` covers the application adapter (set `LOVELYCARVE_VSS_TEST`
 to `vss.raw` for the end-to-end NTFS check). The random multi-store
 differential against pyvshadow is described in `tests/oracle/README.md`.

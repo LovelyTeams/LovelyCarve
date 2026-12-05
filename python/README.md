@@ -169,7 +169,7 @@ just test-python
 just build-python
 ```
 
-开发环境位于 `python/.venv`，wheel 输出到 `dist-pack/python`，可用 `uv pip install <wheel路径>` 安装到目标环境。配方默认由 uv 使用 Python 3.15，可通过环境变量 `LOVELYCARVE_PYTHON` 或 just 变量 `python_version` 切换解释器。绑定的格式和 lint 检查分别使用 `just fmt-python` 与 `just clippy-python`。包的版本取自 `python/Cargo.toml`。
+开发环境位于 `python/.venv`，wheel 输出到 `dist-pack/python`，可用 `uv pip install <wheel路径>` 安装到目标环境。配方默认由 uv 使用 Python 3.15，可通过环境变量 `LOVELYCARVE_PYTHON` 或 just 变量 `python_version` 切换解释器。绑定的格式和 lint 检查分别使用 `just fmt` 与 `just clippy-python`。包的版本取自 `python/Cargo.toml`。
 
 Windows 的 Python 扩展默认静态链接 `libssl_static.lib` 和 `libcrypto_static.lib`，采用与 Python 一致的动态 CRT。x64 默认从 OpenSSL 的 `lib/VC/x64/MD` 取库，构建 ARM64 时将 `OPENSSL_LIB` 指向 `lib/VC/arm64/MD`。可用 `OPENSSL_LIB` 和 `OPENSSL_LIBS` 覆盖目录与库名。
 

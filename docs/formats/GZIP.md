@@ -64,8 +64,8 @@ trailer、成员结束和逻辑数据区间；extra 子字段不解释为宿主�
 
 ## 验证
 
-通过 `just test-gzipf`、`just test-vendor gzipf`、
-`just clippy-gzipf -- -D warnings` 和 `just fmt` 验证。
+通过 `just test-vendor gzipf`、`just clippy-vendor gzipf -- -D warnings`
+和 `just fmt` 验证。
 夹具来自 Python/C zlib 的独立编码，覆盖三种 DEFLATE block 和五成员流；
 另有独立按位 CRC 与手工 stored block 最小样本。
 
@@ -104,5 +104,5 @@ Python/C zlib 现场生成独立的多成员 tar.gz / tgz，通过 `evidence add
 
 宿主接入验证已通过 `just check`、`just clippy`、`just check-examples`、
 `just test --lib --jobs 2`（1031 通过、12 项可选测试忽略）和
-`just test-cli`。独立库 `just test-gzipf --locked` 为 31 项单元测试与
+`just test-cli`。独立库 `just test-vendor gzipf --locked` 为 31 项单元测试与
 1 项文档测试通过；未提供的真实检材 / C oracle 不计入已验证范围。

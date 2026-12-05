@@ -55,7 +55,7 @@ just dev
 | `opencv_contrib` | `OPENCV_CONTRIB` | 仓库下的 `opencv_contrib-4.x\opencv_contrib-4.x\modules` |
 | `opencv_install` | `OPENCV_INSTALL` | 与 `opencv_dir` 相同 |
 
-宿主 Rust 检查、桌面、CLI 与插件配方会初始化 VS x64 环境，默认使用所选 Visual Studio 中的 `lld-link.exe`，Cargo 同时编译 1 个任务，链接器使用 1 个线程，release 使用 Thin LTO。只有 `*-full` 入口额外配置 OpenCV 与 libclang。独立 vendored 读取器的配方沿用 Cargo 自身配置。
+宿主 Rust 检查、桌面、CLI 与插件配方会初始化 VS x64 环境，默认使用所选 Visual Studio 中的 `lld-link.exe`，Cargo 同时编译 1 个任务，链接器使用 1 个线程，release 使用 Thin LTO。只有 `*-full` 入口额外配置 OpenCV 与 libclang。`test-vendor` 与 `clippy-vendor` 直接运行 Cargo，沿用各 vendored crate 自身的配置。
 
 以下 Cargo 环境变量可覆盖默认值；脚本不会覆盖调用者已设置的值，也不会向非 LLD 链接器添加 `/threads:1`：
 
@@ -86,15 +86,15 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 | 工作 | 入口 |
 | --- | --- |
 | 前端 | `dev-fe`、`typecheck`、`test-fe`、`build-fe`、`ipc-check`、`frontend-structure-check`、`i18n-check` |
-| 后端 | `fmt`、`check`、`clippy`、`test [名称及 Cargo 参数]`、`check-examples`；原生组件用 `build-components [--release] [--features ocr / ocr-cuda]`、`test-components`、`clippy-components`；列式卷索引 crate 用 `test-volume-index`、`clippy-volume-index` |
+| 后端 | `fmt`、`check`、`clippy`、`test [名称及 Cargo 参数]`、`check-examples`；原生组件用 `build-components [--release] [--features ocr / ocr-cuda]`、`test-components`、`clippy-components` |
 | Windows 桌面 | `dev`、`build`、`build-release`、`pack`、`repack`；含 QR/OCR 的版本使用对应的 `*-full` |
 | macOS 桌面 | `build-macos`，生成含推理组件和内置插件的 DMG |
 | Linux 桌面 | `build-linux`，生成含推理组件和内置插件的 AppImage |
 | CLI | `run-cli`、`build-cli`、`build-cli-full`、`test-cli`、`smoke-cli <exe>`、`update-cli-skill`（重新生成代理技能的命令参考）；Windows 另有 `pack-cli`、`pack-cli-full`、`repack-cli`、`stage-cli-skill` |
-| Python 读取库 | `develop-python`、`build-python`、`test-python`、`fmt-python`、`clippy-python`；使用 uv 管理解释器，默认 Python 3.15，详见 [Python 文档](../python/README.md) |
+| Python 读取库 | `develop-python`、`build-python`、`test-python`、`clippy-python`，格式化包含在 `fmt` 中；使用 uv 管理解释器，默认 Python 3.15，详见 [Python 文档](../python/README.md) |
 | 插件 | `build-plugins [--release]`、`pack-plugins`（为本平台生成每个工作区插件的 `.lcpkg`）、`market-index [目录] [标题]`（为插件包目录写出插件市场的 `index-v2.json`）、`test-plugins`、`clippy-plugins` |
-| 读取器 | `test-vendor <目录>`、`test-ewf`、`test-vmdk`、`test-vhd`、`test-vhdx`、`test-minix` / `clippy-minix`、`generate-minix-fixtures`、`test-udf` / `clippy-udf`、`generate-udf-fixtures`、`test-qcow2` / `clippy-qcow2`、`generate-qcow-fixtures`、`test-vdi`、`test-phdi` / `clippy-phdi`、`test-smraw` / `clippy-smraw`、`test-gzipf` / `clippy-gzipf`、`clippy-ubi`、`test-bitlocker` / `clippy-bitlocker`、`test-xts-mode` / `clippy-xts-mode`、`test-elephant-diffuser` / `clippy-elephant-diffuser`、`test-luks` / `clippy-luks`、`test-veracrypt` / `clippy-veracrypt`、`test-filevault` / `clippy-filevault`、`test-vsc` / `clippy-vsc`、`test-refs` / `clippy-refs` / `test-refs-oracle`、`test-ad1`、`test-sqlite-core`、`test-ios-backup`、`test-apfs` / `clippy-apfs`、`clippy-hfsplus` |
-| 探针与性能 | `run-example`、`run-example-fast`、`bench-volume-index`、`probe-refs`、`probe-vsc`、`compare-vsc` |
+| vendored crate | `test-vendor <目录> [参数]` 运行 `src-tauri/vendor/<目录>` 的全部测试，`clippy-vendor <目录> [参数]` 检查它的全部目标（追加 `-- -D warnings` 时警告即失败）；各 crate 需要的特性、外部 oracle 与夹具脚本见 [格式与读取器](formats/README.md) |
+| 探针与性能 | `run-example`、`run-example-fast`、`probe-refs`、`test-refs-oracle`、`probe-vsc`、`compare-vsc` |
 | 依赖更新 | `update-fe`、`update-rust`、`update-plugins`、`update-tauri`、`update-file-viewer <版本>` |
 | 资源维护 | `icons`、`qr-env`、`build-opencv-contrib`、`qr-test <图片>` |
 
@@ -102,7 +102,7 @@ just --dry-run pack           # 展开依赖与命令，但不执行
 
 Cargo 默认特性为空。`desktop` 特性引入 Tauri、对话框与文件插件和 tauri-build，桌面二进制 `LovelyCarve` 只在该特性下构建：`tauri dev` / `tauri build` 通过 `tauri.conf.json` 的 `build.features` 开启，`just build` / `build-full` 显式传入。`lovelycarve-cli` 不启用它，是不链接 Tauri、WebView 或 GTK 的独立程序。后端库 `lovelycarve_lib` 只编译 `rlib`：桌面程序、CLI、示例、测试和 Python 绑定都静态链接它，不另生成 Tauri 移动端模板的 `staticlib` / `cdylib`（它们在每次构建时多写一个数 GB 的静态库并链接一份完整 DLL）。桌面包和 CLI 包各自只含一个可执行文件，拆出共享 DLL 不会减小任一安装包，Rust `dylib` 还无法参与发布配置的 LTO。`just check` 和 `just clippy` 依次检查独立 CLI 与桌面两种配置；`just test` 在不含桌面运行时的配置下运行后端测试。Magika 文件类型识别和 OCR 在推理组件 `lovelycarve_inference.dll` 中运行（`src-tauri/components/`，见[架构说明](ARCHITECTURE.md#原生组件)）：它经 C ABI 单独构建，只把 ONNX Runtime 等可选的大依赖移出可执行文件并在首次使用时加载，安装包总体积基本不变。组件构建在 `src-tauri/target/<profile>/`，紧挨主程序和 CLI。需要运行程序的配方会先构建组件；直接用 `cargo run` 时需先运行一次 `just build-components`，否则 CLI 的 `identify` 和 OCR 会报告缺少组件。新注册的后端命令自动可经 CLI 的 `rpc` 调用；常用于命令行的功能再在 `src-tauri/src/cli/cmd/` 增加专门命令，见[架构说明](ARCHITECTURE.md#命令行与桌面只读挂载)。
 
-`fmt` 覆盖主 crate、插件与维护中的读取器。公共读取接口改动后运行 `check-examples`。参数含空格时，需要保留一层传给子 shell 的引号：
+`fmt` 覆盖主 crate、原生组件、插件、Python 绑定与 LovelyCarve 维护的 vendored crate（justfile 中的 `fmt_crates`），跟随上游发布的 vendored crate 保持原样。公共读取接口改动后运行 `check-examples`。参数含空格时，需要保留一层传给子 shell 的引号：
 
 ```powershell
 just run-example probe_partitions '"D:\Evidence Files\disk.E01"'
@@ -112,20 +112,20 @@ just run-example probe_partitions '"D:\Evidence Files\disk.E01"'
 
 ### 读取器验证
 
-独立读取库用各自的测试与 Clippy 配方验证；接入宿主的部分另用 `just test <过滤词> --lib` 运行宿主回归，命令行接入用 `just test-cli`。
+独立读取库用 `just test-vendor <目录>` 与 `just clippy-vendor <目录>` 验证，需要的特性写在下列条目与各格式文档中；`backhand`、`fatfs`、`exfat` 与 `ntfs` 的 vendored 副本缺少上游 doctest 的输入或示例依赖，用 `--lib` 运行。接入宿主的部分另用 `just test <过滤词> --lib` 运行宿主回归，命令行接入用 `just test-cli`。
 
-- QCOW：`just test-qcow2` / `just clippy-qcow2`，宿主回归用 `just test qcow --lib --jobs 1`。`just generate-qcow-fixtures` 可重建独立 Python zlib/OpenSSL 样本（需 cryptography），能力与边界见 [QCOW](formats/QCOW.md)。
-- Parallels PHDI：`just test-phdi` / `just clippy-phdi`，宿主回归用 `just test phdi --lib --jobs 1`，真实命令打开 / 导出用 `just test-cli`。可选外部 oracle、56 API 对照及验证边界见 [PHDI](formats/PHDI.md)。
-- 分段 RAW：`just test-smraw` / `just clippy-smraw`，宿主回归用 `just test smraw --lib --jobs 1` 与 `just test-cli`，范围见 [SMRAW](formats/SMRAW.md)。
-- GZIP：`just test-gzipf` / `just clippy-gzipf`（也可使用 `just test-vendor gzipf`），宿主回归用 `just test gzip --lib`，CLI 接入用 `just test-cli`，格式范围见 [GZIP](formats/GZIP.md)。
-- UBI：`just test-vendor ubidump` / `just clippy-ubi`，宿主回归用 `just test ubi --lib` 与 `just test xiaomi_firmware --lib`，支持范围见 [UBI 固件](formats/UBI.md)。
-- QNX4 / QNX6：`just test-qnx` / `just clippy-qnx`，宿主回归用 `just test qnx --lib`，CLI 用 `just test-cli`。`just generate-qnx-fixtures` 重建字段夹具；`just test-qnx-reference <qnxprobe.py路径>` 运行独立 Python 正例 oracle。版本、外部样本与限制见 [QNX](formats/QNX.md)。
-- F2FS / EROFS：`just test-vendor f2fs-reader` / `just clippy-f2fs`、`just test-erofs` / `just clippy-erofs`；宿主回归用 `just test flashfs_ --lib`，CLI 用 `just test-cli`。`just generate-f2fs-fixtures` 重建独立字段夹具；真实 mkfs 样本与限制见 [F2FS](formats/F2FS.md) 和 [EROFS](formats/EROFS.md)。
-- BitLocker、LUKS、FileVault 共用的 XTS 与 BitLocker 的 Elephant diffuser：`just test-xts-mode` / `just clippy-xts-mode`（Python `cryptography` 生成的独立 OpenSSL 向量，`python src-tauri/vendor/xts-mode/tests/data/generate_vectors.py` 重建，另与上游逐块实现逐字节比对），`just test-elephant-diffuser` / `just clippy-elephant-diffuser`（与上游取模实现逐字节比对）。解锁视图的整卷、分段、并发读取回归用 `just test plaintext --lib`。
-- VeraCrypt / TrueCrypt：`just test-veracrypt` / `just clippy-veracrypt`（VeraCrypt 自检向量与独立兼容样本），宿主回归用 `just test encrypted_image --lib` 与 `just test veracrypt --lib`，CLI 用 `just test-cli`。`python scripts/make-veracrypt-compatibility-fixtures.py` 重建独立样本（需 cryptography 与 twofish）；真实卷 oracle 的环境变量与限制见 [VeraCrypt](formats/VERACRYPT.md)。
+- QCOW：`just test-vendor qcow2` / `just clippy-vendor qcow2`，宿主回归用 `just test qcow --lib --jobs 1`。`python src-tauri/vendor/qcow2/tests/data/generate.py` 可重建独立 Python zlib/OpenSSL 样本（需 cryptography），能力与边界见 [QCOW](formats/QCOW.md)。
+- Parallels PHDI：`just test-vendor phdi` / `just clippy-vendor phdi`，宿主回归用 `just test phdi --lib --jobs 1`，真实命令打开 / 导出用 `just test-cli`。可选外部 oracle、56 API 对照及验证边界见 [PHDI](formats/PHDI.md)。
+- 分段 RAW：`just test-vendor smraw` / `just clippy-vendor smraw`，宿主回归用 `just test smraw --lib --jobs 1` 与 `just test-cli`，范围见 [SMRAW](formats/SMRAW.md)。
+- GZIP：`just test-vendor gzipf` / `just clippy-vendor gzipf`，宿主回归用 `just test gzip --lib`，CLI 接入用 `just test-cli`，格式范围见 [GZIP](formats/GZIP.md)。
+- UBI：`just test-vendor ubidump` / `just clippy-vendor ubidump`，宿主回归用 `just test ubi --lib` 与 `just test xiaomi_firmware --lib`，支持范围见 [UBI 固件](formats/UBI.md)。
+- QNX4 / QNX6：`just test-vendor qnx-reader` / `just clippy-vendor qnx-reader`，宿主回归用 `just test qnx --lib`，CLI 用 `just test-cli`。`python scripts/qnx-fixtures.py` 重建字段夹具；`python scripts/qnx-reference.py <qnxprobe.py路径>` 运行独立 Python 正例 oracle。版本、外部样本与限制见 [QNX](formats/QNX.md)。
+- F2FS / EROFS：`just test-vendor f2fs-reader` / `just clippy-vendor f2fs-reader`、`just test-vendor lamfold-erofs --features deflate,zstd,lzma` / `just clippy-vendor lamfold-erofs --features deflate,zstd,lzma`；宿主回归用 `just test flashfs_ --lib`，CLI 用 `just test-cli`。`python scripts/f2fs-fixtures.py` 重建独立字段夹具；真实 mkfs 样本与限制见 [F2FS](formats/F2FS.md) 和 [EROFS](formats/EROFS.md)。
+- BitLocker、LUKS、FileVault 共用的 XTS 与 BitLocker 的 Elephant diffuser：`just test-vendor xts-mode` / `just clippy-vendor xts-mode`（Python `cryptography` 生成的独立 OpenSSL 向量，`python src-tauri/vendor/xts-mode/tests/data/generate_vectors.py` 重建，另与上游逐块实现逐字节比对），`just test-vendor elephant-diffuser` / `just clippy-vendor elephant-diffuser`（与上游取模实现逐字节比对）。解锁视图的整卷、分段、并发读取回归用 `just test plaintext --lib`。
+- VeraCrypt / TrueCrypt：`just test-vendor veracrypt` / `just clippy-vendor veracrypt`（VeraCrypt 自检向量与独立兼容样本），宿主回归用 `just test encrypted_image --lib` 与 `just test veracrypt --lib`，CLI 用 `just test-cli`。`python scripts/make-veracrypt-compatibility-fixtures.py` 重建独立样本（需 cryptography 与 twofish）；真实卷 oracle 的环境变量与限制见 [VeraCrypt](formats/VERACRYPT.md)。
 - Windows 事件日志、注册表与属性列表：宿主回归用 `just test core::preview`；设置 `EVTX_ORACLE_DIR` 后 `just test index_matches_windows_on_external_logs` 把事件日志索引与 Windows 自己的渲染逐条比较。vendored `evtx` 的单元测试需要上游样本，见 [EVTX](formats/EVTX.md)。
-- KeePass KDBX：`just test-kdbx` / `just clippy-kdbx`（pykeepass 测试集中的 KeePass / KeePassXC 数据库与独立合成语料），宿主回归用 `just test kdbx`，CLI 用 `just test-cli`。`python scripts/make-kdbx-fixtures.py` 重建合成语料（需 cryptography、argon2-cffi、pycryptodomex 与 twofish）；能力与限制见 [KDBX](formats/KDBX.md)。
-- HFS+ 与 FileVault 2：`just test-vendor hfsplus` / `just clippy-hfsplus` 验证 HFS；`just test-filevault` / `just clippy-filevault` 验证 CoreStorage 核心和法证审计器。设置 `FVDE_ORACLE_IMAGE` 为公开测试样本的 raw CoreStorage 区域后运行 `just test-filevault`，执行真实扇区 SHA、HFS 读者与法证审计 oracle；提取范围与哈希见 [FileVault](formats/FILEVAULT.md)。未设置变量不等于通过真实样本验证。
+- KeePass KDBX：`just test-vendor kdbx` / `just clippy-vendor kdbx`（pykeepass 测试集中的 KeePass / KeePassXC 数据库与独立合成语料），宿主回归用 `just test kdbx`，CLI 用 `just test-cli`。`python scripts/make-kdbx-fixtures.py` 重建合成语料（需 cryptography、argon2-cffi、pycryptodomex 与 twofish）；能力与限制见 [KDBX](formats/KDBX.md)。
+- HFS+ 与 FileVault 2：`just test-vendor hfsplus` / `just clippy-vendor hfsplus` 验证 HFS；`just test-vendor filevault` / `just clippy-vendor filevault` 验证 CoreStorage 核心和法证审计器。设置 `FVDE_ORACLE_IMAGE` 为公开测试样本的 raw CoreStorage 区域后运行 `just test-vendor filevault`，执行真实扇区 SHA、HFS 读者与法证审计 oracle；提取范围与哈希见 [FileVault](formats/FILEVAULT.md)。未设置变量不等于通过真实样本验证。
 
 Windows rustc 在大型测试 crate 发生增量编译崩溃时，可通过原配方传入 `--config profile.test.package.lovelycarve.debug=0 --config profile.test.package.lovelycarve.incremental=false`，仅降低宿主测试包调试信息并禁用其增量缓存；不改变发布配置。
 
@@ -174,8 +174,8 @@ PR 由 `Windows tests`（`windows-tests.yml`）在 `windows-2025` 上执行 `jus
 | 关闭案件与卸载镜像 | 任务退出、句柄释放和临时文件清理 |
 
 ```text
-just bench-volume-index --image <image-path>
-just bench-volume-index --entries 1000000
+just run-example-fast benchmark_volume_index --image <image-path>
+just run-example-fast benchmark_volume_index --entries 1000000
 just run-example-fast probe_partitions <image-path>
 just run-example probe_carve <image-path>
 ```

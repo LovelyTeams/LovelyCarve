@@ -77,7 +77,7 @@ Unblob 的三份 `sample.*.yaffs2` 另覆盖 2048 / 64 LE（有标签 ECC）、
 
 ```powershell
 just test-vendor yaffs2-reader
-just clippy-yaffs2
+just clippy-vendor yaffs2-reader
 just test yaffs2_host --lib
 just test-cli
 $env:YAFFS2_EXTERNAL = '<公开镜像路径>'

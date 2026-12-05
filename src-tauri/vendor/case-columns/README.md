@@ -82,8 +82,8 @@ ranges on several threads.
 ## Commands
 
 ```text
-just test-case-columns      unit tests, against naive evaluations
-just clippy-case-columns    lints, warnings denied
+just test-vendor case-columns                     unit tests, against naive evaluations
+just clippy-vendor case-columns -- -D warnings    lints, warnings denied
 ```
 
 What the queries mean in the application is pinned by

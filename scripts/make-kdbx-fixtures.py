@@ -7,7 +7,7 @@ ChaCha20, Argon2id with a secret and associated data), `argon2-cffi`
 streams) and the `twofish` package; the Rust reader is not used. All
 passwords and keys are public test data.
 
-Run from the repository root, then `just test-kdbx`:
+Run from the repository root, then `just test-vendor kdbx`:
 
     python scripts/make-kdbx-fixtures.py
 """

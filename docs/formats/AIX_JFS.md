@@ -19,7 +19,7 @@ LovelyCarve 用独立的纯 Rust 读取器解析 AIX 原始 JFS。应用识别�
 
 ```powershell
 just test-vendor aix-jfs-reader
-just clippy-aix-jfs
+just clippy-vendor aix-jfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe aixjfs
 ```

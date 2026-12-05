@@ -22,4 +22,4 @@ YAFFS1 扩展位于 `legacy_tags.rs` / `legacy_scan.rs`，共用头、命名空�
 
 支持范围、取消 / 内存预算、未校验数据与不可区分的整页截断、NAND ECC / 时间配置限制
 见 [YAFFS2 指南](../../../docs/formats/YAFFS2.md)。库保留独立 workspace，使用根目录
-`just test-vendor yaffs2-reader` 和 `just clippy-yaffs2`。
+`just test-vendor yaffs2-reader` 和 `just clippy-vendor yaffs2-reader`。

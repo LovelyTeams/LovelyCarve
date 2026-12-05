@@ -51,10 +51,10 @@ MINIFS 不提供已知的文件内容校验和，结构和 LZMA 校验不等于�
 
 ```text
 just test-vendor minifs
-just clippy-minifs
+just clippy-vendor minifs
 ```
 
-最小夹具与独立 Python 编码器采用 CC0-1.0，生成命令是 `just generate-minifs-fixtures`。
+最小夹具与独立 Python 编码器采用 CC0-1.0，生成命令是 `python scripts/minifs-fixtures.py`。
 外部固件、SHA-256、逐文件 oracle 和宿主验证见
 [MINIFS 格式指南](../../../docs/formats/MINIFS.md)。公开厂商固件仍由厂商保留版权，
 不随库分发。

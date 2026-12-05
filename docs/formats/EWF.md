@@ -16,8 +16,8 @@ E01 / Ex01 使用 [ewf-forensic](https://github.com/SecurityRonin/ewf-forensic) 
 ## 验证
 
 ```powershell
-just test-ewf
+just test-vendor ewf
 just test-cli
 ```
 
-`just test-ewf` 运行读取器及其样本语料测试；`just test-cli` 对 `ntfs_sample.E01` 与 `zeros_128s_compressed.Ex01` 计算整份检材的 MD5 / SHA-1 并导出 RAW，与已知值核对。
+`just test-vendor ewf` 运行读取器及其样本语料测试；`just test-cli` 对 `ntfs_sample.E01` 与 `zeros_128s_compressed.Ex01` 计算整份检材的 MD5 / SHA-1 并导出 RAW，与已知值核对。

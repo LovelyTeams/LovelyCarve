@@ -75,9 +75,9 @@ Local changes:
   9 953 MiB/s). One pass over a 4 GiB file in two segments, 32 threads:
   64 KiB reads 3 164 → 9 529 MiB/s, 1 MiB reads 6 543 → 12 339.
 
-Tests: `just test-ad1` runs the upstream suites (crafted fixtures from the
+Tests: `just test-vendor ad1` runs the upstream suites (crafted fixtures from the
 independent `testfix` encoder, malformed input) and `tests/lovelycarve.rs`
-for the changes above; `AD1_USERBSS=<userbss.ad1> just test-ad1` adds the
+for the changes above; `AD1_USERBSS=<userbss.ad1> just test-vendor ad1` adds the
 upstream stored-hash oracle on a real FTK image (see `docs/validation.md`).
 The `file` unit tests read one segment from 24 threads and refuse to reopen a
 segment that changed after it was opened.

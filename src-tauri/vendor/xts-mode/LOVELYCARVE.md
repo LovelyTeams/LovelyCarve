@@ -27,4 +27,4 @@ Measured 2026-11-30 (`decrypt_area`, 256 MiB in memory, P-cores, opt-level 3):
 512-byte units XTS-AES-128 875 → 3128 MiB/s, XTS-AES-256 772 → 2520 MiB/s;
 4096-byte units 892 → 3199 and 783 → 2517 MiB/s; output identical.
 
-Tests: `just test-xts-mode`, `just clippy-xts-mode`.
+Tests: `just test-vendor xts-mode`, `just clippy-vendor xts-mode`.

@@ -25,6 +25,6 @@ let header = kdbx::Header::parse(&file_bytes)?;
   `deref` (field references), `xml` (plaintext XML), `transformed_key`,
   `database_salt`.
 
-Nothing is written. Tests: `just test-kdbx` (see `tests/data/README.md`).
+Nothing is written. Tests: `just test-vendor kdbx` (see `tests/data/README.md`).
 
 License: GPL-3.0-only (see `LICENSE`), as pykeepass.

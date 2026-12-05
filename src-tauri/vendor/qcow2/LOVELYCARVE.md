@@ -105,7 +105,7 @@ to 512 bytes–2 MiB, L1 to 32 MiB, and seek/media positions to signed 64-bit.
 QCOW1 L2 bits are bounded to 1–21. No repair/write, historical snapshot view,
 QCOW LUKS payload, external data file, extended L2 or Zstd decoding.
 
-`just test-qcow2`, `just clippy-qcow2`, `just test qcow --lib --jobs 1`.
+`just test-vendor qcow2`, `just clippy-vendor qcow2`, `just test qcow --lib --jobs 1`.
 `tests/bulk.rs` reads an image and its RAW backing file opened by path from 24
 threads; the `file` unit tests read one file from 24 threads and refuse to
 reopen a file that changed after it was opened.

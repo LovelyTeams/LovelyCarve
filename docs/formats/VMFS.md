@@ -21,7 +21,7 @@ LovelyCarve 用独立的纯 Rust `vmfs-reader` 只读解析 VMFS 5、VMFS 6 和�
 
 ```powershell
 just test-vendor vmfs-reader -- --ignored
-just clippy-vmfs
+just clippy-vendor vmfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe vmfs
 ```

@@ -30,7 +30,7 @@ Regenerate from repository root:
 
 ```text
 python src-tauri/vendor/apfs/tests/data/generate.py
-just test-apfs
+just test-vendor apfs
 just test --lib apfs
 ```
 
@@ -51,7 +51,7 @@ Run this last test with `LOVELYCARVE_APFS_FUSION_ORACLE` pointing to the directo
 containing the two member images.
 
 ```text
-just test-apfs independently_formatted_fusion_pair_opens -- --ignored
+just test-vendor apfs independently_formatted_fusion_pair_opens -- --ignored
 ```
 
 ## Native software encryption oracles
@@ -67,7 +67,7 @@ images. The external fixtures are used only when running the ignored test.
 | `qnxprobe/apfs-converted.img` | `fc7fb4f33d402ac3dbe4440d71d41ab1bb22164773fd9647040b9c4394b06b4c` | The same qnxprobe corpus and procedure for `apfs-converted.sparseimage.gz` |
 
 ```text
-just test-apfs native_software_encryption_matches_plaintext_oracles -- --ignored
+just test-vendor apfs native_software_encryption_matches_plaintext_oracles -- --ignored
 ```
 
 Checks locked volume enumeration, wrong passwords, catalog walks, full and

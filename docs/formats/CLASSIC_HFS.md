@@ -56,6 +56,6 @@ Apple [TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.h
 
 ## 验证
 
-- `just test-classic-hfs` / `just clippy-classic-hfs`：外部 hfsutils 样本，独立 Python 编码的 512 / 1024 / 4096 字节分配块、双 fork、空文件 / 资源独占、MacRoman、碎片目录与自 overflow、边界读及损坏拒绝。
-- `just generate-hfs-fixtures`：重建原创样本并记录 SHA-256，不使用 Rust reader / writer 生成预期数据。
+- `just test-vendor classic-hfs` / `just clippy-vendor classic-hfs`：外部 hfsutils 样本，独立 Python 编码的 512 / 1024 / 4096 字节分配块、双 fork、空文件 / 资源独占、MacRoman、碎片目录与自 overflow、边界读及损坏拒绝。
+- `python scripts/hfs-fixtures.py`：重建原创样本并记录 SHA-256，不使用 Rust reader / writer 生成预期数据。
 - 主仓库测试覆盖裸卷 / APM 细化、源字节与身份、浏览 / 范围读 / stream / 导出、资源分叉、新建目标防覆盖、自动快照和本地时间保留；CLI smoke 覆盖目录、范围读、SHA-256、data / resource 导出。

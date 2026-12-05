@@ -48,8 +48,8 @@ CLI 中建议对包含反斜杠的文件使用列表返回的节点 ID 地址（
 
 ## 验证
 
-- `just test-jfs` / `just clippy-jfs`：外部 `mkfs.jfs` + guestfish 样本、200 项目录与文件内容；独立四种块大小 / 两种目录头布局、多 IAG、EA、长链接、稀疏 / 未写入数据、范围读、位图和树损坏拒绝。
-- `just generate-jfs-fixtures`：用独立 Python 编码最小读取样本；样本只覆盖明确的读取结构，不冒充完整 formatter / fsck oracle。
+- `just test-vendor jfs-reader` / `just clippy-vendor jfs-reader`：外部 `mkfs.jfs` + guestfish 样本、200 项目录与文件内容；独立四种块大小 / 两种目录头布局、多 IAG、EA、长链接、稀疏 / 未写入数据、范围读、位图和树损坏拒绝。
+- `python scripts/jfs-fixtures.py`：用独立 Python 编码最小读取样本；样本只覆盖明确的读取结构，不冒充完整 formatter / fsck oracle。
 - 使用虚拟字节源验证 32 GiB 以上的 dmap 控制页定位；这是定向寻址测试，不等于对真实大型 JFS 卷执行了完整对照。
 - 主仓库测试覆盖裸卷 / MBR 细化、源字节与身份、全读 / 范围读 / stream / 导出、防覆盖、硬链接、特殊名称、快照，以及 dirty 卷的识别与拒绝；CLI smoke 核对 SHA-256、导出与跨 IAG 查询。
 

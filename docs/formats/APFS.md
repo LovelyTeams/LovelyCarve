@@ -186,8 +186,8 @@ LovelyCarve 使用 MIT 的 vendored `apfs` 0.4.1、共享 `cmpfs` 和纯 Rust �
 ## 验证与样本
 
 ```text
-just test-apfs
-just clippy-apfs
+just test-vendor apfs
+just clippy-vendor apfs
 just test-vendor cmpfs
 just test-vendor hfsplus
 just test --lib apfs

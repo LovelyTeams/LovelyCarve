@@ -113,7 +113,7 @@ just run-example-fast bench_ntfs '<镜像路径>' --volume part:<分区ID>
 
 ```powershell
 just test ntfs
-just test-vendor ntfs
+just test-vendor ntfs --lib
 ```
 
 vendor 测试不会随主工程的 `just test` 执行，修改 `src-tauri/vendor/ntfs` 时需要单独运行。

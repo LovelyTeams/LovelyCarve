@@ -19,7 +19,7 @@ VMDK 使用 [vmdk-forensic](https://github.com/SecurityRonin/vmdk-forensic) 中�
 ## 验证
 
 ```powershell
-just test-vmdk
+just test-vendor vmdk --features full-encoding,trace,test-helpers
 just test-cli
 ```
 

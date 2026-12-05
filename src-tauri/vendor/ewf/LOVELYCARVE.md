@@ -89,7 +89,7 @@ Local changes:
   images' stored MD5s still match, and 40 threads reading through one reader
   return the old reader's bytes.
 
-Run `just test-ewf` from the repository root. Adapter tests are part of `just test`.
+Run `just test-vendor ewf` from the repository root. Adapter tests are part of `just test`.
 Large external corpus tests remain opt-in via EWF_TEST_CORPUS; they are not claimed
 as local validation when those files are absent. Small committed fixtures retain
 upstream provenance in tests/data/README.md and the upstream test descriptions.
@@ -162,7 +162,7 @@ written regions alike, so the rates are higher than for file content; they
 compare the two builds, not the reader with a disk.
 
 Set `EWF_BENCH_IMAGE=<image path>` and run
-`just test-ewf --release --features flate2/zlib-rs --test bulk_throughput -- --ignored --nocapture`
+`just test-vendor ewf --release --features flate2/zlib-rs --test bulk_throughput -- --ignored --nocapture`
 for an opt-in full logical-stream benchmark. `EWF_BENCH_MODE` selects `md5`
 (default), `sha1` or `read`; `EWF_BENCH_PASSES` controls repetitions, and
 `EWF_BENCH_READERS` selects `serial,bulk` (default) or the reverse order. The

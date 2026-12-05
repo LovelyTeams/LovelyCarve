@@ -1253,7 +1253,7 @@ def test_formats(cli, root):
         assert rows["name"] == hex_of(b"names")
         assert befs_path.read_bytes() == befs_source
 
-    # Opt-in publisher-verified hrev60295 native image from test-befs-native.
+    # Opt-in publisher-verified hrev60295 native image from scripts/befs-native-oracle.py.
     if os.environ.get("BEFS_ORACLE_IMAGE"):
         package = "/system/packages/haiku-r1~beta6_hrev60295-1-x86_64.hpkg"
         rows = cli.results([add(os.environ["BEFS_ORACLE_IMAGE"]), digest("hash", at(path_id("befs:part:0:", package)))])

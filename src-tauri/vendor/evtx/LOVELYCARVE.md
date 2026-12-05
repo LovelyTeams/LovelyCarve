@@ -37,7 +37,7 @@ Only `Cargo.toml` differs from upstream; it is a standalone manifest for the lib
 The library's unit tests read upstream samples. Copy `security.evtx`, `system.evtx`,
 `new-user-security.evtx`, `Application.evtx`, `Application_no_crc32.evtx`,
 `post-Security.evtx` and `mta/LocaleMetaData/classic_1033.MTA` from the repository's
-`samples/` at the commit above into `samples/` here, run `just test-vendor evtx`, and
+`samples/` at the commit above into `samples/` here, run `just test-vendor evtx --lib`, and
 remove them again; they are not part of this repository.
 
 The host tests use two upstream exports, `custom.evtx` and `classic.evtx`, with the System

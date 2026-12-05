@@ -27,6 +27,6 @@ selection, writing, refcount repair or compaction. Only snapshot count is expose
 See [LOVELYCARVE.md](LOVELYCARVE.md) and [the full 42-API comparison](../../../docs/formats/QCOW.md)
 for limits, provenance, MIT / AGPL-3.0-only licensing and validation boundaries.
 
-From the repository root: `just test-qcow2`, `just clippy-qcow2` and
+From the repository root: `just test-vendor qcow2`, `just clippy-vendor qcow2` and
 `just test qcow --lib --jobs 1`. New independent fixtures and hashes live in
 tests/data; the original MIT qcow2-rs tests/test.qcow2 fixture is retained.

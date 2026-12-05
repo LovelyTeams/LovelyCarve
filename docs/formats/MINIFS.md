@@ -44,7 +44,7 @@ MINIFS 分段描述的 TP-Link legacy v1 更新固件，浏览、预览、哈希
 ```powershell
 # 下载、解压上面的官方 ZIP 后，填写 .bin 的路径。
 $firmware = 'C:/samples/c6v4-up-noboot_2022-04-25_17.23.00.bin'
-just generate-minifs-fixtures --firmware $firmware --output fixtures/minifs/c6-oracle
+python scripts/minifs-fixtures.py --firmware $firmware --output fixtures/minifs/c6-oracle
 $env:MINIFS_IMAGE = (Resolve-Path fixtures/minifs/c6-oracle.minifs).Path
 $env:MINIFS_ORACLE = (Resolve-Path fixtures/minifs/c6-oracle.tsv).Path
 just test-vendor minifs minifs_external -- --ignored --nocapture
@@ -59,7 +59,7 @@ just test minifs_external --lib -- --ignored --nocapture
 
 ```text
 just test-vendor minifs
-just clippy-minifs
+just clippy-vendor minifs
 just test minifs --lib
 just test-cli
 ```

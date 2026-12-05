@@ -47,8 +47,8 @@ XML 中 Disk_size / Start / End / Blocksize 和 BAT 地址始终以 512 字节�
 ## 验证
 
 ```powershell
-just test-phdi
-just clippy-phdi
+just test-vendor phdi
+just clippy-vendor phdi
 just test phdi --lib --jobs 1
 just check
 just clippy
@@ -76,7 +76,7 @@ CLI smoke 通过真实命令打开、RAW 导出、关闭并核对源文件未变
 2026-10-13 用 Python `tests/oracle.py` 独立生成 RAW，Rust external oracle 测试
 对全盘顺序读、跨块随机读和 EOF 逐字节通过；这不是 libphdi 二进制差分测试。
 复现：运行 Python oracle 到一个新输出路径，设置 `PHDI_ORACLE_DESCRIPTOR` /
-`PHDI_ORACLE_RAW`，再运行 `just test-phdi -- --include-ignored`。
+`PHDI_ORACLE_RAW`，再运行 `just test-vendor phdi -- --include-ignored`。
 普通配方会显式忽略外部测试，不把缺少样本计作通过。
 
 ## 公开 API 对照

@@ -12,4 +12,4 @@ LovelyCarve 可只读浏览 LittleFS 2.0 和 2.1 的逻辑块镜像，以及分�
 ## 限制与验证
 
 - LittleFS v1、穿插 NAND 备用区或 ECC 的转储，以及需要专用固件分区表才能定位的整片闪存，需要先按对应布局提取逻辑块镜像。镜像无标准文件时间戳，自定义属性内容不解释为时间，也不作为命名流展示。当前无需修改检材来完成显示，不提供删除恢复或孤儿目录重建。
-- `just test-vendor littlefs-reader` 和 `just clippy-littlefs` 验证独立读取器，覆盖备用元数据块、损坏的 CTZ 指针，以及跨目录移动中途掉电。CLI 测试也检查原始分区几何、MBR、跨块范围、哈希和导出。测试镜像来自 [LittleFS 官方 v2.11.0](https://github.com/littlefs-project/littlefs/tree/v2.11.0)，版本及哈希见[读取器来源记录](../../src-tauri/vendor/littlefs-reader/ORIGIN.md)。
+- `just test-vendor littlefs-reader` 和 `just clippy-vendor littlefs-reader` 验证独立读取器，覆盖备用元数据块、损坏的 CTZ 指针，以及跨目录移动中途掉电。CLI 测试也检查原始分区几何、MBR、跨块范围、哈希和导出。测试镜像来自 [LittleFS 官方 v2.11.0](https://github.com/littlefs-project/littlefs/tree/v2.11.0)，版本及哈希见[读取器来源记录](../../src-tauri/vendor/littlefs-reader/ORIGIN.md)。

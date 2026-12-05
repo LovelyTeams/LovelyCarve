@@ -16,7 +16,7 @@
 
 ```powershell
 just test-vendor unixware-bfs-reader
-just clippy-unixware-bfs
+just clippy-vendor unixware-bfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe unixwarebfs
 ```

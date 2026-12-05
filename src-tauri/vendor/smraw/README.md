@@ -42,5 +42,5 @@ RAW 没有分段总数、固有签名或校验值。能发现已有后续段之�
 不读写 libsmraw 的 `.info` sidecar，不提供原位修改检材或 libbfio 池接口。
 更详细的接口对照与边界见 [SMRAW](../../../docs/formats/SMRAW.md)。
 
-验证：仓库根运行 `just test-smraw`、`just clippy-smraw`、`just fmt`。
+验证：仓库根运行 `just test-vendor smraw`、`just clippy-vendor smraw`、`just fmt`。
 源代码与测试采用 AGPL-3.0-only；来源记录见 [ORIGIN.md](ORIGIN.md)。

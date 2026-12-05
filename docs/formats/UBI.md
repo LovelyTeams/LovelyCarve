@@ -39,7 +39,7 @@ HDR1 支持旧版 8 槽和扩展到 32 槽的分段表，按最早的分段位�
 
 ```text
 just test-vendor ubidump
-just clippy-ubi
+just clippy-vendor ubidump
 just test ubi --lib
 just test xiaomi_firmware --lib
 just test-cli

@@ -9,4 +9,4 @@ LovelyCarve 以纯 Rust 只读打开 Red Hat GFS1（文件系统 1309、multihos
 
 目前覆盖干净的离线卷。日志重放、在线集群协调、已删除文件恢复和扩展属性读取尚未覆盖。每卷最多检查 256 个日志与合计 1048576 个日志段头。原生样本验证了 512 和 4096 字节块。
 
-`just test-vendor gfs1-reader` 和 `just clippy-gfs1` 验证读取器。CLI 用例核对裸卷、MBR、目录、链接、稀疏范围、哈希和导出。上游 `gfs_debug` 另外核对了文件的完整字节。[样本来源与验证记录](../../src-tauri/vendor/gfs1-reader/ORIGIN.md)
+`just test-vendor gfs1-reader` 和 `just clippy-vendor gfs1-reader` 验证读取器。CLI 用例核对裸卷、MBR、目录、链接、稀疏范围、哈希和导出。上游 `gfs_debug` 另外核对了文件的完整字节。[样本来源与验证记录](../../src-tauri/vendor/gfs1-reader/ORIGIN.md)

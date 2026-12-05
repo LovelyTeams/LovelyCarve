@@ -57,7 +57,7 @@ diffuser at opt-level 3 too (they were size-first before).
 Detailed pinned libbde comparison, limitations and reproduction:
 [docs/formats/BITLOCKER.md](../../../docs/formats/BITLOCKER.md).
 
-Tests: `just test-bitlocker`, `just clippy-bitlocker -- -D warnings`,
+Tests: `just test-vendor bitlocker`, `just clippy-vendor bitlocker -- -D warnings`,
 `just test bde_image --lib`, `just test bitlocker_source --lib`, `just test-cli`.
 `tests/parity.rs` also reads every projection whole, sector by sector, in
 unaligned windows and from eight threads, and compares the results.

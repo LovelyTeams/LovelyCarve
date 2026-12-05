@@ -97,8 +97,8 @@ Windows 删除 FAT32 文件时还会清掉起始簇号的高 16 位。卷的簇�
 
 ```powershell
 just test fat
-just test-vendor fatfs
-just test-vendor exfat
+just test-vendor fatfs --lib
+just test-vendor exfat --lib
 ```
 
 合成样本逐字段构造，不由待测库格式化，不含检材数据：

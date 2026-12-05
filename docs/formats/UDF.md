@@ -66,9 +66,10 @@ CLI smoke 使用两个上游镜像核对浏览、跨块范围读、SHA-256 和�
 宿主测试使用合成夹具验证高级映射。Windows GUI / Dokan 实际挂载，以及 macOS / Linux 桌面运行仍需单独验证。
 
 ```text
-just test-udf
-just clippy-udf
+just test-vendor lamfold-udf
+just clippy-vendor lamfold-udf
+just clippy-vendor lamfold-udf --no-default-features
 just test udf
 just test-cli
-just generate-udf-fixtures
+python scripts/udf-fixtures.py
 ```

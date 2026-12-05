@@ -97,9 +97,9 @@ which evaluate both row by row on rebuilt entries and compare.
 ## Commands
 
 ```text
-just test-volume-index      unit and whole-index tests
-just clippy-volume-index    lints, warnings denied
-just bench-volume-index --image <image> [--volume <key>]
+just test-vendor volume-index                     unit and whole-index tests
+just clippy-vendor volume-index -- -D warnings    lints, warnings denied
+just run-example-fast benchmark_volume_index --image <image> [--volume <key>]
 ```
 
 The benchmark lives in the application crate

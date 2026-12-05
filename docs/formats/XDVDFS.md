@@ -14,7 +14,7 @@ LovelyCarve 对 Xbox DVD 的 XDVDFS 游戏区提供纯 Rust 只读访问。支�
 
 ```powershell
 just test-vendor xdvdfs-reader
-just clippy-xdvdfs
+just clippy-vendor xdvdfs-reader
 just run-cli system
 python scripts/test-cli.py src-tauri/target/debug/lovelycarve-cli.exe xdvdfs
 ```

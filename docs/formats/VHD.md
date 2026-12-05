@@ -16,8 +16,8 @@ VHD 使用 [vhd-forensic](https://github.com/SecurityRonin/vhd-forensic) 的 `vh
 ## 验证
 
 ```powershell
-just test-vhd
-just test-vhdx
+just test-vendor vhd
+just test-vendor vhdx
 just test-cli
 ```
 

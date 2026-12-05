@@ -39,8 +39,8 @@ crate 0.1.3，MIT OR Apache-2.0，许可证和 NOTICE 原样保留。本地增�
 这些是标准工具生成的独立镜像，不代表已核对所有厂商手机固件或其私有扩展。
 
 ```text
-just test-erofs
-just clippy-erofs
+just test-vendor lamfold-erofs --features deflate,zstd,lzma
+just clippy-vendor lamfold-erofs --features deflate,zstd,lzma
 just test flashfs_ --lib
 just test-cli
 ```

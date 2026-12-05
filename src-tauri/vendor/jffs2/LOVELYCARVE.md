@@ -25,5 +25,5 @@ RTIME / zlib / LZO。没有日志损坏容错重同步、NAND OOB、旧格式、
 
 ```text
 just test-vendor jffs2
-just clippy-jffs2
+just clippy-vendor jffs2
 ```

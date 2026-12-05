@@ -15,7 +15,7 @@ reader is not used. The dependencies are needed only to regenerate:
 
 ```text
 python scripts/make-veracrypt-compatibility-fixtures.py
-just test-veracrypt
+just test-vendor veracrypt
 ```
 
 Passwords are UTF-8 `LovelyCarve-密码` (hidden volumes `hidden-密码`); the

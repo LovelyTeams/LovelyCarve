@@ -11,6 +11,6 @@ The NFI QNX-produced reference fixture is separately Apache-2.0; see
 `tests/fixtures/README.md`. Invented fixtures and their Python generator are CC0.
 
 ```text
-just test-qnx
-just clippy-qnx
+just test-vendor qnx-reader
+just clippy-vendor qnx-reader
 ```

@@ -17,7 +17,7 @@ streams whose logical output is respectively one byte shorter or longer than
 the declared cluster. They verify exact output length validation independently.
 
 SHA256.json records exact lengths and SHA-256 hashes. Regenerate with
-`just generate-qcow-fixtures` after installing Python cryptography. The recorded
+`python src-tauri/vendor/qcow2/tests/data/generate.py` after installing Python cryptography. The recorded
 generation environment was Python 3.10, zlib 1.2.12, cryptography 48.0.0.
 Other zlib versions may emit different valid compressed bytes; intentional
 regeneration updates both binaries and hashes together. Tests do not require

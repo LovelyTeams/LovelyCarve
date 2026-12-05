@@ -122,13 +122,13 @@ LUKS 由 Apache-2.0 的 vendored `luks-core` 与 RustCrypto 读取；libluksde �
 
 `scripts/make-luks-compatibility-fixtures.py` 用 Python hashlib/OpenSSL、PyCryptodome 和 pyserpent 1.2.0
 生成公开测试密钥下的 130 个独立容器和 12 个大扇区 IV 向量。提交的 `vendor/luks/tests/data/compatibility.json`
-无需外部镜像或 Python 即可被 `just test-luks` 和应用回归测试使用。它覆盖第二密码槽成功、AF 末块/扇区补齐、
+无需外部镜像或 Python 即可被 `just test-vendor luks` 和应用回归测试使用。它覆盖第二密码槽成功、AF 末块/扇区补齐、
 各算法密钥长度、Unicode 密码、主密钥摘要验证、LUKS2 独立 area key size、非对齐随机/顺序读与截断失败。
 大扇区向量单独覆盖 2^32 之后的 plain/plain64 和 Blowfish benbi 步长。
 `oracle_luks1/2` 的 cryptsetup 大镜像测试由 `LUKS1_ORACLE` / `LUKS2_ORACLE` 控制，未配置时跳过；
 独立 Python 样本通过不等于已经运行了这些外部 cryptsetup 对照。
 
-读取器测试使用 `just test-luks` 与 `just clippy-luks`；涉及解锁界面或 IPC 时另跑前端与 IPC 检查。
+读取器测试使用 `just test-vendor luks` 与 `just clippy-vendor luks`；涉及解锁界面或 IPC 时另跑前端与 IPC 检查。
 
 应用严格检查源范围、LUKS1 payload/keyslot 范围和 LUKS2 主头校验/布局。
 每次 KDF 预算 30 秒、整个密码解锁预算 90 秒，Argon2 内存上限 4 GiB；预算用于拒绝预测过贵的推导，

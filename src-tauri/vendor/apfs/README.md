@@ -34,6 +34,6 @@ let mut bytes = [0u8; 32];
 file.read_exact(&mut bytes)?;
 ```
 
-From the repository root: `just test-apfs`, `just clippy-apfs`,
+From the repository root: `just test-vendor apfs`, `just clippy-vendor apfs`,
 `just test-vendor cmpfs`. Tests use invented deterministic structures;
 real-image oracle coverage is not implied. MIT license text remains in LICENSE.

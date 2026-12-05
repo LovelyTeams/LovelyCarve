@@ -140,11 +140,11 @@
 ```powershell
 just test-vendor hfsplus
 just test --lib hfsplus
-just clippy-hfsplus
+just clippy-vendor hfsplus
 just test-vendor cmpfs
 # 真实 CoreStorage/HFS 样本（不要提交检材）：
 $env:FVDE_ORACLE_IMAGE = 'C:/path/to/fvdetest.cs.raw'
-just test-filevault --test oracle_fvde
+just test-vendor filevault --test oracle_fvde
 ```
 
 原生回归样本位于 `src-tauri/test_data/hfsplus`。16 MiB 的包裹卷由 Ubuntu 的 `mkfs.hfsplus 540.1.linux3-5build1` 使用 `-w` 生成。生成时以等长全零数据替代启动程序数据，保留格式化工具生成的元数据。HFSX 样本在同样的区间内格式化为区分大小写的内嵌卷，并将主备 MDB 的内嵌签名设为 `HX`。Linux 5.15.0-204 分别挂载这两个卷，写入目录、符号链接及 10,037 字节的文件，卸载后只读重挂并校验文件 SHA-256。完整 HFS+ 包裹卷和 HFSX 内嵌区均通过 `fsck.hfsplus -fn`。完整 HFSX 包裹卷由 Linux 验证，Apple 的检查器只通过了独立的内嵌区检查。

@@ -3,8 +3,8 @@
 //! Usage:
 //!
 //! ```text
-//! just bench-volume-index --image <image> [--volume <key>] [--rounds N] [--out-dir DIR]
-//! just bench-volume-index --entries <count> [--rounds N] [--out-dir DIR]
+//! just run-example-fast benchmark_volume_index --image <image> [--volume <key>] [--rounds N] [--out-dir DIR]
+//! just run-example-fast benchmark_volume_index --entries <count> [--rounds N] [--out-dir DIR]
 //! ```
 //!
 //! With `--image`, every round walks one volume of the image (the largest

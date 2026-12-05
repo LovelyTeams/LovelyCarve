@@ -12,7 +12,7 @@ file; UTC mtime retains its compact-superblock versus extended-inode origin.
 The substrate adds a default optional timestamp-role method for this and F2FS;
 existing CramFS/ROMFS readers continue to return no unsupported timestamp roles.
 
-Upstream integration tests are built as library tests so `just test-erofs` runs
+Upstream integration tests are built as library tests so `just test-vendor lamfold-erofs --features deflate,zstd,lzma` runs
 them. The upstream manually mutated `hole_full.erofs` fixture had an invalid
 superblock CRC; the local fixture recalculates only that CRC so its intended
 unsupported-hole behavior is still exercised after checksum validation.

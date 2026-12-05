@@ -11,4 +11,4 @@
 
 要求完整的离线卷。仍记录独占挂载或有节点需要恢复时拒绝打开。所有已分配数据必须落在卷内并在全局分配位图中标为占用，缺少逻辑范围或源字节会报错。不执行在线锁协调、日志重放、写入、删除恢复或完整分配所有权审计。
 
-`just test-vendor ocfs1-reader` 与 `just clippy-ocfs1` 检查解析器。`just test-cli` 检查裸卷与 MBR、目录续链、两种 extent 路径、范围读、哈希和导出。夹具按 Oracle 原始提交归档中的字段偏移独立生成。原生 `mkfs.ocfs` 镜像、早于 1.2 的格式及不同扇区几何尚待验证。[格式来源与夹具](../../src-tauri/vendor/ocfs1-reader/ORIGIN.md)
+`just test-vendor ocfs1-reader` 与 `just clippy-vendor ocfs1-reader` 检查解析器。`just test-cli` 检查裸卷与 MBR、目录续链、两种 extent 路径、范围读、哈希和导出。夹具按 Oracle 原始提交归档中的字段偏移独立生成。原生 `mkfs.ocfs` 镜像、早于 1.2 的格式及不同扇区几何尚待验证。[格式来源与夹具](../../src-tauri/vendor/ocfs1-reader/ORIGIN.md)

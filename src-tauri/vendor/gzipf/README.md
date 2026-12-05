@@ -56,8 +56,8 @@ DEFLATE 自带滑动窗口；元数据内存随已验证成员增加。压缩字
 通过完整流校验后物化到原有 TAR / 层模型，不在浏览时调用 GzipFile seek。
 
 ```text
-just test-gzipf
-just clippy-gzipf -- -D warnings
+just test-vendor gzipf
+just clippy-vendor gzipf -- -D warnings
 just test-vendor gzipf
 just fmt
 ```

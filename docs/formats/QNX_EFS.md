@@ -8,4 +8,4 @@ LovelyCarve 的 `qnx-reader` 以纯 Rust 只读打开 QNX Embedded File System �
 
 原生验证覆盖小端、128 KiB 擦除单元、一个备用单元与实际镜像中的已替换 extent。另将原生样本中的物理单元互换，验证逻辑目录和文件仍一致。版本 3.0 以外的卷、ECC 修复、已删除文件恢复及无分区表长镜像中的内部卷发现尚未覆盖。
 
-`just test-qnx` 和 `just clippy-qnx` 验证读取器。QNX 独立生成的 TAR 核对 31 项的路径、类型、模式、mtime、文件和链接字节。CLI 覆盖裸卷、MBR 内的重排布局、范围读取、哈希与导出。[NFI 原生样本与生成脚本](https://github.com/NetherlandsForensicInstitute/qnxmount/tree/11c8a7f9ee9b945d584263743f6ea8524e8776d2/tests/qnx_efs/test_data)
+`just test-vendor qnx-reader` 和 `just clippy-vendor qnx-reader` 验证读取器。QNX 独立生成的 TAR 核对 31 项的路径、类型、模式、mtime、文件和链接字节。CLI 覆盖裸卷、MBR 内的重排布局、范围读取、哈希与导出。[NFI 原生样本与生成脚本](https://github.com/NetherlandsForensicInstitute/qnxmount/tree/11c8a7f9ee9b945d584263743f6ea8524e8776d2/tests/qnx_efs/test_data)
