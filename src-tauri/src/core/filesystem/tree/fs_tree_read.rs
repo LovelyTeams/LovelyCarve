@@ -137,12 +137,33 @@ where
 #[error("requested file range delivered")]
 struct RangeDelivered;
 
+/// Opens a file of a folder or archive source once and runs `run` with its size
+/// and a positioned reader over it. `Ok(None)` means `node_id` is no such file;
+/// `Ok(Some(false))` that it only decodes from its start.
+fn with_logical_reader(
+    image: &Arc<EvidenceSession>,
+    node_id: &str,
+    run: &mut dyn FnMut(u64, RangeRead<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<Option<bool>> {
+    if let Some(rel) = folder_volume::parse_folder_id(node_id) {
+        return folder_volume::with_range_reader(image, &rel, run).map(Some);
+    }
+    if let Some(rel) = tar_volume::parse_tar_id(node_id) {
+        return tar_volume::with_range_reader(image, &rel, run).map(Some);
+    }
+    if let Some(rel) = zip_volume::parse_zip_id(node_id) {
+        return zip_volume::with_range_reader(image, &rel, run).map(Some);
+    }
+    Ok(None)
+}
+
 impl FsSession<'_> {
     /// Random-access read of `[offset, offset + length)` (end-of-file
     /// truncated) for nodes that support it: image ranges (see
-    /// [`image_runs`]), AD1 files (independent zlib chunks) and volumes
-    /// implementing `Volume::read_range`. `Ok(None)` means the node can only
-    /// be streamed from its start.
+    /// [`image_runs`]), AD1 files (independent zlib chunks), files of a folder
+    /// or archive that are not compressed, and volumes implementing
+    /// `Volume::read_range`. `Ok(None)` means the node can only be streamed
+    /// from its start.
     pub fn read_range_direct(
         &mut self,
         node_id: &str,
@@ -158,14 +179,17 @@ impl FsSession<'_> {
                 .read(image.as_ref(), offset, length)
                 .map(Some);
         }
-
-        if let Some(rel) = folder_volume::parse_folder_id(node_id) {
-            let folder = self
-                .image()
-                .folder
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("not a folder image"))?;
-            return folder.read_ios_range(&rel, offset, length);
+        if let Some(id) = host_docker::parse_host_docker_id(node_id) {
+            let source_id = host_docker::source_file_id(self.image(), &id)?;
+            return self.read_range_direct(&source_id, offset, length);
+        }
+        let mut bytes = None;
+        let logical = with_logical_reader(self.image(), node_id, &mut |size, read_at| {
+            bytes = Some(range_read::read_range(read_at, size, offset, length)?);
+            Ok(())
+        })?;
+        if logical.is_some() {
+            return Ok(bytes);
         }
         if let Some(id) = ad1_volume::parse_ad1_id(node_id) {
             return ad1_volume::read_range(self.image(), id, offset, length).map(Some);
@@ -207,11 +231,14 @@ impl FsSession<'_> {
             }
             Ok(())
         };
-
+        let logical =
+            with_logical_reader(self.image(), node_id, &mut |_, read_at| call_once(read_at))?;
+        if logical.is_some() {
+            return Ok(output);
+        }
         // The other nodes `read_range_direct` serves before it reaches a
         // volume have no in-place reader.
         if crate::core::filesystem::volumes::lvm::parse_lvm_id(node_id).is_some()
-            || folder_volume::parse_folder_id(node_id).is_some()
             || ad1_volume::parse_ad1_id(node_id).is_some()
             || docker_volume::parse_docker_id(node_id).is_some()
         {
@@ -346,10 +373,12 @@ impl FsSession<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
     use std::sync::Arc;
 
     use crate::core::filesystem::deleted::parse_run_id;
     use crate::core::filesystem::evidence_session::EvidenceSession;
+    use crate::core::filesystem::range_read::assert_reads_alike;
     use crate::core::filesystem::tree::fs_tree::FsSession;
 
     use super::read_file_range;
@@ -370,16 +399,66 @@ mod tests {
         (delivered, collected)
     }
 
+    /// A ZIP holding `data` as `data/range.bin`, compressed with `method`.
+    fn zip_evidence(
+        directory: &std::path::Path,
+        data: &[u8],
+        method: zip::CompressionMethod,
+    ) -> Arc<EvidenceSession> {
+        let path = directory.join(format!("{method}.zip"));
+        let mut archive =
+            zip::ZipWriter::new(std::fs::File::create(&path).expect("create archive"));
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        archive
+            .start_file("data/range.bin", options)
+            .expect("start member");
+        archive.write_all(data).expect("write member");
+        archive.finish().expect("finish archive");
+        Arc::new(EvidenceSession::open(&path).expect("open ZIP evidence"))
+    }
+
+    #[test]
+    fn files_of_folders_and_archives_read_at_any_offset() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let data = (0..200_000)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let folder = temp.path().join("folder/data");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("range.bin"), &data).expect("write file");
+        let tar = temp.path().join("evidence.tar");
+        let mut archive = tar::Builder::new(std::fs::File::create(&tar).expect("create archive"));
+        archive
+            .append_path_with_name(folder.join("range.bin"), "data/range.bin")
+            .expect("append member");
+        archive.finish().expect("finish archive");
+        let stored = zip_evidence(temp.path(), &data, zip::CompressionMethod::Stored);
+
+        let open =
+            |path: &std::path::Path| Arc::new(EvidenceSession::open(path).expect("open evidence"));
+        let name = hex::encode("data/range.bin");
+        for (image, node_id) in [
+            (open(&temp.path().join("folder")), format!("folder:{name}")),
+            (open(&tar), format!("tar:{name}")),
+            (stored, format!("zip:{name}")),
+        ] {
+            assert_reads_alike(&mut FsSession::new(&image), &node_id, &data);
+        }
+    }
+
     #[test]
     fn ranged_stream_skips_the_prefix_of_unseekable_files() {
         let temp = tempfile::tempdir().expect("tempdir");
         let data = (0..3_000_000)
             .map(|index| (index % 253) as u8)
             .collect::<Vec<_>>();
-        std::fs::write(temp.path().join("range.bin"), &data).expect("write range fixture");
-        let image = Arc::new(EvidenceSession::open(temp.path()).expect("open folder evidence"));
-        let node_id = format!("folder:{}", hex::encode("range.bin"));
+        let image = zip_evidence(temp.path(), &data, zip::CompressionMethod::Deflated);
+        let node_id = format!("zip:{}", hex::encode("data/range.bin"));
         let mut session = FsSession::new(&image);
+        assert!(session
+            .read_range_direct(&node_id, 0, 1)
+            .expect("probe")
+            .is_none());
 
         let (delivered, bytes) = collect_range(&mut session, &node_id, 1_048_000, 1_500_000);
         assert_eq!(delivered, 1_500_000);

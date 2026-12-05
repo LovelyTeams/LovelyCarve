@@ -174,7 +174,7 @@ littlefs-reader = { path = "vendor/littlefs-reader" }
 lovelycarve-component-abi = { path = "components/abi" }
 # DLL plugin C ABI, LPP wire types and the shared plugin-library loader
 # (plugins/sdk; the plugins and lc-plugin-host build in their own workspace).
-lovelycarve-plugin = { path = "../plugins/sdk", features = ["declarative", "loader"] }
+lovelycarve-plugin = { path = "../plugins/sdk", features = ["declarative", "loader", "plist"] }
 lru = "0.18.5"
 luks = { path = "vendor/luks", package = "luks-core" }
 lzokay = { version = "2.0.1", default-features = false, features = ["decompress", "std"] }
@@ -229,6 +229,7 @@ rufs = { path = "vendor/rufs" }
 
 rusqlite = { version = "0.40.2", features = ["bundled-sqlcipher-vendored-openssl", "collation", "hooks", "limits"] }
 ruzstd = "0.9.1"
+self_cell = "1.3.0"
 # Version numbers for plugin packages and the marketplace index.
 semver = "1.0.28"
 sercomm-firmware = { path = "vendor/sercomm-firmware" }

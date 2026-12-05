@@ -46,6 +46,11 @@ function sharedCategoryLabel(category: string, tr: Translator): string | null {
   }
 }
 
+/** Whether the application names a category, so that plugins of different makers use it alike. */
+export function isSharedCategory(category: string): boolean {
+  return sharedCategoryLabel(category, sourceText) !== null;
+}
+
 /** A result category's name: the application's for the shared categories,
  *  else the plugin's (`category.<id>` in its locale catalog), else the id. */
 export function categoryLabel(

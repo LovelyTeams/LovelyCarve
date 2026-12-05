@@ -27,6 +27,17 @@ pub(crate) fn read_stream_at(
     Ok(filled)
 }
 
+/// Fills `buffer` from `offset` of a file mapped as `content` and returns the
+/// bytes copied, fewer than `buffer.len()` only at its end.
+pub(crate) fn copy_at(content: &[u8], offset: u64, buffer: &mut [u8]) -> usize {
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(content.len());
+    let count = buffer.len().min(content.len() - start);
+    buffer[..count].copy_from_slice(&content[start..start + count]);
+    count
+}
+
 /// The bytes `[offset, offset + length)` of a file of `size` bytes, cut short
 /// at its end.
 pub(crate) fn read_range(

@@ -170,10 +170,18 @@ fn chat_database(directory: &std::path::Path) {
     std::fs::write(directory.join("chat.db-wal"), wal).expect("wal back");
 }
 
-/// The rows a finished task published, as `(source, value)`.
+/// The first rows a finished task published, as `(source, value)`.
 fn rows(
     bench: &Bench,
     task: &crate::core::extensions::task_scheduler::SchedTaskRecord,
+) -> Vec<(String, String)> {
+    rows_from(bench, task, 0)
+}
+
+fn rows_from(
+    bench: &Bench,
+    task: &crate::core::extensions::task_scheduler::SchedTaskRecord,
+    skip: i64,
 ) -> Vec<(String, String)> {
     let page = record_query::records_page(
         &bench.connection(),
@@ -186,7 +194,7 @@ fn rows(
             group: None,
             sort: None,
             descending: false,
-            skip: 0,
+            skip,
             limit: 100,
         },
     )
@@ -269,6 +277,71 @@ async fn analyzers_read_through_the_host_services() {
         .collect();
     inputs.sort_unstable();
     assert_eq!(inputs, vec!["data/chat.db", "data/chat.db-wal"]);
+}
+
+/// A compressed archive holds a database of several pages of rows and a text of
+/// several pages of lines, one of them longer than a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_results_arrive_complete_from_a_compressed_archive() {
+    let directory = tempfile::tempdir().expect("fixture");
+    let database = directory.path().join("chat.db");
+    let connection = rusqlite::Connection::open(&database).expect("database");
+    connection
+        .execute_batch(
+            "CREATE TABLE message(body TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3210)
+             INSERT INTO message SELECT i FROM n;",
+        )
+        .expect("rows");
+    drop(connection);
+    let mut text = String::new();
+    for index in 1..=2345 {
+        text.push_str(&format!("line {index}\n"));
+        if index == 2000 {
+            text.push_str(&"x".repeat(1_500_000));
+            text.push('\n');
+        }
+    }
+    let evidence = directory.path().join("evidence.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&evidence).expect("archive"));
+    for (name, content) in [
+        ("data/chat.db", std::fs::read(&database).expect("database")),
+        ("data/notes.txt", text.clone().into_bytes()),
+    ] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("member");
+        std::io::Write::write_all(&mut archive, &content).expect("content");
+    }
+    archive.finish().expect("finish");
+    let bench = Bench::new(directory, &evidence, &[SERVICES]).await;
+
+    let run = async |analyzer: &str| {
+        let task = bench
+            .create(&format!("{PLUGIN}/{analyzer}"), TaskParams::default())
+            .await;
+        bench.finish(&task).await
+    };
+    let messages = run("databases").await;
+    assert_eq!(
+        messages.result.as_ref().map(|result| result.record_count),
+        Some(3210)
+    );
+    assert_eq!(
+        rows_from(&bench, &messages, 3209),
+        vec![("sqlite wal=false".to_owned(), "3210".to_owned())]
+    );
+    // The long line is cut where a read ends, and counts as two.
+    let lines = run("texts").await;
+    assert_eq!(
+        lines.result.as_ref().map(|result| result.record_count),
+        Some(2347)
+    );
+    let last = text.len() - "line 2345\n".len();
+    assert_eq!(
+        rows_from(&bench, &lines, 2346),
+        vec![(format!("UTF-8 2347@{last}"), "line 2345".to_owned())]
+    );
 }
 
 /// A whole-disk FAT volume holding `case/broken.db`; its bytes.

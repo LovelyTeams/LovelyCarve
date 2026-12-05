@@ -14,6 +14,8 @@ use anyhow::{anyhow, bail, Result};
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
 use crate::core::evidence::readers::tar_image::{TarEntry, TarEntryKind};
+use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -246,6 +248,23 @@ pub fn file_stat(image: &Arc<DiskImage>, rel: &str, node_id: &str) -> Result<FsS
         },
         data_runs,
     })
+}
+
+/// Runs `run` with the size of the file `rel` and a positioned reader over it.
+pub fn with_range_reader(
+    image: &Arc<DiskImage>,
+    rel: &str,
+    run: &mut dyn FnMut(u64, RangeRead<'_>) -> Result<()>,
+) -> Result<bool> {
+    let content = image
+        .tar
+        .as_ref()
+        .ok_or_else(|| anyhow!("image is not a tar source"))?
+        .content(rel)?;
+    run(content.len() as u64, &mut |offset, buffer| {
+        Ok(range_read::copy_at(content, offset, buffer))
+    })?;
+    Ok(true)
 }
 
 pub fn stream_file<F>(

@@ -22,7 +22,7 @@
                   :checked="fullyChecked(group)"
                   @change="emit('toggle-group', group)"
                 />
-                <span>{{ group.from_app }}</span>
+                <span>{{ pluginName(group.from_app) }}</span>
               </label>
               <label
                 v-for="info in group.types"
@@ -55,8 +55,10 @@ import { SlidersHorizontal, X } from 'lucide-vue-next';
 import { ref, useId } from 'vue';
 import UiTransition from '../../../components/ui/UiTransition.vue';
 import { useDialogFocus } from '../../../composables/useDialogFocus';
+import { useEventLabels } from '../composables/useEventLabels';
 import type { TimelineTypeGroup, TimelineTypePair } from '../../../lib/ipc/timeline';
 const props = defineProps<{ dialog: { open: boolean; pairs: TimelineTypePair[] }; typeGroups: TimelineTypeGroup[] }>();
+const { pluginName } = useEventLabels();
 const dialogElement = ref<HTMLElement | null>(null);
 const titleId = useId();
 useDialogFocus(() => props.dialog.open, dialogElement);

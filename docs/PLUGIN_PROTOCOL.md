@@ -210,8 +210,8 @@ Detector::new("app.chrome")
 ```
 
 - `type` 是带命名空间的小写标识（`linux.login`）；一个插件最多 256 种记录类型，每种最多 128 个字段。
-- 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`，以及下表的结构化类型。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。
-- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板；`hidden` 字段默认不作为表格列显示，用户可在表格的「显示列」中开启，详情中始终列出，适合原始值、记录序号、依赖列表这类辅助字段；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
+- 字段类型（`kind`）决定存储、显示、排序与检索：`text`、`int`、`float`、`bool`、`timestamp`、`size`（字节数）、`duration`（秒）、`path`、`hash`、`ip`、`enum`、`list`（文本列表）、`json`，以及下表的结构化类型。文本类值最长 256 KiB，`list` 最多 4096 项，`json` 最深 8 层、4096 个条目。宿主拒绝不合结构的批次；Rust SDK 先把检材里超出字段范围的值截断（文本、列表）或留空（如不在地球上的坐标），运行结束时每个字段记一条 `VALUE_UNFIT` 告警，类型不对仍是分析器的错误。
+- `key` 字段组成记录身份与缺省标题；`title` 是基于字段 id 的标题模板，枚举写作取值的名称、位置写作坐标、文件写作路径，没有值的字段连同它前面的空格省略；`hidden` 字段默认不作为表格列显示，用户可在表格的「显示列」中开启，详情中始终列出，适合原始值、记录序号、依赖列表这类辅助字段；`category` 覆盖结果项的分类；`icon` 是结果项的图标（见[图标](#图标)），插件注册的每种记录类型都必须有。
 - `timestamp` 值为 RFC 3339。带时区偏移的时间可设 `timeline` 角色（`login`、`modified` 等），并投影到案件时间线；没有偏移的本地时间（时区未知）照常存储、显示与排序，但不进入全局时间线，避免被当作 UTC。
 
 | 类型 | 值 | 说明 |
@@ -360,7 +360,7 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 | `records.read` | `{ run_id, source, filters?, cursor?, limit }` → `{ items: [{ id, run_id, type, values, sources? }], cursor? }` | 读取声明的读取（`source` 为记录类型或 `@特征`）：每页最多 1000 条，`values` 只含声明的字段（特征读取为角色），`filters` 是字段相等条件；所固定的上游运行被替换时以 `SOURCE_CHANGED` 失败 |
 | `file.read` / `file.readv` | `{ file_id, offset, length }` / `{ file_id, ranges }` | 单次读取最多 4 MiB；`readv` 最多 64 段、合计 8 MiB 减 4 KiB；读到文件末尾截断 |
 | `file.materialize` / `file.release` | `{ file_id }` / `{ lease_id }` | 需要 `file_materialize` 权限：在宿主临时目录生成副本；单个文件 4 GiB，每次运行最多 16 个租约、合计 8 GiB；运行结束时全部清理 |
-| `view.stat` / `view.open` | `{ view_id, path }` | 节点信息，或打开文件得到 `FileInfo`；不存在时返回 nil |
+| `view.stat` / `view.open` | `{ view_id, path }` | 节点信息，附它在检材中的位置 `address: { root, path, node_id? }`；或打开文件得到 `FileInfo`。不存在时返回 nil。`file` 字段引用没有读过的文件时用 `address`：打开的文件都算作运行读过的 |
 | `view.list` | `{ view_id, path, skip, limit }` → `{ nodes, total }` | 目录分页，每页最多 512 个节点 |
 | `view.find` | `{ view_id, patterns, cursor? }` → `{ paths, visited, cursor? }` | 1–64 个 glob 模式（`**` 跨目录，`*` / `?` 限于一级名称，ASCII 大小写不敏感）；游标一次性；每次最多遍历 64 个目录、返回 1024 条路径，总计最多访问 400 万个节点、深度 128；每次运行最多 8 个未完成的查找 |
 
@@ -374,14 +374,14 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 视图是一棵只读路径树，路径为 POSIX 风格、相对视图根：
 
-- **系统视图**：所选系统的系统卷在根部，它挂载的卷出现在挂载点——Linux 按 `/etc/fstab` 匹配 `UUID=` / `LABEL=`（超级块）、`PARTUUID=`（GPT 分区 GUID）、`/dev/mapper/<vg>-<lv>` 与 `/dev/<vg>/<lv>`（LVM 名称），`subvol=` 挂载 Btrfs 子卷；`/dev/sda2` 这类依赖启动顺序的设备路径不映射。Windows 按 `MountedDevices` 的盘符挂载，系统卷同时在自己的盘符下可达。
+- **系统视图**：所选系统的系统卷在根部，它挂载的卷出现在挂载点——Linux 按 `/etc/fstab` 匹配 `UUID=` / `LABEL=`（超级块）、`PARTUUID=`（GPT 分区 GUID）、`/dev/mapper/<vg>-<lv>` 与 `/dev/<vg>/<lv>`（LVM 名称），`subvol=` 挂载 Btrfs 子卷；`/dev/sda2` 这类依赖启动顺序的设备路径不映射。Windows 按 `MountedDevices` 的盘符挂载，系统卷同时在自己的盘符下可达。iOS 的数据卷总在 `private/var`，不论提取工具把它放在哪里；本地备份的各个域挂在设备上对应的目录。挂载到同一路径的多个来源叠在一起，名称相同时先列出的优先。
 - **检材视图**：检材的每个卷是一个以卷键命名的顶层目录（`part:2/etc/passwd`）；LVM 容器本身不列出，它的逻辑卷各是一个卷。文件夹、压缩包、AD1 等逻辑检材的根卷 `root` 直接是其内容。
 
 名称先精确匹配，再按 ASCII 大小写不敏感匹配；同名时现存条目优先于已删除条目。`stat` / `open` 跟随符号链接（最多 16 跳），绝对链接目标按视图根解析，因此 `/etc/os-release → ../usr/lib/os-release` 或指向另一挂载卷的链接与运行中的系统一致；`list` 不跟随链接。`..` 只在链接目标中生效，不能离开视图。名称中只有 `/` 是分隔符，反斜杠等字符原样匹配；HFS+ 与经典 HFS 名称里的 `/` 写作 `:`，与 macOS 一致。名称自带 `/` 的目录（损坏的卷里可能出现）没有可用的路径，`view.find` 跳过它并记同样的告警。
 
 ### 系统识别
 
-识别对检材的每个卷运行操作系统识别；Btrfs 卷与逻辑检材的根卷还会向下探查一级目录（Btrfs 子卷 `@`、文件夹检材中的 `rootfs/`）。每个系统得到一个检材内稳定的 ID（`linux@part:2`、`linux@root/rootfs`）。识别结果按检材缓存，卸载检材时清除。
+识别对检材的每个卷运行操作系统识别；Btrfs 卷与逻辑检材的根卷还会向下探查一级目录（Btrfs 子卷 `@`、文件夹检材中的 `rootfs/`）。每个系统得到一个检材内稳定的 ID（`linux@part:2`、`linux@root/rootfs`）。只有数据卷的 iOS 提取和未加锁的本地备份同样识别为 iOS 系统。识别结果按检材缓存，卸载检材时清除。
 
 ## 宿主服务
 
@@ -389,9 +389,9 @@ FileInfo   = { file_id, name, size, mime?, view_path?, root?, root_path?, node_i
 
 | 服务 | 方法 | 说明 |
 | --- | --- | --- |
-| `sqlite@1` | `sqlite.open { file, key? }` → `{ handle, encrypted, wal, size, source }`；`sqlite.query { handle, sql, params, offset, limit }` → `{ columns, rows, more }`；`sqlite.deleted { handle, table? }` → `{ rows, omitted }`；`sqlite.close` | 只读打开：数据库经按页读取检材的 VFS 读取，同目录的 `-wal` 一并读入，WAL 里尚未检查点的行可见；`key` 为 SQLCipher 口令或原始密钥（可带兼容版本、页大小与迭代次数）。每次最多返回 1000 行，`more` 为真时以 `offset` 续读；只接受只读语句。`deleted` 恢复空闲页与空闲块中的已删除记录 |
+| `sqlite@1` | `sqlite.open { file, key? }` → `{ handle, encrypted, wal, size, source }`；`sqlite.query { handle, sql, params, offset, limit }` → `{ columns, rows, more }`；`sqlite.deleted { handle, table? }` → `{ rows, omitted }`；`sqlite.close` | 只读打开：数据库经按页读取检材的 VFS 读取，同目录的 `-wal` 一并读入，WAL 里尚未检查点的行可见；`key` 为 SQLCipher 口令或原始密钥（可带兼容版本、页大小与迭代次数）。每次最多返回 1000 行或约 4 MiB，`more` 为真时以 `offset` 续读，语句在各页之间保持打开；只接受只读语句。放不进一次回复的值（约 8 MiB）读作 NULL，该列记一条 `VALUE_TOO_LARGE` 告警，其余的行不受影响。`deleted` 恢复空闲页与空闲块中的已删除记录 |
 | `text@1` | `text.open { file, encoding? }` → `{ handle, encoding, from_bom, size, source }`；`text.lines { handle, limit }` → `{ lines: [{ number, offset, text }], done, had_errors }`；`text.close` | 按 BOM、内容检测或指定的编码解码（UTF-8 / 16、GBK、Big5、Shift_JIS……），逐行返回行号与行首在文件中的字节偏移；每页最多 1000 行，解码不了的字节替换为 U+FFFD 并置 `had_errors` |
-| `plist@1` | `plist.read { file }` → `{ value, format, source }` | XML 与二进制属性列表；`value` 为 MessagePack 值（`data` 为字节，`date` 为 RFC 3339 文本） |
+| `plist@1` | `plist.read { file }` → `{ value, format, source }` | XML 与二进制属性列表；`value` 为 MessagePack 值（`data` 为字节，`date` 为 RFC 3339 文本，归档引用 UID 为 `{ "CF$UID": 序号 }`） |
 | `registry@1` | `registry.open { file }` → `{ handle, root, source }`；`registry.key { handle, path }` → `{ name, last_written?, subkeys, values: [{ name, kind, deleted, data }] }`（不存在时为 nil）；`registry.close` | Windows 注册表配置单元：值按类型给出（`REG_SZ` 为文本、`REG_DWORD` / `REG_QWORD` 为整数、`REG_MULTI_SZ` 为文本列表、其余为字节），从单元残留中恢复的值带 `deleted` 标记 |
 
 服务打开的文件（以及 SQLite 的 WAL）记入运行审计的输入；服务读取遇到坏扇区补零的字节与插件自己读取的一样记入这次运行的坏区与“读不出的源字节”。`source` 是该文件的来源，可直接作为记录的来源。
@@ -531,12 +531,12 @@ export_plugin!(plugin);
 - `Analyzer::new(id, code)`：`label`、`target`（必填）、`category`、`automatic`、`emits::<R>()`（声明产出的类型并注册结构）/ `emits_type`（已注册在插件上的结构）、`provides` / `requires`、`inputs`、`extensions` / `mime_types`、`internal`、`multiple_instances`、`option(AnalyzerOption::multi|choice|flag|text(id, label).with_choice(id, label).default_value(…))`。每个分析器至少产出一种声明的类型；`Run` 只接受声明过的类型。
 - `#[record(id, label, title?, category?, icon?, group?, deleted?, messages(...)?)]`（`icon` 必填，路径相对 crate 根目录）；`#[field(label, key, hidden, timeline = "…", kind = "…", choices = "…", rename = "…", skip)]`（`key` 字段组成记录身份，`hidden` 字段默认不进表格，见[记录结构](#记录结构)）；字段类型由 Rust 类型推断（`String`、整数、浮点、`bool`、`Timestamp`、`Vec<String>`、`Json`，`Option<_>` 表示可缺失），`kind` 可在同一表示下选更具体的类型（`size`、`duration`、`path`、`hash`、`ip`、`enum`）；枚举取值写成 `kind = "enum", choices = "success=成功,failure=失败"`。
 - `Run`：`target`（类型、ID、显示名、所在系统与目录）、`target_path`（目标目录下的相对路径）、`view` / `require_view`、`system`、`inputs`、`options`（`list`、`wants`、`flag`、`text`）、`profile`（`timezone`、`hostname`）、`record` / `emit` / `emit_from`、`provide`、`warn` / `warn_file`、`progress`、`set_summary`、`check_cancelled`、`log`。记录在 SDK 中按结构校验后成批发送。
-- `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
+- `View`：`stat`、`exists`、`is_file`、`is_dir`、`list`（自动分页）、`open`、`file`（不打开文件，得到 `file` 字段的值）、`read` / `read_text` / `read_lines`、`find`（最多 4096 条结果）、`source`。
 - `FileRef`：`read_at`、`read_all`、`read_text`、`read_lines`、`readv`、`reader`（`Read + Seek`）、`materialize`、`source` / `source_at`。
-- `Timestamp`：`from_unix`、`from_unix_millis`、`from_unix_nanos`、`with_offset`、`local`（时区未知的本地时间）、`parse`。
+- `Timestamp`：`from_unix`、`from_unix_millis`、`from_unix_nanos`、`with_offset`、`local`（时区未知的本地时间）、`parse`，`seconds_until` 给出到另一个时间的秒数。`TimeConversion::MacAbsolute.read(数字)` 把计数读作时间，单位同声明式插件包的 `convert`。
 - 结构化字段：`RecordRef`（`key` / `and` / `keys`）、`FileLocation`（`new`、`of(&FileRef)`、`range`、`mime`）、`Blob`（`Run::blob(mime, &bytes)` 上传，被拒收时为 `None`）、`Geo`、`Url`，`Option<_>` 表示可缺失。
 - 读取：`#[derive(Reads)]` 描述读到的记录（`#[reads(type = "demo.user")]` 或 `#[reads(trait = "account")]`，`#[read(kind = "…", rename = "…")]`），`Analyzer::reads(Reads::of::<T>().optional().across_evidence().provided_by(id, 版本))` 声明，运行中 `run.read::<T>()?` 逐条读出（自动翻页，`Upstream<T>` 带记录 ID、运行与来源）。
-- 宿主服务：`Plugin::uses("sqlite@1")` 声明；`View::sqlite(path)` / `FileRef::sqlite()`（`sqlite_with_key` 用于 SQLCipher）得到 `Sqlite`，`query(sql, params)` 逐行迭代、`deleted(table)` 恢复已删除记录；`View::text` / `FileRef::text(encoding)` 得到逐行的 `TextReader`；`plist` 得到 `Plist`，`registry` 得到 `Registry`（`root`、`key(path)`）。
+- 宿主服务：`Plugin::uses("sqlite@1")` 声明；`View::sqlite(path)` / `FileRef::sqlite()`（`sqlite_with_key` 用于 SQLCipher）得到 `Sqlite`，`query(sql, params)` 逐行迭代、`columns(table)` 列出表的列、`deleted(table)` 恢复已删除记录，`SqliteRow::read(列名)` / `time(列名, 单位)` 对缺失的列与类型不符的值给出 `None`；`View::text` / `FileRef::text(encoding)` 得到逐行的 `TextReader`；`plist` 得到 `Plist`（`unarchive` 还原 `NSKeyedArchiver` 归档；特性 `plist` 的 `lovelycarve_plugin::plist` 用同样的规则解析数据库字段里的属性列表），`registry` 得到 `Registry`（`root`、`key(path)`）。
 - 测试：feature `testing` 的 `Harness` 通过真实的 C ABI 入口扮演宿主，在本地目录上运行分析器（`Fixture::system`、`Fixture::evidence`、`Fixture::files`，`fixture.target(kind, 目录)` 是在其中找到的目标），`Harness::detect` 按宿主的规则在夹具上运行插件的探测器：按宿主的规则校验描述，解析分析器声明的输入，每条记录都必须是分析器声明的类型并符合结构。`harness.upstream(&产出方, &产出方的运行)` 把另一次测试运行的记录交给读取方，SQLite、文本与属性列表服务在本地夹具上照宿主的方式应答（注册表服务只在宿主中提供），`TestRun::blobs` 是运行上传的字节。`TestRun::snapshot()` 把一次运行的摘要、告警和按输出顺序排列的全部记录（标题、严重度、各字段值与来源，不含进度和夹具的节点 ID）写成稳定的文本，配合 `insta::assert_snapshot!` 做快照测试：插件输出的任何变化都以快照差异的形式出现，确认后用 `cargo insta review` 或 `INSTA_UPDATE=always` 更新。
 
 插件 crate 是 `cdylib`；构建把库以平台文件名复制到 crate 目录，`library` 取 `[lib] name`。SDK 的特性 `declarative` 提供声明式插件包的读取与执行（`lovelycarve_plugin::declarative`），插件库本身用不到它。插件代码在宿主工作线程上运行，可以阻塞；宿主取消运行后，所有宿主调用返回 `CANCELLED`，纯计算循环应轮询 `check_cancelled()`。
@@ -591,7 +591,7 @@ convert = { time = "webkit" }
 | `lines` | `pattern`（正则，用 `^` / `$` 锚定整行）、`skip`（跳过的行，如注释）、`encoding`（缺省自动检测）、`source`（`line` 缺省：来源注明“第 N 行”；`file`：只记文件） | 匹配 `pattern` 的一行；字段取同名的命名分组，或在 `fields` 中写分组序号 | `text@1` |
 | `keyvalue` | `format`（`keyvalue` 缺省：整个文件一条记录；`ini`：每个 `[节]` 一条，字段 `from = "@section"` 取节名）、`separator`（缺省 `=`）、`encoding` | 一个文件或一个节；`#` / `;` 开头的行是注释，值去掉一对外围引号，同名键后者为准 | `text@1` |
 
-- **字段规则**：`fields` 把字段映射到列、分组或键：`gid = 2`、`name = "NAME"`，或完整写法 `members = { from = 3, collapse = true, max = 200, default = "无" }`——`collapse` 把连续空白合成一个空格并去掉两端，`max` 截到这么多字符（最后一个为省略号），`default` 代替缺失或空白的值。`convert` 把数字读作时间（UTC）：`unix`（秒）、`unix_ms`（毫秒）、`webkit`（自 1601 年起的微秒）、`filetime`（自 1601 年起的 100 纳秒）、`mac_absolute`（自 2001 年起的秒）；0 读作空。没有 `convert` 的时间字段读 RFC 3339 或本地时间文本。
+- **字段规则**：`fields` 把字段映射到列、分组或键：`gid = 2`、`name = "NAME"`，或完整写法 `members = { from = 3, collapse = true, max = 200, default = "无" }`——`collapse` 把连续空白合成一个空格并去掉两端，`max` 截到这么多字符（最后一个为省略号），`default` 代替缺失或空白的值。`convert` 把数字读作时间（UTC）：`unix`（秒）、`unix_ms`（毫秒）、`unix_us`（微秒）、`unix_ns`（纳秒）、`webkit`（自 1601 年起的微秒）、`filetime`（自 1601 年起的 100 纳秒）、`mac_absolute`（自 2001 年起的秒）、`mac_absolute_ns`（自 2001 年起的纳秒）；0 和苹果系统表示“永不”的 4001 年 1 月 1 日读作空。没有 `convert` 的时间字段读 RFC 3339 或本地时间文本。
 - **取值**：空白读作空；文本类字段保留原文，整数、浮点、大小、时长与布尔（`1`/`0`、`true`/`false`、`yes`/`no`）按字段类型解析，不符合字段类型的值（不是数字、不在枚举里、没有 scheme 的网址）读作空而不使记录失败；全部为空的记录不发出。引擎只填文本、数字、布尔、时间与 `path`、`hash`、`ip`、`enum`、`url` 字段，记录类型不能有其他类型的字段。读不出的输入（不是 SQLite 数据库、无法解码）记一条告警 `INPUT_UNREADABLE`，运行继续。
 - **构建**：`lc-plugin-host --declare <插件包目录>` 校验 `package.toml`（引擎规则、分组序号与字段类型）并打印 `plugin.json`；`just build-plugins` 为工作区里每个带 `package.toml` 的目录（成员或成员下的 `examples/*`）写出它，并把执行库放在 `lc-plugin-host` 旁边。引擎用到的服务自动写进 `requires.services`。
 - **编写**：`lovelycarve-cli analyze try <插件包目录> <分析器> [--target 目标ID]` 在临时案件中运行一个分析器并打印记录，不建任务、不留结果；目录可以只有 `package.toml`。

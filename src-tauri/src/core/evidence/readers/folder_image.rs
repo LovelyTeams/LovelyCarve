@@ -26,10 +26,10 @@ mod ios_tests;
 pub use ios::IosBackupInfo;
 
 /// Soft cap on how many entries we'll record when scanning a folder. Keeps
-/// pathological inputs (someone pointing at their entire home directory)
-/// from making the UI hang for minutes — the user can always switch to a
-/// more targeted subfolder.
-const MAX_ENTRIES: usize = 250_000;
+/// pathological inputs (someone pointing at a whole server share) from making
+/// the UI hang for minutes — the user can always switch to a more targeted
+/// subfolder. A full file system extraction of a phone has half a million.
+const MAX_ENTRIES: usize = 2_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderEntryKind {
@@ -70,6 +70,15 @@ enum FolderEntrySource {
         archive_index: usize,
         tar_rel_path: String,
     },
+}
+
+/// A file of the folder opened for reads at any offset.
+pub enum FolderFile<'a> {
+    Host(fs::File),
+    /// A member of an embedded backup, in its mapped archive.
+    Mapped(&'a [u8]),
+    /// A file of an iOS backup ([`FolderImage::read_ios_range`]).
+    Ios,
 }
 
 #[derive(Debug)]
@@ -308,6 +317,33 @@ impl FolderImage {
                 .get(*archive_index)
                 .ok_or_else(|| anyhow!("bak archive index out of range: {archive_index}"))?
                 .read(tar_rel_path, max_bytes),
+            None => bail!("not a regular file: {rel} (no backing source)"),
+        }
+    }
+
+    /// Opens the file `rel` for reads at any offset.
+    pub fn open_file(&self, rel: &str) -> Result<FolderFile<'_>> {
+        let entry = self
+            .lookup(rel)
+            .ok_or_else(|| anyhow!(Failure::not_found(format!("not found in folder: {rel}"))))?;
+        match entry.kind {
+            FolderEntryKind::Dir => bail!("not a regular file: {rel} (directory)"),
+            FolderEntryKind::File | FolderEntryKind::Symlink => {}
+        }
+        match entry.source.as_ref() {
+            Some(FolderEntrySource::Ios(_)) => Ok(FolderFile::Ios),
+            Some(FolderEntrySource::Host(path)) => fs::File::open(path)
+                .map(FolderFile::Host)
+                .with_context(|| format!("open file: {rel}")),
+            Some(FolderEntrySource::BakArchive {
+                archive_index,
+                tar_rel_path,
+            }) => self
+                .bak_archives
+                .get(*archive_index)
+                .ok_or_else(|| anyhow!("bak archive index out of range: {archive_index}"))?
+                .content(tar_rel_path)
+                .map(FolderFile::Mapped),
             None => bail!("not a regular file: {rel} (no backing source)"),
         }
     }

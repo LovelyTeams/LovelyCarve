@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::*;
 use crate::core::{
-    analysis::identify::systems::SystemMount,
+    analysis::identify::systems::{self, SystemMount},
     filesystem::{
         fs_all,
         tree::fs_tree,
@@ -160,6 +160,39 @@ fn system_views_follow_links_across_mounts_and_stay_inside() {
     let page = view.list("srv/home/kali", 1, 1).expect("page");
     assert_eq!((page.total, page.nodes.len()), (2, 1));
     assert!(view.list("etc/passwd", 0, 10).is_err());
+}
+
+/// The domains of an iOS backup that hold the user's home: their directories
+/// merge, and each file keeps its own place in the backup.
+#[test]
+fn mounts_of_one_path_merge() {
+    let backup = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/vendor/ios-backup/tests/data/plain-backup"
+    );
+    let image = Arc::new(EvidenceSession::open(backup).expect("open backup"));
+    let system = systems::discover(&image).remove(0);
+    let view = HostView::system("view-6".to_owned(), &system, Arc::clone(&image));
+    assert_eq!(
+        find(&view, "**/*"),
+        vec![
+            "__backup/Info.plist",
+            "__backup/Manifest.db",
+            "__backup/Manifest.plist",
+            "__backup/Status.plist",
+            "private/var/mobile/Containers/Data/Application/com.example.app/Documents/exact.bin",
+            "private/var/mobile/Library/Preferences/com.apple.example.plist",
+            "private/var/mobile/Library/SMS/sms.db",
+            "private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG",
+        ]
+    );
+    assert_eq!(
+        located(&view, "private/var/mobile/Media/DCIM").2,
+        "CameraRollDomain/Media/DCIM"
+    );
+    let home = view.list("private/var/mobile", 0, 512).expect("home");
+    let names: Vec<&str> = home.nodes.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, vec!["Media", "Library", "Containers"]);
 }
 
 #[test]

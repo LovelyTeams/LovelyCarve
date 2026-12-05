@@ -265,10 +265,15 @@ impl TarImage {
     /// Read up to `max_bytes` from a regular file. Symlinks resolve one hop,
     /// hardlinks resolve to their target; directories / devices error out.
     pub fn read(&self, rel: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let bytes = self.content(rel)?;
+        Ok(bytes[..bytes.len().min(max_bytes)].to_vec())
+    }
+
+    /// The bytes of the file `rel` names (one link hop resolved), in the mapped
+    /// archive.
+    pub fn content(&self, rel: &str) -> Result<&[u8]> {
         let (offset, size) = self.resolve_location(rel)?;
-        let bytes = self.slice(offset, size)?;
-        let take = (size as usize).min(max_bytes);
-        Ok(bytes[..take].to_vec())
+        self.slice(offset, size)
     }
 
     /// Stream the member at `rel` to `visitor` in `chunk_size` windows. The
@@ -278,8 +283,7 @@ impl TarImage {
     where
         F: FnMut(&[u8]) -> Result<()>,
     {
-        let (offset, size) = self.resolve_location(rel)?;
-        let data = self.slice(offset, size)?;
+        let data = self.content(rel)?;
         if chunk_size == 0 {
             visitor(data)?;
         } else {

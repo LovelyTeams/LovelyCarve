@@ -11,6 +11,7 @@
 | [Python 读取库](../python/README.md) | PyO3 `lovelycarve`：只读打开镜像、分区与目录浏览、文件属性、范围读取和 seekable 文件对象 |
 | [iOS 备份](IOS_BACKUPS.md) | iTunes / Finder 本地备份的浏览、加密备份解锁与异常检查 |
 | [Linux 基本信息插件](LINUXINFO.md) | 内置 `linuxinfo` 插件的分析范围、构建部署与验证 |
+| [iOS 分析插件](IOS_PLUGINS.md) | 十个 iOS 插件的分析范围、来源与限制 |
 
 ## 格式与读取器
 

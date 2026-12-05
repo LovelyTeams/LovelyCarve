@@ -16,11 +16,14 @@ import { computed, ref } from 'vue';
 import { usePersistedRef } from '../../../composables/usePersistedRef';
 import type { AnalysisTarget, SchedFunction } from '../../../lib/ipc/tasks';
 import { targetMatches } from '../model/analysisTargets';
-import { categoryLabel, declaredPluginText, pluginTextKey, type PluginTextLookup } from '../../../lib/models/pluginText';
+import { categoryLabel, declaredPluginText, isSharedCategory, pluginTextKey, type PluginTextLookup } from '../../../lib/models/pluginText';
 import type { ImageId } from '../../../lib/ipc/ids';
 
 /** Keep the long-running category at the end of the sidebar. */
 export const LONGTIME_TYPE = 'longtime';
+
+/** The category of plugins without a more telling one. */
+const GENERAL_TYPE = 'analysis';
 
 /**
  * Select a plugin as one unit for all its applicable functions on the selected system and the
@@ -116,7 +119,8 @@ function pluginMatches(plugin: QuickPlugin, keyword: string): boolean {
 
 /**
  * Build the groups in this order: favorites, individual categories, then longtime. Favorite
- * plugins also appear in their own categories.
+ * plugins also appear in their own categories. A category only one plugin has makes no group: the
+ * plugin joins the general ones.
  * Search matches case-insensitive substrings in the plugin name or ID, or in any of its functions'
  * display names or function names.
  */
@@ -131,11 +135,15 @@ export function buildPluginGroups(
   const keyword = args.search.trim().toLowerCase();
   const matched = keyword ? plugins.filter((plugin) => pluginMatches(plugin, keyword)) : plugins;
   const favour = matched.filter((plugin) => isFavouritePlugin(plugin.id, args.favourites));
+  const users = new Map<string, number>();
+  for (const { typeName } of plugins) users.set(typeName, (users.get(typeName) ?? 0) + 1);
   const byType = new Map<string, QuickPlugin[]>();
   for (const plugin of matched) {
-    const list = byType.get(plugin.typeName) ?? [];
+    const own = !isSharedCategory(plugin.typeName) && users.get(plugin.typeName) === 1;
+    const group = own ? GENERAL_TYPE : plugin.typeName;
+    const list = byType.get(group) ?? [];
     list.push(plugin);
-    byType.set(plugin.typeName, list);
+    byType.set(group, list);
   }
   const groups: PluginGroup[] = [];
   if (favour.length > 0) {

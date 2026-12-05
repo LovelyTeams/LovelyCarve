@@ -30,7 +30,19 @@ const output = join(root, 'dist-pack', 'plugins');
  * license texts and locales are packed byte for byte; .gitattributes checks
  * them out with LF everywhere, so give a new guide `text eol=lf` there too.
  */
-const GUIDES: Record<string, string> = { linuxinfo: 'docs/LINUXINFO.md' };
+const GUIDES: Record<string, string> = {
+  linuxinfo: 'docs/LINUXINFO.md',
+  iosactivity: 'docs/IOS_PLUGINS.md',
+  iosapps: 'docs/IOS_PLUGINS.md',
+  ioscomms: 'docs/IOS_PLUGINS.md',
+  iosdevice: 'docs/IOS_PLUGINS.md',
+  iosfiles: 'docs/IOS_PLUGINS.md',
+  ioslife: 'docs/IOS_PLUGINS.md',
+  ioslocation: 'docs/IOS_PLUGINS.md',
+  ioslogs: 'docs/IOS_PLUGINS.md',
+  iosphotos: 'docs/IOS_PLUGINS.md',
+  iosweb: 'docs/IOS_PLUGINS.md',
+};
 const BUILT = 'Run just build-plugins --release.';
 const encoder = new TextEncoder();
 

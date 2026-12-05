@@ -397,7 +397,10 @@ mod read;
 mod metadata;
 pub(crate) use metadata::find_partition;
 
-pub use faults::{rebase_bad_regions, BadRegion, ReadFaultPolicy, ReadFaultReport, Traced};
+pub use faults::{
+    rebase_bad_regions, record_collected_read_faults, BadRegion, ReadFaultPolicy, ReadFaultReport,
+    Traced,
+};
 #[cfg(test)]
 mod android_backup_tests;
 #[cfg(test)]

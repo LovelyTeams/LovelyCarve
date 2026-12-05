@@ -49,7 +49,10 @@ use crate::core::{
     },
 };
 
+mod evidence_reads;
 pub(super) mod services;
+
+use evidence_reads::{EvidenceReads, ReadOrder};
 
 /// Largest file one lease copies.
 const MAX_MATERIALIZED_FILE: u64 = 4 * 1024 * 1024 * 1024;
@@ -81,6 +84,7 @@ struct LeaseEntry {
 pub struct RunContext {
     run_id: String,
     image: Arc<EvidenceSession>,
+    reads: Arc<EvidenceReads>,
     view: Option<Arc<HostView>>,
     permissions: HashSet<PluginPermission>,
     files: Mutex<HashMap<String, RegisteredFile>>,
@@ -117,8 +121,10 @@ impl RunContext {
             "lovelycarve-plugin-{}-{run_id}",
             std::process::id()
         ));
+        let cancellation = CancellationToken::new();
         Self {
             run_id,
+            reads: Arc::new(EvidenceReads::new(Arc::clone(&image), cancellation.clone())),
             image,
             view,
             permissions: permissions.into_iter().collect(),
@@ -136,7 +142,7 @@ impl RunContext {
             service_handles: Mutex::default(),
             progress,
             faults: Mutex::default(),
-            cancellation: CancellationToken::new(),
+            cancellation,
         }
     }
 
@@ -484,8 +490,16 @@ impl RunContext {
             return Ok(Vec::new());
         }
         let length = usize::try_from(length.min(file.info.size - offset)).unwrap_or(usize::MAX);
-        let mut bytes = self
-            .collect(|| fs_tree::read_file_range(&self.image, &file.node_id, offset, length))
+        let bytes = self
+            .collect(|| {
+                self.reads.read(
+                    &file.node_id,
+                    file.info.size,
+                    offset,
+                    length,
+                    ReadOrder::Forward,
+                )
+            })
             .map_err(|error| {
                 tracing::debug!(file_id = %file.info.file_id, "plugin file read failed: {error:#}");
                 PluginError::Rpc {
@@ -493,7 +507,6 @@ impl RunContext {
                     message: format!("{} could not be read", file.info.name),
                 }
             })?;
-        bytes.truncate(length);
         Ok(bytes)
     }
 

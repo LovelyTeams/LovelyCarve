@@ -13,7 +13,9 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
-use crate::core::evidence::readers::folder_image::{FolderEntry, FolderEntryKind};
+use crate::core::evidence::readers::folder_image::{FolderEntry, FolderEntryKind, FolderFile};
+use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -217,6 +219,41 @@ pub fn file_stat(image: &Arc<DiskImage>, rel: &str, node_id: &str) -> Result<FsS
         },
         data_runs,
     })
+}
+
+/// Opens the file `rel` once and runs `run` with its size and a positioned
+/// reader over it.
+pub fn with_range_reader(
+    image: &Arc<DiskImage>,
+    rel: &str,
+    run: &mut dyn FnMut(u64, RangeRead<'_>) -> Result<()>,
+) -> Result<bool> {
+    let folder = image
+        .folder
+        .as_ref()
+        .ok_or_else(|| anyhow!("image is not a folder source"))?;
+    match folder.open_file(rel)? {
+        FolderFile::Host(mut file) => {
+            let size = file.metadata()?.len();
+            run(size, &mut |offset, buffer| {
+                Ok(range_read::read_stream_at(&mut file, offset, buffer)?)
+            })?;
+        }
+        FolderFile::Mapped(content) => run(content.len() as u64, &mut |offset, buffer| {
+            Ok(range_read::copy_at(content, offset, buffer))
+        })?,
+        FolderFile::Ios => {
+            let size = folder.lookup(rel).map_or(0, |entry| entry.size);
+            run(size, &mut |offset, buffer| {
+                let bytes = folder
+                    .read_ios_range(rel, offset, buffer.len())?
+                    .context("not a file of the iOS backup")?;
+                buffer[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            })?;
+        }
+    }
+    Ok(true)
 }
 
 pub fn stream_file<F>(

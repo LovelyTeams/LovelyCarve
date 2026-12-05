@@ -328,6 +328,20 @@ impl ZipImage {
         self.read_entry(entry, max_bytes)
     }
 
+    /// The bytes of the file `rel` names where the archive holds them
+    /// uncompressed; `None` for a compressed member, which only decodes from
+    /// its start.
+    pub fn stored_content(&self, rel: &str) -> Result<Option<&[u8]>> {
+        let entry = self.resolve(rel)?;
+        if let Some((index, path)) = &entry.bak_source {
+            return self.backup_tar(*index)?.content(path).map(Some);
+        }
+        entry
+            .stored_location
+            .map(|(offset, size)| self.slice(offset, size))
+            .transpose()
+    }
+
     /// Open an original regular ZIP member for bounded, sequential reading.
     /// The callback owns its reader while other logical reads can proceed.
     #[cfg(any(not(feature = "reader-library"), feature = "desktop", test))]

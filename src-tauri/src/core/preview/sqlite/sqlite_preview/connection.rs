@@ -72,6 +72,10 @@ where
     let attempted_decrypt = !plain_magic || key.has_material();
     if attempted_decrypt {
         apply_key(&conn, key)?;
+        if plain_magic {
+            // iOS needs to read the first 32 bytes of databases apps share.
+            conn.execute_batch("PRAGMA cipher_plaintext_header_size = 32;")?;
+        }
     }
 
     // Touch the schema so a bad key fails here, deterministically, rather

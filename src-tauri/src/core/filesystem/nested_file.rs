@@ -1,15 +1,11 @@
 //! [`NestedFile`] reads served from a loaded evidence session.
 //!
 //! An image stored inside evidence reads its container through the parent's
-//! ranged file reads. One worker thread per nested container owns an
-//! [`FsSession`] over the parent, so every read reuses the opened volume
-//! instead of parsing it again, and the container's reader queues its reads
-//! behind it. The worker keeps the parent session alive until the last file
-//! handle of the container is dropped; unloading the parent unloads its nested
-//! images first.
+//! ranged file reads, one [`SessionThread`] over the parent per nested
+//! container; the container's reader queues its reads behind it. The thread
+//! keeps the parent session alive until the last file handle of the container
+//! is dropped; unloading the parent unloads its nested images first.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Context;
@@ -20,16 +16,11 @@ use crate::core::common::ids::{ImageId, NodeId};
 use crate::core::evidence::image::{DiskImage, OpenObserver};
 use crate::core::evidence::nested::{NestedContainer, NestedDirectory, NestedFile, NestedOrigin};
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::session_thread::SessionThread;
 use crate::core::filesystem::tree::fs_tree::{FsNode, FsSession, NodeKind};
 
-/// Stack of the worker: filesystem readers recurse as deep as on the
-/// command threads.
-const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
-
-/// Largest read one worker request serves; longer reads are split.
+/// Largest read one request serves; longer reads are split.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
-
-const STOPPED: &str = "the reader of the parent evidence did not answer";
 
 /// Open the image `origin` names inside `parent` as evidence `id`, read in place.
 pub fn open_image(
@@ -50,11 +41,11 @@ pub fn open_container(
     origin: &NestedOrigin,
 ) -> anyhow::Result<NestedContainer> {
     parent.require_source()?;
-    let service = ReadService::spawn(Arc::clone(parent))?;
+    let reader = SessionThread::spawn(Arc::clone(parent), "nested-evidence")?;
     let directory = origin
         .directory_id
         .clone()
-        .map(|id| Arc::new(ParentDirectory::new(service.clone(), id)));
+        .map(|id| Arc::new(ParentDirectory::new(reader.clone(), id)));
     let listed = match &directory {
         Some(directory) => directory.entry_with_id(&origin.node_id)?,
         None => None,
@@ -68,86 +59,9 @@ pub fn open_container(
     let name = listed
         .map(|entry| entry.name)
         .unwrap_or_else(|| origin.name.clone());
-    let file = ParentFile::open(service, origin.node_id.clone(), name)?;
+    let file = ParentFile::open(reader, origin.node_id.clone(), name)?;
     let directory = directory.map(|directory| directory as Arc<dyn NestedDirectory>);
     Ok(NestedContainer::new(file, directory))
-}
-
-enum Request {
-    Read {
-        node: NodeId,
-        offset: u64,
-        length: usize,
-        reply: SyncSender<anyhow::Result<Vec<u8>>>,
-    },
-    Size {
-        node: NodeId,
-        reply: SyncSender<anyhow::Result<u64>>,
-    },
-    Children {
-        directory: NodeId,
-        reply: SyncSender<anyhow::Result<Vec<FsNode>>>,
-    },
-}
-
-/// Handle on the worker serving one nested container's reads.
-#[derive(Clone)]
-struct ReadService {
-    requests: SyncSender<Request>,
-}
-
-impl ReadService {
-    fn spawn(parent: Arc<EvidenceSession>) -> anyhow::Result<Self> {
-        let (requests, receiver) = sync_channel(32);
-        std::thread::Builder::new()
-            .name("nested-evidence".into())
-            .stack_size(WORKER_STACK_BYTES)
-            .spawn(move || serve(&parent, &receiver))
-            .context("start the nested evidence reader")?;
-        Ok(Self { requests })
-    }
-
-    fn call<T>(
-        &self,
-        request: impl FnOnce(SyncSender<anyhow::Result<T>>) -> Request,
-    ) -> anyhow::Result<T> {
-        let (reply, answer) = sync_channel(1);
-        self.requests
-            .send(request(reply))
-            .map_err(|_| anyhow::anyhow!(Failure::io(STOPPED)))?;
-        answer
-            .recv()
-            .map_err(|_| anyhow::anyhow!(Failure::io(STOPPED)))?
-    }
-}
-
-fn serve(parent: &Arc<EvidenceSession>, receiver: &Receiver<Request>) {
-    let mut session = FsSession::new(parent);
-    while let Ok(request) = receiver.recv() {
-        // A panicking request drops its reply sender, which its caller sees
-        // as a failed read; start over with fresh volume handles.
-        if catch_unwind(AssertUnwindSafe(|| handle(&mut session, request))).is_err() {
-            tracing::warn!("nested evidence reader recovered from a panic");
-            session = FsSession::new(parent);
-        }
-    }
-}
-
-fn handle(session: &mut FsSession<'_>, request: Request) {
-    match request {
-        Request::Read {
-            node,
-            offset,
-            length,
-            reply,
-        } => deliver(reply, read(session, &node, offset, length)),
-        Request::Size { node, reply } => {
-            deliver(reply, session.file_stat(&node).map(|stat| stat.size));
-        }
-        Request::Children { directory, reply } => {
-            deliver(reply, session.children_for_mount(&directory));
-        }
-    }
 }
 
 /// One ranged read of `node`, failing where the parent synthesized bytes.
@@ -173,28 +87,22 @@ fn read(
     Ok(bytes)
 }
 
-fn deliver<T>(reply: SyncSender<anyhow::Result<T>>, result: anyhow::Result<T>) {
-    if reply.send(result).is_err() {
-        tracing::debug!("nested evidence request abandoned by its caller");
-    }
-}
-
-/// A file of the parent evidence, read through the worker.
+/// A file of the parent evidence, read on the parent's thread.
 struct ParentFile {
-    service: ReadService,
+    reader: SessionThread,
     node: NodeId,
     name: String,
     len: u64,
 }
 
 impl ParentFile {
-    fn open(service: ReadService, node: NodeId, name: String) -> anyhow::Result<Arc<Self>> {
-        let len = service.call(|reply| Request::Size {
-            node: node.clone(),
-            reply,
-        })?;
+    fn open(reader: SessionThread, node: NodeId, name: String) -> anyhow::Result<Arc<Self>> {
+        let len = {
+            let node = node.clone();
+            reader.run(move |session| session.file_stat(&node).map(|stat| stat.size))?
+        };
         let file = Arc::new(Self {
-            service,
+            reader,
             node,
             name,
             len,
@@ -227,12 +135,10 @@ impl NestedFile for ParentFile {
         while filled < available {
             let length = (available - filled).min(MAX_REQUEST_BYTES);
             let position = offset + filled as u64;
-            let bytes = self.service.call(|reply| Request::Read {
-                node: self.node.clone(),
-                offset: position,
-                length,
-                reply,
-            })?;
+            let node = self.node.clone();
+            let bytes = self
+                .reader
+                .run(move |session| read(session, &node, position, length))?;
             anyhow::ensure!(
                 bytes.len() == length,
                 Failure::corrupt(format!(
@@ -250,15 +156,15 @@ impl NestedFile for ParentFile {
 
 /// The parent directory of a nested container, listed once.
 struct ParentDirectory {
-    service: ReadService,
+    reader: SessionThread,
     id: NodeId,
     entries: OnceLock<Vec<FsNode>>,
 }
 
 impl ParentDirectory {
-    fn new(service: ReadService, id: NodeId) -> Self {
+    fn new(reader: SessionThread, id: NodeId) -> Self {
         Self {
-            service,
+            reader,
             id,
             entries: OnceLock::new(),
         }
@@ -268,10 +174,10 @@ impl ParentDirectory {
         if let Some(entries) = self.entries.get() {
             return Ok(entries);
         }
-        let listed = self.service.call(|reply| Request::Children {
-            directory: self.id.clone(),
-            reply,
-        })?;
+        let directory = self.id.clone();
+        let listed = self
+            .reader
+            .run(move |session| session.children_for_mount(&directory))?;
         Ok(self.entries.get_or_init(|| listed))
     }
 
@@ -317,7 +223,7 @@ impl NestedDirectory for ParentDirectory {
             return Ok(None);
         };
         let file = ParentFile::open(
-            self.service.clone(),
+            self.reader.clone(),
             NodeId::new(entry.id.clone()),
             entry.name.clone(),
         )?;

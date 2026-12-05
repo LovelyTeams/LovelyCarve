@@ -8,11 +8,13 @@ vi.mock('../../../lib/ipc/timeline', () => ({ timelineCount: ipc.count, timeline
 vi.mock('../../../lib/ipc/taskRuntime', () => ({ taskCancel: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: ipc.save }));
 vi.mock('../../../composables/useToast', () => ({ notifyInfo: vi.fn(), notifyError: vi.fn(), notifyExportSuccess: vi.fn() }));
+vi.mock('../../tasks/api', () => ({ usePluginCatalog: () => ({ packages: { value: [{ id: 'org.example.chat', name: '聊天记录' }] }, text: (_id: string, _key: string, fallback: string) => fallback }) }));
 vi.mock('./TimelineHeatmap.vue', () => ({ default: { render: () => null } }));
 vi.mock('./TimelineHistogram.vue', () => ({ default: { render: () => null } }));
 
 let app: App;
 const imageId = ref('disk-a');
+const openedResult = vi.fn();
 async function settle() { for (let index = 0; index < 16; index++) await nextTick(); }
 function clickButton(text: string) {
   const button = [...document.querySelectorAll('button')].find(button => button.textContent?.includes(text));
@@ -30,7 +32,7 @@ beforeEach(async () => {
   ipc.export.mockResolvedValue({ output_path: 'timeline.csv', record_count: 1 });
   const host = document.createElement('div');
   document.body.append(host);
-  app = createApp(defineComponent({ setup: () => () => h(TimelinePanel, { imageId: imageId.value }) }));
+  app = createApp(defineComponent({ setup: () => () => h(TimelinePanel, { imageId: imageId.value, onOpenResult: openedResult }) }));
   app.mount(host);
   await settle();
 });
@@ -64,6 +66,17 @@ describe('timeline current evidence scope', () => {
     finish({ status: 'success', file_rows: 1, event_rows: 0, skipped_invalid_time: 0 });
     await settle();
     expect(document.querySelector('.tl-table')?.textContent).toContain('test.txt');
+  });
+
+  it('names the events of plugins and opens their results', async () => {
+    ipc.datas.mockImplementation(async ({ imageId }) => ({ items: [{ id: 2, oid: '7:time', eid: imageId, tid: 'run-1', tl_time: 100, from_app: 'org.example.chat', data_type: 2, tl_flag: 'message', content: '你好', extra: '{}', deleted: false }], total: 1 }));
+    imageId.value = 'disk-b'; await settle();
+    const row = document.querySelector('.tl-table tbody tr') as HTMLElement;
+    expect(row.textContent).toContain('消息');
+    expect(row.querySelector('.source-cell')?.textContent).toBe('聊天记录');
+    row.click(); await settle();
+    clickButton('查看分析结果');
+    expect(openedResult).toHaveBeenCalledExactlyOnceWith('run-1');
   });
 
   it('names the volumes without a complete index', async () => {

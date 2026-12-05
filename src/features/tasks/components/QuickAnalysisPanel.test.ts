@@ -121,7 +121,7 @@ describe('quick analysis checklist', () => {
     expect(mocks.refresh).toHaveBeenCalledOnce();
     expect(mocks.systems).toHaveBeenCalledExactlyOnceWith('disk-a');
     expect(host.querySelector('.qa-system-label')?.textContent).toBe('Windows 10 · part:2');
-    expect([...host.querySelectorAll('.qa-group-label')].map(label => label.textContent)).toEqual(['基本信息', '浏览器', '日志', 'vehicle']);
+    expect([...host.querySelectorAll('.qa-group-label')].map(label => label.textContent)).toEqual(['基本信息', '浏览器', '日志', '数据分析']);
     expect(tileNames()).toEqual(['聊天', 'QQ', '浏览器', '日志', '汽车']);
     expect(tile('聊天').querySelector('label')?.title).toContain('包含：消息、联系人');
     expect(status('聊天')).toBe('执行中 50%');

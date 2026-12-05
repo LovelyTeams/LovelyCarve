@@ -15,6 +15,9 @@
 //!   depend on the boot-time disk order and are not mapped.
 //! - Windows: the drive letters of `MountedDevices`; the system volume is the
 //!   view root and is also reachable under its own letter.
+//! - iOS: its data volume at `/private/var`, wherever the extraction keeps it;
+//!   data without a system volume and local backups are systems too
+//!   ([`super::ios_layout`]).
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -23,6 +26,7 @@ use serde::Serialize;
 use crate::core::{
     analysis::identify::{
         fstab::{self, DeviceSpec},
+        ios_layout::IosData,
         os_detect::{self, DetectedOs, OsFamily},
         os_detect_adapters::{
             apfs_roots, supports_os_detect, Fingerprint, MAX_NESTED_SYSTEM_ROOTS,
@@ -71,7 +75,8 @@ pub struct SystemMount {
     pub node: String,
     /// That node's path inside the volume (`""` for the volume root).
     pub node_path: String,
-    /// `root`, `fstab` or `drive_letter`.
+    /// `root`, `fstab`, `drive_letter`, `data` (the data volume of an iOS device)
+    /// or `backup` (a domain of an iOS backup). Mounts of one path merge.
     pub source: &'static str,
     /// Listed in its parent directory; aliases (`C:` of the system volume)
     /// resolve but are not listed twice.
@@ -83,23 +88,27 @@ pub struct SystemMount {
 /// ([`super::targets::TargetCache`]).
 pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
     let volumes = FsAll::for_image(image);
+    let entries: Vec<&FsEntry> = volumes
+        .entries()
+        .iter()
+        .filter(|entry| probed(entry))
+        .collect();
     let mut found = Vec::new();
-    for entry in volumes.entries() {
-        if !probed(entry) {
-            continue;
-        }
+    for entry in &entries {
         for (node, node_path, detected) in detect_volume(image, entry) {
-            found.push((entry.clone(), node, node_path, detected));
+            found.push((*entry, node, node_path, detected));
         }
     }
-    if found.is_empty() {
-        return Vec::new();
-    }
+    let mut ios = IosData::find(
+        image,
+        entries
+            .into_iter()
+            .filter(|entry| !entry.volume_key.starts_with("host-docker:")),
+    );
     let mut context = MountContext::new(image, &volumes);
-    found
+    let mut systems: Vec<DetectedSystem> = found
         .into_iter()
         .map(|(entry, node, node_path, detected)| {
-            let family = family_name(detected.family);
             let mut mounts = vec![SystemMount {
                 path: String::new(),
                 root: entry.volume_key.clone(),
@@ -109,39 +118,56 @@ pub fn discover(image: &Arc<EvidenceSession>) -> Vec<DetectedSystem> {
                 listed: true,
             }];
             match detected.family {
-                OsFamily::Linux => context.linux_mounts(&entry, &node, &mut mounts),
-                OsFamily::Windows => context.windows_mounts(&entry, &mut mounts),
+                OsFamily::Linux => context.linux_mounts(entry, &node, &mut mounts),
+                OsFamily::Windows => context.windows_mounts(entry, &mut mounts),
+                OsFamily::Ios => ios.mount(&node, &mut mounts),
                 OsFamily::MacOs
-                | OsFamily::Ios
                 | OsFamily::Esxi
                 | OsFamily::MikroTik
                 | OsFamily::OpenWrt
                 | OsFamily::DingTalk
                 | OsFamily::Dji => {}
             }
-            let place = if node_path.is_empty() {
-                entry.volume_key.clone()
-            } else {
-                format!("{}/{node_path}", entry.volume_key)
-            };
-            let product = detected.product_name.clone();
-            let label = match &detected.version {
-                Some(version) if !product.contains(version.as_str()) => {
-                    format!("{product} {version} · {place}")
-                }
-                Some(_) | None => format!("{product} · {place}"),
-            };
-            DetectedSystem {
-                id: format!("{family}@{place}"),
-                family: family.to_owned(),
-                product,
-                version: detected.version.clone(),
-                label,
-                root: entry.volume_key.clone(),
-                mounts,
-            }
+            describe(detected, entry.volume_key.clone(), &node_path, mounts)
         })
-        .collect()
+        .collect();
+    systems.extend(
+        ios.into_systems(image)
+            .into_iter()
+            .map(|system| describe(system.detected, system.root, &system.place, system.mounts)),
+    );
+    systems
+}
+
+/// The system detected at `path` of volume `root`.
+fn describe(
+    detected: DetectedOs,
+    root: String,
+    path: &str,
+    mounts: Vec<SystemMount>,
+) -> DetectedSystem {
+    let family = family_name(detected.family);
+    let place = if path.is_empty() {
+        root.clone()
+    } else {
+        format!("{root}/{path}")
+    };
+    let product = detected.product_name;
+    let label = match &detected.version {
+        Some(version) if !product.contains(version.as_str()) => {
+            format!("{product} {version} · {place}")
+        }
+        Some(_) | None => format!("{product} · {place}"),
+    };
+    DetectedSystem {
+        id: format!("{family}@{place}"),
+        family: family.to_owned(),
+        product,
+        version: detected.version,
+        label,
+        root,
+        mounts,
+    }
 }
 
 /// The family a detected system reports ([`DetectedSystem::family`]): the

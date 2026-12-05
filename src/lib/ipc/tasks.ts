@@ -184,7 +184,7 @@ export interface SystemMount {
   root: string;
   node: string;
   nodePath: string;
-  /** `root`, `fstab`, or `drive_letter`. */
+  /** `root`, `fstab`, `drive_letter`, `data` (iOS data volume), or `backup` (iOS backup domain). */
   source: string;
   listed: boolean;
 }

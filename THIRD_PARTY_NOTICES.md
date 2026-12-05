@@ -367,6 +367,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## iLEAPP
+
+The iOS plugins (`plugins/ios*`) contain database queries, file locations and
+field meanings ported to Rust from iLEAPP, commit
+`cd8de420e417f16aa79fac6a6b4347bb74e87643`:
+<https://github.com/abrignoni/iLEAPP>. The reader of SEGB files,
+`plugins/ios/src/segb.rs`, follows its `ccl_segb` modules by CCL Forensics.
+
+Copyright (c) 2020 Alexis Brignoni
+Copyright 2023, CCL Forensics
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Go standard library-derived scanners
 
 The PNG, JPEG, and GIF scanners port logic that Digler derived from Go's
@@ -1815,7 +1844,8 @@ from Lucide; it is retained as `src/assets/file-icons/zed/LICENSES`.
 `hard_drive`, `layers` and `unallocated` in `src/assets/file-icons` are
 LovelyCarve drawings on the same 16px grid: the first two scale Lucide's
 `hard-drive` and `layers` shapes, and `unallocated` is the dashed frame of
-Zed's `text_snippet` icon. The Lucide notice:
+Zed's `text_snippet` icon. The icons of the iOS plugins (`plugins/ios*/icons`)
+are Lucide glyphs on a coloured tile. The Lucide notice:
 
 Lucide License
 

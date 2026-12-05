@@ -105,11 +105,20 @@ describe('plugin groups', () => {
   it('names plugins, analyzers and plugin-defined categories from the package translations', () => {
     const text = (pluginId: string, key: string, fallback: string) =>
       ({ 'org.mail:plugin.name': 'Mail', 'org.mail:analyzer.mail': 'Messages', 'org.car:category.vehicle': '汽车取证' })[`${pluginId}:${key}`] ?? fallback;
-    const plugins = groupByPlugin([...functions, fn({ function: 'org.car/can', pluginId: 'org.car', pluginName: 'Car', analyzer: 'can', typeName: 'vehicle' })], text);
+    const car = (id: string) => fn({ function: `org.${id}/can`, pluginId: `org.${id}`, pluginName: 'Car', analyzer: 'can', typeName: 'vehicle' });
+    const plugins = groupByPlugin([...functions, car('car'), car('truck')], text);
     expect(plugins.find((item) => item.id === 'org.mail')).toMatchObject({ name: 'Mail', functions: [{ displayName: 'Messages' }] });
     const groups = buildPluginGroups(plugins, { favourites: [], search: 'messages', text });
     expect(groups.map((group) => group.label)).toEqual(['文件分析']);
     expect(buildPluginGroups(plugins, { favourites: [], search: 'car', text }).map((group) => group.label)).toEqual(['汽车取证']);
+  });
+
+  it('puts plugins with a category of their own together', () => {
+    const own = [...plugin('org.chat', '聊天应用', 'wechat', [['wechat', '微信']]), ...plugin('org.cloud', '云盘', 'icloud', [['icloud', 'iCloud']])];
+    const groups = buildPluginGroups(groupByPlugin([...functions, ...own]), { favourites: [], search: '' });
+    const general = groups.find((group) => group.key === 'analysis');
+    expect([general?.label, general?.plugins.map((item) => item.id)]).toEqual(['数据分析', ['org.chat', 'org.cloud']]);
+    expect(groups.some((group) => group.key === 'wechat')).toBe(false);
   });
 
   it('finds a plugin by its name, id or any of its functions', () => {

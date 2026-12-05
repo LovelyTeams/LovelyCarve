@@ -2634,6 +2634,7 @@ dependencies = [
  "rufs",
  "rusqlite",
  "ruzstd",
+ "self_cell",
  "semver",
  "sercomm-firmware",
  "serde",
@@ -2695,6 +2696,7 @@ version = "0.4.0"
 dependencies = [
  "libloading",
  "lovelycarve-plugin-derive",
+ "plist",
  "quick-xml 0.42.0",
  "regex",
  "rmp",

@@ -52,7 +52,7 @@ pub struct DetectedOs {
 }
 
 impl DetectedOs {
-    fn new(family: OsFamily, product_name: impl Into<String>) -> Self {
+    pub(super) fn new(family: OsFamily, product_name: impl Into<String>) -> Self {
         Self {
             family,
             product_name: product_name.into(),
@@ -63,7 +63,7 @@ impl DetectedOs {
         }
     }
 
-    fn with_version(mut self, version: impl Into<String>) -> Self {
+    pub(super) fn with_version(mut self, version: impl Into<String>) -> Self {
         self.version = Some(version.into());
         self
     }

@@ -1,9 +1,8 @@
-//! `plist@1`: an XML or binary property list parsed by the same crate the
-//! native plist view and system identification use, as one value tree.
+//! `plist@1`: an XML or binary property list as one value tree.
 
 use lovelycarve_plugin::{
+    plist,
     services::wire::{PlistDocument, PlistRead},
-    Value,
 };
 
 use super::super::RunContext;
@@ -19,10 +18,10 @@ impl RunContext {
             return Ok(None);
         };
         let bytes = self.read_whole(&file, MAX_PLIST_BYTES)?;
-        let parsed = plist::Value::from_reader(std::io::Cursor::new(&bytes))
-            .map_err(|error| rpc("CORRUPT", format!("{}: {error}", file.info.name)))?;
+        let value = plist::parse(&bytes)
+            .map_err(|error| rpc("CORRUPT", format!("{}: {}", file.info.name, error.message)))?;
         Ok(Some(PlistDocument {
-            value: value_of(parsed),
+            value,
             format: if bytes.starts_with(b"bplist") {
                 "binary"
             } else {
@@ -31,31 +30,5 @@ impl RunContext {
             .to_owned(),
             source: source_of(&file),
         }))
-    }
-}
-
-/// Dictionaries become maps, dates RFC 3339 text, data binaries and UIDs
-/// integers.
-fn value_of(value: plist::Value) -> Value {
-    match value {
-        plist::Value::Array(items) => Value::Array(items.into_iter().map(value_of).collect()),
-        plist::Value::Dictionary(entries) => Value::Map(
-            entries
-                .into_iter()
-                .map(|(key, item)| (Value::from(key), value_of(item)))
-                .collect(),
-        ),
-        plist::Value::Boolean(flag) => Value::Boolean(flag),
-        plist::Value::Data(bytes) => Value::Binary(bytes),
-        plist::Value::Date(date) => Value::from(date.to_xml_format()),
-        plist::Value::Real(number) => Value::F64(number),
-        plist::Value::Integer(number) => number
-            .as_signed()
-            .map(Value::from)
-            .or_else(|| number.as_unsigned().map(Value::from))
-            .unwrap_or(Value::Nil),
-        plist::Value::String(text) => Value::from(text),
-        plist::Value::Uid(uid) => Value::from(uid.get()),
-        _ => Value::Nil,
     }
 }

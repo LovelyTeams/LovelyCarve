@@ -79,8 +79,8 @@ async fn main() -> anyhow::Result<()> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut runs = Vec::new();
-    let mut records = BTreeMap::new();
-    let mut counts = BTreeMap::new();
+    // By record type: several analyzers can emit the same.
+    let mut records: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for analyzer in &analyzers {
         let target = run_target(&image, analyzer, &entries, flag, &arguments)?;
         let run_id = run_analyzer(
@@ -97,14 +97,18 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("analyzer {}", analyzer.id))?;
         let connection = record_query::open(case.path(), &image.id)?.context("records.db")?;
         for record_type in record_query::run_record_types(&connection, &run_id)? {
-            let items = all_records(&connection, &run_id, &record_type.schema.record_type)?;
-            counts.insert(record_type.schema.record_type.clone(), items.len());
-            records.insert(record_type.schema.record_type.clone(), items);
+            let name = record_type.schema.record_type;
+            let items = all_records(&connection, &run_id, &name)?;
+            records.entry(name).or_default().extend(items);
         }
         runs.push(record_query::run_audit(&connection, &run_id)?);
     }
     manager.shutdown().await;
 
+    let counts: BTreeMap<_, _> = records
+        .iter()
+        .map(|(name, items)| (name.clone(), items.len()))
+        .collect();
     std::fs::write(
         &arguments[3],
         serde_json::to_vec_pretty(&serde_json::json!({

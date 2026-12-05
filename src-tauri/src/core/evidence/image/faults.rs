@@ -112,7 +112,9 @@ pub fn rebase_bad_regions(regions: &[BadRegion], from: u64, len: u64, to: u64) -
         .collect()
 }
 
-pub(super) fn record_collected_read_faults(regions: Vec<BadRegion>) {
+/// Counts synthesized spans in the current collection scope of this thread: for
+/// a read another thread made on its behalf.
+pub fn record_collected_read_faults(regions: Vec<BadRegion>) {
     if regions.is_empty() {
         return;
     }

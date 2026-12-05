@@ -405,6 +405,25 @@ fn encrypted_roundtrip_passphrase_and_rawkey() {
     assert!(raw_digest.encrypted);
     assert_eq!(raw_digest.tables[0].name, "t");
 
+    // ── plaintext header: the key comes with its salt, as iOS apps keep it ──
+    let header = tmp.path().join("header.sqlite");
+    let key_and_salt = format!("{hexkey}000102030405060708090A0B0C0D0E0F");
+    let conn = Connection::open(&header).expect("open writable header");
+    conn.execute_batch(&format!(
+        "PRAGMA key = \"x'{key_and_salt}'\";
+         PRAGMA cipher_plaintext_header_size = 32;
+         CREATE TABLE h (a INTEGER);"
+    ))
+    .expect("seed plaintext header");
+    drop(conn);
+    assert!(read_head16(&header).is_some_and(|head| looks_like_sqlite(&head)));
+    let header_key = SqliteKey {
+        raw_hex_key: Some(key_and_salt),
+        ..Default::default()
+    };
+    let header_digest = read_digest_path(&header, &header_key).expect("plaintext header decrypts");
+    assert_eq!(header_digest.tables[0].name, "h");
+
     // ── plaintext DB reads as unencrypted, key ignored ──
     let plain = tmp.path().join("plain.sqlite");
     let conn = Connection::open(&plain).expect("open writable plain");

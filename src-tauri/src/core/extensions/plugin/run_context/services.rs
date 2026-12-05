@@ -6,7 +6,7 @@
 //! collection, so zero-filled bad sectors count in its audit. Only the
 //! services the package declares are served; handles end with the run.
 
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 use lovelycarve_plugin::{
     protocol::ViewPath,
@@ -16,11 +16,15 @@ use lovelycarve_plugin::{
 };
 use parking_lot::Mutex;
 
-use super::{RegisteredFile, RunContext};
+use super::{
+    evidence_reads::{EvidenceReads, ReadOrder},
+    RegisteredFile, RunContext,
+};
 use crate::core::{
+    evidence::image::Traced,
     extensions::plugin::{PluginError, Result},
     filesystem::{
-        evidence_session::EvidenceSession,
+        range_read,
         tree::fs_tree::{self, NodeKind},
     },
     preview::{registry::RegistryHive, sqlite::sqlite_reader_vfs::PageSource},
@@ -94,12 +98,30 @@ pub(super) fn source_of(file: &RegisteredFile) -> SourceRef {
     }
 }
 
-/// A file of the evidence as the SQLite reader VFS reads it. Reads run
-/// inside the query's fault collection.
+/// Bytes read at once for a database: SQLite asks for one page at a time.
+const PAGE_BLOCK: u64 = 64 * 1024;
+/// Blocks kept per database file.
+const PAGE_BLOCKS: usize = 32;
+
+/// A file of the evidence as the SQLite reader VFS reads it. Reads run inside
+/// the query's fault collection.
 pub(super) struct EvidencePages {
-    pub image: Arc<EvidenceSession>,
-    pub node_id: String,
-    pub size: u64,
+    reads: Arc<EvidenceReads>,
+    node_id: String,
+    size: u64,
+    /// The blocks read last, the latest first.
+    blocks: Mutex<VecDeque<(u64, Traced<Vec<u8>>)>>,
+}
+
+impl EvidencePages {
+    fn new(reads: Arc<EvidenceReads>, file: &RegisteredFile) -> Self {
+        Self {
+            reads,
+            node_id: file.node_id.clone(),
+            size: file.info.size,
+            blocks: Mutex::default(),
+        }
+    }
 }
 
 impl PageSource for EvidencePages {
@@ -108,17 +130,37 @@ impl PageSource for EvidencePages {
     }
 
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let start = offset / PAGE_BLOCK * PAGE_BLOCK;
         if offset >= self.size || buffer.is_empty() {
             return Ok(0);
         }
-        let length = usize::try_from(self.size - offset)
-            .unwrap_or(usize::MAX)
-            .min(buffer.len());
-        let bytes = fs_tree::read_file_range(&self.image, &self.node_id, offset, length)
-            .map_err(|error| std::io::Error::other(format!("{error:#}")))?;
-        let count = bytes.len().min(length);
-        buffer[..count].copy_from_slice(&bytes[..count]);
-        Ok(count)
+        let mut blocks = self.blocks.lock();
+        match blocks.iter().position(|(block, _)| *block == start) {
+            Some(0) => {}
+            Some(index) => {
+                if let Some(block) = blocks.remove(index) {
+                    blocks.push_front(block);
+                }
+            }
+            None => {
+                let block = Traced::read(|| {
+                    self.reads.read(
+                        &self.node_id,
+                        self.size,
+                        start,
+                        PAGE_BLOCK as usize,
+                        ReadOrder::Random,
+                    )
+                })
+                .map_err(|error| std::io::Error::other(format!("{error:#}")))?;
+                blocks.truncate(PAGE_BLOCKS - 1);
+                blocks.push_front((start, block));
+            }
+        }
+        // A read ends with its block; the VFS asks for the rest.
+        Ok(blocks.front().map_or(0, |(_, block)| {
+            range_read::copy_at(block.get(), offset - start, buffer)
+        }))
     }
 }
 

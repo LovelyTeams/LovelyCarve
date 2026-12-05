@@ -13,6 +13,8 @@ use anyhow::{anyhow, bail, Result};
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::DiskImage;
 use crate::core::evidence::readers::zip_image::{ZipEntry, ZipEntryKind};
+use crate::core::filesystem::fs_dispatch::RangeRead;
+use crate::core::filesystem::range_read;
 use crate::core::filesystem::tree::fs_tree::{
     detect_mime_bytes, shannon_entropy, FsDataRun, FsNode, FsStat, Mactb, NodeKind,
 };
@@ -219,6 +221,27 @@ pub fn file_stat(image: &Arc<DiskImage>, rel: &str, node_id: &str) -> Result<FsS
         },
         data_runs,
     })
+}
+
+/// Runs `run` with the size of the file `rel` and a positioned reader over it.
+/// `Ok(false)`: the member is compressed and only decodes from its start.
+pub fn with_range_reader(
+    image: &Arc<DiskImage>,
+    rel: &str,
+    run: &mut dyn FnMut(u64, RangeRead<'_>) -> Result<()>,
+) -> Result<bool> {
+    let content = image
+        .zip
+        .as_ref()
+        .ok_or_else(|| anyhow!("image is not a zip source"))?
+        .stored_content(rel)?;
+    let Some(content) = content else {
+        return Ok(false);
+    };
+    run(content.len() as u64, &mut |offset, buffer| {
+        Ok(range_read::copy_at(content, offset, buffer))
+    })?;
+    Ok(true)
 }
 
 pub fn stream_file<F>(

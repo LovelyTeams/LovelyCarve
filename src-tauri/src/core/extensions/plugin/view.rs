@@ -3,21 +3,26 @@
 //!
 //! A **system view** shows one detected operating system: its volume at the
 //! root and the volumes it mounts (fstab, drive letters) at their mount
-//! points. An **evidence view** shows every volume as a top-level directory
-//! named by its volume key. Paths are POSIX, relative to the view root;
-//! names match exactly first, then ASCII case-insensitively; a live entry
-//! wins over a deleted one of the same name. Symbolic links are followed
-//! by `stat` / `open`, with absolute targets resolved against the view root
-//! — so `/etc/os-release` → `../usr/lib/os-release` and links into another
-//! mounted volume work as on the running system. `..` is only honoured
-//! inside link targets and never leaves the view. The view keeps the live
-//! directories it could not list for its run to report.
+//! points. Mounts of one path are laid over each other: directories merge, and
+//! the first mount wins where names collide. An **evidence view** shows every
+//! volume as a top-level directory named by its volume key. Paths are POSIX,
+//! relative to the view root; names match exactly first, then ASCII
+//! case-insensitively; a live entry wins over a deleted one of the same name.
+//! Symbolic links are followed by `stat` / `open`, with absolute targets
+//! resolved against the view root — so `/etc/os-release` →
+//! `../usr/lib/os-release` and links into another mounted volume work as on the
+//! running system. `..` is only honoured inside link targets and never leaves
+//! the view. The view keeps the live directories it could not list for its run
+//! to report.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 
 use lovelycarve_plugin::{
     glob::Glob,
-    protocol::{MountInfo, NodeInfo, NodePage, SystemInfo, Timestamps, ViewInfo},
+    protocol::{MountInfo, NodeAddress, NodeInfo, NodePage, SystemInfo, Timestamps, ViewInfo},
 };
 use parking_lot::Mutex;
 
@@ -32,8 +37,10 @@ use crate::core::{
     },
 };
 
+mod position;
 mod unlisted;
 
+use position::{Layer, Position};
 use unlisted::{UnlistedDirectories, UnlistedDirectory};
 
 /// Symbolic links followed while resolving one path.
@@ -227,6 +234,18 @@ impl HostView {
 
     /// Resolves `path`, following links. `None` when nothing is there.
     pub fn resolve(&self, path: &str) -> Result<Option<Resolved>> {
+        Ok(self.walk(path)?.map(|(stack, position)| Resolved {
+            view_path: stack.join("/"),
+            located: match position {
+                Some(position) => position.located(),
+                None => Located::Virtual,
+            },
+        }))
+    }
+
+    /// Follows `path` to the components it ends at and what lies there: no
+    /// position is a directory that exists only because mounts sit below it.
+    fn walk(&self, path: &str) -> Result<Option<(Vec<String>, Option<Position>)>> {
         let mut queue: VecDeque<String> = checked_components(path)?.into();
         let mut stack: Vec<String> = Vec::new();
         let mut current = self.position(&stack)?;
@@ -238,8 +257,8 @@ impl HostView {
                 continue;
             }
             stack.push(component.clone());
-            if let Some(mount) = self.mount_at(&stack) {
-                current = Some(self.mount_position(mount, &stack));
+            if let Some(mounted) = self.mounted_at(&stack) {
+                current = Some(mounted);
                 continue;
             }
             // A name the volume below lacks still resolves, as a virtual
@@ -250,25 +269,16 @@ impl HostView {
                 }
                 return Ok(None);
             };
-            let found = if position.node.kind == NodeKind::Dir {
-                let directory = &stack[..stack.len() - 1];
-                let children = self.children(&position.node, position.live, directory)?;
-                pick(&children, &component)
-            } else {
-                None
-            };
-            let Some(found) = found else {
+            let directory = &stack[..stack.len() - 1];
+            let Some(found) = self.below(&position, &component, directory)? else {
                 if self.mounts_below(&stack) {
                     continue;
                 }
                 return Ok(None);
             };
-            if found.kind == NodeKind::Symlink && hops < MAX_LINK_HOPS {
-                if let Some(target) = found
-                    .link_target
-                    .clone()
-                    .filter(|target| !target.is_empty())
-                {
+            let node = found.node();
+            if node.kind == NodeKind::Symlink && hops < MAX_LINK_HOPS {
+                if let Some(target) = node.link_target.clone().filter(|target| !target.is_empty()) {
                     hops += 1;
                     stack.pop();
                     if target.starts_with('/') {
@@ -285,27 +295,27 @@ impl HostView {
                     continue;
                 }
             }
-            current = Some(position.child(found));
+            current = Some(found);
         }
-        let view_path = stack.join("/");
-        Ok(Some(Resolved {
-            view_path,
-            located: match current {
-                Some(position) => Located::Node {
-                    node: Box::new(position.node),
-                    live: position.live,
-                    root: position.root,
-                    root_path: position.root_path,
-                },
-                None => Located::Virtual,
-            },
-        }))
+        Ok(Some((stack, current)))
     }
 
     pub fn stat(&self, path: &str) -> Result<Option<NodeInfo>> {
         Ok(self.resolve(path)?.map(|resolved| match resolved.located {
             Located::Virtual => directory_info(last_name(&resolved.view_path)),
-            Located::Node { node, .. } => node_info(&node),
+            Located::Node {
+                node,
+                root,
+                root_path,
+                ..
+            } => NodeInfo {
+                address: Some(NodeAddress {
+                    root,
+                    path: root_path,
+                    node_id: Some(node.id.clone()),
+                }),
+                ..node_info(&node)
+            },
         }))
     }
 
@@ -332,24 +342,33 @@ impl HostView {
     /// Every entry of a directory: its own children, with the mount points
     /// directly below it as directories.
     fn entries(&self, path: &str) -> Result<Vec<NodeInfo>> {
-        let resolved = self
-            .resolve(path)?
+        let (parent, position) = self
+            .walk(path)?
             .ok_or_else(|| path_error("VIEW_PATH_NOT_FOUND", path, "does not exist"))?;
-        let parent = components(&resolved.view_path);
-        let mut nodes = match &resolved.located {
-            Located::Virtual => Vec::new(),
-            Located::Node { node, live, .. } if node.kind == NodeKind::Dir => {
-                let children = self.children(node, *live, &parent)?;
-                children.iter().map(node_info).collect()
-            }
-            Located::Node { .. } => {
+        let mut nodes: Vec<NodeInfo> = Vec::new();
+        if let Some(position) = &position {
+            if position.node().kind != NodeKind::Dir {
                 return Err(path_error(
                     "VIEW_NOT_A_DIRECTORY",
                     path,
                     "is not a directory",
-                ))
+                ));
             }
-        };
+            for (index, layer) in position.layers().enumerate() {
+                let children = self.children(&layer.node, layer.live, &parent)?;
+                if index == 0 {
+                    nodes.extend(children.iter().map(node_info));
+                    continue;
+                }
+                let known: HashSet<String> = nodes.iter().map(|node| node.name.clone()).collect();
+                nodes.extend(
+                    children
+                        .iter()
+                        .filter(|child| !known.contains(&child.name))
+                        .map(node_info),
+                );
+            }
+        }
         for mount in self.mounts.iter().filter(|mount| mount.listed) {
             if mount.path.len() != parent.len() + 1
                 || !mount
@@ -382,7 +401,7 @@ impl HostView {
                 }
             }
         }
-        if matches!(resolved.located, Located::Virtual) {
+        if position.is_none() {
             nodes.sort_by(|left, right| left.name.cmp(&right.name));
         }
         Ok(nodes)
@@ -473,15 +492,22 @@ impl HostView {
         Ok(paths)
     }
 
-    fn mount_at(&self, stack: &[String]) -> Option<&Mount> {
-        self.mounts.iter().find(|mount| {
-            mount.path.len() == stack.len()
-                && mount
-                    .path
-                    .iter()
-                    .zip(stack)
-                    .all(|(left, right)| left.eq_ignore_ascii_case(right))
-        })
+    /// What is mounted at `stack` itself, the mounts of one path as the layers
+    /// of one position.
+    fn mounted_at(&self, stack: &[String]) -> Option<Position> {
+        Position::of(
+            self.mounts
+                .iter()
+                .filter(|mount| {
+                    mount.path.len() == stack.len()
+                        && mount
+                            .path
+                            .iter()
+                            .zip(stack)
+                            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+                })
+                .map(|mount| Layer::mounted(mount, stack)),
+        )
     }
 
     fn mounts_below(&self, stack: &[String]) -> bool {
@@ -495,47 +521,38 @@ impl HostView {
         })
     }
 
-    fn mount_position(&self, mount: &Mount, stack: &[String]) -> Position {
-        Position {
-            node: FsNode {
-                id: mount.node.clone(),
-                name: stack.last().cloned().unwrap_or_default(),
-                parent_id: None,
-                kind: NodeKind::Dir,
-                size: 0,
-                deleted: false,
-                inode: None,
-                timestamps: Mactb::default(),
-                link_target: None,
-                has_snapshot: false,
-            },
-            live: true,
-            root: mount.root.clone(),
-            root_path: mount.node_path.clone(),
-        }
-    }
-
     /// The position of an already-resolved path (no links), `None` for a
     /// virtual directory.
     fn position(&self, stack: &[String]) -> Result<Option<Position>> {
         let deepest = (0..=stack.len())
             .rev()
-            .find_map(|depth| self.mount_at(&stack[..depth]).map(|mount| (depth, mount)));
-        let Some((depth, mount)) = deepest else {
+            .find_map(|depth| self.mounted_at(&stack[..depth]).map(|found| (depth, found)));
+        let Some((depth, mut position)) = deepest else {
             return Ok(None);
         };
-        let mut position = self.mount_position(mount, &stack[..depth]);
         for (index, component) in stack.iter().enumerate().skip(depth) {
-            if position.node.kind != NodeKind::Dir {
-                return Ok(None);
-            }
-            let children = self.children(&position.node, position.live, &stack[..index])?;
-            let Some(found) = pick(&children, component) else {
+            let Some(found) = self.below(&position, component, &stack[..index])? else {
                 return Ok(None);
             };
-            position = position.child(found);
+            position = found;
         }
         Ok(Some(position))
+    }
+
+    /// The entry `name` of the directory at `position`, found at `path` in the
+    /// view.
+    fn below(&self, position: &Position, name: &str, path: &[String]) -> Result<Option<Position>> {
+        let mut found = Vec::new();
+        for layer in position.layers() {
+            if layer.node.kind != NodeKind::Dir {
+                continue;
+            }
+            let children = self.children(&layer.node, layer.live, path)?;
+            if let Some(node) = pick(&children, name) {
+                found.push(layer.child(node));
+            }
+        }
+        Ok(Position::of(found))
     }
 
     /// The entries of `directory`, found at `path` in the view. One that
@@ -582,28 +599,6 @@ impl HostView {
     /// since the last call.
     pub(super) fn take_unlisted(&self) -> Vec<UnlistedDirectory> {
         self.unlisted.lock().take()
-    }
-}
-
-/// A view position: a node of a volume and its path inside that volume.
-#[derive(Clone, Debug)]
-struct Position {
-    node: FsNode,
-    /// See [`Located::Node`].
-    live: bool,
-    root: String,
-    root_path: String,
-}
-
-impl Position {
-    /// The position of `node`, an entry of this directory.
-    fn child(self, node: FsNode) -> Self {
-        Self {
-            live: self.live && !node.deleted,
-            root_path: join(&self.root_path, &node.name),
-            root: self.root,
-            node,
-        }
     }
 }
 
@@ -712,6 +707,7 @@ fn directory_info(name: &str) -> NodeInfo {
         deleted: false,
         link_target: None,
         timestamps: Timestamps::default(),
+        address: None,
     }
 }
 
@@ -729,6 +725,7 @@ pub(crate) fn node_info(node: &FsNode) -> NodeInfo {
         deleted: node.deleted,
         link_target: node.link_target.clone(),
         timestamps: timestamps(&node.timestamps),
+        address: None,
     }
 }
 

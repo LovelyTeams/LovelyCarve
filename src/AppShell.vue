@@ -126,6 +126,7 @@
             :image-id="imageId"
             :locating="locatingResult"
             @open-file="openResultLocation"
+            @open-result="showAnalysisResult"
           />
           <AnalysisResultsPanel
             v-else-if="activePanel === 'analysis' && imageId"
@@ -252,12 +253,17 @@ const {
   taskHubEvidence, taskHubEvidenceName, closeTaskHub, openTaskResult, toggleTaskHub, openQuickAnalysis,
 } = useWorkspaceTaskHub({ activeCase, imageId, showCaseManager, showPanel: panel => { activePanel.value = panel; } });
 
+/** Opens the results of a run of the current evidence. */
+function showAnalysisResult(runId: string) {
+  focusAnalysisResult(runId);
+  activePanel.value = 'analysis';
+}
+
 const importBcp = useBcpImport({
   caseId: () => activeCase.value?.id,
   onPublished: (loadedId, runId) => {
     if (imageId.value === loadedId && (activePanel.value === 'dashboard' || activePanel.value === 'analysis')) {
-      focusAnalysisResult(runId);
-      activePanel.value = 'analysis';
+      showAnalysisResult(runId);
     }
   },
 });

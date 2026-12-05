@@ -673,6 +673,10 @@ core/extensions/task_scheduler.rs      模块入口
 的只读 VFS 按页读取检材（独占锁、关闭时不检查点，同目录的 `-wal` 一并读入），打开与解密与预览共用
 `sqlite_preview::open_service_conn`；文本用 `text_decode::detect`，注册表用 `RegistryHive::typed_key`。
 所有读取经 `RunContext::collect` 收集补零的坏区，服务打开的文件登记为运行的输入。
+查询由 `services/sqlite/cursors.rs` 分页：语句在各页之间保持打开，放不进一个 LPP 帧的值读作 NULL 并记一条告警。
+文件句柄与服务的读取都经 `run_context/evidence_reads.rs`：每次运行在专用线程上保留一个文件系统会话
+（`filesystem/session_thread.rs`，嵌套容器共用），卷只打开一次；只能从头解码的文件（压缩归档的成员）解码一次，
+32 MiB 以内留在内存，更大的放在随句柄删除的匿名临时文件中，同时最多 4 份。
 
 **声明式插件包。** `plugin.json` 没有 `library`、分析器带引擎规则的包（`PluginManifest::declarative`）由
 共用执行库运行：`library_path` 指向与 `lc-plugin-host` 放在一起的 `lovelycarve_declarative`，`PluginConnection::open`
@@ -772,8 +776,10 @@ PostActionWatcher 按检材登记创建/完成计数（案件打开时从台账�
 （声明的输入与经视图打开的文件，按首次打开顺序列出前 `MAX_LISTED_INPUTS` = 10,000 个，计数为全部），发布时写入审计。
 `view.rs` 实现系统视图（系统卷在根部，fstab 与盘符挂载在挂载点）与检材视图（每个卷是以卷键命名的目录），
 符号链接按视图根解析；视图目录列表经有界缓存（`directory_cache.rs`，最多 4096 个目录、65536 个节点）。
+挂载到同一路径的多个来源叠加（`view/position.rs`）：目录合并，名称相同时先挂载的优先。
 `identify::systems` 识别系统并组装挂载（`fstab.rs` 解析 fstab，`filesystem::volume_identity` 读取卷的
-UUID 与卷标，`win_drive_letters` 读取盘符）；`identify::targets` 定义目标（类型、id、显示名、所在系统与目录）
+UUID 与卷标，`win_drive_letters` 读取盘符）；`identify::ios_layout` 找出 iOS 的数据卷与本地备份的各个域，
+挂载到设备上的路径（`private/var`），只有数据卷的提取与已解锁的备份也成为 iOS 系统；`identify::targets` 定义目标（类型、id、显示名、所在系统与目录）
 并按检材缓存系统与探测器找到的目标（`TargetCache`，卸载检材时清除）。`detect.rs` 在检材视图与各系统视图上
 按 SDK 的 `DetectorDescriptor::find` 求值探测器（`DirectoryTree` 由视图的目录列表与 `stat` 提供，只看现存目录），
 目标 id 是找到的目录在卷内的位置。运行准备（`run_setup.rs` 的 `place_target`）给系统目标打开系统视图，给探测器
@@ -1037,7 +1043,7 @@ Windows 上仍被打开的文件删不掉时短暂重试，残留留给下次打
 时间按整个进程计，同一进程里的其他计算会让它多放行一些 worker。每个 worker 复用一个 1 MiB 的扫描
 窗口（装得进 L2）：文件系统有就地读取器时
 （`FsSession::with_range_reader`：NTFS 含命名流、ext2/3/4、FAT / exFAT、APFS、HFS+、ZFS、连续
-镜像区间），源只打开一次，新字节直接读进窗口里 carry 之后的位置；其余文件系统把数据片经访问器拷进
+镜像区间，文件夹与归档中未压缩的文件），源只打开一次，新字节直接读进窗口里 carry 之后的位置；其余文件系统把数据片经访问器拷进
 同一个窗口。命中上下文直接从扫描窗口截取（carry 至少留「前文 + 最长模式」，后文跨窗口时由下一个
 窗口补齐），不按命中回读文件。纯关键词搜索（以及不含定位断言的正则）不匹配全零窗口。可随机读的源
 ≥32 MiB 时切 16 MiB 段；文件系统报得出数据区间时（`FsSession::data_ranges`：NTFS 的稀疏段与未初始化

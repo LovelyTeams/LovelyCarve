@@ -21,7 +21,7 @@ import type { TimelineRow } from '../../../lib/ipc/timeline';
 import type { FileLocationTarget } from '../../../lib/models/fileLocation';
 import type { ImageId } from '../../../lib/ipc/ids';
 const props = defineProps<{ imageId: ImageId; locating?: boolean }>();
-const emit = defineEmits<{ 'open-file': [target: FileLocationTarget] }>();
+const emit = defineEmits<{ 'open-file': [target: FileLocationTarget]; 'open-result': [runId: string] }>();
 const tzHours = localTimeZoneHours();
 const chartMode = ref<'heatmap' | 'trend'>('heatmap');
 const chartVisible = ref(true);
@@ -124,7 +124,7 @@ onScopeDispose(() => { initGeneration++; });
 
           <TimelineRecordTable :rows="rows" :rows-total="rowsTotal" :selected-row-id="selectedRowId" :order="order" :tz-hours="tzHours"
             :locating="locating" :loading-rows="loadingRows" :rows-error="rowsError" :has-filters="hasFilters" :revision="query.revision.value"
-            @select="selectedRowId = $event" @open="openRow" @sort="toggleOrder" @retry="loadRowsFirstPage" @reset-filters="resetFilters" @load-through="ensureRowsThrough" />
+            @select="selectedRowId = $event" @open="openRow" @open-result="emit('open-result', $event.tid)" @sort="toggleOrder" @retry="loadRowsFirstPage" @reset-filters="resetFilters" @load-through="ensureRowsThrough" />
         </div>
         <footer class="ui-footbar tl-footer">
           <span class="tl-footer-span"><CalendarRange :size="12" />{{ spanLabel }}</span>
@@ -138,7 +138,7 @@ onScopeDispose(() => { initGeneration++; });
           <span v-else class="mono">{{ tr("已加载") }} {{ rows.length.toLocaleString() }} / <strong :key="rowsTotal" class="tl-footer-total ui-bump">{{ rowsTotal.toLocaleString() }}</strong> {{ tr("条") }}{{ hasFilters ? tr("（已筛选）") : '' }}</span>
         </footer>
       </div>
-      <UiTransition kind="dock"><TimelineEventDetail v-if="selectedRow" :row="selectedRow" :time="formatEpoch(selectedRow.tl_time, tzHours)" :tone="flagTone(selectedRow.tl_flag)" :icon="dataTypeIcon(selectedRow.data_type)" :locating="locating" @open="openRow" @close="selectedRowId = null" /></UiTransition>
+      <UiTransition kind="dock"><TimelineEventDetail v-if="selectedRow" :row="selectedRow" :time="formatEpoch(selectedRow.tl_time, tzHours)" :tone="flagTone(selectedRow.tl_flag)" :icon="dataTypeIcon(selectedRow.data_type)" :locating="locating" @open="openRow" @open-result="emit('open-result', $event.tid)" @close="selectedRowId = null" /></UiTransition>
     </div>
     </template>
     <TimelineFilterDialog :dialog="dialog" :type-groups="typeGroups" @close="dialog.open = false"

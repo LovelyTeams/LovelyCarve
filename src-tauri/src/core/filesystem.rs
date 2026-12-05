@@ -12,6 +12,7 @@ pub mod meta_addr;
 pub mod nested_file;
 pub(crate) mod range_read;
 pub mod recovery;
+pub mod session_thread;
 pub mod tree;
 pub mod unalloc;
 pub mod volume_identity;

@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -768,10 +769,20 @@ fn stop_after_first_keeps_one_hit_with_full_context() {
 #[test]
 fn unseekable_sources_are_not_split() {
     let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("big.bin"), vec![b'x'; 200 * 1024]).expect("write fixture");
-    let image = Arc::new(EvidenceSession::open(temp.path()).expect("open folder evidence"));
+    let path = temp.path().join("evidence.zip");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).expect("create archive"));
+    let compressed = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    archive
+        .start_file("big.bin", compressed)
+        .expect("start member");
+    archive
+        .write_all(&vec![b'x'; 200 * 1024])
+        .expect("write member");
+    archive.finish().expect("finish archive");
+    let image = Arc::new(EvidenceSession::open(&path).expect("open ZIP evidence"));
     let sources = vec![ScanSource {
-        node_id: format!("folder:{}", hex::encode("big.bin")),
+        node_id: format!("zip:{}", hex::encode("big.bin")),
         read_id: None,
         name: "big.bin".to_string(),
         size_bytes: 200 * 1024,

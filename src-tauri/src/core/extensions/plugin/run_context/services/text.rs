@@ -32,6 +32,8 @@ pub(in crate::core::extensions::plugin::run_context) struct TextState {
     unit: usize,
     /// Where the next line starts.
     position: u64,
+    /// Bytes read from there on for an earlier page.
+    ahead: Vec<u8>,
     next_number: u64,
     done: bool,
     had_errors: bool,
@@ -109,6 +111,7 @@ impl RunContext {
             },
             encoding: guess.encoding,
             position: bom,
+            ahead: Vec::new(),
             next_number: 0,
             done: file.info.size <= bom,
             had_errors: false,
@@ -135,7 +138,11 @@ impl RunContext {
         while lines.len() < limit && !state.done {
             self.check_cancelled()?;
             let start = state.position;
-            let bytes = self.read_range(&state.file, start, CHUNK_BYTES)?;
+            let mut bytes = std::mem::take(&mut state.ahead);
+            let whole_chunk = bytes.is_empty();
+            if whole_chunk {
+                bytes = self.read_range(&state.file, start, CHUNK_BYTES)?;
+            }
             let at_end = start + bytes.len() as u64 >= state.file.info.size;
             let line_feed = state.line_feed();
             let unit = state.unit;
@@ -151,6 +158,7 @@ impl RunContext {
             }
             if lines.len() == limit && line_start < bytes.len() {
                 state.position = start + line_start as u64;
+                state.ahead = bytes.split_off(line_start);
                 break;
             }
             let rest = &bytes[line_start..];
@@ -161,7 +169,7 @@ impl RunContext {
                 }
                 state.position = state.file.info.size;
                 state.done = true;
-            } else if line_start == 0 {
+            } else if line_start == 0 && whole_chunk {
                 // A line longer than one read: cut it there.
                 let line = state.line(rest, start);
                 lines.push(line);
