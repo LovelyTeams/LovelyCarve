@@ -54,9 +54,10 @@ pub struct RawInode {
     /// `i_generation`: a new value each time the inode number is allocated.
     pub generation: u32,
     /// Set when this is a version read from a journal copy of the inode
-    /// table: the commit order of that copy. Its extent tree and indirect
-    /// blocks are then mapped as the journal held them at that commit, and
-    /// its inline data comes from these bytes, not from the live inode.
+    /// table, or from the table itself while that is out of date: the commit
+    /// order of that copy. Its extent tree and indirect blocks are then mapped
+    /// as the journal held them at that commit, and its inline data comes from
+    /// these bytes, not from the live inode.
     pub journal_order: Option<u32>,
 }
 

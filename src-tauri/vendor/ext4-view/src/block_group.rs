@@ -12,7 +12,7 @@ use crate::checksum::Checksum;
 use crate::error::{CorruptKind, Ext4Error};
 use crate::features::{IncompatibleFeatures, ReadOnlyCompatibleFeatures};
 use crate::superblock::Superblock;
-use crate::util::{read_u16le, read_u32le, u64_from_hilo, usize_from_u32};
+use crate::util::{read_u16le, read_u32le, u32_from_hilo, u64_from_hilo, usize_from_u32};
 use alloc::vec::Vec;
 
 pub(crate) type BlockGroupIndex = u32;
@@ -20,6 +20,12 @@ pub(crate) type BlockGroupIndex = u32;
 #[derive(Debug)]
 pub(crate) struct BlockGroupDescriptor {
     pub(crate) inode_table_first_block: FsBlockIndex,
+
+    /// Number of free blocks, or of free clusters.
+    pub(crate) num_free_blocks: u32,
+
+    pub(crate) num_free_inodes: u32,
+
     checksum: u16,
 }
 
@@ -28,24 +34,32 @@ impl BlockGroupDescriptor {
 
     fn from_bytes(superblock: &Superblock, bytes: &[u8]) -> Self {
         const BG_INODE_TABLE_HI_OFFSET: usize = 0x28;
+        const BG_FREE_BLOCKS_COUNT_HI_OFFSET: usize = 0x2c;
+        const BG_FREE_INODES_COUNT_HI_OFFSET: usize = 0x2e;
 
         let bg_inode_table_lo = read_u32le(bytes, 0x8);
+        let bg_free_blocks_count_lo = read_u16le(bytes, 0xc);
+        let bg_free_inodes_count_lo = read_u16le(bytes, 0xe);
         let bg_checksum = read_u16le(bytes, Self::BG_CHECKSUM_OFFSET);
 
-        // Get the high bits of the inode table block.
-        let bg_inode_table_hi = if superblock
+        // Get the high bits of the inode table block and the counts.
+        let (bg_inode_table_hi, bg_free_blocks_count_hi, bg_free_inodes_count_hi) = if superblock
             .incompatible_features
             .contains(IncompatibleFeatures::IS_64BIT)
         {
-            read_u32le(bytes, BG_INODE_TABLE_HI_OFFSET)
+            (
+                read_u32le(bytes, BG_INODE_TABLE_HI_OFFSET),
+                read_u16le(bytes, BG_FREE_BLOCKS_COUNT_HI_OFFSET),
+                read_u16le(bytes, BG_FREE_INODES_COUNT_HI_OFFSET),
+            )
         } else {
-            0
+            (0, 0, 0)
         };
 
-        let inode_table_first_block = u64_from_hilo(bg_inode_table_hi, bg_inode_table_lo);
-
         Self {
-            inode_table_first_block,
+            inode_table_first_block: u64_from_hilo(bg_inode_table_hi, bg_inode_table_lo),
+            num_free_blocks: u32_from_hilo(bg_free_blocks_count_hi, bg_free_blocks_count_lo),
+            num_free_inodes: u32_from_hilo(bg_free_inodes_count_hi, bg_free_inodes_count_lo),
             checksum: bg_checksum,
         }
     }

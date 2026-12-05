@@ -20,10 +20,15 @@ use crate::core::filesystem::volumes::ext4_recovery::{push_version, InodeVersion
 const SINGLE_READS: Duration = Duration::from_millis(40);
 
 /// One copy of a filesystem block in the journal.
+///
+/// A block whose newest version only the journal holds has an earlier version in
+/// its place. If that is from before the first transaction in the log, it counts
+/// as one more copy, of order 0 and journal block 0: the journal's own first
+/// block never holds one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockCopy {
-    /// Commit order of the transaction that logged the copy: the index of
-    /// that transaction, oldest first. A higher order is newer.
+    /// Commit order of the transaction that logged the copy: the number of
+    /// that transaction, oldest first, from 1. A higher order is newer.
     pub order: u32,
     pub sequence: u32,
     /// Journal-relative block holding the copy.
@@ -74,9 +79,8 @@ impl Ext4JournalHistory {
     ) -> Self {
         let mut copied: Vec<(u64, BlockCopy)> = transactions
             .iter()
-            .enumerate()
-            .flat_map(|(order, transaction)| {
-                let order = u32::try_from(order).unwrap_or(u32::MAX);
+            .zip(1u32..)
+            .flat_map(|(transaction, order)| {
                 transaction.blocks.iter().map(move |block| {
                     let copy = BlockCopy {
                         order,
@@ -230,11 +234,14 @@ pub(crate) struct InodeVersions {
     /// The inode numbers, ascending, and where the versions of each start.
     inodes: Vec<(u32, usize)>,
     versions: Vec<InodeVersion>,
+    /// The inode-table blocks whose place has a version from before the log,
+    /// ascending.
+    earlier_tables: Vec<u64>,
 }
 
 impl InodeVersions {
     /// Index `found`, in any order.
-    pub(crate) fn new(mut found: Vec<FoundVersion>) -> Self {
+    pub(crate) fn new(mut found: Vec<FoundVersion>, earlier_tables: Vec<u64>) -> Self {
         found.sort_unstable_by_key(|found| (found.inode, found.version.order));
         let mut inodes: Vec<(u32, usize)> = Vec::new();
         let mut versions: Vec<InodeVersion> = Vec::new();
@@ -248,7 +255,17 @@ impl InodeVersions {
                 push_version(&mut versions, first, found.version);
             }
         }
-        Self { inodes, versions }
+        Self {
+            inodes,
+            versions,
+            earlier_tables,
+        }
+    }
+
+    /// Whether the place of inode-table block `table_block` has a version from
+    /// before the log.
+    pub(crate) fn has_earlier(&self, table_block: u64) -> bool {
+        self.earlier_tables.binary_search(&table_block).is_ok()
     }
 
     /// The versions of inode `number`, oldest first. None when no deleted file
@@ -323,19 +340,20 @@ mod tests {
                 .iter()
                 .map(|copy| (copy.order, copy.journal_block))
                 .collect::<Vec<_>>(),
-            [(0, 2), (1, 5)]
+            [(1, 2), (2, 5)]
         );
         assert_eq!(
-            history.copy_at(40, 0).map(|copy| copy.journal_block),
+            history.copy_at(40, 1).map(|copy| copy.journal_block),
             Some(2)
         );
-        assert_eq!(history.copy_at(41, 0).map(|copy| copy.sequence), Some(7));
-        assert_eq!(history.copy_at(42, 1), None);
+        assert_eq!(history.copy_at(40, 0), None);
+        assert_eq!(history.copy_at(41, 1).map(|copy| copy.sequence), Some(7));
+        assert_eq!(history.copy_at(42, 2), None);
         assert_eq!(
             history
                 .copy_in_journal_block(5)
                 .map(|(block, copy)| (block, copy.order)),
-            Some((40, 1))
+            Some((40, 2))
         );
         assert_eq!(
             journal_block_offset(history.journal_runs(), 1024, 3, 13 * 1024),

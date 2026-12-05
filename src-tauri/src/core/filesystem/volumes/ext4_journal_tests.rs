@@ -2,6 +2,20 @@ use super::*;
 
 const BS: usize = 1024;
 
+const BLOCK_DESCRIPTOR: u32 = 1;
+const BLOCK_COMMIT: u32 = 2;
+const BLOCK_SUPERBLOCK_V2: u32 = 4;
+const BLOCK_REVOKE: u32 = 5;
+
+const FEATURE_64BIT: u32 = 0x2;
+const FEATURE_CSUM_V2: u32 = 0x8;
+const FEATURE_CSUM_V3: u32 = 0x10;
+const FEATURE_FAST_COMMIT: u32 = 0x20;
+
+const TAG_ESCAPED: u16 = 0x1;
+const TAG_SAME_UUID: u16 = 0x2;
+const TAG_LAST: u16 = 0x8;
+
 fn put_be32(buf: &mut [u8], off: usize, value: u32) {
     buf[off..off + 4].copy_from_slice(&value.to_be_bytes());
 }
@@ -10,7 +24,7 @@ fn put_be32(buf: &mut [u8], off: usize, value: u32) {
 /// `1..blocks`, the given features and `s_sequence`, `s_start` = 0 (clean).
 fn journal(blocks: usize, incompat: u32, sequence: u32) -> Vec<u8> {
     let mut raw = vec![0u8; BS * blocks];
-    put_be32(&mut raw, 0, JBD2_MAGIC);
+    raw[..4].copy_from_slice(&JournalLayout::MAGIC);
     put_be32(&mut raw, 4, BLOCK_SUPERBLOCK_V2);
     put_be32(&mut raw, 0x0c, BS as u32);
     put_be32(&mut raw, 0x10, blocks as u32);
@@ -22,7 +36,7 @@ fn journal(blocks: usize, incompat: u32, sequence: u32) -> Vec<u8> {
 
 fn header(raw: &mut [u8], position: usize, kind: u32, sequence: u32) -> usize {
     let start = position * BS;
-    put_be32(raw, start, JBD2_MAGIC);
+    raw[start..start + 4].copy_from_slice(&JournalLayout::MAGIC);
     put_be32(raw, start + 4, kind);
     put_be32(raw, start + 8, sequence);
     start
@@ -32,12 +46,11 @@ fn header(raw: &mut [u8], position: usize, kind: u32, sequence: u32) -> usize {
 /// laid out for `incompat`. A tag without `TAG_SAME_UUID` carries a UUID.
 fn descriptor(raw: &mut [u8], position: usize, sequence: u32, incompat: u32, tags: &[(u64, u16)]) {
     let start = header(raw, position, BLOCK_DESCRIPTOR, sequence);
-    let layout = JournalLayout {
-        block_size: BS as u32,
-        first: 1,
-        end: 2,
-        sequence: 0,
-        incompat,
+    let has = |feature| incompat & feature != 0;
+    let tag_bytes = match (has(FEATURE_CSUM_V3), has(FEATURE_CSUM_V2)) {
+        (true, _) => 16,
+        (false, true) => 10 + if has(FEATURE_64BIT) { 4 } else { 0 },
+        (false, false) => 8 + if has(FEATURE_64BIT) { 4 } else { 0 },
     };
     let mut offset = start + 12;
     for (index, &(block, mut flags)) in tags.iter().enumerate() {
@@ -45,15 +58,15 @@ fn descriptor(raw: &mut [u8], position: usize, sequence: u32, incompat: u32, tag
             flags |= TAG_LAST;
         }
         put_be32(raw, offset, block as u32);
-        if incompat & FEATURE_CSUM_V3 != 0 {
+        if has(FEATURE_CSUM_V3) {
             put_be32(raw, offset + 4, u32::from(flags));
         } else {
             raw[offset + 6..offset + 8].copy_from_slice(&flags.to_be_bytes());
         }
-        if incompat & FEATURE_64BIT != 0 {
+        if has(FEATURE_64BIT) {
             put_be32(raw, offset + 8, (block >> 32) as u32);
         }
-        offset += layout.tag_bytes();
+        offset += tag_bytes;
         if flags & TAG_SAME_UUID == 0 {
             raw[offset..offset + 16].fill(0x5a);
             offset += 16;
@@ -69,9 +82,12 @@ fn data(raw: &mut [u8], position: usize, byte: u8) {
     raw[position * BS..(position + 1) * BS].fill(byte);
 }
 
+fn layout(raw: &[u8]) -> JournalLayout {
+    journal_layout(&raw[..BS], (raw.len() / BS) as u64).unwrap()
+}
+
 fn parse(raw: &[u8]) -> Vec<JournalTransaction> {
-    let layout = JournalLayout::parse(&raw[..BS], (raw.len() / BS) as u64).unwrap();
-    scan(&layout, &|index, buffer| {
+    scan(&layout(raw), &|index, buffer| {
         let start = index as usize * BS;
         buffer.copy_from_slice(&raw[start..start + buffer.len()]);
         Ok(())
@@ -101,7 +117,7 @@ fn parses_descriptor_and_commit() {
     descriptor(&mut raw, 1, 42, 0, &[(100, TAG_SAME_UUID)]);
     data(&mut raw, 2, 0xab);
     commit(&mut raw, 3, 42);
-    let journal = Ext4Journal::parse_bytes(&raw).unwrap();
+    let journal = Ext4Journal::from_transactions(BS as u32, &parse(&raw));
     assert_eq!(journal.block_size, BS as u32);
     assert_eq!(journal.transactions, 1);
     assert_eq!(journal.blocks.len(), 1);
@@ -253,8 +269,7 @@ fn the_fast_commit_area_is_not_part_of_the_log() {
     // there is not a transaction.
     descriptor(&mut raw, 12, 3, 0, &[(8, TAG_SAME_UUID)]);
     commit(&mut raw, 14, 3);
-    let layout = JournalLayout::parse(&raw[..BS], 16).unwrap();
-    assert_eq!(layout.end, 12);
+    assert_eq!(layout(&raw).log_blocks(), 1..12);
     assert_eq!(parse(&raw), [transaction(4, vec![logged(9, 2)])]);
 }
 
@@ -317,7 +332,7 @@ fn a_log_read_on_several_threads_has_the_same_transactions() {
         sequence += 1;
     }
 
-    let layout = JournalLayout::parse(&raw[..BS], BLOCKS as u64).unwrap();
+    let layout = layout(&raw);
     let read = |index: u32, buffer: &mut [u8]| {
         let start = index as usize * BS;
         buffer.copy_from_slice(&raw[start..start + buffer.len()]);
@@ -345,8 +360,8 @@ fn a_log_read_on_several_threads_has_the_same_transactions() {
 
 #[test]
 fn rejects_non_journal_and_empty_log_areas() {
-    assert!(Ext4Journal::parse_bytes(&[0u8; 1024]).is_err());
+    assert!(journal_layout(&[0u8; BS], 4).is_err());
     let mut raw = journal(4, 0, 1);
     put_be32(&mut raw, 0x14, 4);
-    assert!(JournalLayout::parse(&raw[..BS], 4).is_err());
+    assert!(journal_layout(&raw[..BS], 4).is_err());
 }

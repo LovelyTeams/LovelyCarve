@@ -8,9 +8,8 @@
 //! [`super::ext4_history`] indexes those copies and turns them back into
 //! deleted directory entries and inode versions.
 //!
-//! The vendored crate's jbd2 reader replays only checksummed 64-bit journals
-//! from `s_start`, so this module decodes the jbd2 structures (big-endian,
-//! stable on-disk format) itself and reads the whole log: every committed
+//! ext4-view also decodes the structures of the journal. It replays the log
+//! from `s_start` on, while this module reads all of it: every committed
 //! transaction still in it, in commit order. A clean journal (`s_start` = 0)
 //! still holds its last transactions, so the scan never depends on `s_start`.
 
@@ -18,34 +17,10 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 
 use anyhow::Result;
+use ext4_view::{JournalControlBlock as Control, JournalLayout};
 
 use crate::core::common::error::Failure;
 use crate::core::common::parallel::map_in_order;
-
-/// jbd2 block-header magic (`JBD2_MAGIC_NUMBER`), big-endian on disk.
-const JBD2_MAGIC: u32 = 0xC03B_3998;
-
-// jbd2 block types (`h_blocktype`).
-const BLOCK_DESCRIPTOR: u32 = 1;
-const BLOCK_COMMIT: u32 = 2;
-const BLOCK_SUPERBLOCK_V1: u32 = 3;
-const BLOCK_SUPERBLOCK_V2: u32 = 4;
-const BLOCK_REVOKE: u32 = 5;
-
-// `s_feature_incompat` bits (`JBD2_FEATURE_INCOMPAT_*`).
-const FEATURE_64BIT: u32 = 0x2;
-const FEATURE_CSUM_V2: u32 = 0x8;
-const FEATURE_CSUM_V3: u32 = 0x10;
-const FEATURE_FAST_COMMIT: u32 = 0x20;
-
-/// Fast-commit blocks at the end of the journal when the superblock leaves
-/// `s_num_fc_blks` at 0 (`JBD2_DEFAULT_FAST_COMMIT_BLOCKS`).
-const DEFAULT_FAST_COMMIT_BLOCKS: u32 = 256;
-
-// Descriptor tag flags (`JBD2_FLAG_*`), the low 16 bits of `t_flags`.
-const TAG_ESCAPED: u16 = 0x1;
-const TAG_SAME_UUID: u16 = 0x2;
-const TAG_LAST: u16 = 0x8;
 
 /// One historical filesystem block captured in the journal.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -94,29 +69,6 @@ impl Ext4Journal {
         }
         journal
     }
-
-    /// Parses an in-memory jbd2 journal image (journal-inode logical bytes).
-    pub fn parse_bytes(raw: &[u8]) -> Result<Self> {
-        let header = raw
-            .get(..1024)
-            .ok_or_else(|| anyhow::anyhow!(Failure::corrupt("jbd2 journal too small")))?;
-        let block_size = be32(header, 12).unwrap_or(0) as usize;
-        let superblock = raw.get(..block_size).ok_or_else(|| {
-            anyhow::anyhow!(Failure::corrupt(format!(
-                "jbd2 superblock block size invalid: {block_size}"
-            )))
-        })?;
-        let layout = JournalLayout::parse(superblock, (raw.len() / block_size.max(1)) as u64)?;
-        let transactions = scan(&layout, &|index, buffer| {
-            let start = index as usize * block_size;
-            let blocks = raw.get(start..start + buffer.len()).ok_or_else(|| {
-                anyhow::anyhow!(Failure::corrupt("jbd2 log block beyond the journal"))
-            })?;
-            buffer.copy_from_slice(blocks);
-            Ok(())
-        })?;
-        Ok(Self::from_transactions(layout.block_size, &transactions))
-    }
 }
 
 /// One filesystem block a committed transaction logged.
@@ -139,159 +91,12 @@ pub struct JournalTransaction {
     pub revoked: Vec<u64>,
 }
 
-/// The log area and record formats a journal superblock describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JournalLayout {
-    pub block_size: u32,
-    /// First log block (`s_first`).
-    pub first: u32,
-    /// One past the last log block: `s_maxlen` less the fast-commit area.
-    pub end: u32,
-    /// `s_sequence`: the first transaction to replay, or the next one to
-    /// write when the journal is clean.
-    pub sequence: u32,
-    pub incompat: u32,
-}
-
-impl JournalLayout {
-    /// Reads the journal superblock (journal block 0, `block_size` bytes) of
-    /// a journal inode holding `journal_blocks` blocks.
-    pub fn parse(block: &[u8], journal_blocks: u64) -> Result<Self> {
-        if be32(block, 0) != Some(JBD2_MAGIC) {
-            anyhow::bail!(Failure::corrupt("not a jbd2 journal (bad magic)"));
-        }
-        let incompat = match be32(block, 4) {
-            Some(BLOCK_SUPERBLOCK_V1) => 0,
-            Some(BLOCK_SUPERBLOCK_V2) => be32(block, 0x28).unwrap_or(0),
-            other => anyhow::bail!(Failure::corrupt(format!(
-                "jbd2 block 0 is not a superblock (type {})",
-                other.unwrap_or(0)
-            ))),
-        };
-        let block_size = be32(block, 0x0c).unwrap_or(0);
-        if block_size < 1024 || !block_size.is_power_of_two() || block_size as usize != block.len()
-        {
-            anyhow::bail!(Failure::corrupt(format!(
-                "jbd2 superblock block size invalid: {block_size}"
-            )));
-        }
-        let held = u32::try_from(journal_blocks).unwrap_or(u32::MAX);
-        let maxlen = match be32(block, 0x10).unwrap_or(0) {
-            0 => held,
-            maxlen => maxlen.min(held),
-        };
-        let fast_commit = if incompat & FEATURE_FAST_COMMIT != 0 {
-            match be32(block, 0x54).unwrap_or(0) {
-                0 => DEFAULT_FAST_COMMIT_BLOCKS,
-                blocks => blocks,
-            }
-        } else {
-            0
-        };
-        let first = be32(block, 0x14).unwrap_or(0);
-        let end = maxlen.saturating_sub(fast_commit);
-        if first == 0 || first >= end {
-            anyhow::bail!(Failure::corrupt(format!(
-                "jbd2 log area is empty: first {first}, end {end}"
-            )));
-        }
-        Ok(Self {
-            block_size,
-            first,
-            end,
-            sequence: be32(block, 0x18).unwrap_or(0),
-            incompat,
-        })
-    }
-
-    /// Bytes of one descriptor tag (`journal_tag_bytes`).
-    fn tag_bytes(&self) -> usize {
-        if self.incompat & FEATURE_CSUM_V3 != 0 {
-            return 16;
-        }
-        // `journal_block_tag_t`: blocknr, checksum16, flags, blocknr_high.
-        let mut size = 12;
-        if self.incompat & FEATURE_CSUM_V2 != 0 {
-            size += 2;
-        }
-        if self.incompat & FEATURE_64BIT == 0 {
-            size -= 4;
-        }
-        size
-    }
-
-    /// Bytes of the checksum tail of descriptor and revoke blocks.
-    fn tail_bytes(&self) -> usize {
-        if self.incompat & (FEATURE_CSUM_V2 | FEATURE_CSUM_V3) != 0 {
-            4
-        } else {
-            0
-        }
-    }
-
-    fn has_64bit_blocks(&self) -> bool {
-        self.incompat & FEATURE_64BIT != 0
-    }
-
-    fn ring_len(&self) -> u32 {
-        self.end - self.first
-    }
-
-    /// The log block `steps` after `position`, wrapping at the end of the
-    /// log area.
-    fn advance(&self, position: u32, steps: u64) -> u32 {
-        let ring = u64::from(self.ring_len());
-        let offset = (u64::from(position - self.first) + steps) % ring;
-        self.first + offset as u32
-    }
-
-    fn descriptor_tags(&self, block: &[u8]) -> Vec<(u64, bool)> {
-        let tag_bytes = self.tag_bytes();
-        let limit = block.len().saturating_sub(self.tail_bytes());
-        let mut offset = 12;
-        let mut tags = Vec::new();
-        while offset + tag_bytes <= limit {
-            let tag = &block[offset..offset + tag_bytes];
-            let low = be32(tag, 0).unwrap_or(0);
-            let flags = u16::from_be_bytes([tag[6], tag[7]]);
-            let high = if self.has_64bit_blocks() {
-                be32(tag, 8).unwrap_or(0)
-            } else {
-                0
-            };
-            tags.push((
-                (u64::from(high) << 32) | u64::from(low),
-                flags & TAG_ESCAPED != 0,
-            ));
-            offset += tag_bytes;
-            if flags & TAG_SAME_UUID == 0 {
-                offset += 16;
-            }
-            if flags & TAG_LAST != 0 {
-                break;
-            }
-        }
-        tags
-    }
-
-    fn revoked_blocks(&self, block: &[u8]) -> Vec<u64> {
-        // `r_count` counts the bytes in use, the 16-byte header included.
-        let used = (be32(block, 12).unwrap_or(0) as usize)
-            .min(block.len().saturating_sub(self.tail_bytes()));
-        let record = if self.has_64bit_blocks() { 8 } else { 4 };
-        let mut offset = 16;
-        let mut blocks = Vec::new();
-        while offset + record <= used {
-            blocks.push(if record == 8 {
-                (u64::from(be32(block, offset).unwrap_or(0)) << 32)
-                    | u64::from(be32(block, offset + 4).unwrap_or(0))
-            } else {
-                u64::from(be32(block, offset).unwrap_or(0))
-            });
-            offset += record;
-        }
-        blocks
-    }
+/// Reads the journal superblock (journal block 0) of a journal inode that holds
+/// `journal_blocks` blocks.
+pub fn journal_layout(superblock: &[u8], journal_blocks: u64) -> Result<JournalLayout> {
+    let journal_blocks = u32::try_from(journal_blocks).unwrap_or(u32::MAX);
+    JournalLayout::from_superblock(superblock, journal_blocks)
+        .map_err(|error| anyhow::anyhow!(Failure::corrupt(format!("ext journal: {error}"))))
 }
 
 /// Reads consecutive journal blocks, from `index` (journal-relative) on, into
@@ -306,40 +111,6 @@ const SAMPLE_BYTES: u64 = 4 * 1024 * 1024;
 const WHOLE_READ_DISTANCE: u64 = 64 * 1024;
 /// Bytes of the log one thread reads at once.
 const WINDOW_BYTES: u32 = 1024 * 1024;
-
-/// A jbd2 control block found in the log.
-#[derive(Debug, Clone)]
-enum Control {
-    Descriptor {
-        sequence: u32,
-        tags: Vec<(u64, bool)>,
-    },
-    Revoke {
-        sequence: u32,
-        blocks: Vec<u64>,
-    },
-    Commit {
-        sequence: u32,
-    },
-}
-
-impl Control {
-    fn sequence(&self) -> u32 {
-        match self {
-            Self::Descriptor { sequence, .. }
-            | Self::Revoke { sequence, .. }
-            | Self::Commit { sequence } => *sequence,
-        }
-    }
-
-    /// Log blocks this control block and the data it describes take.
-    fn span(&self) -> u64 {
-        match self {
-            Self::Descriptor { tags, .. } => 1 + tags.len() as u64,
-            Self::Revoke { .. } | Self::Commit { .. } => 1,
-        }
-    }
-}
 
 /// What is known of a log block.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -371,15 +142,15 @@ impl<'a> Log<'a> {
         Self {
             layout,
             read_blocks,
-            blocks: vec![LogBlock::Unread; layout.ring_len() as usize],
+            blocks: vec![LogBlock::Unread; layout.log_blocks().len()],
             controls: Vec::new(),
             reached: Vec::new(),
-            buffer: vec![0; layout.block_size as usize],
+            buffer: vec![0; layout.block_size() as usize],
         }
     }
 
     fn slot(&self, position: u32) -> usize {
-        (position - self.layout.first) as usize
+        (position - self.layout.log_blocks().start) as usize
     }
 
     fn add(&mut self, slot: usize, control: Option<Control>) {
@@ -400,7 +171,7 @@ impl<'a> Log<'a> {
         let slot = self.slot(position);
         if self.blocks[slot] == LogBlock::Unread {
             (self.read_blocks)(position, &mut self.buffer)?;
-            self.add(slot, parse_control(self.layout, &self.buffer));
+            self.add(slot, self.layout.control_block(&self.buffer));
         }
         let LogBlock::Control { index, reached } = &mut self.blocks[slot] else {
             return Ok(None);
@@ -432,9 +203,9 @@ impl<'a> Log<'a> {
     /// Reads the log from block `start` of the log area on, several threads at a
     /// time.
     fn read_ahead(&mut self, start: u32) {
-        let block_size = self.layout.block_size as usize;
-        let window = (WINDOW_BYTES / self.layout.block_size).max(1);
-        let end = self.layout.ring_len();
+        let block_size = self.layout.block_size() as usize;
+        let window = (WINDOW_BYTES / self.layout.block_size()).max(1);
+        let end = self.blocks.len() as u32;
         let windows: Vec<Range<u32>> = (start..end)
             .step_by(window as usize)
             .map(|first| first..end.min(first + window))
@@ -442,11 +213,11 @@ impl<'a> Log<'a> {
         let (layout, read_blocks) = (self.layout, self.read_blocks);
         let found = map_in_order(&windows, Vec::new, |buffer: &mut Vec<u8>, window| {
             buffer.resize(window.len() * block_size, 0);
-            match read_blocks(layout.first + window.start, buffer) {
+            match read_blocks(layout.log_blocks().start + window.start, buffer) {
                 Ok(()) => Some(
                     buffer
                         .chunks_exact(block_size)
-                        .map(|block| parse_control(layout, block))
+                        .map(|block| layout.control_block(block))
                         .collect::<Vec<_>>(),
                 ),
                 Err(error) => {
@@ -476,13 +247,13 @@ pub fn scan(
     layout: &JournalLayout,
     read_blocks: ReadJournalBlocks<'_>,
 ) -> Result<Vec<JournalTransaction>> {
-    let ring = layout.ring_len();
+    let ring = layout.log_blocks().len();
     let mut log = Log::new(layout, read_blocks);
-    let mut position = layout.first;
+    let mut position = layout.log_blocks().start;
     let (mut walked, mut steps) = (0u64, 0u64);
     let mut sampled = false;
-    while walked < u64::from(ring) {
-        let bytes = walked * u64::from(layout.block_size);
+    while walked < ring as u64 {
+        let bytes = walked * u64::from(layout.block_size());
         if !sampled && bytes >= SAMPLE_BYTES {
             sampled = true;
             if bytes <= steps * WHOLE_READ_DISTANCE {
@@ -490,7 +261,7 @@ pub fn scan(
             }
         }
         let span = log.reach(position)?.map_or(1, Control::span);
-        walked += span;
+        walked += u64::from(span);
         steps += 1;
         position = layout.advance(position, span);
     }
@@ -517,9 +288,9 @@ pub fn scan(
 
     // Link each descriptor or revoke block to the control block right after
     // it in the same transaction, then walk back from every commit block.
-    let mut previous: Vec<Option<NonZeroU32>> = vec![None; ring as usize];
+    let mut previous: Vec<Option<NonZeroU32>> = vec![None; ring];
     for (position, control) in log.reached() {
-        if let Control::Descriptor { .. } | Control::Revoke { .. } = control {
+        if let Control::Descriptor { .. } | Control::Revocation { .. } = control {
             let next = layout.advance(position, control.span());
             if log
                 .control(next)
@@ -537,7 +308,7 @@ pub fn scan(
         let mut chain = Vec::new();
         let mut cursor = commit;
         while let Some(before) = previous[log.slot(cursor)] {
-            if chain.len() > ring as usize {
+            if chain.len() > ring {
                 break;
             }
             cursor = before.get();
@@ -551,22 +322,22 @@ pub fn scan(
         for position in chain.into_iter().rev() {
             match log.control(position) {
                 Some(Control::Descriptor { tags, .. }) => {
-                    for (index, &(fs_block, escaped)) in tags.iter().enumerate() {
+                    for (step, tag) in (1..).zip(tags) {
                         transaction.blocks.push(LoggedBlock {
-                            fs_block,
-                            journal_block: layout.advance(position, 1 + index as u64),
-                            escaped,
+                            fs_block: tag.block_index,
+                            journal_block: layout.advance(position, step),
+                            escaped: tag.is_escaped,
                         });
                     }
                 }
-                Some(Control::Revoke { blocks, .. }) => {
+                Some(Control::Revocation { blocks, .. }) => {
                     transaction.revoked.extend_from_slice(blocks);
                 }
                 Some(Control::Commit { .. }) | None => {}
             }
         }
         // Transaction ids wrap; order them relative to the superblock's.
-        let age = i64::from(sequence.wrapping_sub(layout.sequence) as i32);
+        let age = i64::from(sequence.wrapping_sub(layout.sequence()) as i32);
         committed.push((age, commit, transaction));
     }
     committed.sort_by_key(|(age, commit, _)| (*age, *commit));
@@ -580,33 +351,8 @@ pub fn scan(
 /// with its magic (a tag with `JBD2_FLAG_ESCAPE`).
 pub(crate) fn restore_escaped(block: &mut [u8]) {
     if let Some(head) = block.get_mut(..4) {
-        head.copy_from_slice(&JBD2_MAGIC.to_be_bytes());
+        head.copy_from_slice(&JournalLayout::MAGIC);
     }
-}
-
-fn parse_control(layout: &JournalLayout, block: &[u8]) -> Option<Control> {
-    if be32(block, 0) != Some(JBD2_MAGIC) {
-        return None;
-    }
-    let sequence = be32(block, 8)?;
-    match be32(block, 4)? {
-        BLOCK_DESCRIPTOR => Some(Control::Descriptor {
-            sequence,
-            tags: layout.descriptor_tags(block),
-        }),
-        BLOCK_REVOKE => Some(Control::Revoke {
-            sequence,
-            blocks: layout.revoked_blocks(block),
-        }),
-        BLOCK_COMMIT => Some(Control::Commit { sequence }),
-        // Superblock copies and unknown block types end nothing.
-        _ => None,
-    }
-}
-
-fn be32(buf: &[u8], off: usize) -> Option<u32> {
-    buf.get(off..off + 4)
-        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 #[cfg(test)]

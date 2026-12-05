@@ -4,8 +4,9 @@
 //! A recovered node id is `recover:<inode id>:<parent inode>:j<journal block>`
 //! (`-<n>` follows when one version carries several names): the journal block
 //! holds the inode-table copy the entry's size, times and content map come
-//! from. Reads of such an id use that version, never the live inode, whose
-//! number may belong to another file by now.
+//! from. `j0` is the version in the inode table itself, which is out of date on a
+//! volume that was not unmounted. Reads of such an id use that version, never the
+//! live inode, whose number may belong to another file by now.
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -22,7 +23,7 @@ use crate::core::filesystem::volumes::ext4::canonical_ext4_id;
 use crate::core::filesystem::volumes::ext4_history::{
     journal_block_offset, BlockCopy, Ext4JournalHistory,
 };
-use crate::core::filesystem::volumes::ext4_journal::{restore_escaped, scan, JournalLayout};
+use crate::core::filesystem::volumes::ext4_journal::{journal_layout, restore_escaped, scan};
 use crate::core::filesystem::volumes::ext4_raw::RawInode;
 use crate::core::filesystem::volumes::ext4_recovery::{
     deleted_files, directory_records, incarnation, may_be_deleted, push_version, DirectoryRecord,
@@ -82,9 +83,14 @@ impl JournalBlocks<'_> {
     }
 }
 
-/// Journal copies of inode-table blocks read while one directory is listed.
+/// Versions of inode-table blocks read while one directory is listed.
 #[derive(Default)]
-struct TableCopies(HashMap<u32, Vec<u8>>);
+struct TableCopies {
+    /// The journal's copies by journal block.
+    copies: HashMap<u32, Vec<u8>>,
+    /// What is in the place of a table block, if that is from before the log.
+    earlier: HashMap<u64, Option<Vec<u8>>>,
+}
 
 impl TableCopies {
     fn get(
@@ -93,7 +99,7 @@ impl TableCopies {
         history: &Ext4JournalHistory,
         copy: &BlockCopy,
     ) -> anyhow::Result<&[u8]> {
-        Ok(match self.0.entry(copy.journal_block) {
+        Ok(match self.copies.entry(copy.journal_block) {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => {
                 let started = Instant::now();
@@ -102,6 +108,35 @@ impl TableCopies {
                 slot.insert(block)
             }
         })
+    }
+
+    /// The version of inode-table block `table_block` from before the log: what
+    /// is in its place, if the newest version is only in the journal and none of
+    /// the versions there has been written back.
+    fn earlier(
+        &mut self,
+        volume: &Ext4Volume,
+        history: &Ext4JournalHistory,
+        table_block: u64,
+    ) -> anyhow::Result<Option<&[u8]>> {
+        if !self.earlier.contains_key(&table_block) {
+            let mut earlier = volume.superseded_block(table_block)?;
+            if earlier.is_some() {
+                match history.collected(|| volume.collect_inode_versions(history)) {
+                    Some(collected) => {
+                        earlier = earlier.filter(|_| collected.has_earlier(table_block))
+                    }
+                    None => {
+                        for copy in history.copies(table_block) {
+                            let block = self.get(volume, history, copy)?;
+                            earlier = earlier.filter(|earlier| earlier != block);
+                        }
+                    }
+                }
+            }
+            self.earlier.insert(table_block, earlier);
+        }
+        Ok(self.earlier.get(&table_block).and_then(Option::as_deref))
     }
 }
 
@@ -117,9 +152,9 @@ struct DeletedSearch<'a> {
     /// The inode numbers met so far, and whether a deleted file may have had
     /// them. Nearly all names belong to files that are still there.
     candidates: HashMap<u32, bool>,
-    /// Blocks of the directory's journal versions, by the journal block of the
-    /// version. `None` where the number did not belong to this directory.
-    versions: HashMap<u32, Option<Vec<(u64, u64)>>>,
+    /// Blocks of the directory's versions, by the journal block of the version.
+    /// None where the number did not belong to this directory.
+    versions: HashMap<u32, Vec<(u64, u64)>>,
     sightings: BTreeMap<u32, Vec<Sighting>>,
 }
 
@@ -142,12 +177,12 @@ impl DeletedSearch<'_> {
         candidate
     }
 
-    /// Takes the names of candidates from `block`, a copy of the directory's
-    /// block `fs_block` — logical block `logical` now.
+    /// Takes the names of candidates from `block`, the version of commit `order`
+    /// of the directory's block `fs_block` — logical block `logical` now.
     fn add_copy(
         &mut self,
         (logical, fs_block): (u64, u64),
-        copy: &BlockCopy,
+        order: u32,
         block: &[u8],
     ) -> anyhow::Result<()> {
         let Some(mut records) = directory_records(block) else {
@@ -155,7 +190,7 @@ impl DeletedSearch<'_> {
         };
         let first = records.first().copied();
         records.retain(|record| !record.is_dot() && self.is_candidate(record.inode));
-        if records.is_empty() || !self.belongs((logical, fs_block), copy.order, first)? {
+        if records.is_empty() || !self.belongs((logical, fs_block), order, first)? {
             return Ok(());
         }
         for record in records {
@@ -163,7 +198,7 @@ impl DeletedSearch<'_> {
                 .entry(record.inode)
                 .or_default()
                 .push(Sighting {
-                    order: copy.order,
+                    order,
                     name: String::from_utf8_lossy(record.name).into_owned(),
                     file_type: record.file_type,
                 });
@@ -191,34 +226,51 @@ impl DeletedSearch<'_> {
         }
         let (table_block, offset) = self.volume.inode_location(self.number)?;
         for copy in self.history.copies_until(table_block, order).iter().rev() {
-            if let Some(blocks) = self.versions.get(&copy.journal_block) {
-                return Ok(blocks
-                    .as_ref()
-                    .is_some_and(|blocks| blocks.contains(&(logical, fs_block))));
+            if !self.versions.contains_key(&copy.journal_block) {
+                let block = self.tables.get(self.volume, self.history, copy)?;
+                let version = self
+                    .volume
+                    .inode_from_copy(self.number, block, offset, copy.order);
+                self.add_version(copy.journal_block, version);
             }
-            let block = self.tables.get(self.volume, self.history, copy)?;
-            match self
-                .volume
-                .inode_from_copy(self.number, block, offset, copy.order)
-            {
-                Ok(version) => {
-                    let blocks = (incarnation(&version) == self.identity
-                        && version.kind() == NodeKind::Dir)
-                        .then(|| self.volume.version_blocks(&version));
-                    let belongs = blocks
-                        .as_ref()
-                        .is_some_and(|blocks| blocks.contains(&(logical, fs_block)));
-                    self.versions.insert(copy.journal_block, blocks);
-                    return Ok(belongs);
-                }
-                Err(error) => tracing::debug!(
-                    "journal copy {} of inode {} skipped: {error:#}",
-                    copy.journal_block,
-                    self.number
-                ),
+            if let Some(version) = self.versions.get(&copy.journal_block) {
+                return Ok(version.contains(&(logical, fs_block)));
             }
         }
-        Ok(logical == 0)
+        // No commit until then changed the directory's inode.
+        if !self.versions.contains_key(&0) {
+            let earlier = self
+                .tables
+                .earlier(self.volume, self.history, table_block)?;
+            if let Some(block) = earlier {
+                let version = self.volume.inode_from_copy(self.number, block, offset, 0);
+                self.add_version(0, version);
+            }
+        }
+        Ok(match self.versions.get(&0) {
+            Some(version) => version.contains(&(logical, fs_block)),
+            None => logical == 0,
+        })
+    }
+
+    /// Keeps the blocks of a version of the directory's inode.
+    fn add_version(&mut self, journal_block: u32, version: anyhow::Result<RawInode>) {
+        match version {
+            Ok(version) => {
+                let is_directory =
+                    incarnation(&version) == self.identity && version.kind() == NodeKind::Dir;
+                let blocks = if is_directory {
+                    self.volume.version_blocks(&version)
+                } else {
+                    Vec::new()
+                };
+                self.versions.insert(journal_block, blocks);
+            }
+            Err(error) => tracing::debug!(
+                "journal copy {journal_block} of inode {} skipped: {error:#}",
+                self.number
+            ),
+        }
     }
 
     /// The deleted files, as nodes of the directory.
@@ -304,17 +356,11 @@ impl Ext4Volume {
             return Ok(Ext4JournalHistory::empty(block_size));
         };
         let inode = self.read_inode(number)?;
-        let runs = self.data_runs(&inode)?;
+        let runs = self.runs_in_place(&inode)?;
         let journal = self.journal_blocks(&runs);
         let mut superblock = vec![0; journal.block_size];
         journal.read(0, &mut superblock)?;
-        let layout = JournalLayout::parse(&superblock, inode.size / self.block_size)?;
-        if layout.block_size != block_size {
-            anyhow::bail!(Failure::corrupt(format!(
-                "jbd2 block size {} differs from the filesystem's {block_size}",
-                layout.block_size
-            )));
-        }
+        let layout = journal_layout(&superblock, inode.size / self.block_size)?;
         let transactions = scan(&layout, &|index, buffer| {
             journal.read_for_scan(index, buffer)
         })?;
@@ -402,25 +448,36 @@ impl Ext4Volume {
     ) -> anyhow::Result<Cow<'h, [InodeVersion]>> {
         let (table_block, offset) = self.inode_location(u64::from(number))?;
         let mut versions = Vec::new();
+        let mut add = |block: &[u8], order, journal_block| match self.inode_from_copy(
+            u64::from(number),
+            block,
+            offset,
+            order,
+        ) {
+            Ok(inode) => {
+                let version = InodeVersion {
+                    order,
+                    journal_block,
+                    state: InodeState::of(&inode),
+                };
+                push_version(&mut versions, 0, version);
+            }
+            Err(error) => {
+                tracing::debug!("journal copy {journal_block} of inode {number} skipped: {error:#}")
+            }
+        };
+        if let Some(block) = tables.earlier(self, history, table_block)? {
+            add(block, 0, 0);
+        }
         for copy in history.copies(table_block) {
             if let Some(collected) = history.collected(|| self.collect_inode_versions(history)) {
                 return Ok(Cow::Borrowed(collected.of(number)));
             }
-            let block = tables.get(self, history, copy)?;
-            match self.inode_from_copy(u64::from(number), block, offset, copy.order) {
-                Ok(inode) => {
-                    let version = InodeVersion {
-                        order: copy.order,
-                        journal_block: copy.journal_block,
-                        state: InodeState::of(&inode),
-                    };
-                    push_version(&mut versions, 0, version);
-                }
-                Err(error) => tracing::debug!(
-                    "journal copy {} of inode {number} skipped: {error:#}",
-                    copy.journal_block
-                ),
-            }
+            add(
+                tables.get(self, history, copy)?,
+                copy.order,
+                copy.journal_block,
+            );
         }
         if !versions.is_empty() && !may_be_deleted(&versions, self.live_state(number)) {
             versions.clear();
@@ -464,15 +521,20 @@ impl Ext4Volume {
         tables: &mut TableCopies,
     ) -> anyhow::Result<Ext4Inode> {
         let (table_block, offset) = self.inode_location(number)?;
+        let missing = || {
+            anyhow::anyhow!(Failure::not_found(format!(
+                "journal block {journal_block} holds no version of inode {number}"
+            )))
+        };
+        if journal_block == 0 {
+            let block = self.superseded_block(table_block)?.ok_or_else(missing)?;
+            return self.inode_from_copy(number, &block, offset, 0);
+        }
         let copy = history
             .copy_in_journal_block(journal_block)
             .filter(|(fs_block, _)| *fs_block == table_block)
             .map(|(_, copy)| copy)
-            .ok_or_else(|| {
-                anyhow::anyhow!(Failure::not_found(format!(
-                    "journal block {journal_block} holds no version of inode {number}"
-                )))
-            })?;
+            .ok_or_else(missing)?;
         let block = tables.get(self, history, &copy)?;
         self.inode_from_copy(number, block, offset, copy.order)
     }
@@ -532,9 +594,20 @@ impl Ext4Volume {
         };
         let mut block = vec![0u8; self.block_size as usize];
         for &place in copied {
-            for copy in history.copies(place.1) {
+            let copies = history.copies(place.1);
+            let mut earlier = self.superseded_block(place.1)?;
+            if earlier.is_some() {
+                for copy in copies {
+                    self.read_journal_copy_into(&history, copy, &mut block)?;
+                    earlier = earlier.filter(|earlier| *earlier != block);
+                }
+            }
+            if let Some(earlier) = earlier {
+                search.add_copy(place, 0, &earlier)?;
+            }
+            for copy in copies {
                 self.read_journal_copy_into(&history, copy, &mut block)?;
-                search.add_copy(place, copy, &block)?;
+                search.add_copy(place, copy.order, &block)?;
             }
         }
         Ok(search.into_nodes())

@@ -141,14 +141,9 @@ impl Ext4Volume {
                 if slack == Slack::Skip {
                     continue;
                 }
-                // A block that only the journal holds in its present version
-                // has the unused space of an earlier one in its place.
-                if blocks.is_replayed() {
-                    let offset = blocks.block_index() * self.block_size;
-                    let block = self.read_partition_range(offset, self.block_size as usize)?;
-                    slack_entries(&block, &mut content.slack);
-                } else {
-                    slack_entries(blocks.data(), &mut content.slack);
+                slack_entries(blocks.data(), &mut content.slack);
+                if let Some(earlier) = self.superseded_block(blocks.block_index())? {
+                    slack_entries(&earlier, &mut content.slack);
                 }
             }
         }

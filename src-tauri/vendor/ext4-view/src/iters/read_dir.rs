@@ -97,13 +97,6 @@ impl DirBlocks {
         self.block_index
     }
 
-    /// Whether the current block was read from the journal. Its place in
-    /// the filesystem still holds an earlier version then.
-    #[must_use]
-    pub fn is_replayed(&self) -> bool {
-        self.fs.0.journal.map_block_index(self.block_index) != self.block_index
-    }
-
     /// Data of the current block.
     #[must_use]
     pub fn data(&self) -> &[u8] {
@@ -370,7 +363,6 @@ mod tests {
             let mut num_blocks = 0;
             while blocks.read_next().unwrap() {
                 num_blocks += 1;
-                assert!(!blocks.is_replayed());
                 assert_ne!(blocks.block_index(), 0);
                 for entry in blocks.entries() {
                     let entry = entry.unwrap();

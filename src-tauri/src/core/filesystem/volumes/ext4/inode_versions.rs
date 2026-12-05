@@ -28,12 +28,18 @@ const WINDOW_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SKIPPED_BLOCKS: u32 = 16;
 
 /// A block of an inode table that the journal logged.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct TableBlock {
+    fs_block: u64,
     /// Where the block lies in the backing now; `None` outside the volume.
     live_offset: Option<u64>,
+    /// The place of a block whose newest version only the journal holds.
+    superseded_offset: Option<u64>,
+    /// One of the copies has been written to that place.
+    written_back: AtomicBool,
     first_inode: u32,
     inodes: u32,
+    /// The copies in the journal, and the version in that place.
     copies: usize,
 }
 
@@ -67,6 +73,17 @@ impl Ext4Volume {
         &self,
         history: &Ext4JournalHistory,
     ) -> Option<InodeVersions> {
+        let versions = self.read_inode_versions(history);
+        if versions.is_none() {
+            tracing::debug!(
+                "journal copies of the inode tables of {} are read one by one",
+                self.location.root_parent_id
+            );
+        }
+        versions
+    }
+
+    fn read_inode_versions(&self, history: &Ext4JournalHistory) -> Option<InodeVersions> {
         let mut reader = TableReader {
             image: &self.image,
             layout: self.location.layout.as_ref(),
@@ -76,30 +93,31 @@ impl Ext4Volume {
         };
         let mut copies = self.table_copies(history, &mut reader.tables)?;
         copies.sort_unstable_by_key(|copy| copy.journal_block);
-        let windows = windows(&copies, self.block_size);
-        let failed = AtomicBool::new(false);
-        let found = map_in_order(&windows, Vec::new, |buffer, window| {
-            if failed.load(Ordering::Relaxed) {
-                return None;
-            }
-            let copies = &copies[window.clone()];
-            let (versions, faults) = reader
-                .image
-                .collect_read_faults(|| reader.versions(copies, buffer));
-            let versions = versions.filter(|_| !faults.read_faults_detected);
-            if versions.is_none() {
-                failed.store(true, Ordering::Relaxed);
-            }
-            versions
-        });
-        let found: Option<Vec<Vec<FoundVersion>>> = found.into_iter().collect();
-        if found.is_none() {
-            tracing::debug!(
-                "journal copies of the inode tables of {} are read one by one",
-                self.location.root_parent_id
-            );
-        }
-        found.map(|found| InodeVersions::new(found.concat()))
+        let mut found = reader.versions_in(&windows(&copies, self.block_size))?;
+
+        // What is in the place of a block is from before the log, unless it is
+        // one of the copies.
+        let earlier: Vec<TableCopy> = reader
+            .tables
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(table, block)| {
+                let offset = block.superseded_offset.take()?;
+                (!*block.written_back.get_mut()).then_some(TableCopy {
+                    journal_block: 0,
+                    offset,
+                    order: 0,
+                    escaped: false,
+                    table,
+                })
+            })
+            .collect();
+        found.extend(reader.versions_in(&earlier.chunks(1).collect::<Vec<_>>())?);
+        let earlier_tables = earlier
+            .iter()
+            .map(|copy| reader.tables[copy.table].fs_block)
+            .collect();
+        Some(InodeVersions::new(found, earlier_tables))
     }
 
     /// The journal's copies of inode-table blocks, whose blocks go to `tables`.
@@ -130,21 +148,25 @@ impl Ext4Volume {
             else {
                 continue;
             };
-            let within = (fs_block - first_block) * inodes_per_block;
-            if within >= inodes_per_group {
+            // A damaged journal can name any block.
+            if fs_block - first_block >= table_blocks {
                 continue;
             }
+            let within = (fs_block - first_block) * inodes_per_block;
             let Ok(first_inode) = u32::try_from(group * inodes_per_group + within + 1) else {
                 continue;
             };
-            let live_offset = self.fs.layout().current_block(fs_block) * self.block_size;
+            let replayed = self.fs.layout().replayed_blocks(fs_block..fs_block + 1);
             let table = tables.len();
             tables.push(TableBlock {
-                live_offset: (live_offset + self.block_size <= self.location.length_bytes)
-                    .then(|| self.location.base_offset + live_offset),
+                fs_block,
+                live_offset: self
+                    .block_offset(replayed.first().map_or(fs_block, |block| block.copy_index)),
+                superseded_offset: replayed.first().and_then(|_| self.block_offset(fs_block)),
+                written_back: AtomicBool::new(false),
                 first_inode,
                 inodes: inodes_per_block.min(inodes_per_group - within) as u32,
-                copies: copies.len(),
+                copies: copies.len() + replayed.len(),
             });
             for copy in copies {
                 found.push(TableCopy {
@@ -166,7 +188,7 @@ impl Ext4Volume {
 }
 
 /// Splits `copies`, in log order, into the ones to read together.
-fn windows(copies: &[TableCopy], block_size: u64) -> Vec<Range<usize>> {
+fn windows(copies: &[TableCopy], block_size: u64) -> Vec<&[TableCopy]> {
     let mut windows: Vec<Range<usize>> = Vec::new();
     for (index, copy) in copies.iter().enumerate() {
         let joined = windows.last_mut().filter(|window| {
@@ -181,10 +203,31 @@ fn windows(copies: &[TableCopy], block_size: u64) -> Vec<Range<usize>> {
             None => windows.push(index..index + 1),
         }
     }
-    windows
+    windows.into_iter().map(|window| &copies[window]).collect()
 }
 
 impl TableReader<'_> {
+    /// The [`Self::versions`] of each of `windows`, or `None` when the copies of
+    /// one cannot be read, or only with synthesized bytes.
+    fn versions_in(&self, windows: &[&[TableCopy]]) -> Option<Vec<FoundVersion>> {
+        let failed = AtomicBool::new(false);
+        let found = map_in_order(windows, Vec::new, |buffer, copies| {
+            if failed.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (versions, faults) = self
+                .image
+                .collect_read_faults(|| self.versions(copies, buffer));
+            let versions = versions.filter(|_| !faults.read_faults_detected);
+            if versions.is_none() {
+                failed.store(true, Ordering::Relaxed);
+            }
+            versions
+        });
+        let found: Option<Vec<Vec<FoundVersion>>> = found.into_iter().collect();
+        found.map(|found| found.concat())
+    }
+
     fn read(&self, offset: u64, buffer: &mut [u8]) -> Option<()> {
         let read = read_backing_into(self.image, self.layout, offset, buffer).ok()?;
         (read == buffer.len()).then_some(())
@@ -196,12 +239,14 @@ impl TableReader<'_> {
     fn versions(&self, copies: &[TableCopy], buffer: &mut Vec<u8>) -> Option<Vec<FoundVersion>> {
         let start = copies.first()?.offset;
         let length = usize::try_from(copies.last()?.offset - start).ok()? + self.block_size;
-        // The table block as it is now goes behind the copies.
-        if buffer.len() < length + self.block_size {
-            buffer.resize(length + self.block_size, 0);
+        // The table block as it is now goes behind the copies, and what is in
+        // its place behind that.
+        if buffer.len() < length + 2 * self.block_size {
+            buffer.resize(length + 2 * self.block_size, 0);
         }
         let (logged, rest) = buffer.split_at_mut(length);
-        let live = &mut rest[..self.block_size];
+        let (live, rest) = rest.split_at_mut(self.block_size);
+        let superseded = &mut rest[..self.block_size];
         self.read(start, logged)?;
         let place = |copy: &TableCopy| {
             let at = (copy.offset - start) as usize;
@@ -220,6 +265,12 @@ impl TableReader<'_> {
             let is_live = table
                 .live_offset
                 .is_some_and(|offset| self.read(offset, live).is_some());
+            if let Some(offset) = table.superseded_offset {
+                self.read(offset, superseded)?;
+                if copies.iter().any(|copy| logged[place(copy)] == *superseded) {
+                    table.written_back.store(true, Ordering::Relaxed);
+                }
+            }
             for slot in 0..table.inodes {
                 let record = slot as usize * self.inode_size;
                 let record = record..record + self.inode_size;

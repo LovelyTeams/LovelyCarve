@@ -19,7 +19,7 @@ pub struct VolumeInfo {
     pub read_only_compatible_features: u32,
     /// Total inode slots, including unallocated slots.
     pub inode_count: u32,
-    /// Free inode slots recorded by the superblock.
+    /// Free inode slots.
     pub free_inode_count: u32,
     /// Total filesystem blocks.
     pub block_count: u64,
@@ -51,6 +51,29 @@ impl Ext4 {
         let incompatible = read_u32le(&raw, 0x60);
         let read_only = read_u32le(&raw, 0x64);
         let is_64bit = incompatible & 0x80 != 0;
+        let mut free_inode_count = read_u32le(&raw, 16);
+        let mut free_block_count = u64::from(read_u32le(&raw, 12))
+            | if is_64bit {
+                u64::from(read_u32le(&raw, 0x158)) << 32
+            } else {
+                0
+            };
+        if incompatible & 4 != 0 {
+            // These are brought up to date when the filesystem is unmounted.
+            let groups = &self.0.block_group_descriptors;
+            let free_inodes = groups.iter().map(|group| u64::from(group.num_free_inodes));
+            free_inode_count = u32::try_from(free_inodes.sum::<u64>()).unwrap_or(u32::MAX);
+            // With bigalloc, groups count clusters.
+            let cluster_bits = if read_only & 0x200 != 0 {
+                read_u32le(&raw, 0x1c).saturating_sub(read_u32le(&raw, 0x18))
+            } else {
+                0
+            };
+            let free_blocks = groups.iter().map(|group| u64::from(group.num_free_blocks));
+            free_block_count = free_blocks
+                .sum::<u64>()
+                .saturating_mul(1u64.checked_shl(cluster_bits).unwrap_or(1));
+        }
         let path = &raw[0x88..0xc8];
         Ok(VolumeInfo {
             format_version: if compatible & 0x200 != 0
@@ -68,14 +91,9 @@ impl Ext4 {
             incompatible_features: incompatible,
             read_only_compatible_features: read_only,
             inode_count: read_u32le(&raw, 0),
-            free_inode_count: read_u32le(&raw, 16),
+            free_inode_count,
             block_count: self.0.superblock.blocks_count,
-            free_block_count: u64::from(read_u32le(&raw, 12))
-                | if is_64bit {
-                    u64::from(read_u32le(&raw, 0x158)) << 32
-                } else {
-                    0
-                },
+            free_block_count,
             block_size,
             inode_size: self.0.superblock.inode_size,
             last_mount_path: path[..path

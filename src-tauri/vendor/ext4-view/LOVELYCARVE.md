@@ -2,7 +2,23 @@
 
 ext4-view 1.0.0 from crates.io, source 8facbf4c2986b7e2dbdef92514d696f1559a2b90 (MIT OR Apache-2.0).
 
-Preserved local inode-index APIs (block_size, with_raw_inode, inode_location, inode_size, open_inode_by_index, read_dir_inode, DirEntry::inode_index), 128-byte inode metadata-checksum handling and tolerant read-only legacy journal compatibility. `inode_location` and `inode_size` let the host find an inode's record inside the journal's copies of inode-table blocks. The block cache starts its empty entries at an index no block has, so a read of block 0 (whose second kilobyte is the superblock on volumes with blocks above 1 KiB) is not answered with an empty entry's zeroes. Unit-test fixture decompression uses Rust zstd rather than a system command; paths are relative to CARGO_MANIFEST_DIR. See test_data/README.md for fixture hashes.
+Preserved local inode-index APIs (block_size, with_raw_inode, inode_location, inode_size, open_inode_by_index, read_dir_inode, DirEntry::inode_index) and 128-byte inode metadata-checksum handling. `inode_location` and `inode_size` let the host find an inode's record inside the journal's copies of inode-table blocks. The block cache starts its empty entries at an index no block has, so a read of block 0 (whose second kilobyte is the superblock on volumes with blocks above 1 KiB) is not answered with an empty entry's zeroes. Unit-test fixture decompression uses Rust zstd rather than a system command; paths are relative to CARGO_MANIFEST_DIR. See test_data/README.md for fixture hashes.
+
+The journal module is our own. Upstream replays only journals with 64-bit block
+numbers and checksum v3, stops at the end of the log instead of continuing at its
+start, applies a revocation to its own transaction only and does not open filesystems
+whose log has an escaped block:
+
+- `journal/layout.rs` reads every jbd2 format. `JournalLayout` and
+  `JournalControlBlock` are public, because the host goes through the log as well, for
+  the earlier versions in it.
+- `journal/replay.rs` finds the newest committed version of each block by the kernel's
+  recovery rules. The superblock and the group descriptors are read again through it.
+  A journal that is damaged or cut off leaves the filesystem as its blocks are;
+  `Layout::journal_problem` tells why.
+- `Layout::replayed_blocks` and `Ext4::read_block` give the host the same view.
+- `VolumeInfo` counts what is free in the block groups while the filesystem was not
+  unmounted: the superblock is out of date then.
 
 Read paths rewritten for walks over large volumes, with the same results:
 

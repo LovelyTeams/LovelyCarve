@@ -11,20 +11,27 @@ use std::{io::Write, sync::Arc, time::Duration};
 const FIXTURE: &[u8] = include_bytes!("../../../../vendor/ext4-view/test_data/audit_ext.bin");
 const JOURNAL_FIXTURE: &[u8] =
     include_bytes!("../../../../vendor/ext4-view/test_data/journal_ext.bin");
+/// A volume that lost power.
+const UNCLEAN_FIXTURE: &[u8] =
+    include_bytes!("../../../../vendor/ext4-view/test_data/unclean_ext.bin");
 
-fn journal_volume() -> (tempfile::NamedTempFile, Ext4Volume) {
+fn fixture_volume(bytes: &[u8]) -> (tempfile::NamedTempFile, Ext4Volume) {
     let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(JOURNAL_FIXTURE).unwrap();
+    file.write_all(bytes).unwrap();
     let image = Arc::new(DiskImage::open(file.path()).unwrap());
     let volume = Ext4Volume::open(
         image,
         Ext4Source::Partition(0),
         0,
-        JOURNAL_FIXTURE.len() as u64,
+        bytes.len() as u64,
         "part:0".into(),
     )
     .unwrap();
     (file, volume)
+}
+
+fn journal_volume() -> (tempfile::NamedTempFile, Ext4Volume) {
+    fixture_volume(JOURNAL_FIXTURE)
 }
 
 /// `(name, deleted, size)` of each listed entry, in listing order.
@@ -115,20 +122,114 @@ fn journal_copies_list_wiped_entries_and_read_their_old_versions() {
     assert_eq!(journal.revoked, [11]);
 }
 
+/// The content of `inode`, which every way to read it has to agree on.
+fn content(volume: &Ext4Volume, inode: &super::ext4::Ext4Inode) -> Vec<u8> {
+    let content = volume.read_inode_data(inode, usize::MAX).unwrap();
+    let mut streamed = Vec::new();
+    volume
+        .stream_inode_data(inode, 4096, |bytes| {
+            streamed.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(streamed, content);
+    for start in [0, 2, 1022, 1030, 12 * 1024 - 2] {
+        let from = start.min(content.len());
+        let to = (start + 8).min(content.len());
+        let range = volume.read_inode_range(inode, start as u64, 8).unwrap();
+        assert_eq!(range, content[from..to]);
+    }
+    content
+}
+
+#[test]
+fn a_volume_that_lost_power_is_read_as_recovery_leaves_it() {
+    let (_file, volume) = fixture_volume(UNCLEAN_FIXTURE);
+    let root = volume.children(2, true).unwrap();
+    // `ghost.txt` was never committed. The two removed directories are known
+    // from the log alone.
+    assert_eq!(
+        listing(&root),
+        [
+            ("again", false, 1024),
+            ("gone", true, 1024),
+            ("once", true, 1024),
+            ("quiet", false, 1024),
+            ("fragments.bin", false, 5 * 1024),
+            ("journaled.bin", false, 1044),
+            ("link", false, 80),
+            ("new.txt", false, 18),
+            ("notes.txt", false, 36),
+            ("pointers.bin", false, 14 * 1024),
+            ("reused.bin", false, 40),
+        ]
+    );
+    let node = |name: &str| root.iter().find(|node| node.name == name).unwrap();
+    assert_eq!(
+        node("notes.txt").timestamps.modified.as_deref(),
+        Some("2023-11-14T22:21:48+00:00")
+    );
+    let target = format!("/quiet/{}", "x".repeat(73));
+    assert_eq!(node("link").link_target, Some(target));
+
+    let read = |name: &str| content(&volume, &volume.node_inode(&node(name).id).unwrap());
+    // The blocks that map these two are in the journal.
+    for (index, block) in read("fragments.bin").chunks(1024).enumerate() {
+        assert!(block.starts_with(format!("new fragment {index}").as_bytes()));
+    }
+    let pointers = read("pointers.bin");
+    assert_eq!(pointers[..12 * 1024], [0; 12 * 1024]);
+    assert!(pointers[12 * 1024..].starts_with(b"new thirteenth"));
+    assert!(pointers[13 * 1024..].starts_with(b"new fourteenth"));
+    // This one took the block of a removed directory, which is in there too.
+    assert_eq!(
+        read("reused.bin"),
+        b"data in the block of a removed directory"
+    );
+    // So is the data of this one. It starts like a block of the journal.
+    let journaled = read("journaled.bin");
+    assert_eq!(journaled[..4], ext4_view::JournalLayout::MAGIC);
+    assert!(journaled[12..].starts_with(b" is how a commit block starts"));
+    assert!(journaled.ends_with(b"and ends in the next"));
+    // The block group with the inode and the data of this one was just added.
+    assert_eq!(read("new.txt"), b"in the added group");
+}
+
+#[test]
+fn a_file_removed_right_before_the_power_failed_is_recovered() {
+    let (_file, volume) = fixture_volume(UNCLEAN_FIXTURE);
+    // The journal has the directory and the inode only as they are without the
+    // file. Their places still have them as they were.
+    let quiet = volume.children(21, true).unwrap();
+    assert_eq!(listing(&quiet), [("removed.txt", true, 37)]);
+    assert_eq!(quiet[0].id, "recover:ext4:part:0:25:21:j0");
+    assert_eq!(
+        content(&volume, &volume.node_inode(&quiet[0].id).unwrap()),
+        b"removed right before the power failed"
+    );
+    // The place of an inode that has its newest version is no other version.
+    assert!(volume.node_inode("recover:ext4:part:0:30:21:j0").is_err());
+}
+
 #[test]
 fn listings_are_the_same_once_all_inode_versions_are_collected() {
-    let (_file, volume) = journal_volume();
-    let (_other_file, collecting) = journal_volume();
-    let history = collecting.journal_history();
-    history.add_single_read(Duration::from_secs(1));
-    for directory in [2, 11, 12] {
-        let expected = volume.children(directory, true).unwrap();
-        let nodes = collecting.children(directory, true).unwrap();
-        assert_eq!(format!("{nodes:?}"), format!("{expected:?}"));
+    for (bytes, directories) in [
+        (JOURNAL_FIXTURE, [2, 11, 12]),
+        (UNCLEAN_FIXTURE, [2, 16, 21]),
+    ] {
+        let (_file, volume) = fixture_volume(bytes);
+        let (_other_file, collecting) = fixture_volume(bytes);
+        let history = collecting.journal_history();
+        history.add_single_read(Duration::from_secs(1));
+        for directory in directories {
+            let expected = volume.children(directory, true).unwrap();
+            let nodes = collecting.children(directory, true).unwrap();
+            assert_eq!(format!("{nodes:?}"), format!("{expected:?}"));
+        }
+        assert!(history
+            .collected(|| panic!("no listing collected the versions"))
+            .is_some());
     }
-    assert!(history
-        .collected(|| panic!("no listing collected the versions"))
-        .is_some());
 }
 
 #[test]

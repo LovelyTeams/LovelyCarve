@@ -710,6 +710,10 @@ name = "probe_ext4"
 path = "examples/filesystem/probe_ext4.rs"
 
 [[example]]
+name = "probe_ext_replay"
+path = "examples/filesystem/probe_ext_replay.rs"
+
+[[example]]
 name = "probe_fat_deleted"
 path = "examples/filesystem/probe_fat_deleted.rs"
 

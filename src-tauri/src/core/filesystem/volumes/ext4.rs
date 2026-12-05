@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use ext4_view::{Ext4, Ext4Read, Layout};
+use ext4_view::{Ext4, Ext4Read, Layout, MemIoError};
 
 use crate::core::common::error::Failure;
 use crate::core::evidence::image::find_partition;
@@ -28,6 +28,7 @@ mod directory;
 mod inode_versions;
 mod journal_entries;
 mod range;
+mod replay;
 mod session;
 
 pub use directory::Ext4DirEntry;
@@ -172,6 +173,12 @@ impl Ext4Volume {
         let reader = ImageSliceReader::new(&image, &location);
         let fs = Ext4::load(Box::new(reader))
             .map_err(|err| anyhow::anyhow!("ext4 load failed: {err}"))?;
+        if let Some(problem) = fs.layout().journal_problem() {
+            tracing::warn!(
+                "the journal of {}, which was not unmounted, cannot be replayed completely: {problem}",
+                location.root_parent_id
+            );
+        }
         Ok(Self::new(image, source, location, fs))
     }
 
@@ -327,6 +334,15 @@ impl Ext4Volume {
     }
 
     pub fn data_runs(&self, inode: &Ext4Inode) -> anyhow::Result<Vec<FsDataRun>> {
+        let runs = self.runs_in_place(inode)?;
+        match inode.journal_order {
+            Some(_) => Ok(runs),
+            None => self.replayed_runs(runs),
+        }
+    }
+
+    /// The runs of the blocks that the inode maps.
+    fn runs_in_place(&self, inode: &Ext4Inode) -> anyhow::Result<Vec<FsDataRun>> {
         // A journal version maps its extent tree and indirect blocks as the
         // journal held them at its commit; blocks it did not log are read
         // where they are.
@@ -338,12 +354,14 @@ impl Ext4Volume {
             self.location.base_offset,
             self.block_size,
             |offset| {
-                if let Some((history, order)) = &history {
-                    if let Some(copy) = history.copy_at(offset / self.block_size, *order) {
-                        return self.read_journal_copy(history, &copy);
-                    }
+                let block = offset / self.block_size;
+                match &history {
+                    Some((history, order)) => match history.copy_at(block, *order) {
+                        Some(copy) => self.read_journal_copy(history, &copy),
+                        None => self.read_partition_range(offset, self.block_size as usize),
+                    },
+                    None => self.read_block(block),
                 }
-                self.read_partition_range(offset, self.block_size as usize)
             },
         )?;
         let volume_end = self
@@ -527,12 +545,12 @@ impl Ext4Read for ImageSliceReader {
             length_bytes,
             ..
         } = self.location.as_ref();
-        let out_of_range = || boxed_mem_error(start_byte, read_len, *length_bytes);
+        let out_of_range = || MemIoError::new(start_byte, read_len, *length_bytes);
         let end = start_byte
             .checked_add(read_len as u64)
             .ok_or_else(out_of_range)?;
         if end > *length_bytes {
-            return Err(out_of_range());
+            return Err(out_of_range().into());
         }
         // Read straight into the caller's buffer: every inode, extent-tree and
         // directory-block read of a filesystem walk or scan comes through here.
@@ -543,18 +561,8 @@ impl Ext4Read for ImageSliceReader {
                 },
             )?;
         if filled != read_len {
-            return Err(out_of_range());
+            return Err(out_of_range().into());
         }
         Ok(())
     }
-}
-
-fn boxed_mem_error(
-    start_byte: u64,
-    read_len: usize,
-    src_len: u64,
-) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-    Box::new(std::io::Error::other(format!(
-        "ext4 slice read out of range: {read_len} bytes at offset {start_byte} (slice len {src_len})"
-    )))
 }

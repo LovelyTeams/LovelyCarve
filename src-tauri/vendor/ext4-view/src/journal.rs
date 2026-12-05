@@ -6,91 +6,99 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-mod block_header;
-mod block_map;
-mod commit_block;
-mod descriptor_block;
-mod revocation_block;
-mod superblock;
+pub(crate) mod layout;
+mod replay;
+
+#[cfg(all(test, feature = "std"))]
+mod tests;
 
 use crate::Ext4;
 use crate::block_index::FsBlockIndex;
 use crate::error::Ext4Error;
-use crate::inode::Inode;
-use block_map::{BlockMap, load_block_map};
-use superblock::JournalSuperblock;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// A block whose newest version only the journal holds.
+///
+/// Its place in the filesystem has an earlier version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplayedBlock {
+    /// Absolute index of the block.
+    pub block_index: u64,
+
+    /// Absolute index of the journal block with its data.
+    pub copy_index: u64,
+
+    /// Whether the block starts with the bytes that mark control blocks of
+    /// the journal. The journal has zeroes in their place.
+    pub is_escaped: bool,
+}
 
 #[derive(Debug)]
 pub(crate) struct Journal {
-    block_map: BlockMap,
+    /// The blocks to look up in the journal, in ascending order.
+    blocks: Vec<ReplayedBlock>,
+
+    /// Why the log was not replayed, or not all of it.
+    problem: Option<Ext4Error>,
 }
 
 impl Journal {
     /// Create an empty journal.
     pub(crate) fn empty() -> Self {
         Self {
-            block_map: BlockMap::new(),
+            blocks: Vec::new(),
+            problem: None,
         }
     }
 
-    /// Load a journal from the filesystem.
+    /// Load the journal of a filesystem that was not unmounted.
     ///
-    /// If the filesystem has no journal, an empty journal is returned.
+    /// If the filesystem was unmounted or has no journal, an empty journal is
+    /// returned. The same goes for a journal that can't be replayed: the
+    /// filesystem is then read as its blocks are.
     ///
-    /// Note: ext4 is all little-endian, except for the journal, which
-    /// is all big-endian.
+    /// # Errors
+    ///
+    /// An error is returned only if the journal could not be read.
     pub(crate) fn load(fs: &Ext4) -> Result<Self, Ext4Error> {
         let Some(journal_inode) = fs.0.superblock.journal_inode else {
-            // Return an empty journal if this filesystem does not have
-            // a journal.
             return Ok(Self::empty());
         };
+        match replay::replay(fs, journal_inode) {
+            Err(err) if !matches!(err, Ext4Error::Io(_)) => Ok(Self {
+                blocks: Vec::new(),
+                problem: Some(err),
+            }),
+            journal => journal,
+        }
+    }
 
-        let journal_inode = Inode::read(fs, journal_inode)?;
-        // Older ext4 layouts (pre-IS_64BIT / pre-CHECKSUM_V3 journals,
-        // legacy superblock-v1 journals) trip the strict feature check
-        // in JournalSuperblock::load. For a forensic read-only viewer
-        // we'd rather see the on-disk state than refuse to mount the
-        // whole volume — and skipping journal replay actually preserves
-        // not-yet-checkpointed deletions, which is the conservative
-        // choice for evidence work.
-        let superblock = match JournalSuperblock::load(fs, &journal_inode) {
-            Ok(sb) => sb,
-            Err(Ext4Error::Incompatible(_)) => return Ok(Self::empty()),
-            Err(err) => return Err(err),
+    /// Whether the journal holds nothing that the filesystem doesn't.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// Get the blocks of `range` that have to be read from the journal.
+    pub(crate) fn blocks(&self, range: Range<FsBlockIndex>) -> &[ReplayedBlock] {
+        let position = |block_index| {
+            self.blocks
+                .partition_point(|block| block.block_index < block_index)
         };
-        let block_map = load_block_map(fs, &superblock, &journal_inode)?;
-
-        Ok(Self { block_map })
+        let start = position(range.start);
+        &self.blocks[start..position(range.end).max(start)]
     }
 
-    /// Map from an absolute block index to a block in the journal.
-    ///
-    /// If the journal does not contain a replacement for the input
-    /// block, the input block is returned.
-    pub(crate) fn map_block_index(&self, block_index: FsBlockIndex) -> FsBlockIndex {
-        *self.block_map.get(&block_index).unwrap_or(&block_index)
+    /// Get the block `block_index`, if it has to be read from the journal.
+    pub(crate) fn block(&self, block_index: FsBlockIndex) -> Option<&ReplayedBlock> {
+        let index = self
+            .blocks
+            .binary_search_by_key(&block_index, |block| block.block_index)
+            .ok()?;
+        Some(&self.blocks[index])
     }
-}
 
-#[cfg(all(test, feature = "std"))]
-mod tests {
-    use crate::test_util::load_compressed_filesystem;
-    use alloc::rc::Rc;
-    use alloc::sync::Arc;
-
-    #[test]
-    fn test_journal() {
-        let mut fs = load_compressed_filesystem("test_disk_4k_block_journal.bin.zst");
-
-        let test_dir = "/dir500";
-
-        // With the journal in place, this directory exists.
-        assert!(fs.exists(test_dir).unwrap());
-
-        // Clear the journal, and verify that the directory no longer exists.
-        let layout = &mut Rc::get_mut(&mut fs.0).unwrap().layout;
-        Arc::get_mut(layout).unwrap().journal.block_map.clear();
-        assert!(!fs.exists(test_dir).unwrap());
+    pub(crate) fn problem(&self) -> Option<&Ext4Error> {
+        self.problem.as_ref()
     }
 }

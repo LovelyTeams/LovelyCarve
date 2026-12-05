@@ -157,8 +157,8 @@ use block_group::BlockGroupDescriptor;
 use block_index::FsBlockIndex;
 use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
-use core::ops::Deref;
-use error::CorruptKind;
+use core::ops::{Deref, Range};
+use error::{BoxedError, CorruptKind};
 use features::ReadOnlyCompatibleFeatures;
 use inode::{Inode, InodeIndex};
 use journal::Journal;
@@ -173,6 +173,8 @@ pub use file::File;
 pub use file_type::FileType;
 pub use format::BytesDisplay;
 pub use iters::read_dir::{DirBlockEntries, DirBlocks, ReadDir};
+pub use journal::ReplayedBlock;
+pub use journal::layout::{JournalControlBlock, JournalLayout, JournalTag};
 pub use label::Label;
 pub use metadata::Metadata;
 pub use path::{Component, Components, Path, PathBuf, PathError};
@@ -194,12 +196,40 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The block that holds the current data of block `block_index`: a
-    /// journal block while the journal's version has not been written to
-    /// its place, otherwise the block itself.
+    /// Read the superblock and the block group descriptors.
+    fn read(reader: &mut dyn Ext4Read) -> Result<Self, Ext4Error> {
+        // The first 1024 bytes are reserved for "weird" stuff like x86
+        // boot sectors.
+        let superblock_start = 1024;
+        let mut data = vec![0; Superblock::SIZE_IN_BYTES_ON_DISK];
+        reader
+            .read(superblock_start, &mut data)
+            .map_err(Ext4Error::Io)?;
+        let superblock = Superblock::from_bytes(&data)?;
+
+        Ok(Self {
+            block_group_descriptors: BlockGroupDescriptor::read_all(&superblock, reader)?,
+            superblock,
+            journal: Journal::empty(),
+        })
+    }
+
+    /// The blocks in `range` whose newest version only the journal holds,
+    /// in ascending order.
+    ///
+    /// There are such blocks if the filesystem was not unmounted.
     #[must_use]
-    pub fn current_block(&self, block_index: u64) -> u64 {
-        self.journal.map_block_index(block_index)
+    pub fn replayed_blocks(&self, range: Range<u64>) -> &[ReplayedBlock] {
+        self.journal.blocks(range)
+    }
+
+    /// Why the journal of a filesystem that was not unmounted could not be
+    /// replayed, or not completely.
+    ///
+    /// The blocks concerned are read as they are in their place.
+    #[must_use]
+    pub fn journal_problem(&self) -> Option<&Ext4Error> {
+        self.journal.problem()
     }
 }
 
@@ -264,33 +294,45 @@ impl Ext4 {
     /// This reads and validates the superblock, block group
     /// descriptors, and journal. No other data is read.
     pub fn load(mut reader: Box<dyn Ext4Read>) -> Result<Self, Ext4Error> {
-        // The first 1024 bytes are reserved for "weird" stuff like x86
-        // boot sectors.
-        let superblock_start = 1024;
-        let mut data = vec![0; Superblock::SIZE_IN_BYTES_ON_DISK];
-        reader
-            .read(superblock_start, &mut data)
-            .map_err(Ext4Error::Io)?;
-
-        let superblock = Superblock::from_bytes(&data)?;
-
-        let layout = Layout {
-            block_group_descriptors: BlockGroupDescriptor::read_all(&superblock, &mut *reader)?,
-            superblock,
-            // Initialize with an empty journal, because loading the
-            // journal requires a valid `Ext4` object.
-            journal: Journal::empty(),
-        };
-        let mut fs = Self::with_layout(Arc::new(layout), reader);
+        // Start with an empty journal, because loading the journal
+        // requires a valid `Ext4` object.
+        let mut fs = Self::with_layout(Arc::new(Layout::read(&mut *reader)?), reader);
 
         // Load the actual journal, if present.
         let journal = Journal::load(&fs)?;
-        // OK to unwrap: neither the filesystem nor its layout has been
-        // shared yet.
-        let inner = Rc::get_mut(&mut fs.0).unwrap();
-        Arc::get_mut(&mut inner.layout).unwrap().journal = journal;
+        let is_empty = journal.is_empty();
+        fs.layout_mut().journal = journal;
+
+        // The journal can hold newer versions of what has been read so
+        // far. If not all of that is valid, the filesystem's own version
+        // remains.
+        if !is_empty {
+            if let Ok(replayed) = Layout::read(&mut ReplayedReader(&fs)) {
+                let layout = fs.layout_mut();
+                let journal = core::mem::replace(&mut layout.journal, Journal::empty());
+                *layout = Layout {
+                    journal,
+                    ..replayed
+                };
+                // OK to unwrap: see `layout_mut`.
+                let inner = Rc::get_mut(&mut fs.0).unwrap();
+                inner.block_cache = RefCell::new(BlockCache::new(
+                    inner.layout.superblock.block_size,
+                    inner.layout.superblock.blocks_count,
+                    inner.reader.get_mut().min_read_len(),
+                ));
+            }
+        }
 
         Ok(fs)
+    }
+
+    /// The layout of a filesystem that is still being loaded.
+    fn layout_mut(&mut self) -> &mut Layout {
+        // OK to unwrap: neither the filesystem nor its layout has been
+        // shared yet.
+        let inner = Rc::get_mut(&mut self.0).unwrap();
+        Arc::get_mut(&mut inner.layout).unwrap()
     }
 
     /// Open the filesystem `layout` was taken from again. Nothing is
@@ -402,7 +444,8 @@ impl Ext4 {
         len: usize,
         visit: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Ext4Error> {
-        let block_index = self.0.journal.map_block_index(original_block_index);
+        let replayed = self.0.journal.block(original_block_index);
+        let block_index = replayed.map_or(original_block_index, |block| block.copy_index);
 
         let err = || {
             Ext4Error::from(CorruptKind::BlockRead {
@@ -452,9 +495,13 @@ impl Ext4 {
                 .map_err(Ext4Error::Io)
         })?;
 
-        Ok(visit(
-            &cached_block[usize_from_u32(offset_within_block)..read_end],
-        ))
+        let range = usize_from_u32(offset_within_block)..read_end;
+        if replayed.is_some_and(|block| block.is_escaped) {
+            let mut block = cached_block.to_vec();
+            block[..JournalLayout::MAGIC.len()].copy_from_slice(&JournalLayout::MAGIC);
+            return Ok(visit(&block[range]));
+        }
+        Ok(visit(&cached_block[range]))
     }
 
     /// Read the entire contents of a file into a `Vec<u8>`.
@@ -506,6 +553,17 @@ impl Ext4 {
     #[must_use]
     pub fn block_size(&self) -> u32 {
         self.0.superblock.block_size.to_u32()
+    }
+
+    /// Read the newest version of block `block_index`, which the journal may
+    /// hold. The length of `data` is the block size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no such block. The first block can't be
+    /// read as a whole, because the filesystem does not start with it.
+    pub fn read_block(&self, block_index: u64, data: &mut [u8]) -> Result<(), Ext4Error> {
+        self.read_from_block(block_index, 0, data)
     }
 
     /// Metadata by inode number, without path resolution.
@@ -839,6 +897,28 @@ impl Ext4 {
         }
 
         inner(self, path.try_into().map_err(|_| Ext4Error::MalformedPath)?)
+    }
+}
+
+/// Reads a filesystem with the blocks from its journal in their place.
+struct ReplayedReader<'a>(&'a Ext4);
+
+impl Ext4Read for ReplayedReader<'_> {
+    fn read(&mut self, start_byte: u64, dst: &mut [u8]) -> Result<(), BoxedError> {
+        let Self(fs) = self;
+        let block_size = fs.0.superblock.block_size;
+        let mut position = start_byte;
+        let mut remaining = dst;
+        while !remaining.is_empty() {
+            // OK to unwrap: less than the block size, which is a `u32`.
+            let offset = u32::try_from(position % block_size.to_nz_u64()).unwrap();
+            let len = block_size.to_u32().saturating_sub(offset);
+            let (part, rest) = remaining.split_at_mut(usize_from_u32(len).min(remaining.len()));
+            fs.read_from_block(position / block_size.to_nz_u64(), offset, part)?;
+            position = position.saturating_add(u64::from(len));
+            remaining = rest;
+        }
+        Ok(())
     }
 }
 
