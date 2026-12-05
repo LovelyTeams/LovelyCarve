@@ -1,5 +1,7 @@
 //! Deleted entries of a directory recovered from the jbd2 journal, and the
-//! journal inode versions their node ids read.
+//! journal inode versions their node ids read. A removed directory that the
+//! journal recovered lists its entries the same way, from the versions of the
+//! blocks its own version maps.
 //!
 //! A recovered node id is `recover:<inode id>:<parent inode>:j<journal block>`
 //! (`-<n>` follows when one version carries several names): the journal block
@@ -40,6 +42,19 @@ pub fn journal_version_of(id: &str) -> Option<u32> {
     let rest = id.strip_prefix("recover:ext4:")?;
     let last = rest.rsplit(':').next()?.strip_prefix('j')?;
     last.split('-').next()?.parse().ok()
+}
+
+/// What the places of a directory's blocks hold, besides the journal's copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InPlace {
+    /// The entries of the live directory. Only an earlier version that the
+    /// replay put aside is history.
+    Live,
+    /// One more version of a removed directory's block, from before the log
+    /// unless one of the copies is the same. The blocks of a removed directory
+    /// are revoked, so where the power failed before the removal reached them,
+    /// their places still name what the directory held.
+    Removed,
 }
 
 /// The journal inode's blocks, for any thread to read.
@@ -541,7 +556,7 @@ impl Ext4Volume {
 
     /// `(logical block, filesystem block)` of every block of a journal version
     /// of a directory, or none when its map cannot be read.
-    fn version_blocks(&self, directory: &RawInode) -> Vec<(u64, u64)> {
+    pub(super) fn version_blocks(&self, directory: &RawInode) -> Vec<(u64, u64)> {
         let runs = match self.data_runs(directory) {
             Ok(runs) => runs,
             Err(error) => {
@@ -565,19 +580,23 @@ impl Ext4Volume {
 
     /// Deleted entries of directory `number` (inode `directory`, stored in
     /// `blocks`: logical and filesystem block) that only the journal still
-    /// names, as nodes of that directory.
+    /// names, as nodes of that directory. `in_place` says what the places of
+    /// the blocks hold.
     pub(super) fn journal_entries(
         &self,
         number: u64,
         directory: &RawInode,
         blocks: &[(u64, u64)],
+        in_place: InPlace,
     ) -> anyhow::Result<Vec<FsNode>> {
         let history = self.journal_history();
         // Most directories were not changed while the journal was written:
         // they cost a lookup per block, nothing is read.
         let mut copied = blocks
             .iter()
-            .filter(|(_, fs_block)| !history.copies(*fs_block).is_empty())
+            .filter(|(_, fs_block)| {
+                in_place == InPlace::Removed || !history.copies(*fs_block).is_empty()
+            })
             .peekable();
         if copied.peek().is_none() {
             return Ok(Vec::new());
@@ -592,10 +611,17 @@ impl Ext4Volume {
             versions: HashMap::new(),
             sightings: BTreeMap::new(),
         };
-        let mut block = vec![0u8; self.block_size as usize];
+        let block_size = self.block_size as usize;
+        let mut block = vec![0u8; block_size];
         for &place in copied {
             let copies = history.copies(place.1);
-            let mut earlier = self.superseded_block(place.1)?;
+            let mut earlier = match in_place {
+                InPlace::Live => self.superseded_block(place.1)?,
+                InPlace::Removed => {
+                    Some(self.read_partition_range(place.1 * self.block_size, block_size)?)
+                        .filter(|bytes| bytes.len() == block_size)
+                }
+            };
             if earlier.is_some() {
                 for copy in copies {
                     self.read_journal_copy_into(&history, copy, &mut block)?;

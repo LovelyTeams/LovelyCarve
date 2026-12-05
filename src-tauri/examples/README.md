@@ -19,7 +19,7 @@
 
 `just run-example-fast bench_docker <evidence> [--reads N] [--container 名称] [--no-index] [--dump 文件]` 计时 Docker 读取：含 Docker 数据根的磁盘镜像测容器探测、合层、遍历、索引构建、重新打开后恢复来源映射与文件读取；Docker / OCI 归档测打开（解压与合并）、遍历与文件读取。`--dump` 按路径写出每个节点的类型、大小与 inode，用于对比两个版本的合并结果。
 
-`just run-example-fast bench_ext <evidence> [--volume 卷键] [--rounds N] [--only open,list,walk,files,stat,ranges] [--dump 文件]` 计时一个 ext2/3/4 卷的打开、列目录、遍历、整文件读取与随机读取，并输出读到内容的摘要，用于对比两个版本的速度与结果。
+`just run-example-fast bench_ext <evidence> [--volume 卷键] [--rounds N] [--only open,list,walk,deleted,files,stat,ranges] [--dump 文件]` 计时一个 ext2/3/4 卷的打开、列目录、遍历、展开遍历中遇到的已删除目录、整文件读取与随机读取，并输出读到内容的摘要，用于对比两个版本的速度与结果。
 
 `just run-example-fast bench_ntfs <evidence> [--volume 卷键] [--rounds N] [--only open,scan,deleted,dirs,files,heads,ranges,streams,usn] [--dirs N] [--files N] [--threads N] [--dump 目录]` 计时一个 NTFS 卷的打开、`$MFT` 扫描、已删除记录扫描、列目录、整文件读取、文件头、随机读取、命名流与 USN 日志，并输出读到内容的摘要，用于对比两个版本的速度与结果；`--dump` 把各项读到的内容写成排好序的文本，便于逐行比较。
 

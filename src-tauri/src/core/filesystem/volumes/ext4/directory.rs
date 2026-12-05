@@ -1,11 +1,13 @@
 //! Listing a directory: its live entries, and the removed ones that the journal
-//! or the unused space of its blocks still names.
+//! or the unused space of its blocks still names. A removed directory that the
+//! journal recovered lists what the journal names of it.
 
 use std::collections::HashSet;
 
 use ext4_view::FileType;
 
-use super::{inode_number_to_u32, Ext4Inode, Ext4Volume};
+use super::journal_entries::InPlace;
+use super::{canonical_ext4_id, inode_number_to_u32, Ext4Inode, Ext4Volume};
 use crate::core::filesystem::tree::fs_tree::{FsNode, NodeKind};
 use crate::core::filesystem::volumes::ext4_raw::{slack_entries, SlackEntry};
 
@@ -60,7 +62,7 @@ impl Ext4Volume {
             // reads them from the inode as it was; an entry the slack still
             // holds as well is listed once, from the journal.
             let mut seen: HashSet<(u64, String)> = HashSet::new();
-            match self.journal_entries(inode_number, &directory, &content.blocks) {
+            match self.journal_entries(inode_number, &directory, &content.blocks, InPlace::Live) {
                 Ok(recovered) => {
                     seen.extend(
                         recovered
@@ -80,9 +82,36 @@ impl Ext4Volume {
             }
         }
 
-        // Directories first, then case-insensitive names; one lowercase key per
-        // node instead of two per comparison.
-        out.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
+        sort_listing(&mut out);
+        Ok(out)
+    }
+
+    /// The entries of a removed directory that the journal recovered: what it
+    /// held while it was there, each read from its own version as in
+    /// [`Self::children`]. `id` is the directory's node id
+    /// (`recover:ext4:…:j<block>`); the version it names maps the blocks the
+    /// directory had. Entries name `id` as their parent.
+    pub fn removed_directory_children(&self, id: &str) -> anyhow::Result<Vec<FsNode>> {
+        let directory = self.node_inode(id)?;
+        if directory.kind() != NodeKind::Dir {
+            return Ok(Vec::new());
+        }
+        let number = directory.number;
+        let blocks = self.version_blocks(&directory);
+        let mut out = self.journal_entries(number, &directory, &blocks, InPlace::Removed)?;
+        // A damaged journal can have a directory hold itself or the one it
+        // was listed in; a walk would go round in circles.
+        let parent = recovered_parent(id);
+        out.retain(|node| {
+            node.kind != NodeKind::Dir
+                || node
+                    .inode
+                    .is_none_or(|inode| inode != number && Some(inode) != parent)
+        });
+        for node in &mut out {
+            node.parent_id = Some(id.to_owned());
+        }
+        sort_listing(&mut out);
         Ok(out)
     }
 
@@ -253,6 +282,20 @@ impl Ext4Volume {
             has_snapshot: false,
         }
     }
+}
+
+/// Directories first, then case-insensitive names; one lowercase key per node
+/// instead of two per comparison.
+fn sort_listing(nodes: &mut [FsNode]) {
+    nodes.sort_by_cached_key(|node| (node.kind != NodeKind::Dir, node.name.to_lowercase()));
+}
+
+/// The directory that a recovered entry was listed in: the inode number that
+/// follows the one its id names (`recover:<inode id>:<parent>:…`).
+fn recovered_parent(id: &str) -> Option<u64> {
+    let inode = canonical_ext4_id(id);
+    let rest = id.strip_prefix("recover:")?.strip_prefix(inode)?;
+    rest.strip_prefix(':')?.split(':').next()?.parse().ok()
 }
 
 /// Drops the entries that repeat the inode and the name of an earlier one.

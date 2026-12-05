@@ -1,7 +1,7 @@
 //! ext4 volume adapter and extent-backed ranged reads.
 use super::*;
 use crate::core::filesystem::evidence_session::EvidenceSession;
-use crate::core::filesystem::volumes::ext4::open_ext4_in_session;
+use crate::core::filesystem::volumes::ext4::{journal_version_of, open_ext4_in_session};
 
 // ---- ext4 ---------------------------------------------------------------
 
@@ -47,11 +47,12 @@ impl Volume for Ext4Vol {
         id: &str,
         _opts: ChildrenOptions,
     ) -> Result<Vec<FsNode>> {
-        // Children listing uses the RAW id (not canonical): a recovered
-        // deleted-directory id (`recover:ext4:…`) historically failed
-        // `parse_ext4_id` here and fell through to an empty listing, so it
-        // never expanded. read/stat/stream do canonicalise (to recover file
-        // *content*); preserving that asymmetry keeps behaviour byte-identical.
+        // A removed directory that the journal recovered lists what it held
+        // then. One found in the unused space of a block names the live inode,
+        // which may belong to another file by now: it lists nothing.
+        if journal_version_of(id).is_some() {
+            return self.volume.removed_directory_children(id);
+        }
         let Some((_, inode)) = parse_ext4_id(id) else {
             return Ok(Vec::new());
         };

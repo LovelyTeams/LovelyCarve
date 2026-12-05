@@ -5,6 +5,7 @@ use crate::core::catalog::snapshot::volume_snapshot::test_support::walk;
 use crate::core::evidence::image::{BadRegion, DiskImage, PartitionKind};
 use crate::core::evidence::partitions::{Partition, SectorSource};
 use crate::core::filesystem::evidence_session::EvidenceSession;
+use crate::core::filesystem::tree::fs_tree::{children_for_image, FsSession, NodeKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{io::Write, sync::Arc, time::Duration};
 
@@ -119,7 +120,91 @@ fn journal_copies_list_wiped_entries_and_read_their_old_versions() {
     assert_eq!(volume.journal_inode().unwrap(), Some(8));
     let journal = history.journal();
     assert_eq!(journal.transactions, 12);
-    assert_eq!(journal.revoked, [11]);
+    assert_eq!(journal.revoked, [11, 12]);
+}
+
+/// The entry named `name` among `nodes`.
+fn named<'a>(
+    nodes: &'a [crate::core::filesystem::tree::fs_tree::FsNode],
+    name: &str,
+) -> &'a crate::core::filesystem::tree::fs_tree::FsNode {
+    nodes.iter().find(|node| node.name == name).unwrap()
+}
+
+#[test]
+fn a_removed_directory_lists_what_the_journal_kept_of_it() {
+    let (_file, volume) = journal_volume();
+    let root = volume.children(2, true).unwrap();
+    let foreign = named(&root, "foreign");
+    // `docs` has the block of `foreign` now; only the copy from before the
+    // removal names what `foreign` held.
+    let entries = volume.removed_directory_children(&foreign.id).unwrap();
+    assert_eq!(
+        listing(&entries),
+        [("inner", true, 4096), ("foreign.txt", true, 8)]
+    );
+    assert!(entries
+        .iter()
+        .all(|node| node.parent_id.as_deref() == Some(foreign.id.as_str())));
+    let read = |id: &str| content(&volume, &volume.node_inode(id).unwrap());
+    assert_eq!(read(&named(&entries, "foreign.txt").id), b"foreign\n");
+    let inner = volume
+        .removed_directory_children(&named(&entries, "inner").id)
+        .unwrap();
+    assert_eq!(listing(&inner), [("deep.txt", true, 23)]);
+    assert_eq!(read(&inner[0].id), b"deep in a removed tree\n");
+    // A file that is no directory lists nothing.
+    assert!(volume
+        .removed_directory_children(&inner[0].id)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn walks_go_into_removed_directories_and_volume_indexes_do_not() {
+    let (_source, session) = fixture_session(JOURNAL_FIXTURE, None);
+    let foreign = named(&children_for_image(&session, "part:0").unwrap(), "foreign")
+        .id
+        .clone();
+    assert_eq!(
+        listing(&children_for_image(&session, &foreign).unwrap()),
+        [("inner", true, 4096), ("foreign.txt", true, 8)]
+    );
+    let mut paths = Vec::new();
+    let unreadable = FsSession::new(&session)
+        .walk_visit_from("part:0", &mut |entry| {
+            paths.push(entry.path.clone());
+            Ok(true)
+        })
+        .unwrap();
+    assert!(unreadable.is_empty());
+    assert!(paths.iter().any(|path| path == "/foreign/inner/deep.txt"));
+    let (listings, _) = walk(&session, "part:0", 1000).unwrap();
+    assert!(listings.children("ext4:part:0:12").is_some());
+    assert!(listings.children(&foreign).is_none());
+}
+
+#[test]
+fn a_removed_directory_never_holds_itself_or_the_one_it_is_in() {
+    let (_file, volume) = journal_volume();
+    // The copy of the block of `inner` that `mkdir` left: `deep.txt` follows
+    // `.` and `..`.
+    let copy = volume.read_journal_history().unwrap().copies(12)[0].journal_block;
+    let record = (40 + copy as usize) * 4096 + 24;
+    for (inode, name) in [(21u32, "itself"), (18, "the one it is in")] {
+        let mut bytes = JOURNAL_FIXTURE.to_vec();
+        bytes[record..record + 4].copy_from_slice(&inode.to_le_bytes());
+        bytes[record + 7] = 2;
+        let (_file, volume) = fixture_volume(&bytes);
+        let root = volume.children(2, true).unwrap();
+        let foreign = volume
+            .removed_directory_children(&named(&root, "foreign").id)
+            .unwrap();
+        let inner = volume
+            .removed_directory_children(&named(&foreign, "inner").id)
+            .unwrap();
+        assert!(inner.is_empty(), "{name}: {:?}", listing(&inner));
+    }
 }
 
 /// The content of `inode`, which every way to read it has to agree on.
@@ -201,14 +286,55 @@ fn a_file_removed_right_before_the_power_failed_is_recovered() {
     // The journal has the directory and the inode only as they are without the
     // file. Their places still have them as they were.
     let quiet = volume.children(21, true).unwrap();
-    assert_eq!(listing(&quiet), [("removed.txt", true, 37)]);
-    assert_eq!(quiet[0].id, "recover:ext4:part:0:25:21:j0");
     assert_eq!(
-        content(&volume, &volume.node_inode(&quiet[0].id).unwrap()),
+        listing(&quiet),
+        [("old", true, 1024), ("removed.txt", true, 37)]
+    );
+    let removed = named(&quiet, "removed.txt");
+    assert_eq!(removed.id, "recover:ext4:part:0:25:21:j0");
+    assert_eq!(
+        content(&volume, &volume.node_inode(&removed.id).unwrap()),
         b"removed right before the power failed"
     );
     // The place of an inode that has its newest version is no other version.
-    assert!(volume.node_inode("recover:ext4:part:0:30:21:j0").is_err());
+    assert!(volume.node_inode("recover:ext4:part:0:7:21:j0").is_err());
+}
+
+#[test]
+fn a_tree_removed_right_before_the_power_failed_is_listed_from_its_places() {
+    let (_file, volume) = fixture_volume(UNCLEAN_FIXTURE);
+    let quiet = volume.children(21, true).unwrap();
+    // The journal has the blocks of the two directories only as the removal
+    // left them, and `early.txt` went in a transaction before. The blocks were
+    // revoked, so their places still have every name.
+    let old = volume
+        .removed_directory_children(&named(&quiet, "old").id)
+        .unwrap();
+    assert_eq!(
+        listing(&old),
+        [
+            ("deeper", true, 1024),
+            ("early.txt", true, 15),
+            ("inner.txt", true, 9),
+        ]
+    );
+    let read = |id: &str| content(&volume, &volume.node_inode(id).unwrap());
+    assert_eq!(read(&named(&old, "early.txt").id), b"removed earlier");
+    assert_eq!(read(&named(&old, "inner.txt").id), b"inner.txt");
+    let deeper = volume
+        .removed_directory_children(&named(&old, "deeper").id)
+        .unwrap();
+    assert_eq!(listing(&deeper), [("deepest.txt", true, 11)]);
+    assert_eq!(read(&deeper[0].id), b"deepest.txt");
+
+    // The blocks of these two went to a file and to another directory.
+    let root = volume.children(2, true).unwrap();
+    for name in ["gone", "once"] {
+        let entries = volume
+            .removed_directory_children(&named(&root, name).id)
+            .unwrap();
+        assert!(entries.is_empty(), "{name}: {:?}", listing(&entries));
+    }
 }
 
 #[test]
@@ -221,11 +347,26 @@ fn listings_are_the_same_once_all_inode_versions_are_collected() {
         let (_other_file, collecting) = fixture_volume(bytes);
         let history = collecting.journal_history();
         history.add_single_read(Duration::from_secs(1));
+        let mut removed = Vec::new();
         for directory in directories {
             let expected = volume.children(directory, true).unwrap();
             let nodes = collecting.children(directory, true).unwrap();
             assert_eq!(format!("{nodes:?}"), format!("{expected:?}"));
+            removed.extend(expected.into_iter().filter(|node| node.deleted));
         }
+        // And what the removed directories among them hold.
+        let mut opened = 0;
+        while let Some(node) = removed.pop() {
+            if node.kind != NodeKind::Dir {
+                continue;
+            }
+            let expected = volume.removed_directory_children(&node.id).unwrap();
+            let nodes = collecting.removed_directory_children(&node.id).unwrap();
+            assert_eq!(format!("{nodes:?}"), format!("{expected:?}"));
+            opened += usize::from(!expected.is_empty());
+            removed.extend(expected);
+        }
+        assert_eq!(opened, 2);
         assert!(history
             .collected(|| panic!("no listing collected the versions"))
             .is_some());
@@ -248,48 +389,54 @@ fn ids_of_recovered_entries_name_the_inode_they_read() {
     }
 }
 
-/// A volume of which the bytes in `damaged` count as unreadable.
-struct DamagedVolume {
-    damaged: BadRegion,
+/// A volume of which the bytes in `damaged`, if any, count as unreadable.
+struct FixtureSource {
+    bytes: &'static [u8],
+    damaged: Option<BadRegion>,
     reads: AtomicUsize,
 }
 
-impl SectorSource for DamagedVolume {
+impl SectorSource for FixtureSource {
     fn read(&self, offset: u64, length: usize) -> anyhow::Result<Vec<u8>> {
         Ok(self.read_traced(offset, length)?.0)
     }
 
     fn size(&self) -> u64 {
-        JOURNAL_FIXTURE.len() as u64
+        self.bytes.len() as u64
     }
 
     fn read_traced(&self, offset: u64, length: usize) -> anyhow::Result<(Vec<u8>, Vec<BadRegion>)> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        let end = (offset as usize + length).min(JOURNAL_FIXTURE.len());
-        let touched =
-            offset < self.damaged.offset + self.damaged.len && end as u64 > self.damaged.offset;
+        let end = (offset as usize + length).min(self.bytes.len());
+        let touched = self
+            .damaged
+            .filter(|damaged| offset < damaged.offset + damaged.len && end as u64 > damaged.offset);
         Ok((
-            JOURNAL_FIXTURE[offset as usize..end].to_vec(),
-            touched.then_some(self.damaged).into_iter().collect(),
+            self.bytes[offset as usize..end].to_vec(),
+            touched.into_iter().collect(),
         ))
     }
 }
 
-/// The journal fixture with 512 unreadable bytes at `offset`.
-fn damaged_session(offset: u64) -> (Arc<DamagedVolume>, Arc<EvidenceSession>) {
-    let source = Arc::new(DamagedVolume {
-        damaged: BadRegion { offset, len: 512 },
+/// A session of the volume `bytes`, which is partition 0.
+fn fixture_session(
+    bytes: &'static [u8],
+    damaged: Option<BadRegion>,
+) -> (Arc<FixtureSource>, Arc<EvidenceSession>) {
+    let source = Arc::new(FixtureSource {
+        bytes,
+        damaged,
         reads: AtomicUsize::new(0),
     });
     let image = DiskImage::from_logical_source(
-        "damaged",
-        "damaged".into(),
+        "fixture",
+        "fixture".into(),
         source.clone(),
         vec![Partition {
             id: 0,
             kind: PartitionKind::Ext4,
             start_lba: 0,
-            length_lba: JOURNAL_FIXTURE.len() as u64 / 512,
+            length_lba: bytes.len() as u64 / 512,
             label: None,
             unique_guid: None,
             amiga_geometry: None,
@@ -298,6 +445,11 @@ fn damaged_session(offset: u64) -> (Arc<DamagedVolume>, Arc<EvidenceSession>) {
         512,
     );
     (source, Arc::new(EvidenceSession::from(image)))
+}
+
+/// The journal fixture with 512 unreadable bytes at `offset`.
+fn damaged_session(offset: u64) -> (Arc<FixtureSource>, Arc<EvidenceSession>) {
+    fixture_session(JOURNAL_FIXTURE, Some(BadRegion { offset, len: 512 }))
 }
 
 #[test]

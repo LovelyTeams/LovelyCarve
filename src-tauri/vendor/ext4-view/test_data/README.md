@@ -31,8 +31,9 @@ inside block 0. Its live blocks show a volume after a Linux 5.14+ kernel
 deleted files (wiped directory entries, freed inodes); its jbd2 journal holds
 twelve committed transactions and one uncommitted one, written from log block
 41 so that the data of one transaction wraps around the end of the log. It
-covers rename chains, a reused inode number, a renamed live file, a directory
-block reused from a removed directory and a revoke record.
+covers rename chains, a reused inode number, a renamed live file, a removed
+directory with a file and a subdirectory, a directory block reused from it and
+revoke records.
 
 `unclean_ext.bin` lost power. It uses 1 KiB blocks, and its jbd2 journal has 64-bit
 block numbers and checksums (v3). Eight committed transactions and one uncommitted
@@ -40,9 +41,10 @@ one are only in the log, which starts again at its beginning in the middle of on
 them. They hold new and changed files, two files whose extent or indirect block is
 only there, blocks that were revoked and then used again (by a file, and by a
 directory), logged file data that starts like a control block, a long symbolic link,
-a file that was removed, and a second block group.
+a file and a tree of directories that were removed (one of its files in an earlier
+transaction), and a second block group.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `journal_ext.bin` | 458752 | `a8e9ede6eade39ed34283c4a0a4faca965f726c65443d951b4505eb041e4076c` |
-| `unclean_ext.bin` | 148480 | `8e6a070d844f20ab444246001f7e6e051ffe5e62f6bdd6572e1fc47874736a36` |
+| `journal_ext.bin` | 458752 | `5c10519e842c96d5bb99838d9cd68f6470289abe9b52d1c1250b6e5646e97ecd` |
+| `unclean_ext.bin` | 148480 | `162c20920ac17640316d27095b784dc990a93308739dd9fe689d68be2d84c7f2` |

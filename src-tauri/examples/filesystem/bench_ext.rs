@@ -6,6 +6,8 @@
 //! * `open`: opening the volume again, as every preview does
 //! * `list`: the first listing of the root, which scans the journal, and the next
 //! * `walk`: every directory, one after another
+//! * `deleted`: what the removed directories the walk found hold, as far down as
+//!   it goes, and every file in them read
 //! * `files`: whole files by size, streamed and read in place
 //! * `stat`: many files, each in a session of its own
 //! * `ranges`: random 4 KiB reads in the largest files, those in most pieces
@@ -13,6 +15,7 @@
 //! Usage: just run-example-fast bench_ext <evidence> [--volume KEY] [--rounds N]
 //! [--only a,b] [--dump FILE]
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -166,6 +169,9 @@ fn main() -> Result<()> {
                 std::fs::write(path, text.concat()).with_context(|| format!("write {path}"))?;
             }
         }
+        if options.runs("deleted") {
+            time_removed(&fresh, &nodes)?;
+        }
         let mut files: Vec<&FsNode> = nodes
             .iter()
             .filter(|node| node.kind == NodeKind::File && !node.deleted && node.size > 0)
@@ -208,6 +214,73 @@ fn walk(image: &Arc<EvidenceSession>, key: &str) -> Result<Vec<FsNode>> {
         }
     }
     Ok(found)
+}
+
+/// Lists the removed directories among `nodes` and the ones they hold, then
+/// reads every file found in them.
+fn time_removed(image: &Arc<EvidenceSession>, nodes: &[FsNode]) -> Result<()> {
+    let started = Instant::now();
+    let mut session = FsSession::new(image);
+    let mut pending: Vec<&FsNode> = nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Dir && node.deleted)
+        .collect();
+    pending.reverse();
+    let mut listed = HashSet::new();
+    let mut found: Vec<FsNode> = Vec::new();
+    let mut next = 0;
+    loop {
+        let directory = match pending.pop() {
+            Some(directory) => directory.id.clone(),
+            // What the removed directories found so far hold.
+            None => match found[next..]
+                .iter()
+                .position(|node| node.kind == NodeKind::Dir)
+            {
+                Some(at) => {
+                    next += at + 1;
+                    found[next - 1].id.clone()
+                }
+                None => break,
+            },
+        };
+        if !listed.insert(directory.clone()) {
+            continue;
+        }
+        match session.children(&directory) {
+            Ok(children) => found.extend(children),
+            Err(error) => println!("{directory}: {error:#}"),
+        }
+    }
+    let listing = started.elapsed();
+    let text: Vec<String> = found.iter().map(|node| format!("{node:?}\n")).collect();
+    let digest_of_entries = digest(text.iter().map(String::as_bytes));
+
+    let started = Instant::now();
+    let mut hasher = Sha256::new();
+    let (mut files, mut bytes, mut unreadable) = (0usize, 0u64, 0usize);
+    for node in found.iter().filter(|node| node.kind == NodeKind::File) {
+        files += 1;
+        let read = session.stream_file(&node.id, 1 << 20, |chunk| {
+            hasher.update(chunk);
+            bytes += chunk.len() as u64;
+            Ok(())
+        });
+        if let Err(error) = read {
+            unreadable += 1;
+            println!("{}: {error:#}", node.id);
+        }
+    }
+    println!(
+        "deleted {:>9.1} ms for {} removed directories, {} entries, {digest_of_entries}; \
+         {files} files read in {:.1} ms, {bytes} bytes, {unreadable} unreadable, {}",
+        millis(listing),
+        listed.len(),
+        found.len(),
+        millis(started.elapsed()),
+        hex::encode(&hasher.finalize()[..8])
+    );
+    Ok(())
 }
 
 fn digest<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {

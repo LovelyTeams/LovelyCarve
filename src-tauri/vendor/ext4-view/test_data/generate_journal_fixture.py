@@ -3,7 +3,8 @@
 Like `audit_ext.bin` they are small and not mountable: allocation bitmaps are not
 populated.
 
-`journal_ext.bin` was unmounted, and its journal remembers deleted files. Blocks
+`journal_ext.bin` was unmounted, and its journal remembers deleted files and
+directories. Blocks
 are 4 KiB, so the superblock is the second kilobyte of block 0 and every inode
 used here shares one inode-table block. The live blocks hold what a Linux 5.14+
 kernel leaves after deleting files: wiped directory entries and freed inodes. The
@@ -15,8 +16,9 @@ committed.
 `unclean_ext.bin` lost power. Its blocks are 1 KiB, and its journal has 64-bit
 block numbers and checksums. The blocks in their place are those of transaction
 500. Everything since is in the log only, which starts again at its beginning in
-the middle of a transaction: files that were written, created and removed, blocks
-that were freed and used again, and a block group that was added.
+the middle of a transaction: files that were written, created and removed, a tree
+of directories removed right before the power failed, blocks that were freed and
+used again, and a block group that was added.
 """
 from pathlib import Path
 import struct
@@ -202,7 +204,8 @@ class Volume:
 
 def unmounted():
     DOCS, NOTES, SECRET, REUSED, RENAMED, KEPT, FOREIGN, FOREIGN_FILE = range(12, 20)
-    ROOT_BLOCK, DOCS_BLOCK = 10, 11
+    INNER, DEEP = 21, 22
+    ROOT_BLOCK, DOCS_BLOCK, INNER_BLOCK = 10, 11, 12
     INODES, BLOCKS = 64, 112
     volume = Volume(4096, BLOCKS, table=4, journal_block=40, journal_blocks=72, log_start=41, features=0)
     inodes, transaction, directory = volume.inodes, volume.transaction, volume.directory
@@ -217,7 +220,7 @@ def unmounted():
 
     for block, data in [(20, b'journal-recovered secret\n'), (21, b'old log line\n'),
                         (22, b'fresh file\n'), (23, b'notes\n'), (24, b'final draft\n'),
-                        (25, b'kept\n'), (26, b'foreign\n')]:
+                        (25, b'kept\n'), (26, b'foreign\n'), (27, b'deep in a removed tree\n')]:
         volume.write(block, data)
 
     inodes[ROOT] = inode(DIRECTORY, 4096, 3, 0, ROOT_BLOCK)
@@ -225,18 +228,25 @@ def unmounted():
     inodes[KEPT] = inode(FILE, 5, 1, 0x1717, 25)
     root = [(ROOT, b'.', 2), (ROOT, b'..', 2), (KEPT, b'kept.txt', 1)]
 
-    # 100: mkdir /foreign; foreign/foreign.txt
-    inodes[FOREIGN] = inode(DIRECTORY, 4096, 2, 0x1818, DOCS_BLOCK)
+    # 100: mkdir /foreign /foreign/inner; foreign/foreign.txt, foreign/inner/deep.txt
+    inodes[FOREIGN] = inode(DIRECTORY, 4096, 3, 0x1818, DOCS_BLOCK)
     inodes[FOREIGN_FILE] = inode(FILE, 8, 1, 0x1919, 26)
+    inodes[INNER] = inode(DIRECTORY, 4096, 2, 0x2121, INNER_BLOCK)
+    inodes[DEEP] = inode(FILE, 23, 1, 0x2222, 27)
     inodes[ROOT] = inode(DIRECTORY, 4096, 4, 0, ROOT_BLOCK, changed=100)
-    foreign = [(FOREIGN, b'.', 2), (ROOT, b'..', 2), (FOREIGN_FILE, b'foreign.txt', 1)]
+    foreign = [(FOREIGN, b'.', 2), (ROOT, b'..', 2), (FOREIGN_FILE, b'foreign.txt', 1),
+               (INNER, b'inner', 2)]
     transaction(100, [(ROOT_BLOCK, directory(root + [(FOREIGN, b'foreign', 2)])),
-                      (DOCS_BLOCK, directory(foreign))], [ROOT, FOREIGN])
-    # 101: rm -r /foreign; its directory block is freed and revoked
-    inodes[FOREIGN_FILE] = freed(FILE, 0x1919, 101)
-    inodes[FOREIGN] = freed(DIRECTORY, 0x1818, 101)
+                      (DOCS_BLOCK, directory(foreign)),
+                      (INNER_BLOCK, directory([(INNER, b'.', 2), (FOREIGN, b'..', 2),
+                                               (DEEP, b'deep.txt', 1)]))], [ROOT, FOREIGN])
+    # 101: rm -r /foreign; its directory blocks are freed and revoked
+    for number, mode, generation in [(FOREIGN_FILE, FILE, 0x1919), (FOREIGN, DIRECTORY, 0x1818),
+                                     (INNER, DIRECTORY, 0x2121), (DEEP, FILE, 0x2222)]:
+        inodes[number] = freed(mode, generation, 101)
     inodes[ROOT] = inode(DIRECTORY, 4096, 3, 0, ROOT_BLOCK, changed=101)
-    transaction(101, [(ROOT_BLOCK, directory(root))], [ROOT, FOREIGN], revoked=[DOCS_BLOCK])
+    transaction(101, [(ROOT_BLOCK, directory(root))], [ROOT, FOREIGN],
+                revoked=[DOCS_BLOCK, INNER_BLOCK])
     # 102: mkdir /docs, which gets the same block; docs/draft.txt
     inodes[DOCS] = inode(DIRECTORY, 4096, 2, 0x1212, DOCS_BLOCK)
     inodes[NOTES] = inode(FILE, 6, 1, 0x1313, 23)
@@ -292,10 +302,11 @@ def unmounted():
 
 def unclean():
     NOTES, FRAGMENTS, POINTERS, REUSED, AGAIN, GONE, ONCE = range(12, 19)
-    JOURNALED, LINK, QUIET, REMOVED, GHOST = 19, 20, 21, 25, 26
+    JOURNALED, LINK, QUIET, OLD, INNER, DEEPER, REMOVED, GHOST, DEEPEST = range(19, 28)
+    EARLY = 29  # not in the table block of REMOVED, which the log has only without it
     NEW = 33  # the first inode of the second group
     INODES, TABLE = 32, 5
-    ROOT_BLOCK, QUIET_BLOCK, LEAF, INDIRECT = range(13, 17)
+    ROOT_BLOCK, QUIET_BLOCK, LEAF, INDIRECT, OLD_BLOCK, DEEPER_BLOCK = range(13, 19)
     volume = Volume(1024, 145, table=TABLE, journal_block=64, journal_blocks=64, log_start=1,
                     features=REVOCATIONS | WIDE_BLOCK_NUMBERS | CHECKSUMS)
     inodes, transaction, directory = volume.inodes, volume.transaction, volume.directory
@@ -324,12 +335,23 @@ def unclean():
     # What the log no longer holds.
     root = [(ROOT, b'.', 2), (ROOT, b'..', 2), (NOTES, b'notes.txt', 1),
             (FRAGMENTS, b'fragments.bin', 1), (POINTERS, b'pointers.bin', 1), (QUIET, b'quiet', 2)]
-    quiet = [(QUIET, b'.', 2), (ROOT, b'..', 2), (REMOVED, b'removed.txt', 1)]
+    quiet = [(QUIET, b'.', 2), (ROOT, b'..', 2), (REMOVED, b'removed.txt', 1), (OLD, b'old', 2)]
     inodes[ROOT] = entry(DIRECTORY, 1024, 3, 0, ROOT_BLOCK)
     inodes[JOURNAL] = entry(0o100600, 64 * 1024, 1, 0, 64, 64)
-    inodes[QUIET] = entry(DIRECTORY, 1024, 2, 0x2121, QUIET_BLOCK)
+    inodes[QUIET] = entry(DIRECTORY, 1024, 3, 0x2121, QUIET_BLOCK)
     inodes[REMOVED] = entry(FILE, 37, 1, 0x2525, 20)
     volume.write(20, b'removed right before the power failed')
+    # A tree that goes with it.
+    old = [(OLD, b'.', 2), (QUIET, b'..', 2), (INNER, b'inner.txt', 1), (EARLY, b'early.txt', 1),
+           (DEEPER, b'deeper', 2)]
+    deeper = [(DEEPER, b'.', 2), (OLD, b'..', 2), (DEEPEST, b'deepest.txt', 1)]
+    inodes[OLD] = entry(DIRECTORY, 1024, 3, 0x2222, OLD_BLOCK)
+    inodes[INNER] = entry(FILE, 9, 1, 0x2323, 26)
+    inodes[EARLY] = entry(FILE, 15, 1, 0x2828, 27)
+    inodes[DEEPER] = entry(DIRECTORY, 1024, 2, 0x2424, DEEPER_BLOCK)
+    inodes[DEEPEST] = entry(FILE, 11, 1, 0x2727, 28)
+    for block, data in [(26, b'inner.txt'), (27, b'removed earlier'), (28, b'deepest.txt')]:
+        volume.write(block, data)
     # Five pieces need a node outside of the inode. The file is written again later.
     inodes[FRAGMENTS] = entry(FILE, 5 * 1024, 1, 0x1313, length=6, mapping=extents([(0, LEAF)], 4, 1))
     for logical in range(5):
@@ -353,6 +375,8 @@ def unclean():
     volume.write(2, descriptors((TABLE, 50, 20)))
     volume.write(ROOT_BLOCK, directory(root))
     volume.write(QUIET_BLOCK, directory(quiet))
+    volume.write(OLD_BLOCK, directory(old))
+    volume.write(DEEPER_BLOCK, directory(deeper))
     for block in range(TABLE, TABLE + INODES * INODE_SIZE // 1024):
         volume.write(block, volume.table_copy(block))
     start = volume.position
@@ -386,19 +410,29 @@ def unclean():
                        .ljust(1024, b'\0')),
                       (INDIRECT, struct.pack('<II', 23, 24).ljust(1024, b'\0'))], [FRAGMENTS])
     # 505: a file whose data is logged and looks like a block of the journal, and
-    # a symbolic link that does not fit in its inode
+    # a symbolic link that does not fit in its inode; rm quiet/old/early.txt
     journaled = MAGIC + struct.pack('>II', 2, 506) + b' is how a commit block starts'
     inodes[JOURNALED] = entry(FILE, 1024 + 20, 1, 0x1919, 32, 2, changed=505)
     inodes[LINK] = entry(SYMLINK, 80, 1, 0x2020, 34, changed=505)
     inodes[ROOT] = entry(DIRECTORY, 1024, 4, 0, ROOT_BLOCK, changed=505)
+    inodes[EARLY] = freed(FILE, 0x2828, 505)
+    inodes[OLD] = entry(DIRECTORY, 1024, 3, 0x2222, OLD_BLOCK, changed=505)
     root += [(JOURNALED, b'journaled.bin', 1), (LINK, b'link', 7)]
+    old.remove((EARLY, b'early.txt', 1))
     transaction(505, [(ROOT_BLOCK, directory(root)), (32, journaled.ljust(1024, b'.')),
                       (33, b'and ends in the next'.ljust(1024, b'\0')),
-                      (34, b'/quiet/'.ljust(80, b'x').ljust(1024, b'\0'))], [ROOT, JOURNALED, LINK])
-    # 506: rm quiet/removed.txt
-    inodes[REMOVED] = freed(FILE, 0x2525, 506)
+                      (34, b'/quiet/'.ljust(80, b'x').ljust(1024, b'\0')),
+                      (OLD_BLOCK, directory(old))], [ROOT, JOURNALED, LINK, OLD, EARLY])
+    # 506: rm -r quiet/removed.txt quiet/old; the blocks of the directories are
+    # freed and revoked
+    for number, mode, generation in [(REMOVED, FILE, 0x2525), (INNER, FILE, 0x2323),
+                                     (DEEPEST, FILE, 0x2727), (DEEPER, DIRECTORY, 0x2424),
+                                     (OLD, DIRECTORY, 0x2222)]:
+        inodes[number] = freed(mode, generation, 506)
     inodes[QUIET] = entry(DIRECTORY, 1024, 2, 0x2121, QUIET_BLOCK, changed=506)
-    transaction(506, [(QUIET_BLOCK, directory(quiet[:2]))], [QUIET, REMOVED])
+    transaction(506, [(QUIET_BLOCK, directory(quiet[:2])), (OLD_BLOCK, directory(old[:2])),
+                      (DEEPER_BLOCK, directory(deeper[:2]))],
+                [QUIET, REMOVED, OLD, INNER, DEEPER, DEEPEST], revoked=[OLD_BLOCK, DEEPER_BLOCK])
     # 507: the volume gets a second block group
     transaction(507, [(1, superblock(2, 145, b'after')),
                       (2, descriptors((TABLE, 40, 13), (130, 7, 31)))], [])
